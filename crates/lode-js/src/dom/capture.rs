@@ -71,7 +71,7 @@ fn capture(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
     }
     Ok((c.pending == Some(n)).into())
 }
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     pub fn pointer_override(&self, id: i32) -> Option<NodeId> {
         let p = self.ctx.get_data::<Pointers>()?;
         p.lock.get().or_else(|| {

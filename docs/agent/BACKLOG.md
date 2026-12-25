@@ -2663,8 +2663,8 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   Done: frame-local control edits, cancellation, selection, toggles, labels, reset and
   submission via the existing form and navigation policies. Scroll keys follow the focused
   frame document even on a background click. See `iframe_input.rs`, `form_frames.rs` and the
-  frame input review in `SECURITY_MODEL.md`. Synchronous cross-realm DOM access remains
-  outside the design (D18).
+  frame input review in `SECURITY_MODEL.md`. Synchronous access between documents of one
+  origin came later (D33, `tests/frame_access.rs`).
 - [x] (claude session) Add the `lode-fuzz` script target of part 20 to the libFuzzer list in
   `.github/workflows/ci.yml` once it is merged (the agent does not edit CI).
   Done: `fuzz-libfuzzer` runs `script` for 60 seconds on nightly in addition to the stable

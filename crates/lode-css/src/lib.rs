@@ -102,6 +102,7 @@ pub use transition::{
 mod svg;
 mod ua;
 mod values;
+mod var_change;
 #[cfg(test)]
 mod var_tests;
 mod varmap;
@@ -124,7 +125,7 @@ pub use clip_path::{MAX_CLIP_PATH_POINTS, MAX_SHAPE_COMMANDS};
 pub use computed_value::{
     PROPERTIES as COMPUTED_PROPERTIES, UsedValues, camel_case, color as color_text,
     computed_property_names, computed_property_value, computed_shorthand_names, has_no_box,
-    resolves_with_layout, used_grid_tracks,
+    needs_layout, resolves_with_layout, used_grid_tracks,
 };
 pub use content::{
     ContentItem, CounterOp, MAX_CONTENT_ITEMS, MAX_COUNTER_ENTRIES, MAX_QUOTE_BYTES,
@@ -166,9 +167,9 @@ pub use properties::{
 pub use query::{QUERY_BUDGET_BASE, QUERY_BUDGET_PER_NODE, QueryError, SelectorList};
 pub use registered::{MAX_INITIAL_TOKENS, MAX_PROPERTY_RULES, MAX_REGISTRATIONS, MAX_SYNTAX_BYTES};
 pub use restyle::{
-    DirtyKind, DirtyRoot, MAX_RESTYLE_ROOTS, RestyleOutcome, changes_form_state, restyle,
-    restyle_animated, restyle_animated_with_environment, restyle_for_container_sizes,
-    restyle_with_fonts, roots_from_mutations,
+    DirtyKind, DirtyRoot, MAX_RESTYLE_ROOTS, RestyleOutcome, changes_form_state,
+    form_controls_torn_out, restyle, restyle_animated, restyle_animated_with_environment,
+    restyle_for_container_sizes, restyle_with_fonts, roots_from_mutations,
 };
 pub use sizes::{
     MAX_SIZES_ENTRIES, SizesValue, sizes_value_with_environment, source_size,
@@ -5764,9 +5765,9 @@ pub struct StyledDocument {
     /// its custom properties. Kept for [`restyle`], which compares them with the new ones.
     extras: Vec<Option<(u32, cascade::Extra)>>,
     /// The properties of `cascade::LONERS` that some element takes from its parent by `inherit`.
-    pub(crate) inherits: u8,
+    pub(crate) inherits: u32,
     /// The same of `::before`, `::after` and `::backdrop`, which take them from their element.
-    pub(crate) pseudo_inherits: u8,
+    pub(crate) pseudo_inherits: u32,
     /// The elements with an animated custom property, on themselves or a generated box, when
     /// they were styled.
     sampled: lode_dom::NodeSet,
@@ -6761,11 +6762,29 @@ impl StyledDocument {
 
     /// The elements with an `animation-name`, or with a generated box that has one.
     pub(crate) fn animated_elements(&self, doc: &Document) -> Vec<NodeId> {
-        let has_one = |s: &SharedStyle| s.animation.is_some();
+        self.elements_with(doc, |s| s.animation.is_some())
+    }
+
+    /// The elements that have a transition of one of the custom properties `names`, should they be
+    /// registered, or with a generated box that has one.
+    pub(crate) fn elements_that_transition(&self, doc: &Document, names: &[&str]) -> Vec<NodeId> {
+        self.elements_with(doc, |s| {
+            s.transition
+                .as_ref()
+                .is_some_and(|t| names.iter().any(|n| t.names_variable(n)))
+        })
+    }
+
+    /// The elements with such a style, their own or that of a generated box.
+    fn elements_with(
+        &self,
+        doc: &Document,
+        has_one: impl Fn(&ComputedStyle) -> bool,
+    ) -> Vec<NodeId> {
         let boxes = self.pseudo.iter().filter(|(_, s)| has_one(s));
         let boxes = boxes.map(|((node, _), _)| *node);
         doc.descendants(doc.root())
-            .filter(|&n| self.get(n).is_some_and(|s| s.animation.is_some()))
+            .filter(|&n| self.get(n).is_some_and(&has_one))
             .chain(boxes.filter(|&n| doc.contains(n)))
             .collect()
     }
@@ -6833,13 +6852,20 @@ impl StyledDocument {
         (*g == id.generation()).then_some(*inputs)
     }
 
+    /// The style of `id` is computed again at the next visit, also if it has the same rules then.
+    pub(crate) fn forget_inputs(&mut self, id: NodeId) {
+        if let Some(Some((_, inputs))) = self.inputs.get_mut(id.index()) {
+            inputs.keys = None;
+        }
+    }
+
     /// Stores what the style of `id` was computed from: `keys` is `None` when it cannot be told.
     /// `influence`: what the elements below it take from it is not what it was. Returns the
     /// number that stands for that.
     pub(crate) fn set_inputs(
         &mut self,
         id: NodeId,
-        keys: Option<(u64, u64)>,
+        keys: Option<cascade::Keys>,
         influence: bool,
     ) -> u64 {
         let result = match self.inputs(id) {
@@ -6855,6 +6881,21 @@ impl StyledDocument {
         }
         self.inputs[i] = Some((id.generation(), cascade::Inputs { result, keys }));
         result
+    }
+
+    /// Gives `id`, whose style stays, the custom properties `vars`, and its parent the result
+    /// `parent` in what its style was computed from.
+    pub(crate) fn set_vars(&mut self, id: NodeId, vars: varmap::VarMap, parent: Option<u64>) {
+        if let Some(Some((g, v))) = self.vars.get_mut(id.index())
+            && *g == id.generation()
+        {
+            *v = vars;
+        }
+        let keys = self.inputs(id).and_then(|i| i.keys);
+        let keys = keys
+            .zip(parent)
+            .map(|(k, parent)| cascade::Keys { parent, ..k });
+        self.set_inputs(id, keys, true);
     }
 
     /// The classes that `id` gained and lost since it was styled, in lower case; `None` when it
@@ -7167,6 +7208,8 @@ pub struct SheetContent {
     /// [`Stylesheet::uses_pointer_state`], [`Stylesheet::uses_target_state`] and
     /// [`Stylesheet::has_starting_styles`], once asked.
     uses_state: OnceLock<(bool, bool, bool)>,
+    /// See [`var_change`], once asked.
+    mentions: OnceLock<var_change::Mentions>,
 }
 
 impl Stylesheet {
@@ -7188,6 +7231,12 @@ impl Stylesheet {
     /// Whether any rule is in an `@starting-style` block.
     pub fn has_starting_styles(&self) -> bool {
         self.uses_state().2
+    }
+
+    /// The custom properties that its rules mention.
+    pub(crate) fn mentions(&self) -> &var_change::Mentions {
+        self.mentions
+            .get_or_init(|| var_change::Mentions::of(&self.content))
     }
 
     fn uses_state(&self) -> (bool, bool, bool) {
@@ -7248,6 +7297,7 @@ impl Default for Stylesheet {
             imports: Vec::new(),
             diagnostics: Vec::new(),
             uses_state: OnceLock::new(),
+            mentions: OnceLock::new(),
         })
     }
 }
@@ -7335,9 +7385,9 @@ impl Stylesheet {
         self.cq_units || self.has_container_queries()
     }
     /// Whether all that the sheet does to the styles is that its rules match elements, that its
-    /// keyframes have a name, and that its layers have an order (see [`restyle`]). `across`: the
-    /// elements may also be in other trees than the sheet.
-    pub(crate) fn only_adds_rules(&self, across: bool) -> bool {
+    /// keyframes have a name, and that its layers have an order (see [`restyle`]). `of_tree`: the
+    /// sheet is of a shadow tree, of which everything is restyled.
+    pub(crate) fn only_adds_rules(&self, of_tree: bool) -> bool {
         let SheetContent {
             // Read by the caller, for the SVG images of the page.
             svg_presentation: _,
@@ -7357,7 +7407,8 @@ impl Stylesheet {
             pages: _,
             palettes,
             feature_values,
-            properties,
+            // Compared by the caller.
+            properties: _,
             // Compared by the caller (see `Stylesheet::asks_containers`).
             cq_units: _,
             // Sheets of their own.
@@ -7365,20 +7416,21 @@ impl Stylesheet {
             diagnostics: _,
             // Of the rules.
             uses_state: _,
+            mentions: _,
         } = &*self.content;
         let plain = |s: &selector::Selector| {
-            s.highlight_name.is_none() && (across || s.crosses().is_none())
+            s.highlight_name.is_none() && (of_tree || s.crosses().is_none())
         };
-        *origin == Origin::Author
-            && scopes.is_empty()
-            && counter_styles.is_empty()
+        // Only those of the document count, but for `@position-try`, which its tree uses.
+        let names_nothing = counter_styles.is_empty()
             && position_tries.is_empty()
             && palettes.is_empty()
-            && feature_values.is_empty()
-            && properties.is_empty()
-            && rules
-                .iter()
-                .all(|r| !r.starting && r.selectors.iter().all(plain))
+            && feature_values.is_empty();
+        *origin == Origin::Author
+            && scopes.is_empty()
+            && (of_tree || names_nothing)
+            // The first styles of what comes later are all that `@starting-style` is for.
+            && rules.iter().all(|r| r.selectors.iter().all(plain))
     }
 
     /// Whether the sheet's source may use a container query length unit (`cqw` ...).
@@ -7655,6 +7707,7 @@ pub fn parse_stylesheet_with_base_and_layer(
         imports: parsed.imports,
         diagnostics,
         uses_state: OnceLock::new(),
+        mentions: OnceLock::new(),
     })
 }
 

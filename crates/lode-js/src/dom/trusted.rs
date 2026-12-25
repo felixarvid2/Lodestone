@@ -152,7 +152,7 @@ fn state(ctx: &mut Context) -> State {
     s
 }
 
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     /// Sets the page's Trusted Types policy (`None`: no CSP). Call it whenever the CSP grows (a
     /// `<meta>` policy), next to `set_eval_allowed`. Policy names already created stay created.
     pub fn set_trusted_types(&mut self, policy: Option<Rc<dyn TrustedTypesPolicy>>) {
@@ -444,7 +444,7 @@ pub(super) fn made_script(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> J
     Ok(JsValue::undefined())
 }
 
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     /// The Trusted Types check of a script-inserted `<script>` before the host prepares it:
     /// under an enforced `require-trusted-types-for 'script'` its `src` (when present) must be
     /// the data of a `TrustedScriptURL`, and otherwise its text that of a `TrustedScript`, made

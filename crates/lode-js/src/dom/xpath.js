@@ -91,7 +91,8 @@
         ancestor:1,"ancestor-or-self":1,following:1,preceding:1,"following-sibling":1,"preceding-sibling":1};
     function visit(c,n=1){if((c.budget-=n)<0)limit()}
     // What the axis `k` of `n` has of the kind and the name in `t`, and what `t.test` says yes to.
-    function axis(c,n,k,t){
+    // With `q` (see `simple`), which is not for attributes, only the elements it says yes to.
+    function axis(c,n,k,t,q=null){
         if(k==="attribute"){
             const a=list();
             if(kind(n)!==1||t.kind)return a;
@@ -121,13 +122,14 @@
             else if(k==="ancestor"||k==="ancestor-or-self")k="ancestor-or-self";
         }
         const inside=k==="following"&&from!==n?part(c,from,"descendant",t):null;
-        let a=part(c,from,k,t);
+        let a=part(c,from,k,t,q);
         if(inside){for(let i=0;i<a.length;i++)push(inside,a[i]);a=inside}
         if(self){const b=one(self);for(let i=0;i<a.length;i++)push(b,a[i]);return b}
         return a;
     }
-    function part(c,n,k,t){
-        const a=P.setPrototypeOf(walk(n,k,t.element?1:t.kind,t.name),null);
+    function part(c,n,k,t,q=null){
+        const a=P.setPrototypeOf(q===null?walk(n,k,t.element?1:t.kind,t.name):
+            walk(n,k,t.element?1:t.kind,t.name,q.how,q.attr,q.text,c.html),null);
         const seen=a[a.length-1];
         visit(c,seen<0?-seen:seen);
         a.length--;
@@ -277,12 +279,30 @@
         }
         const eat=s=>tokens[i]===s?(i++,true):false;
         const expect=s=>{if(!eat(s))bad()};
+        // The predicate from the token `at` on if the walk itself can answer it: `[@a]`,
+        // `[@a="text"]`, `[contains(@a, "text")]` or `[starts-with(@a, "text")]`.
+        function simple(at){
+            const first=tokens[at],call=first==="contains"||first==="starts-with";
+            if(call&&tokens[at+1]!=="(")return null;
+            if(call)at+=2;
+            const attr=tokens[at+1];
+            if(tokens[at]!=="@"||!attr||!P.regexpExec(/^[a-zA-Z_\u0080-\uffff][^:]*$/,attr))return null;
+            if(!call&&tokens[at+2]==="]")return {__proto__:null,how:"has",attr,text:""};
+            const quoted=tokens[at+3];
+            if(tokens[at+2]!==(call?",":"=")||!quoted||quoted[0]!=="'"&&quoted[0]!=='"')return null;
+            if(tokens[at+4]!==(call?")":"]")||call&&tokens[at+5]!=="]")return null;
+            const text=cut(quoted,1,-1);
+            // What has no such attribute has an empty one for the functions.
+            if(call&&!text||P.wellFormed(text)!==text)return null;
+            return {__proto__:null,how:call?first:"=",attr,text};
+        }
         function preds(depth){
             const a=list();
             a.positional=false;
             while(eat("[")){
-                const start=i;
-                push(a,part(1,depth));
+                const start=i,p=part(1,depth);
+                p.simple=simple(start);
+                push(a,p);
                 if(numeric)a.positional=true;
                 for(let j=start;j<i;j++)if(tokens[j]==="position"||tokens[j]==="last")a.positional=true;
                 expect("]");
@@ -339,9 +359,13 @@
             const through=!deep||filters.positional?undefined:axisName==="child"?"descendant":
                 axisName==="self"?"descendant-or-self":undefined;
             const name=through??axisName;
+            // The first predicate can go along with the walk; those after it count what is left.
+            const quick=axisName!=="attribute"&&filters.length?filters[0].simple:null,rest=list();
+            for(let j=1;j<filters.length;j++)push(rest,filters[j]);
             const forward=name!=="parent"&&name!=="ancestor"&&name!=="ancestor-or-self"&&
                 name!=="preceding"&&name!=="preceding-sibling";
-            return {__proto__:null,attr:axisName==="attribute"&&match.plain&&match.name!==null&&!filters.length?match.name:null,forward,flat:name==="self"||name==="attribute",through:through!==undefined,run:(c,n)=>filter(c,axis(c,n,name,match),filters)};
+            return {__proto__:null,attr:axisName==="attribute"&&match.plain&&match.name!==null&&!filters.length?match.name:null,forward,flat:name==="self"||name==="attribute",through:through!==undefined,run:(c,n)=>
+                quick===null||attr(n)?filter(c,axis(c,n,name,match),filters):filter(c,axis(c,n,name,match,quick),rest)};
         }
         function part(min,depth){const run=expression(min,depth+1);return {__proto__:null,run,attr:single}}
         function expression(min,depth){

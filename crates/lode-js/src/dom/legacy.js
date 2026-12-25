@@ -18,12 +18,9 @@
     function expose(k,value){
         share(G,k,{__proto__:null,value,writable:true,configurable:true});
     }
-    fixed("closed",false);
-    fixed("frameElement",null);
     fixed("crossOriginIsolated",false);
     fixed("originAgentCluster",false);
     replaceable("opener",()=>null);
-    replaceable("origin",()=>G.location?G.location.origin:"null");
     replaceable("clientInformation",()=>G.navigator);
     replaceable("offscreenBuffering",()=>true);
     for(let i=0,k=["screenX","screenY","screenLeft","screenTop"];i<k.length;i++)replaceable(k[i],()=>0);

@@ -406,7 +406,8 @@ fn sheets_of_trees_that_come_and_go_restyle_their_trees() {
         doc.append_child(host, light).unwrap();
         let root = doc.attach_shadow(host, Default::default()).unwrap();
         for tag in ["p", "slot", "b"] {
-            let n = doc.create_element(tag, vec![Attribute::new("class", "a")]);
+            let part = Attribute::new("part", if tag == "p" { "q" } else { "r" });
+            let n = doc.create_element(tag, vec![Attribute::new("class", "a"), part]);
             doc.append_child(root, n).unwrap();
         }
         roots.push((host, root));
@@ -422,15 +423,24 @@ fn sheets_of_trees_that_come_and_go_restyle_their_trees() {
         "::slotted(.a) { color: blue } p { padding: 1px }",
         "@layer x { .a { height: 4px } } :host(.h) .a { top: 2px }",
         ".h > .a, p.a { color: green }",
+        ":host { --k: var(--m); left: var(--m) } p { width: var(--k) }",
+        "::slotted(.a) { height: var(--k) } slot { --m: 8px } b { height: var(--m) }",
+        ".a { margin: var(--m) } :host(.h) > * { padding: var(--k) } ::part(q) { top: var(--k) }",
+        // Rules that count in the document only, and one for its tree.
+        "@property --m { syntax: '<length>'; inherits: true; initial-value: 5px } \
+         @counter-style c { system: cyclic; symbols: x } p { list-style-type: c; left: var(--m) }",
+        "@position-try --t { left: anchor(right); width: 7px } \
+         .a { position: absolute; position-try-fallbacks: --t; transition: left 1s } \
+         @starting-style { .a { left: 3px } }",
     ];
     let pool: Vec<Stylesheet> = css
         .iter()
         .map(|c| parse_stylesheet(c, Origin::Author))
         .collect();
     // For each sheet: whether the document has it, and which trees do.
-    let mut places = [[false; 5]; 5];
+    let mut places = [[false; 5]; 10];
     places[0][0] = true;
-    let sheets = |places: &[[bool; 5]; 5]| {
+    let sheets = |places: &[[bool; 5]; 10]| {
         let mut out = Vec::new();
         for (sheet, at) in pool.iter().zip(places) {
             if at[0] {
@@ -459,9 +469,16 @@ fn sheets_of_trees_that_come_and_go_restyle_their_trees() {
         seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
         (seed >> 16) as usize % n
     };
-    for step in 0..120 {
-        let (i, j) = (next(5), next(5));
-        places[i][j] = !places[i][j];
+    for step in 0..320 {
+        let (i, j) = (next(10), next(5));
+        if next(2) == 0 {
+            places[i][j] = !places[i][j];
+        }
+        if next(2) == 0 {
+            let at = [html, body, roots[0].0, roots[1].0][next(4)];
+            let style = ["--m: 1px", "--m: 2px", "--k: 3px; --m: 2px", "--u: 1", ""][next(5)];
+            doc.set_attribute(at, "style", style);
+        }
         if next(3) == 0 {
             let (host, _) = roots[next(4)];
             doc.set_attribute(host, "class", ["h", "x", "h a"][next(3)]);
@@ -477,8 +494,16 @@ fn sheets_of_trees_that_come_and_go_restyle_their_trees() {
         }
         let differs = styled.first_difference(&full, &doc);
         assert_eq!(differs, None, "step {step}: {places:?}");
+        for &(host, root) in &roots {
+            for el in doc.descendants(host).chain(doc.descendants(root)) {
+                for name in ["--k", "--m", "--u"] {
+                    let [is, want] = [&styled, &full].map(|s| s.custom_property(el, name));
+                    assert_eq!(is, want, "step {step}: {name} of {el:?}");
+                }
+            }
+        }
     }
-    assert!(managed > 90, "{managed}");
+    assert!(managed > 180, "{managed}");
 }
 
 #[test]

@@ -13,54 +13,8 @@ use lode_dom::{NodeId, forms};
 use super::collections::{HtmlList, Source, live_list};
 use super::{
     Builder, Shared, accessor, arg_string, cssom, events, getter, illegal, lazy, lookup, markup,
-    method, node, read, this_document, this_element, tree, wrap_opt,
+    method, node, read, this_document, this_element, tree, wrap_opt, written,
 };
-
-/// What the scripts of one document may write with `document.write()` in all.
-const MAX_WRITTEN: usize = 4 << 20;
-
-/// The parser's insertion point (HTML §8.4): open while the parser waits for a script of its
-/// own. `document.write()` does nothing outside one: a document that is loaded is never
-/// replaced.
-#[derive(Default)]
-pub(super) struct InsertionPoint {
-    open: Option<String>,
-    total: usize,
-    /// How many times the document of a blank frame was opened.
-    pub(super) opened: u32,
-}
-
-impl InsertionPoint {
-    /// `document.open()` of a blank frame's document.
-    pub(super) fn start(&mut self) {
-        self.open = Some(String::new());
-        self.opened = self.opened.wrapping_add(1);
-    }
-    /// `document.close()` of one.
-    pub(super) fn finish(&mut self) {
-        self.open = None;
-    }
-}
-
-impl crate::JsContext {
-    /// The parser is about to run a script it made: `document.write()` has a place to write.
-    pub fn open_insertion_point(&mut self) {
-        if let Some(s) = &self.dom {
-            s.insertion.borrow_mut().open = Some(String::new());
-        }
-    }
-
-    /// The script is done. What it wrote is the parser's next input.
-    pub fn close_insertion_point(&mut self) -> Option<String> {
-        self.dom
-            .as_ref()?
-            .insertion
-            .borrow_mut()
-            .open
-            .take()
-            .filter(|s| !s.is_empty())
-    }
-}
 
 fn write(this: &JsValue, args: &[JsValue], line: bool, ctx: &mut Context) -> JsResult<JsValue> {
     let (_, s) = this_document(this)?;
@@ -77,31 +31,7 @@ fn write(this: &JsValue, args: &[JsValue], line: bool, ctx: &mut Context) -> JsR
     if line {
         text.push('\n');
     }
-    let mut point = s.insertion.borrow_mut();
-    let frame = s.frame.get().is_some();
-    if frame && point.open.is_none() {
-        point.start();
-    }
-    let total = point.total + text.len();
-    let Some(open) = &mut point.open else {
-        return Ok(JsValue::undefined());
-    };
-    if total > MAX_WRITTEN {
-        return Err(s.exc(
-            "QuotaExceededError",
-            "too much written with document.write()",
-        ));
-    }
-    open.push_str(&text);
-    if frame {
-        // Nothing else parses this document: what is written so far is its content.
-        let text = open.clone();
-        point.total = total;
-        drop(point);
-        markup::replace_document(&s, &text)?;
-        return Ok(JsValue::undefined());
-    }
-    point.total = total;
+    written::write(&s, &text, ctx)?;
     Ok(JsValue::undefined())
 }
 
@@ -438,23 +368,31 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
     use lazy::{ENUMERABLE as RW, HIDDEN, READ_ONLY};
     // `window.event`: the event whose listeners are running, but not inside a shadow tree.
     super::windows::global_getter(ctx, "event", true, |s, _| Ok(events::current_event(s)))?;
+    super::windows::global_getter(
+        ctx,
+        "frameElement",
+        false,
+        super::windows::names::frame_element,
+    )?;
+    super::windows::global_getter(ctx, "closed", false, |s, ctx| {
+        Ok(super::windows::names::closed(s, ctx).into())
+    })?;
+    super::windows::global_getter(ctx, "origin", true, |s, _| {
+        let url = super::navigation::document_url(s);
+        let origin = url.map_or("null".into(), |url| url.origin().ascii_serialization());
+        Ok(boa_engine::JsString::from(origin.as_str()).into())
+    })?;
     let global = ctx.global_object();
     // In the order legacy.js defines them.
     let groups: [(u8, &[&str]); 6] = [
         (
             RW | READ_ONLY,
-            &[
-                "closed",
-                "frameElement",
-                "crossOriginIsolated",
-                "originAgentCluster",
-            ],
+            &["crossOriginIsolated", "originAgentCluster"],
         ),
         (
             RW,
             &[
                 "opener",
-                "origin",
                 "clientInformation",
                 "offscreenBuffering",
                 "screenX",

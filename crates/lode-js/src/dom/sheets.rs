@@ -680,6 +680,17 @@ struct RuleTexts(#[unsafe_ignore_trace] std::cell::RefCell<rule_source::RuleSour
 /// (`null`: of all of them, and `texts` may be `null`). An array of the changed `texts` and the
 /// text of the sheet.
 fn join_texts(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let text = |s: &str| JsValue::from(JsString::from(s));
+    let (kept, css) = joined(args, ctx, text)?;
+    Ok(JsArray::from_iter([kept, css], ctx).into())
+}
+
+/// `texts` of [`join_texts`] with the change made, and `take` of the text of the sheet.
+fn joined<T>(
+    args: &[JsValue],
+    ctx: &mut Context,
+    take: impl FnOnce(&str) -> T,
+) -> JsResult<(JsValue, T)> {
     let (at, gone, rules) = (
         count(args, 1),
         count(args, 2),
@@ -687,7 +698,7 @@ fn join_texts(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     );
     let kept = args.first().and_then(JsValue::as_object);
     let kept = kept.unwrap_or_else(|| JsObject::from_proto_and_data(None, RuleTexts::default()));
-    let css = {
+    let text = {
         let data = kept.downcast_ref::<RuleTexts>().ok_or_else(illegal)?;
         let mut texts = data.0.borrow_mut();
         let range = match gone {
@@ -697,10 +708,25 @@ fn join_texts(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
         if range.end > texts.len() {
             return Err(illegal());
         }
-        let source = texts.replace(range, &rules).ok_or_else(|| quota(ctx))?;
-        JsValue::from(JsString::from(source))
+        take(texts.replace(range, &rules).ok_or_else(|| quota(ctx))?)
     };
-    Ok(JsArray::from_iter([kept.into(), css], ctx).into())
+    Ok((kept.into(), text))
+}
+
+/// `linkRules(texts, at, gone, rules, link)`: [`join_texts`] for the clean sheet of a `<link>`,
+/// whose text the core gets. The changed `texts` and the mark of the text ([`link_text`]);
+/// `null` when the core refuses.
+fn link_rules(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (id, shared) = this_element(args.get(4).ok_or_else(illegal)?)?;
+    let (kept, text) = joined(args, ctx, |s| Arc::<str>::from(s))?;
+    let taken = super::cssom::query(&shared, |host, doc| {
+        host.set_link_sheet_text(doc, id, text.clone())
+    });
+    if !taken.unwrap_or(false) {
+        return Ok(JsValue::null());
+    }
+    let mark = JsObject::from_proto_and_data(None, Given(text));
+    Ok(JsArray::from_iter([kept, mark.into()], ctx).into())
 }
 
 /// Changes the rules of a `<style>` element's sheet: the element, the sheet's number, the first
@@ -725,24 +751,6 @@ fn change_style(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
         Err(lode_dom::StyleRulesError::Gone) => Ok(false.into()),
         Err(lode_dom::StyleRulesError::TooLarge) => Err(quota(ctx)),
     }
-}
-
-/// Gives a clean `<link>` sheet new text after a CSSOM mutation; `false` when the core refuses.
-fn set_link_text(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    let (id, shared) = this_element(args.first().ok_or_else(illegal)?)?;
-    let text = args
-        .get(1)
-        .and_then(JsValue::as_string)
-        .ok_or_else(illegal)?;
-    if text.len() > MAX_TEXT {
-        return Ok(false.into());
-    }
-    let text = text.to_std_string_lossy();
-    let taken = super::cssom::query(&shared, |host, doc| {
-        host.set_link_sheet_text(doc, id, &text)
-    })
-    .unwrap_or(false);
-    Ok(taken.into())
 }
 
 /// Installed lazily (see `lazy.rs`): nothing else reads these names while it installs, and Rust
@@ -785,7 +793,6 @@ pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
         split,
         adopt,
         link_text,
-        set_link_text,
         page_parts,
         property,
         owner_kind,
@@ -797,6 +804,7 @@ pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
         style_stamp,
         change_style,
         join_texts,
+        link_rules,
         cssom_text,
         media_list,
         counter_fields,

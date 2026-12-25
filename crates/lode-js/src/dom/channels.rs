@@ -49,7 +49,7 @@ pub(super) fn copy(
         }
         ids.push(id);
     }
-    let graph = HistoryState::bounded_copy(v, &s.protos.dom_exception, ctx, objects, available)?;
+    let graph = HistoryState::message_copy(v, &s.protos.dom_exception, ctx, objects, available)?;
     transfer.check(&s.protos.dom_exception, ctx)?;
     let mut active = store(ctx)?.active.borrow_mut();
     if ids.iter().any(|id| !active.contains_key(id)) {

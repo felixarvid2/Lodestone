@@ -61,13 +61,16 @@
 //! results depend on the
 //! order of the walk).
 
-use lode_dom::{Document, Mutation, MutationBatch, NodeId, States};
+use lode_dom::{Document, Mutation, MutationBatch, Namespace, NodeId, States};
+use std::rc::Rc;
 
 use crate::cascade::{IncState, LayerKeys, MAX_INDEXED_SELECTORS, Pass, candidates, layer_keys};
 use crate::has::Reach;
 use crate::invalidation::Targets;
+use crate::registered::Registry;
 use crate::selector::{Features, SiblingIndex};
 use crate::trees::{KeptSets, RuleSets, SheetList};
+use crate::var_change::VarChange;
 use crate::{
     ChangeKind, ContainerSizes, Environment, PseudoElement, StyledDocument, Stylesheet, Viewport,
     classify,
@@ -272,8 +275,9 @@ pub fn roots_from_mutations(doc: &Document, batch: &MutationBatch) -> Option<Vec
         return None;
     }
     let mut roots: lode_dom::NodeMap<DirtyRoot> = lode_dom::NodeMap::default();
+    let torn = form_controls_torn_out(doc, &batch.records);
     for m in &batch.records {
-        let form = changes_form_state(doc, m);
+        let form = changes_form_state(doc, m, torn);
         match m {
             Mutation::Attribute { node, name } if connected(doc, *node) => {
                 let root = roots.entry(*node).or_insert_with(|| DirtyRoot::new(*node));
@@ -353,8 +357,8 @@ fn has_form_state(doc: &Document, n: NodeId) -> bool {
 
 /// Whether the mutation can change what `:checked`, `:default`, `:indeterminate` or the validity
 /// pseudo-classes match, for its own element or for others: it concerns a form control, or what
-/// form controls belong to. For [`DirtyRoot::form`].
-pub fn changes_form_state(doc: &Document, m: &Mutation) -> bool {
+/// form controls belong to. For [`DirtyRoot::form`]. `torn`: see [`form_controls_torn_out`].
+pub fn changes_form_state(doc: &Document, m: &Mutation, torn: bool) -> bool {
     let of_form = |n: NodeId| has_form_state(doc, n);
     // An `<option>` and a `<textarea>` have their value from the text in them.
     let holds_value = |n: Option<NodeId>| {
@@ -388,10 +392,32 @@ pub fn changes_form_state(doc: &Document, m: &Mutation) -> bool {
                 || added
                     .iter()
                     .chain(removed)
-                    .any(|&n| !doc.contains(n) || doc.descendants(n).any(of_form) || of_form(n))
+                    .any(|&n| (torn && !connected(doc, n)) || holds_form_control(doc, n))
         }
         _ => true,
     }
+}
+
+/// Whether `n` is or has something for [`changes_form_state`], or is gone.
+fn holds_form_control(doc: &Document, n: NodeId) -> bool {
+    doc.get(n).is_none()
+        || has_form_state(doc, n)
+        || doc.descendants(n).any(|n| has_form_state(doc, n))
+}
+
+/// Whether a form control was taken out of something that is not in the document itself: what
+/// went from the document with a control in it then does not show that any more.
+pub fn form_controls_torn_out(doc: &Document, records: &[Mutation]) -> bool {
+    records.iter().any(|m| match m {
+        Mutation::Children {
+            parent, removed, ..
+        } => {
+            !removed.is_empty()
+                && !connected(doc, *parent)
+                && removed.iter().any(|&n| holds_form_control(doc, n))
+        }
+        _ => false,
+    })
 }
 
 /// Whether the checkedness or validity of any form control can depend on the attribute `name` of
@@ -420,21 +446,42 @@ fn is_form_attribute(name: &str) -> bool {
     )
 }
 
-/// Every element that can match a form state, as changed by [`FORM_STATE`].
-fn form_state_roots(doc: &Document) -> Vec<DirtyRoot> {
-    let mut found = Vec::new();
-    let mut stack = vec![doc.flat_children(doc.root())];
-    while let Some(top) = stack.last_mut() {
-        let Some(n) = top.next() else {
-            stack.pop();
-            continue;
-        };
-        if has_form_state(doc, n) {
-            found.push(DirtyRoot::new(n).attr(FORM_STATE));
+/// The form states of the controls when the styles were computed.
+#[derive(Clone, Debug)]
+pub(crate) struct FormStates {
+    /// The states that were looked at (see `Features::form`).
+    asked: u16,
+    of: lode_dom::NodeMap<u16>,
+}
+
+impl FormStates {
+    /// The elements in the flat tree that can match one of the states `asked`.
+    fn now(doc: &Document, asked: u16) -> FormStates {
+        let mut of = lode_dom::NodeMap::default();
+        let mut stack = vec![doc.flat_children(doc.root())];
+        while let Some(top) = stack.last_mut() {
+            let Some(n) = top.next() else {
+                stack.pop();
+                continue;
+            };
+            if has_form_state(doc, n) {
+                of.insert(n, crate::selector::form_states(doc, n, asked));
+            }
+            stack.push(doc.flat_children(n));
         }
-        stack.push(doc.flat_children(n));
+        FormStates { asked, of }
     }
-    found
+
+    /// The elements of which a state is not known to be what it was in `before`, as changed by
+    /// [`FORM_STATE`].
+    fn changed_from(&self, before: Option<&FormStates>) -> Vec<DirtyRoot> {
+        let before = before.filter(|b| b.asked == self.asked);
+        self.of
+            .iter()
+            .filter(|&(n, now)| before.and_then(|b| b.of.get(n)) != Some(now))
+            .map(|(&n, _)| DirtyRoot::new(n).attr(FORM_STATE))
+            .collect()
+    }
 }
 
 /// The `Features` of every selector of `sheets` (and of their `@scope` preludes).
@@ -729,18 +776,29 @@ pub fn restyle_animated_with_environment(
     // The names that matter to the sheets from before decide what the mutations reach. What
     // only a new sheet asks for is an element it can match, which is recomputed anyway.
     let mut all = roots.to_vec();
-    all.extend(sheet_roots(doc, inc, sheets, styled)?);
+    let list = SheetList::new(doc, sheets);
+    let registry = Registry::from_sheets(list.document(), inc.vp, &inc.env);
+    all.extend(sheet_roots(doc, inc, sheets, &registry, styled)?);
+    // The styles of elements with a transition of a registered property keep its value, whatever
+    // rules they have.
+    let registered = registry.differing(&inc.registry);
+    if !registered.is_empty() {
+        for node in styled.elements_that_transition(doc, &registered) {
+            styled.forget_inputs(node);
+            all.push(DirtyRoot::new(node).with(DirtyKind::Own));
+        }
+    }
     let outcome = restyle_from(doc, sheets, viewport, styled, &all, &[], fonts, anim, env)?;
     let inc = styled.inc_mut()?;
-    let list = SheetList::new(doc, sheets);
     if !inc.sets.fits(doc, &list) {
         // Nothing was recomputed.
         inc.sets = KeptSets::build(doc, &list, inc.vp, inc.env, Some(&inc.sets));
     }
-    inc.features = inc.sets.features.clone();
+    let before = std::mem::replace(&mut inc.features, inc.sets.features.clone());
     // They are of the `:has()` of the sheets before.
-    inc.has = Default::default();
+    inc.has.renumber(&before.has, &inc.features.has);
     inc.sheets = sheets.iter().map(|&s| s.clone()).collect();
+    inc.registry = registry;
     Some(outcome)
 }
 
@@ -786,11 +844,13 @@ pub fn restyle_for_container_sizes(
 }
 
 /// The elements that style sheets which came or went can change, when they only have style
-/// rules and `@media`, `@keyframes`, `@font-face` and `@page` rules. `None`: everything.
+/// rules and `@media`, `@keyframes`, `@font-face` and `@page` rules, or register custom
+/// properties (as in `registry`) that nothing else mentions. `None`: everything.
 fn sheet_roots(
     doc: &Document,
     inc: &IncState,
     all: &[&Stylesheet],
+    registry: &Registry,
     styled: &StyledDocument,
 ) -> Option<Vec<DirtyRoot>> {
     // Indexes leave out rules above a limit, which these would move.
@@ -849,6 +909,15 @@ fn sheet_roots(
     if !same_layer_order(old, new, inc) {
         return None;
     }
+    // What the sheets that differ do with a property is up to their rules.
+    let registered = registry.differing(&inc.registry);
+    if !registered.is_empty() {
+        let kept = all.iter().copied();
+        let kept = kept.filter(|a| !differ.iter().any(|d| d.is(a)));
+        if crate::var_change::are_mentioned(doc, kept, &registered) {
+            return None;
+        }
+    }
     let mut nodes = candidates(doc, &differ, &SiblingIndex::build(doc), MAX_RESTYLE_ROOTS)?;
     if differ.iter().any(|s| !s.keyframes.is_empty()) {
         nodes.extend(styled.animated_elements(doc));
@@ -896,7 +965,12 @@ fn tree_roots(doc: &Document, old: &[Stylesheet], new: &[&Stylesheet]) -> Option
         if a.len() == b.len() && a.iter().zip(b).all(same) {
             continue;
         }
-        if !a.iter().chain(b).all(|s| s.1.only_adds_rules(true)) {
+        let in_other = |s: &(u32, &Stylesheet), other: &[(u32, &Stylesheet)]| {
+            other.iter().any(|o| same((s, o)))
+        };
+        let mut differ =
+            (a.iter().filter(|s| !in_other(s, b))).chain(b.iter().filter(|s| !in_other(s, a)));
+        if !differ.all(|s| s.1.only_adds_rules(true)) {
             return None;
         }
         if let Some(host) = doc.get(root).and_then(|r| r.parent())
@@ -978,6 +1052,7 @@ fn restyle_from(
             sheets: Vec::new(),
             sets: inc.sets.clone(),
             has: Default::default(),
+            forms: None,
             sizes: inc.sizes.clone(),
             ok: inc.ok,
         }
@@ -1022,9 +1097,12 @@ fn restyle_from(
     }
     // Which controls are checked or valid can have changed anywhere in the document.
     let mut with_forms = Vec::new();
-    let roots = if features.form && roots.iter().any(form) {
+    let roots = if features.form != 0 && roots.iter().any(form) {
+        let now = FormStates::now(doc, features.form);
+        let kept = &mut styled.inc_mut()?.forms;
         with_forms.extend_from_slice(roots);
-        with_forms.extend(form_state_roots(doc));
+        with_forms.extend(now.changed_from(kept.as_ref()));
+        *kept = Some(now);
         &with_forms[..]
     } else {
         roots
@@ -1203,6 +1281,7 @@ fn restyle_from(
     }
 
     // ---- walk ----
+    let names = styled.inc()?.has.names();
     let list = SheetList::new(doc, sheets);
     let kept = if inc.sets.fits(doc, &list) {
         inc.sets.clone()
@@ -1231,10 +1310,13 @@ fn restyle_from(
         )
         .with_animations(anim)
         .with_scope_tests(inc.scope_tests);
+        pass.budget.set_names(names);
         struct Frame<'d> {
             kids: lode_dom::FlatChildren<'d>,
             all: bool,
             influence: bool,
+            /// What they inherit differently, when that is all.
+            vars: Option<Rc<VarChange>>,
             /// Below an element shown from `display: none` (and no `display: none` since).
             shown: bool,
         }
@@ -1242,6 +1324,7 @@ fn restyle_from(
             kids: doc.flat_children(doc.root()),
             all: false,
             influence: false,
+            vars: None,
             shown: false,
         }];
         // The subtree of an element shown from `display: none` is recomputed when starting
@@ -1269,6 +1352,7 @@ fn restyle_from(
                 continue;
             };
             let (all, influence, shown) = (top.all, top.influence, top.shown);
+            let vars = top.vars.clone();
             if doc.element(c).is_none() {
                 // Elements below a node that is not an element (template contents) are styled
                 // as roots, without a parent style: only what is dirty or on the way to it.
@@ -1277,13 +1361,27 @@ fn restyle_from(
                         kids: doc.flat_children(c),
                         all,
                         influence: false,
+                        vars: None,
                         shown: false,
                     });
                 }
                 continue;
             }
             let scope = scopes.get(&c).copied();
-            if !(all || influence || shown || scope.is_some() || on_path.contains(&c)) {
+            let must = all || influence || shown || scope.is_some();
+            if !(must || vars.is_some() || on_path.contains(&c)) {
+                continue;
+            }
+            if let Some(change) = vars.as_ref().filter(|_| !must)
+                && pass.carry(c, change)
+            {
+                stack.push(Frame {
+                    kids: doc.flat_children(c),
+                    all: false,
+                    influence: false,
+                    vars,
+                    shown: false,
+                });
                 continue;
             }
             // A `style` attribute that starts using container query units needs the layout of
@@ -1297,16 +1395,19 @@ fn restyle_from(
                 return None;
             }
             // Only on the way to what changed.
-            if !(all || influence || shown || scope.is_some()) && pass.walk_by(c) {
+            if !must && vars.is_none() && pass.walk_by(c) {
                 stack.push(Frame {
                     kids: doc.flat_children(c),
                     all: false,
                     influence: false,
+                    vars: None,
                     shown: false,
                 });
                 continue;
             }
-            let only_animated = !(all || influence || shown) && animated.contains(&c);
+            let only_animated =
+                !(all || influence || shown || vars.is_some()) && animated.contains(&c);
+            pass.all_below = all || scope == Some(Scope::Subtree);
             let v = match only_animated.then(|| pass.reanimate(c)).flatten() {
                 Some(v) => {
                     reanimated += 1;
@@ -1328,6 +1429,7 @@ fn restyle_from(
                 kids: doc.flat_children(c),
                 all: below,
                 influence: v.influence,
+                vars: v.var_change,
                 shown: (shown || (v.shown && starting)) && !v.hidden,
             });
             // Without such an element before, this is the first.
@@ -1344,7 +1446,7 @@ fn restyle_from(
             if sized {
                 styled.note_first_style(node, old.clone(), old_pseudos.clone());
             }
-            let k = classify_visit(styled, node, old.as_deref(), &old_pseudos);
+            let k = classify_visit((doc, styled), node, old.as_deref(), &old_pseudos);
             if k != ChangeKind::None {
                 out_changes.push((node, k));
                 kind = kind.max(k);
@@ -1384,7 +1486,7 @@ fn restyle_from(
 }
 
 fn classify_visit(
-    styled: &StyledDocument,
+    (doc, styled): (&Document, &StyledDocument),
     node: NodeId,
     old: Option<&crate::ComputedStyle>,
     old_pseudos: &crate::PseudoSet,
@@ -1396,7 +1498,15 @@ fn classify_visit(
         // A new element without a box (a `<script>`) adds nothing to the tree.
         None if new.display == crate::Display::None => return ChangeKind::None,
         None => return ChangeKind::BoxTree,
-        Some(old) => classify(old, new),
+        Some(old) => {
+            let shape = doc.element(node).is_some_and(|e| {
+                e.namespace == Namespace::Svg && matches!(e.name.as_str(), "rect" | "image")
+            });
+            match shape {
+                true => crate::change::classify_shape(old, new),
+                false => classify(old, new),
+            }
+        }
     };
     let new_pseudos = styled.pseudos(node);
     if new_pseudos != *old_pseudos {
@@ -1431,17 +1541,17 @@ mod tests {
     fn form_states_are_told_apart_and_has_is_not_global() {
         let f =
             features("details:not(:has(> summary)) { color: red } .x:has(+ .a) p { color: red }");
-        assert!(!f.global && !f.form && !f.text);
+        assert!(!f.global && f.form == 0 && !f.text);
         assert_eq!(f.has.all().len(), 2);
         assert_eq!(f.has.all()[0].reach(), None);
         assert_eq!(f.has.all()[1].reach(), Some(Reach::Subtree));
         assert!(features(".x:has(.a:empty) { color: red }").text);
-        assert!(features("form:has(input:checked) { color: red }").form);
-        assert!(features("input:checked { color: red }").form);
+        assert!(features("form:has(input:checked) { color: red }").form != 0);
+        assert!(features("input:checked { color: red }").form != 0);
         assert!(!features("input:invalid { color: red }").user_validity);
         assert!(features("input:user-invalid { color: red }").user_validity);
         let f = features("input:required { color: red }");
-        assert!(!f.form && !f.global);
+        assert!(f.form == 0 && !f.global);
     }
 
     #[test]
@@ -1463,7 +1573,8 @@ mod tests {
         let f = features("p:dir(rtl) { color: red }");
         assert!(f.anc.attr_matters("dir") && f.sib.attr_matters("dir"));
         assert!(f.dir && f.text && !f.global);
-        assert!(features(":has(:dir(rtl)) { color: red }").global);
+        let f = features(":has(:dir(rtl)) { color: red }");
+        assert!(f.dir && f.text && !f.global);
     }
 
     #[test]

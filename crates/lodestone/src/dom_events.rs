@@ -237,8 +237,15 @@ impl View {
         let Some(page) = self.page.as_mut() else {
             return Some(true);
         };
-        let env = page.layout_env();
-        let dispatched = page.subframes.dispatch(path, target, event, &env);
+        let window = page.subframes.window_at(path);
+        let shared = window.filter(|w| page.shared_frames().contains(w));
+        let dispatched = if let Some(window) = shared {
+            let mut site = crate::frames::shared::Among(self, window);
+            crate::frames::FrameDoc::deliver(&mut site, target, event)
+        } else {
+            let env = page.layout_env();
+            page.subframes.dispatch(path, target, event, &env)
+        };
         let (allowed, mutated, events, url) = match dispatched {
             Some((
                 Delivery::Done {
@@ -251,7 +258,9 @@ impl View {
             Some((Delivery::NotReady, _)) => return None,
             _ => return Some(true),
         };
-        page.paint_stale |= mutated;
+        if let Some(page) = self.page.as_mut() {
+            page.paint_stale |= mutated;
+        }
         self.frame_events(events.into_iter().map(|e| (url.clone(), e)).collect());
         // A listener may have set a timer or posted a message: the next pump handles them.
         self.wake();

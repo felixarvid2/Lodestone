@@ -60,7 +60,7 @@ const MAX_MODULE: usize = 64 << 20;
 /// Whether the page's CSP lets it compile modules (`'unsafe-eval'` or `'wasm-unsafe-eval'`).
 struct Allowed(bool);
 
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     /// Sets whether the page may compile WebAssembly, by its CSP.
     pub fn set_wasm_allowed(&mut self, allowed: bool) {
         self.ctx.insert_data(Allowed(allowed));
@@ -69,6 +69,15 @@ impl crate::JsContext {
 
 #[derive(JsData, Finalize, Trace)]
 struct Handle(#[unsafe_ignore_trace] Arc<Module>);
+
+/// The module of a handle, for a structured clone.
+pub(in crate::dom) fn module_of(handle: &JsObject) -> Option<Arc<Module>> {
+    Some(handle.downcast_ref::<Handle>()?.0.clone())
+}
+
+pub(in crate::dom) fn handle(module: Arc<Module>) -> JsObject {
+    JsObject::from_proto_and_data(None, Handle(module))
+}
 
 /// A function of the page that a module imports.
 struct Import {
@@ -474,7 +483,7 @@ fn compile(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
         return Ok(JsString::from("the module is too large").into());
     };
     Ok(match Module::new(&bytes) {
-        Ok(module) => JsObject::from_proto_and_data(None, Handle(Arc::new(module))).into(),
+        Ok(module) => handle(Arc::new(module)).into(),
         Err(error) => JsString::from(error.to_string()).into(),
     })
 }

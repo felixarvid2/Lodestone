@@ -17,7 +17,6 @@ pub(super) struct Registry {
     names: HashSet<String>,
     upgraded: crate::NodeSet,
     pending: Vec<Reaction>,
-    forms_dirty: bool,
     bytes: usize,
 }
 
@@ -75,7 +74,13 @@ impl Document {
     pub fn reactions_pending(&self) -> bool {
         self.custom
             .as_ref()
-            .is_some_and(|r| r.forms_dirty || !r.pending.is_empty())
+            .is_some_and(|r| self.validation.owners_stale() || !r.pending.is_empty())
+    }
+
+    /// Whether the form owner or the disabled state of a form-associated custom element may have
+    /// changed since the last call.
+    pub fn take_stale_owners(&mut self) -> bool {
+        self.validation.take_stale_owners()
     }
 
     pub fn take_reactions(&mut self) -> Vec<Reaction> {
@@ -83,7 +88,6 @@ impl Document {
             return vec![];
         };
         r.bytes = 0;
-        r.forms_dirty = false;
         std::mem::take(&mut r.pending)
     }
 
@@ -91,15 +95,50 @@ impl Document {
         let Some(mut r) = self.custom.take() else {
             return;
         };
-        if !self.validation.associated.is_empty()
-            && matches!(m, Mutation::Children { .. } | Mutation::Attribute { .. })
-        {
-            r.forms_dirty = true;
+        if !self.validation.associated.is_empty() && self.can_change_owners(m) {
+            self.validation.owners_changed();
         }
         if r.pending.len() < MAX_PENDING {
             r.record(self, m, old)
         }
         self.custom = Some(r);
+    }
+}
+
+impl Document {
+    /// Whether `m` can change the form owner or the disabled state of a form-associated custom
+    /// element: see [`crate::forms::form_owner`] and [`crate::forms::is_disabled`].
+    fn can_change_owners(&self, m: &Mutation) -> bool {
+        let associated = |n| self.validation.associated.contains_key(&n);
+        let is = |n, names: &[&str]| {
+            self.element(n)
+                .is_some_and(|e| e.namespace == Namespace::Html && names.contains(&e.name.as_str()))
+        };
+        match m {
+            Mutation::Attribute { node, name } => match name.as_str() {
+                "form" => associated(*node),
+                "disabled" => associated(*node) || is(*node, &["fieldset"]),
+                "id" => self.associated_by_id(),
+                _ => false,
+            },
+            Mutation::Children { added, removed, .. } => {
+                let by_id = self.associated_by_id();
+                added.iter().chain(removed).any(|&root| {
+                    self.descendants(root).any(|n| {
+                        associated(n)
+                            || is(n, &["form", "fieldset", "legend"])
+                            || by_id && self.element(n).is_some_and(|e| e.id().is_some())
+                    })
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a form-associated custom element names its form.
+    fn associated_by_id(&self) -> bool {
+        let mut all = self.validation.associated.keys();
+        all.any(|&n| self.element(n).is_some_and(|e| e.attr("form").is_some()))
     }
 }
 

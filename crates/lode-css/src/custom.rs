@@ -237,6 +237,21 @@ pub(crate) struct VarTemplate {
     pub(crate) has_sibling: bool,
 }
 
+impl VarTemplate {
+    /// Adds the custom properties that the value depends on, and others that it only names.
+    pub(crate) fn mentions(&self, names: &mut HashSet<Arc<str>>) {
+        names.extend(self.refs.iter().cloned());
+        for t in &self.tokens {
+            if let Token::Ident(n) = t
+                && is_custom_property_name(n)
+                && !names.contains(&**n)
+            {
+                names.insert(Arc::from(&**n));
+            }
+        }
+    }
+}
+
 /// The specified value of a custom property declaration.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CustomValue {

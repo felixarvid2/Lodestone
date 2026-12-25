@@ -217,7 +217,7 @@ fn add_names(c: &Compound, names: &mut HashSet32) -> bool {
         .ids
         .first()
         .map(|i| feature_hash(Feature::Id, i))
-        .or_else(|| c.classes.first().map(|c| feature_hash(Feature::Class, c)))
+        .or_else(|| c.telling_class().map(|c| feature_hash(Feature::Class, c)))
         .or_else(|| {
             let a = c.attrs.first()?;
             Some(feature_hash(Feature::Attr, &a.name))

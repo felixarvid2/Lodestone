@@ -4,7 +4,7 @@
     const weakGet=Function.call.bind(WeakMap.prototype.get),weakSet=Function.call.bind(WeakMap.prototype.set),weakHas=Function.call.bind(WeakMap.prototype.has);
     const def=Object.defineProperty,key={},handlers=new WeakMap(),str=String;
     const Type=TypeError, array=Array.isArray, create=Object.create;
-    const ports=new WeakMap(), broadcasts=new WeakMap();
+    const ports=new WeakMap(), broadcasts=new WeakMap(), pairs=new WeakMap();
     function requireReceiver(map,receiver){
         if(weakHas(map,receiver))return;
         // A transferred port is constructed natively. Check its identity before
@@ -28,18 +28,25 @@
         constructor(){
             const a=new MessagePort(key),b=new MessagePort(key);
             op("open",a,b);
-            def(this,"port1",{__proto__:null,value:a,enumerable:true});def(this,"port2",{__proto__:null,value:b,enumerable:true});
+            weakSet(pairs,this,{__proto__:null,port1:a,port2:b});
         }
+        get port1(){return pairOf(this).port1}
+        get port2(){return pairOf(this).port2}
+    }
+    function pairOf(channel){
+        const p=weakGet(pairs,channel);
+        if(!p)throw new Type("Illegal invocation");
+        return p;
     }
     class BroadcastChannel extends EventTarget{
         constructor(name){
             super();
             if(!arguments.length||typeof name==="symbol")throw new Type("Expected a channel name");
             name=str(name);
-            weakSet(broadcasts,this,true);
+            weakSet(broadcasts,this,{__proto__:null,name});
             op("broadcast",this,name);
-            def(this,"name",{__proto__:null,value:name,enumerable:true});
         }
+        get name(){requireReceiver(broadcasts,this);return weakGet(broadcasts,this).name}
         postMessage(value){
             requireReceiver(broadcasts,this);
             if(!arguments.length)throw new Type("Expected a message");
@@ -47,6 +54,8 @@
         }
         close(){requireReceiver(broadcasts,this);op("close",this)}
     }
+    for(const k of ["port1","port2"])def(MessageChannel.prototype,k,{__proto__:null,enumerable:true});
+    def(BroadcastChannel.prototype,"name",{__proto__:null,enumerable:true});
     for(const c of [MessagePort,BroadcastChannel]){
         const receivers=c===MessagePort?ports:broadcasts;
         for(const name of ["message","messageerror"]){

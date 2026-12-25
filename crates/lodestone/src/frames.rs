@@ -24,9 +24,8 @@
 //!   starts, in the store of the document that started it (the page or a frame document) and
 //!   under that document's `frame-src` (see [`BlobNav`]); that document is then the creator.
 //!   The view itself never goes to `blob:`. The document takes the creator's
-//!   origin (unless the sandbox makes it opaque), CSP, Referrer Policy, policy URL (what its
-//!   scripts' `location` reports) and base URL, as `srcdoc` does; its reported URL
-//!   ([`FrameHit::url`]) and its referrer source are the `blob:` URL, so its requests and
+//!   origin (unless the sandbox makes it opaque), CSP, Referrer Policy, policy URL and base URL,
+//!   as `srcdoc` does; its reported URL ([`FrameHit::url`], also its scripts' `location`) and its referrer source are the `blob:` URL, so its requests and
 //!   navigations send no `Referer` (its loaders use a `net::NoReferrer` transport).
 //!
 //! Every `src` other than `blob:` goes through `lode_net::policy::check_request` (destination
@@ -44,8 +43,9 @@
 //! first URL or a redirect hop), `X-Frame-Options`, the recursion guard or a cap kept from
 //! loading queues `ViewEvent::ResourceBlocked` with [`Destination::Frame`] and the requested
 //! URL, once per URL and page (`srcdoc` and `about:blank` frames have no URL to report). A
-//! network error, a non-2xx status or a wrong type raises no `ResourceBlocked`. An HTTP(S) `src`
-//! still completes the element's `load` when blocked or failed.
+//! network error, a non-2xx status or a wrong type raises no `ResourceBlocked`. An HTTP(S) load
+//! (the `src`, or a link or form that navigates the frame) still completes the element's `load`
+//! when blocked or failed.
 //!
 //! Limits ([`MAX_FRAME_DEPTH`], [`MAX_FRAMES_PER_PAGE`], [`FETCH_BUDGET`]): a frame nested deeper
 //! than [`MAX_FRAME_DEPTH`], or past the page's frame count, stays empty; a frame whose URL (after
@@ -580,8 +580,10 @@ pub(crate) struct FrameSet {
     animating: bool,
 }
 
+pub(crate) mod early;
 mod layout_host;
 pub(crate) mod remote;
+pub(crate) mod shared;
 
 pub(crate) use layout_host::{FrameLayout, LayoutEnv};
 struct Slot {
@@ -611,7 +613,60 @@ struct Slot {
     arrived: Option<(u64, Outcome)>,
 }
 
+/// What an iframe shows (see [`lode_paint::FrameContent`]).
+struct Shown<'a> {
+    items: &'a [lode_paint::DisplayItem],
+    background: lode_css::Color,
+    scroll: (f32, f32),
+    overlay: usize,
+}
+
+impl Shown<'_> {
+    fn content(&self) -> lode_paint::FrameContent {
+        lode_paint::FrameContent {
+            items: self.items.to_vec(),
+            background: self.background,
+            scroll_x: self.scroll.0,
+            scroll_y: self.scroll.1,
+            overlay: self.overlay,
+        }
+    }
+
+    /// Whether it is `content`.
+    fn is(&self, content: &lode_paint::FrameContent) -> bool {
+        self.items == content.items
+            && self.background == content.background
+            && self.scroll == (content.scroll_x, content.scroll_y)
+            && self.overlay == content.overlay
+    }
+}
+
 impl Slot {
+    /// What it shows, `None` without a box or a document.
+    fn shown(&self) -> Option<Shown<'_>> {
+        if !self.rendered {
+            return None;
+        }
+        if let Some(proxy) = &self.remote {
+            return Some(Shown {
+                items: &[],
+                background: match proxy.black {
+                    true => lode_css::Color::BLACK,
+                    false => lode_css::Color::WHITE,
+                },
+                scroll: (0., 0.),
+                overlay: 0,
+            });
+        }
+        let d = self.doc.as_ref()?;
+        Some(Shown {
+            items: &d.list.items,
+            background: d.canvas(self.dark),
+            scroll: (d.scroll_x, d.scroll_y),
+            overlay: d.overlay,
+        })
+    }
+
     /// Before sync, the owner may have detached this slot or pointed it elsewhere.
     fn current(&self, owner: &Document, node: NodeId) -> bool {
         owner
@@ -780,6 +835,8 @@ pub(crate) struct FrameDoc {
     script: Option<crate::frame_script::FrameScript>,
     /// The frame has reached the ordinary load notification, including pending resources.
     notified: bool,
+    /// The parser of the scripted document has not come to the end.
+    parsing: bool,
     /// A frame without a script context still owes its parent one iframe load event.
     unscripted_load: bool,
     /// Its `load` is no event for the document around it.
@@ -1498,8 +1555,9 @@ impl FrameSet {
         cx: &mut SyncCx<'_>,
     ) -> bool {
         if let (Some(tree), Some(window)) = (&cx.env.windows, owner.window) {
-            tree.borrow_mut()
-                .keep_frames(window, |n| doc.contains(n) && connected(doc, n));
+            crate::windows::WindowTree::keep_frames(tree, window, |n| {
+                doc.contains(n) && connected(doc, n)
+            });
         }
         // The size of the content box and its offset in the border box (`None` without a box).
         type Wanted = (NodeId, Size, Option<(f32, f32)>, bool);
@@ -1723,11 +1781,10 @@ impl FrameSet {
                         {
                             cx.blocked.push(url.clone());
                         }
-                        // Complete an HTTP(S) src without exposing an error reason,
-                        // document or window. Local sources and link/form navigations
-                        // keep their own completion semantics.
-                        if serial == 0
-                            && matches!(&desired, Source::Url(url) if matches!(url.scheme(), "http" | "https"))
+                        // Complete an HTTP(S) load, of the `src` or of a link or form, without
+                        // exposing an error reason, document or window. Local sources keep
+                        // their own completion semantics.
+                        if matches!(&desired, Source::Url(url) if matches!(url.scheme(), "http" | "https"))
                             && let Some((parent, tree)) = owner.window.zip(cx.env.windows.as_ref())
                         {
                             tree.borrow_mut().iframe_settled(parent, node);
@@ -1904,22 +1961,6 @@ impl FrameSet {
             .sum()
     }
 
-    /// Runs the scripts of every frame document (nested ones included) that has any, see the
-    /// `frame_script` module. A frame whose document changed is styled and laid out again by the
-    /// next synchronisation; `run.mutated` says whether there was one.
-    /// Runs the frames' due scripts within `run`'s budget: first the frames that last ran in
-    /// `run.oldest`, then the others (see [`FrameSet::oldest_script_turn`]).
-    /// `owner` is the document the set's `<iframe>`s are in.
-    pub(crate) fn run_scripts(
-        &mut self,
-        owner: &Document,
-        now: Instant,
-        run: &mut crate::frame_script::FrameRun,
-    ) {
-        self.run_scripts_pass(owner, now, run, true);
-        self.run_scripts_pass(owner, now, run, false);
-    }
-
     /// Whether a frame document (at any depth) has running transitions or queued transition
     /// events: the pump then ticks them ([`FrameSet::tick_transitions`]) and wants the next
     /// frame.
@@ -1997,6 +2038,12 @@ impl FrameSet {
                     }
                     event.pseudo_element = crate::transitions::pseudo_name(e.pseudo).to_owned();
                     let target = lode_js::dom::HostTarget::Node(e.node);
+                    if let Some(window) = d.window_id()
+                        && budget.shared.contains(&window)
+                    {
+                        budget.later.push((window, target, event));
+                        continue;
+                    }
                     if let Some((crate::frame_script::Delivery::Done { events, .. }, mutated)) =
                         FrameDoc::lend(&mut slot.doc, env, |script, document, layout| {
                             script.deliver(document, layout, target, &event)
@@ -2032,7 +2079,13 @@ impl FrameSet {
             .min()
     }
 
-    fn run_scripts_pass(
+    /// Runs the scripts of every frame document (nested ones included) that has any, see the
+    /// `frame_script` module. A frame whose document changed is styled and laid out again by the
+    /// next synchronisation; `run.mutated` says whether there was one.
+    /// This is one of the two passes that share `run`'s budget: with `oldest` the frames that last
+    /// ran in `run.oldest`, then the others (see [`FrameSet::oldest_script_turn`]). `owner` is the
+    /// document the set's `<iframe>`s are in.
+    pub(crate) fn run_scripts_pass(
         &mut self,
         owner: &Document,
         now: Instant,
@@ -2052,10 +2105,18 @@ impl FrameSet {
             if ready && d.unscripted_load {
                 d.notify_parent();
             }
+            let window = d.window_id();
             if let Some(script) = d.script.as_mut()
                 && (script.last_turn == run.oldest) == oldest
                 && script.last_turn != run.turn
             {
+                if let Some(window) = window
+                    && run.shared.contains(&window)
+                {
+                    run.later.push(window);
+                    d.frames.run_scripts_pass(&d.document, now, run, oldest);
+                    continue;
+                }
                 if run.ran_one && Instant::now() >= run.deadline {
                     run.skipped = true;
                     d.frames.run_scripts_pass(&d.document, now, run, oldest);
@@ -2063,7 +2124,8 @@ impl FrameSet {
                 }
                 run.ran_one = true;
                 script.last_turn = run.turn;
-                Self::run_frame(&mut slot.doc, ready, now, run);
+                let env = run.layout.clone();
+                Self::run_frame(&mut shared::Alone(&mut slot.doc, &env), ready, now, run);
             }
             if let Some(d) = slot.doc.as_deref_mut() {
                 d.frames.run_scripts_pass(&d.document, now, run, oldest);
@@ -2073,14 +2135,13 @@ impl FrameSet {
 
     /// One frame's turn in [`FrameSet::run_scripts_pass`]; `ready`: its load event waited for
     /// nothing before the run.
-    fn run_frame(
-        doc: &mut Option<Box<FrameDoc>>,
+    pub(crate) fn run_frame(
+        site: &mut impl shared::Site,
         ready: bool,
         now: Instant,
         run: &mut crate::frame_script::FrameRun,
     ) {
-        let env = run.layout.clone();
-        let Some(d) = doc.as_deref() else {
+        let Some(d) = site.doc() else {
             return;
         };
         let (url, viewport) = (d.url.clone(), viewport_of(d.size, d.dpr));
@@ -2089,7 +2150,7 @@ impl FrameSet {
         let load_first = ready
             && !d.document.has_pending_mutations()
             && d.script.as_ref().is_some_and(|s| s.load_due());
-        let ran = FrameDoc::lend(doc, &env, |script, document, layout| {
+        let ran = site.lend(|script, document, layout| {
             script.update_visibility(document, layout, run);
             if load_first {
                 crate::frame_script::OneRun {
@@ -2104,12 +2165,15 @@ impl FrameSet {
             return;
         };
         one.mutated |= mutated;
-        if !one.mutated && doc.as_deref().is_some_and(FrameDoc::load_ready) {
-            let fired = FrameDoc::lend(doc, &env, |script, document, layout| {
+        if let Some(d) = site.doc() {
+            d.read_parsed();
+        }
+        if !one.mutated && site.doc().is_some_and(|d| d.load_ready()) {
+            let fired = site.lend(|script, document, layout| {
                 script.fire_load(document, layout, viewport, &mut one);
             });
             one.mutated |= fired.is_some_and(|(_, mutated)| mutated);
-            if let Some(d) = doc.as_deref_mut() {
+            if let Some(d) = site.doc() {
                 d.notify_parent();
             }
         }
@@ -2146,12 +2210,41 @@ impl FrameSet {
             }
             let d = slot.doc.as_deref()?;
             if d.window.as_ref().map(crate::windows::WindowHandle::id) == Some(window) {
-                return FrameDoc::deliver(&mut slot.doc, env, target, event);
+                return FrameDoc::deliver(&mut shared::Alone(&mut slot.doc, env), target, event);
             }
             let d = slot.doc.as_deref_mut()?;
             (frames, document) = (&mut d.frames, &d.document);
         }
         None
+    }
+
+    /// Whether the document of `window` is still what its `iframe`, and those around, ask for.
+    pub(crate) fn shows(
+        &mut self,
+        owner: &Document,
+        window: lode_js::dom::windows::WindowId,
+    ) -> bool {
+        let Some(path) = self
+            .find_doc(&|d| d.window_id() == Some(window))
+            .map(|d| d.path.clone())
+        else {
+            return false;
+        };
+        let (mut frames, mut document) = (&*self, owner);
+        for node in path {
+            let Some(slot) = frames
+                .slots
+                .get(&node)
+                .filter(|s| s.current(document, node))
+            else {
+                return false;
+            };
+            let Some(d) = slot.doc.as_deref() else {
+                return false;
+            };
+            (frames, document) = (&d.frames, &d.document);
+        }
+        true
     }
 
     /// The rendering update may have built a new document or settled the last resource
@@ -2462,7 +2555,8 @@ impl FrameSet {
         event: &lode_js::dom::HostEvent,
         env: &std::rc::Rc<LayoutEnv>,
     ) -> Option<(crate::frame_script::Delivery, Url)> {
-        FrameDoc::deliver(&mut self.slot_mut(path)?.doc, env, target, event)
+        let doc = &mut self.slot_mut(path)?.doc;
+        FrameDoc::deliver(&mut shared::Alone(doc, env), target, event)
     }
 
     /// Where key events go in the frame document at `path` when none of its elements has
@@ -2621,39 +2715,29 @@ impl FrameSet {
 
     /// The nested documents to paint, by iframe element.
     pub(crate) fn paint_map(&self) -> lode_paint::FrameMap {
-        self.slots
-            .iter()
-            .filter(|(_, slot)| slot.rendered)
-            .filter_map(|(node, slot)| {
-                if let Some(proxy) = &slot.remote {
-                    return Some((
-                        *node,
-                        lode_paint::FrameContent {
-                            items: Vec::new(),
-                            background: if proxy.black {
-                                lode_css::Color::BLACK
-                            } else {
-                                lode_css::Color::WHITE
-                            },
-                            scroll_x: 0.,
-                            scroll_y: 0.,
-                            overlay: 0,
-                        },
-                    ));
-                }
-                let d = slot.doc.as_ref()?;
-                Some((
-                    *node,
-                    lode_paint::FrameContent {
-                        items: d.list.items.clone(),
-                        background: d.canvas(slot.dark),
-                        scroll_x: d.scroll_x,
-                        scroll_y: d.scroll_y,
-                        overlay: d.overlay,
-                    },
-                ))
-            })
+        let slots = self.slots.iter();
+        slots
+            .filter_map(|(n, s)| Some((*n, s.shown()?.content())))
             .collect()
+    }
+
+    /// Brings `painted`, an earlier [`FrameSet::paint_map`], up to date. Returns the iframes whose
+    /// documents differ, `None` when others are painted than then.
+    pub(crate) fn repaint_map(&self, painted: &mut lode_paint::FrameMap) -> Option<NodeSet> {
+        let mut changed = NodeSet::default();
+        let mut count = 0;
+        for (node, slot) in &self.slots {
+            let Some(shown) = slot.shown() else {
+                continue;
+            };
+            count += 1;
+            let old = painted.get_mut(node)?;
+            if !shown.is(old) {
+                *old = shown.content();
+                changed.insert(*node);
+            }
+        }
+        (count == painted.len()).then_some(changed)
     }
 
     /// The element of the innermost frame under `local`, a point relative to the border box of
@@ -2931,6 +3015,18 @@ impl FrameSet {
     }
 }
 
+/// Whether the frame `el`, in a document whose base URL is `base`, asks for nothing to load. The
+/// script of a `javascript:` URL does not run (D22), which leaves the blank document.
+fn is_blank(el: &lode_dom::ElementData, base: &Url) -> bool {
+    el.attr("srcdoc").is_none()
+        && el.attr("src").is_none_or(|src| {
+            let src = src.trim_matches(|c: char| c.is_ascii_whitespace());
+            src.is_empty()
+                || lode_net::join_url(base, src)
+                    .is_none_or(|url| matches!(url.scheme(), "about" | "javascript"))
+        })
+}
+
 /// The source `el` asks for.
 fn source_of(el: &lode_dom::ElementData, owner: &Owner<'_>, limit: u64) -> Source {
     if let Some(text) = el.attr("srcdoc") {
@@ -2942,19 +3038,14 @@ fn source_of(el: &lode_dom::ElementData, owner: &Owner<'_>, limit: u64) -> Sourc
             base: owner.base.clone(),
         };
     }
-    let Some(src) = el.attr("src") else {
+    // An unparsable URL fails to load: an empty frame.
+    if is_blank(el, owner.base) {
         return Source::Blank;
-    };
+    }
+    let src = el.attr("src").unwrap_or_default();
     let src = src.trim_matches(|c: char| c.is_ascii_whitespace());
-    if src.is_empty() {
-        return Source::Blank;
-    }
-    match lode_net::join_url(owner.base, src) {
-        Some(url) if url.scheme() == "about" => Source::Blank,
-        Some(url) => Source::Url(without_fragment(&url)),
-        // An unparsable URL fails to load: an empty frame.
-        None => Source::Blank,
-    }
+    lode_net::join_url(owner.base, src)
+        .map_or(Source::Blank, |url| Source::Url(without_fragment(&url)))
 }
 
 /// A hash of the raw `src` and `srcdoc` attributes of the iframe `el` (see `Slot::attrs_hash`).
@@ -2998,14 +3089,24 @@ pub(crate) struct EventBudget {
     deadline: Instant,
     left: usize,
     sent: bool,
+    /// The frames whose scripts reach other documents (see `shared`): their events are collected
+    /// in `later` for the view to deliver.
+    pub(crate) shared: Vec<lode_js::dom::windows::WindowId>,
+    pub(crate) later: Vec<(
+        lode_js::dom::windows::WindowId,
+        lode_js::dom::HostTarget,
+        lode_js::dom::HostEvent,
+    )>,
 }
 
 /// Most transition events dispatched to the frames' scripts in one pump.
 pub(crate) const MAX_FRAME_TRANSITION_EVENTS: usize = 256;
 
 impl EventBudget {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(shared: Vec<lode_js::dom::windows::WindowId>) -> Self {
         EventBudget {
+            shared,
+            later: Vec::new(),
             deadline: Instant::now() + crate::frame_script::FRAME_PUMP_BUDGET,
             left: MAX_FRAME_TRANSITION_EVENTS,
             sent: false,
@@ -4282,18 +4383,16 @@ impl FrameDoc {
         }
     }
 
-    /// Hands `event` to the context of the frame document in `doc`, with that document's URL.
-    fn deliver(
-        doc: &mut Option<Box<FrameDoc>>,
-        env: &std::rc::Rc<LayoutEnv>,
+    /// Hands `event` to the context of the frame document at `site`, with that document's URL.
+    pub(crate) fn deliver(
+        site: &mut impl shared::Site,
         target: lode_js::dom::HostTarget,
         event: &lode_js::dom::HostEvent,
     ) -> Option<(crate::frame_script::Delivery, Url)> {
         use crate::frame_script::Delivery;
-        let url = doc.as_ref()?.url.clone();
-        let delivery = FrameDoc::lend(doc, env, |script, document, layout| {
-            script.deliver(document, layout, target, event)
-        });
+        let url = site.doc()?.url.clone();
+        let delivery =
+            site.lend(|script, document, layout| script.deliver(document, layout, target, event));
         let delivery = match delivery {
             Some((
                 Delivery::Done {
@@ -4325,8 +4424,7 @@ impl FrameDoc {
         let inherits = !matches!(source, Source::Url(_));
         // A `blob:` document (only ever resolved in its creator's own store, see `load_blob`;
         // for a link or form navigation `owner` carries the creator's fields) takes its
-        // creator's origin, CSP, Referrer Policy, policy URL (also what its scripts'
-        // `location` reports) and base URL fallback, as `srcdoc` does: never an origin parsed
+        // creator's origin, CSP, Referrer Policy, policy URL and base URL fallback, as `srcdoc` does: never an origin parsed
         // from the URL string, and no CSP of its own to escape the creator's. Only its
         // reported URL (`FrameHit::url`) is the `blob:` URL.
         let blob = matches!(source, Source::Url(u) if u.scheme() == "blob");
@@ -4351,12 +4449,7 @@ impl FrameDoc {
         } else {
             origin_url.clone()
         };
-        let fetcher = match &env.fetcher {
-            Some(f) if referrer_url.scheme() == "blob" => {
-                Some(crate::net::NoReferrer::wrap(Arc::clone(f)))
-            }
-            other => other.clone(),
-        };
+        let fetcher = early::transport(env.fetcher.as_ref(), &referrer_url);
         let origin = if sandbox.active && !sandbox.same_origin {
             lode_net::Origin::opaque()
         } else if inherits_policy {
@@ -4376,24 +4469,33 @@ impl FrameDoc {
             scripting: script_net.is_some(),
             ..env.environment
         };
-        let mut parsed_scripts = Vec::new();
+        // What scripts made of the frame before the page took it in, if it is still what the
+        // frame shows.
+        let early = match (&env.windows, owner.window, path.last()) {
+            (Some(tree), Some(parent), Some(&iframe)) => {
+                crate::windows::WindowTree::take_early(tree, (parent, iframe))
+            }
+            _ => None,
+        };
+        let early = early.filter(|early| {
+            matches!(source, Source::Blank) && script_net.is_some() && early.sandbox == sandbox
+        });
+        let mut paused = None;
         let options = lode_html::ParserOptions {
             scripting: script_net.is_some(),
             srcdoc: matches!(source, Source::Srcdoc { .. }),
             ..Default::default()
         };
+        cx.scripted += usize::from(script_net.is_some());
         let mut document = match script_net {
+            Some(_) if early.is_some() => early
+                .as_ref()
+                .map(early::Early::document)
+                .unwrap_or_default(),
             Some(_) => {
-                cx.scripted += 1;
-                lode_html::parse_document_with_script_and_preload_hook(
-                    &loaded.html,
-                    options,
-                    &mut |_, node, start| {
-                        parsed_scripts.push((node, start));
-                        None
-                    },
-                )
-                .document
+                let (document, rest) = crate::script_parse::begin(&loaded.html, options);
+                paused = rest;
+                document
             }
             None if options.srcdoc => {
                 lode_html::parse_document_with_options(&loaded.html, options).document
@@ -4407,8 +4509,16 @@ impl FrameDoc {
         } else {
             loaded.csp
         };
+        let (early_window, early_script, early_sheets) = match early {
+            Some(early) => {
+                let (window, script, sheets) = early.into_parts();
+                (Some(window), Some(script), Some(sheets))
+            }
+            None => (None, None, None),
+        };
         // The frame's window, when the page runs scripts (see the `windows` module).
         let window = match (&env.windows, owner.window, path.last()) {
+            _ if early_window.is_some() => early_window,
             (Some(tree), Some(parent), Some(&iframe)) => {
                 Some(crate::windows::WindowTree::register(
                     tree,
@@ -4425,43 +4535,40 @@ impl FrameDoc {
         // requests (like those of the frame's images and fonts) carry the document's real
         // origin, not that of `origin_url`: a sandboxed frame without `allow-same-origin` sends
         // `Origin: null` and nothing it loads is same-origin with it.
-        let mut sheet_cache = stylesheets::SheetCache::new(&origin_url, None);
-        sheet_cache.encoding = loaded.encoding;
-        sheet_cache.set_origin(origin.clone());
-        let sheet_state =
-            crate::frame_script::FrameSheets::shared(sheet_cache, base.clone(), origin.clone());
-        let storage = env.storage.as_ref().map(|page| {
-            let outer = env.outer_origins.iter().flatten();
-            page.frame(&origin, outer.chain(owner.origins))
+        let sheet_state = early_sheets.unwrap_or_else(|| {
+            let mut sheet_cache = stylesheets::SheetCache::new(&origin_url, None);
+            sheet_cache.encoding = loaded.encoding;
+            sheet_cache.set_origin(origin.clone());
+            crate::frame_script::FrameSheets::shared(sheet_cache, base.clone(), origin.clone())
         });
-        if let (Some(storage), Some(window), Some(tree)) = (&storage, &window, &env.windows) {
-            crate::windows::WindowTree::set_storage(tree, window.id(), storage);
-        }
-        let mut script = script_net.map(|net| {
-            crate::frame_script::FrameScript::new(
-                window.as_ref().map(crate::windows::WindowHandle::context),
-                &crate::net::ScriptNet {
-                    top_level: top_level.cloned(),
-                    strangers: (owner.origins.first()).is_some_and(|page| !page.is_opaque()),
-                    fetcher: fetcher.clone(),
-                    ..net.clone()
-                },
-                origin.clone(),
-                (origin_url.clone(), referrer_url.clone()),
-                header_csp.clone(),
-                loaded.referrer_policy,
-                (parsed_scripts, sheet_state.clone()),
-            )
-            .with_encoding(loaded.encoding)
-            .with_storage(storage)
-            .with_referrer(loaded.referrer.clone())
-            .with_name(std::mem::take(&mut loaded.name))
-            .with_modals(!sandbox.active || sandbox.modals)
-            .with_fullscreen(!sandbox.fullscreen_blocked)
+        sheet_state.borrow_mut().base = base.clone();
+        let services = script_net.and_then(|_| early::Services::of(env));
+        let mut ahead = None;
+        let mut script = early_script.or_else(|| {
+            let side = early::Side {
+                services: services.as_ref()?,
+                window: window.as_ref(),
+                fetcher: fetcher.clone(),
+                above: owner.origins,
+                top_level,
+                origin: &origin,
+                sandbox,
+                urls: (origin_url.clone(), loaded.url.clone(), referrer_url.clone()),
+                csp: header_csp.clone(),
+                referrer_policy: loaded.referrer_policy,
+                referrer: loaded.referrer.clone(),
+                encoding: loaded.encoding,
+                name: std::mem::take(&mut loaded.name),
+            };
+            let script = side.script(sheet_state.clone());
+            let pooled = env.net.is_some();
+            if pooled && paused.is_some() {
+                ahead = crate::preload::Scan::new(&loaded.html, &header_csp, false);
+            }
+            Some(script.with_parser(paused.take(), &document, pooled))
         });
         if let Some(script) = script.as_mut() {
             script.set_environment(environment);
-            sheet_state.borrow_mut().cache.events.enable();
         }
         let blobs = script
             .as_ref()
@@ -4490,22 +4597,26 @@ impl FrameDoc {
         } else {
             stylesheets::FetchMode::Inline(cx.remaining().unwrap_or(Duration::ZERO))
         };
-        let collected = stylesheets::author_sheets(
-            &document,
-            &stylesheets::SheetServices {
-                document_url: &origin_url,
-                top_level_url: top_level,
-                base_url: &base,
-                allow_file: env.allow_file,
-                fetcher: fetcher.as_ref(),
-                policy: policy.as_ref(),
-                referrer_policy,
-                csp: &csp,
-                document_encoding: loaded.encoding,
-            },
-            &mut sheet_state.borrow_mut().cache,
-            mode,
-        );
+        let sheet_services = &stylesheets::SheetServices {
+            document_url: &origin_url,
+            top_level_url: top_level,
+            base_url: &base,
+            allow_file: env.allow_file,
+            fetcher: fetcher.as_ref(),
+            policy: policy.as_ref(),
+            referrer_policy,
+            csp: &csp,
+            document_encoding: loaded.encoding,
+        };
+        let mut state = sheet_state.borrow_mut();
+        let cache = &mut state.cache;
+        let collected = stylesheets::author_sheets(&document, sheet_services, cache, mode);
+        // The files that the rest of the document names, unless its policy will be another.
+        if let (Some(scan), Some(script)) = (ahead.filter(|s| *s.csp == *csp), &mut script) {
+            stylesheets::preload_links(&scan.document, &scan.links, sheet_services, cache);
+            script.preload(&scan, &origin_url);
+        }
+        drop(state);
         let (author, blocked_sheets) = (collected.sheets, collected.newly_blocked);
         let viewport = viewport_of(size, env.dpr);
         let top_url = owner.chain.first().cloned();
@@ -4604,6 +4715,20 @@ impl FrameDoc {
         chain.push(without_fragment(&loaded.url));
         let mut origins = owner.origins.to_vec();
         origins.push(origin.clone());
+        if let (Some(script), Some(window), Some(services)) = (&script, &window, services) {
+            window.set_nursery(early::Nursery {
+                services,
+                sandbox,
+                origin: origin.clone(),
+                origin_url: origin_url.clone(),
+                referrer_url: referrer_url.clone(),
+                fallback_base: fallback_base.clone(),
+                policy: script.host.policy_so_far(),
+                referrer_policy: loaded.referrer_policy,
+                chain: chain.clone(),
+                origins: origins.clone(),
+            });
+        }
         if script.is_some() {
             // From here on a script's change is recorded, so the frame is laid out again.
             document.enable_mutation_log();
@@ -4618,6 +4743,7 @@ impl FrameDoc {
             sandbox,
             scrolls: true,
             notified: false,
+            parsing: script.as_ref().is_some_and(|s| s.parsing()),
             unscripted_load: script.is_none() && window.is_some(),
             quiet: false,
             script,
@@ -4688,6 +4814,22 @@ impl FrameDoc {
             frame.notify_parent();
         }
         frame
+    }
+
+    /// Takes in what a document has from the parse alone, if the parser went on.
+    fn read_parsed(&mut self) {
+        if !self.parsing {
+            return;
+        }
+        let policy = referrer::document_policy(&self.document, self.referrer_policy);
+        self.referrer_policy = policy;
+        self.images.set_referrer_policy(policy);
+        self.fonts.set_referrer_policy(policy);
+        self.parsing = self.script.as_ref().is_some_and(|s| s.parsing());
+        if !self.parsing && self.target_rules {
+            let fragment = self.url.fragment().map(str::to_owned);
+            self.update_target(fragment.as_deref());
+        }
     }
 
     /// Sets `:hover` or `:active` to `node`, when an author sheet mentions it. Returns
@@ -4967,8 +5109,11 @@ impl FrameDoc {
         {
             self.images.sync(&self.document);
         }
-        if !full && mutated && images::affects_svg(&self.document, &batch).is_some() {
-            self.images.touch_inline();
+        if !full
+            && mutated
+            && let Some((_, svgs)) = images::affects_svg(&self.document, &batch)
+        {
+            self.images.touch_inline_in(svgs);
             self.dirty.relayout(&self.document);
         }
         if full {
@@ -5176,16 +5321,15 @@ impl FrameDoc {
             return;
         };
         cx.counts.incremental += 1;
-        if images::restyles_svg(&self.document, &o.changes) {
-            self.images.touch_inline();
-        }
+        let svgs = images::restyled_svgs(&self.document, &o.changes);
+        self.images.touch_inline_in(svgs);
         if !layout_needed
             && o.kind < lode_css::ChangeKind::Layout
             && let Some(shown) =
                 lode_layout::place_canvases(&mut self.layout, &self.document, &drawn)
         {
             if o.kind == lode_css::ChangeKind::None {
-                self.stale |= shown || redraw;
+                self.stale |= !shown.is_empty() || redraw;
                 return;
             }
             if lode_layout::repaint_styles(
@@ -5193,7 +5337,9 @@ impl FrameDoc {
                 &self.document,
                 &self.styles,
                 &o.painted,
-            ) {
+            )
+            .is_some()
+            {
                 self.stale = true;
                 return;
             }
@@ -5336,6 +5482,15 @@ impl FrameDoc {
     /// A refresh discovers images, imported sheets and fonts under the current base and
     /// policy. Wait for that pass as well as the loaders: an arrived sheet can start another
     /// fetch even when every queue is momentarily empty.
+    /// Notes that the document's scripts run in `turn`, if they have not yet. Returns whether
+    /// its load event waited for nothing before.
+    pub(crate) fn take_turn(&mut self, turn: u64) -> Option<bool> {
+        let ready = self.load_ready();
+        let script = self.script.as_mut().filter(|s| s.last_turn != turn)?;
+        script.last_turn = turn;
+        Some(ready)
+    }
+
     fn load_ready(&self) -> bool {
         (self.unscripted_load || self.script.as_ref().is_some_and(|s| s.load_due()))
             && !self.restyle

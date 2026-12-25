@@ -7,7 +7,7 @@ struct Host {
     reserve: Box<dyn Fn() -> bool>,
     emit: Rc<Emit>,
 }
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     pub fn set_dialog_handler(
         &mut self,
         reserve: impl Fn() -> bool + 'static,

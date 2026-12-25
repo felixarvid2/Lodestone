@@ -128,6 +128,63 @@ impl VarMap {
         }
     }
 
+    /// Where the map is: the same for maps that share their entries.
+    pub(crate) fn address(&self) -> usize {
+        self.root.as_ref().map_or(0, |r| Arc::as_ptr(r).addr())
+    }
+
+    /// The entries that are not the same in `old`; `None` when there are more than `most`, or
+    /// when one of `old` is not here. Both must use the same hash key. Subtrees that they share
+    /// are not looked at.
+    pub(crate) fn changed_from(
+        &self,
+        old: &VarMap,
+        most: usize,
+    ) -> Option<Vec<(u64, Arc<str>, Slot)>> {
+        // As deep as the trie. `false`: too many.
+        fn walk<'a>(
+            new: &'a Arc<Node>,
+            old: Option<&'a Arc<Node>>,
+            f: &mut dyn FnMut(u64, &'a Arc<str>, &'a Slot) -> bool,
+        ) -> bool {
+            if old.is_some_and(|old| Arc::ptr_eq(new, old)) {
+                return true;
+            }
+            match &**new {
+                Node::Leaf { hash, key, value } => f(*hash, key, value),
+                Node::Collision { hash, entries } => entries.iter().all(|(k, v)| f(*hash, k, v)),
+                Node::Branch { bitmap, children } => {
+                    let mut bits = *bitmap;
+                    children.iter().all(|c| {
+                        let bit = bits & bits.wrapping_neg();
+                        bits ^= bit;
+                        let old = old.and_then(|old| match &**old {
+                            Node::Branch { bitmap, children } if bitmap & bit != 0 => {
+                                children.get((bitmap & (bit - 1)).count_ones() as usize)
+                            }
+                            _ => None,
+                        });
+                        walk(c, old, f)
+                    })
+                }
+            }
+        }
+        let Some(new) = &self.root else {
+            return old.root.is_none().then(Vec::new);
+        };
+        let mut changed = Vec::new();
+        let mut added = 0;
+        let few = walk(new, old.root.as_ref(), &mut |hash, key, value| {
+            let was = old.get(hash, key);
+            if was != Some(value) {
+                added += usize::from(was.is_none());
+                changed.push((hash, key.clone(), value.clone()));
+            }
+            changed.len() <= most
+        });
+        (few && self.len == old.len + added).then_some(changed)
+    }
+
     /// The entry for `key` (whose hash is `hash`), if any.
     pub(crate) fn get(&self, hash: u64, key: &str) -> Option<&Slot> {
         let mut node: &Node = self.root.as_deref()?;
@@ -320,6 +377,47 @@ mod tests {
         assert_eq!(c.get(h("--new"), "--new"), Some(&val("n")));
         assert_eq!(a.get(h("--new"), "--new"), None);
         assert_eq!(c.get(h("--v7"), "--v7"), Some(&val("--v7")));
+    }
+
+    #[test]
+    fn what_changed_is_found_by_name() {
+        let rs = RandomState::new();
+        let h = |k: &str| rs.hash_one(k);
+        let set = |m: &mut VarMap, k: &str, v: Slot| m.insert(h(k), Arc::from(k), v, &mut 0);
+        let names = |new: &VarMap, old: &VarMap, most| {
+            let changed = new.changed_from(old, most)?;
+            let mut names: Vec<String> = changed.iter().map(|c| c.1.to_string()).collect();
+            names.sort();
+            Some(names.join(" "))
+        };
+        let mut a = VarMap::default();
+        for i in 0..500 {
+            let k = format!("--v{i}");
+            set(&mut a, &k, val(&k));
+        }
+        let mut b = a.clone();
+        assert_eq!(names(&b, &a, 0).as_deref(), Some(""));
+        set(&mut b, "--v7", val("other"));
+        set(&mut b, "--v8", None);
+        set(&mut b, "--v9", val("--v9"));
+        set(&mut b, "--new", val("n"));
+        assert_eq!(names(&b, &a, 3).as_deref(), Some("--new --v7 --v8"));
+        assert_eq!(names(&b, &a, 2), None);
+        // One that went.
+        assert_eq!(names(&a, &b, 9), None);
+        assert_eq!(names(&VarMap::default(), &a, 9), None);
+        let empty = VarMap::default();
+        assert_eq!(names(&empty, &empty, 0).as_deref(), Some(""));
+        let mut one = VarMap::default();
+        set(&mut one, "--x", val("x"));
+        assert_eq!(names(&one, &empty, 1).as_deref(), Some("--x"));
+        // Not of the same origin.
+        let mut c = VarMap::default();
+        for i in (0..500).rev() {
+            let k = format!("--v{i}");
+            set(&mut c, &k, val(if i == 3 { "3" } else { &k }));
+        }
+        assert_eq!(names(&c, &a, 9).as_deref(), Some("--v3"));
     }
 
     #[test]

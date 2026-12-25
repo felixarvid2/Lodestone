@@ -444,5 +444,5 @@ pub(super) fn install(
             (&global, "TextMetrics", super::lazy::HIDDEN),
         ],
     )?;
-    super::navigation::clone_images(ctx, lazy.record(), ensure)
+    super::navigation::lend(ctx, lazy.record(), "canvas", ensure)
 }

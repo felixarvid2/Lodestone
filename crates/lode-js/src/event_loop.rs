@@ -62,8 +62,8 @@
 //! | queued tasks | 1024 |
 //! | live timers | 4096 |
 //! | extra arguments of one `setTimeout` | 64 |
-//! | queued promise jobs | 65 536 |
-//! | promise jobs per checkpoint | 100 000 |
+//! | queued promise jobs | 524 288 |
+//! | promise jobs per checkpoint | 2 000 000 |
 //! | tasks run by one `run_until_idle` / `run_until` call | 10 000 |
 //! | queued `requestAnimationFrame` callbacks | 512 |
 //! | tracked unhandled rejections (and messages waiting for the host) | 128 each; more are dropped |
@@ -75,7 +75,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use boa_engine::builtins::promise::{OperationType, Promise};
-use boa_engine::context::HostHooks;
+use boa_engine::context::{HostHooks, RealmHandle};
 use boa_engine::job::{Job, JobExecutor, PromiseJob};
 use boa_engine::object::builtins::JsArray;
 use boa_engine::object::{ConstructorBuilder, ObjectInitializer};
@@ -86,7 +86,7 @@ use boa_engine::{
 };
 use boa_gc::{Finalize, Trace};
 
-use crate::{JsContext, JsError, Limits, Value};
+use crate::{Entry, JsContext, JsCtx, JsError, Limits, Parts, Value};
 
 /// Caps of an [`EventLoop`]; see the module documentation for the defaults.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,8 +115,8 @@ impl Default for LoopLimits {
             max_tasks: 1024,
             max_timers: 4096,
             max_timer_args: 64,
-            max_microtasks: 65_536,
-            max_microtasks_per_checkpoint: 100_000,
+            max_microtasks: 1 << 19,
+            max_microtasks_per_checkpoint: 2_000_000,
             max_tasks_per_run: 10_000,
             max_animation_callbacks: 512,
         }
@@ -192,7 +192,8 @@ pub(crate) enum Stop {
 pub(crate) struct Microtasks {
     /// Each job with the location it starts under, when it has one of its own (see
     /// [`Microtasks::set_enqueue_location`]).
-    queue: RefCell<VecDeque<(PromiseJob, Option<ScriptLocation>)>>,
+    /// ... and the context it was made in.
+    queue: RefCell<VecDeque<(PromiseJob, Option<ScriptLocation>, RealmHandle)>>,
     enqueue_location: RefCell<Option<ScriptLocation>>,
     max_queued: usize,
     max_per_checkpoint: usize,
@@ -212,7 +213,7 @@ pub(crate) struct JobError {
 }
 
 impl Microtasks {
-    fn new(limits: &LoopLimits) -> Self {
+    pub(crate) fn new(limits: &LoopLimits) -> Self {
         Self {
             queue: RefCell::new(VecDeque::new()),
             enqueue_location: RefCell::new(None),
@@ -270,7 +271,7 @@ pub(crate) fn extend_deadline(ctx: &mut Context, time: std::time::Duration) {
 }
 
 impl JobExecutor for Microtasks {
-    fn enqueue_job(self: Rc<Self>, job: Job, _: &mut Context) {
+    fn enqueue_job(self: Rc<Self>, job: Job, ctx: &mut Context) {
         let job = match job {
             Job::PromiseJob(p) => p,
             _ => {
@@ -282,7 +283,8 @@ impl JobExecutor for Microtasks {
         if q.len() >= self.max_queued {
             self.stop.set(Some(Stop::QueueFull));
         } else {
-            q.push_back((job, self.enqueue_location.borrow().clone()));
+            let location = self.enqueue_location.borrow().clone();
+            q.push_back((job, location, ctx.realm_handle()));
         }
     }
 
@@ -296,7 +298,7 @@ impl JobExecutor for Microtasks {
         let base = crate::origin::current(context);
         loop {
             // The borrow ends here: a job may enqueue more jobs.
-            let Some((job, own_location)) = self.queue.borrow_mut().pop_front() else {
+            let Some((job, own_location, realm)) = self.queue.borrow_mut().pop_front() else {
                 break;
             };
             ran += 1;
@@ -312,7 +314,13 @@ impl JobExecutor for Microtasks {
             }
             crate::origin::set_current(context, own_location.or_else(|| base.clone()));
             context.set_deadline(self.deadline.get());
-            let result = job.call(context);
+            let result = if context.is_realm(&realm) {
+                job.call(context)
+            } else {
+                let run = context.in_realm(&realm, |context| job.call(context));
+                // The context of a removed document can be gone by now.
+                run.unwrap_or_else(|| Ok(JsValue::undefined()))
+            };
             context.set_deadline(None);
             if let Err(e) = &result
                 && matches!(
@@ -367,7 +375,7 @@ pub(crate) struct Compilation {
     limits: Limits,
 }
 
-impl JsContext {
+impl JsCtx<'_> {
     /// Set the page's eval and Function policy, enforced by Boa's host hook.
     pub fn set_eval_allowed(&mut self, enabled: bool) {
         self.ctx.insert_data(Compilation {
@@ -1061,8 +1069,11 @@ enum Task {
 
 /// A [`JsContext`] with a task queue, a bounded microtask queue and timers. See the module
 /// documentation.
-pub struct EventLoop {
-    js: JsContext,
+pub type EventLoop = Loop<'static>;
+
+/// An [`EventLoop`], or one that is being set up (see [`EventLoop::new_within`]).
+pub struct Loop<'c> {
+    js: JsCtx<'c>,
     state: Rc<LoopState>,
     micro: Rc<Microtasks>,
     tasks: VecDeque<Task>,
@@ -1070,7 +1081,7 @@ pub struct EventLoop {
     unhandled: Vec<String>,
 }
 
-impl std::fmt::Debug for EventLoop {
+impl std::fmt::Debug for Loop<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EventLoop")
             .field("now", &self.state.now.get())
@@ -1085,14 +1096,68 @@ impl EventLoop {
     /// A loop with a fresh context. The clock starts at 0.
     pub fn new(limits: Limits, loop_limits: LoopLimits) -> Self {
         let micro = Rc::new(Microtasks::new(&loop_limits));
-        let mut js = JsContext::with_microtasks(limits, micro.clone());
+        let js = JsContext::with_microtasks(limits, micro.clone());
+        Self::over(js, micro, Rc::default(), loop_limits)
+    }
+
+    /// A loop for another document of `agent`. It has the agent's engine, so that it can be set
+    /// up, until [`JsContext::rest`]. `None` while another context has it.
+    pub fn new_in(agent: &crate::Agent, limits: Limits, loop_limits: LoopLimits) -> Option<Self> {
+        let js = JsContext::of_agent(limits, agent)?;
+        let shared = &agent.0;
+        Some(Self::over(
+            js,
+            shared.micro.clone(),
+            shared.location.clone(),
+            loop_limits,
+        ))
+    }
+
+    /// A loop for another document of `agent` while a script of one runs, whose entry is
+    /// `entry`. `set_up` gives it what it needs and says whether that worked. The loop is at
+    /// rest then, like the others of the agent.
+    pub fn new_within(
+        entry: &mut Entry<'_>,
+        agent: &crate::Agent,
+        limits: Limits,
+        loop_limits: LoopLimits,
+        set_up: impl FnOnce(&mut Loop<'_>) -> bool,
+    ) -> Option<Self> {
+        let shared = &agent.0;
+        let parts = Parts::new(limits, shared.micro.clone());
+        let realm = entry.0.create_realm(parts.builder()).ok()?;
+        entry.0.in_realm(&realm, |ctx| {
+            let js = JsCtx::of_parts(ctx.reborrow(), parts, Some(agent));
+            let (micro, location) = (shared.micro.clone(), shared.location.clone());
+            let mut el = Loop::over(js, micro, location, loop_limits);
+            if !set_up(&mut el) {
+                return None;
+            }
+            Some(Loop {
+                js: el.js.at_rest()?,
+                state: el.state,
+                micro: el.micro,
+                tasks: el.tasks,
+                unhandled: el.unhandled,
+            })
+        })?
+    }
+}
+
+impl<'c> Loop<'c> {
+    fn over(
+        mut js: JsCtx<'c>,
+        micro: Rc<Microtasks>,
+        location: Rc<RefCell<Option<ScriptLocation>>>,
+        loop_limits: LoopLimits,
+    ) -> Self {
         let state = Rc::new(LoopState {
             limits: loop_limits,
             now: Cell::new(0),
             clock: Rc::default(),
             started: Cell::new(true),
             time_origin: Cell::new(0.0),
-            location: Rc::default(),
+            location,
             raf: RefCell::new(Vec::new()),
             raf_running: RefCell::new(VecDeque::new()),
             next_raf_id: Cell::new(1),
@@ -1118,12 +1183,12 @@ impl EventLoop {
 
     /// The context, for `eval` of trusted setup code, `attach_document` and `collect_garbage`.
     /// Anything evaluated here runs outside the task queue (its microtasks drain at its end).
-    pub fn js_mut(&mut self) -> &mut JsContext {
+    pub fn js_mut(&mut self) -> &mut JsCtx<'c> {
         &mut self.js
     }
 
     /// The context, read-only.
-    pub fn js(&self) -> &JsContext {
+    pub fn js(&self) -> &JsCtx<'c> {
         &self.js
     }
 

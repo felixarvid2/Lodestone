@@ -65,7 +65,8 @@ pub enum TextState {
     Plaintext,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+/// The states up to `Plaintext` hold nothing but text (and `Tokenizer::temp`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum St {
     Data,
     Rcdata,
@@ -348,6 +349,74 @@ impl Tokenizer {
                 return Token::Eof;
             }
             self.step();
+        }
+    }
+
+    /// Puts `text` after the input, for [`Tokenizer::next_available`].
+    pub fn push(&mut self, text: &str) {
+        self.input.insert(self.input.text().len(), text);
+    }
+
+    /// The next token of an input that more may follow. `None` when what is there does not tell
+    /// what comes next: the start of a tag, of a comment, of a character reference. Text comes in
+    /// parts, as far as it goes.
+    pub fn next_available(&mut self) -> Option<Token> {
+        let mut mark = None;
+        loop {
+            if self.finished {
+                self.finished = false;
+                let Some(mark) = mark.take() else {
+                    // In a CDATA section, after a token of its own.
+                    self.queue.retain(|t| *t != Token::Eof);
+                    continue;
+                };
+                // The end came inside of something: it is read again with what follows.
+                (self.state, self.pos, self.temp) = mark;
+                self.queue.clear();
+                self.text.clear();
+                self.attr_name.clear();
+                self.attr_value.clear();
+                self.comment.clear();
+                self.pi_target.clear();
+                self.pi_data.clear();
+                self.doctype = DoctypeBuilder::default();
+                return None;
+            }
+            if let Some(t) = self.queue.pop_front() {
+                return Some(t);
+            }
+            if self.state <= St::Plaintext {
+                let rest = self.rest();
+                let begins = matches!(rest.first(), None | Some(b'<' | b'&'));
+                if begins && !self.text.is_empty() {
+                    self.flush_text();
+                    continue;
+                }
+                if !self.tells_enough() {
+                    return None;
+                }
+                mark = Some((self.state, self.pos, self.temp.clone()));
+            } else if mark.is_none() && self.rest().is_empty() {
+                return None;
+            }
+            self.step();
+        }
+    }
+
+    /// Whether the next step, which starts in one of the text states, would do the same with
+    /// more input. What reads on to the end of the input notices that itself.
+    fn tells_enough(&self) -> bool {
+        match (self.rest(), self.state) {
+            ([], _) => false,
+            ([b'&', name @ ..], St::Data | St::Rcdata) => name
+                .iter()
+                .any(|b| !b.is_ascii_alphanumeric() && *b != b'#'),
+            ([b'<', name @ ..], St::Data) => !name.is_empty(),
+            ([b'<', name @ ..], _) => match name.first() {
+                Some(b'/') => name.len() > self.last_start_tag.len() + 1,
+                first => first.is_some(),
+            },
+            _ => true,
         }
     }
 

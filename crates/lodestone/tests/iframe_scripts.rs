@@ -14,12 +14,12 @@ use lodestone::{
     FetchResponse, Fetcher, FindOptions, LoadMode, Url, View, ViewConfig, ViewEvent, ViewServices,
 };
 
-const PAGE: &str = "https://a.test/page";
-const HTML: (&str, &str) = ("Content-Type", "text/html");
+pub(crate) const PAGE: &str = "https://a.test/page";
+pub(crate) const HTML: (&str, &str) = ("Content-Type", "text/html");
 const JS: (&str, &str) = ("Content-Type", "text/javascript");
 const TEXT: (&str, &str) = ("Content-Type", "text/plain");
 
-fn big_stack(body: impl FnOnce() + Send + 'static) {
+pub(crate) fn big_stack(body: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
         .stack_size(256 << 20)
         .spawn(body)
@@ -28,7 +28,7 @@ fn big_stack(body: impl FnOnce() + Send + 'static) {
         .unwrap_or_else(|e| std::panic::resume_unwind(e));
 }
 
-fn page(html: &str) -> Arc<MockFetcher> {
+pub(crate) fn page(html: &str) -> Arc<MockFetcher> {
     let mock = Arc::new(MockFetcher::new());
     mock.respond(PAGE, 200, &[HTML], html.as_bytes()).respond(
         "https://a.test/data.txt",
@@ -57,7 +57,7 @@ fn view(fetcher: Arc<dyn Fetcher>, mode: LoadMode) -> View {
     v
 }
 
-fn settle(v: &mut View) -> Vec<ViewEvent> {
+pub(crate) fn settle(v: &mut View) -> Vec<ViewEvent> {
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut events = Vec::new();
     loop {
@@ -88,13 +88,13 @@ fn wait_for(v: &mut View, events: &mut Vec<ViewEvent>, lines: usize) {
     }
 }
 
-fn run(mock: Arc<MockFetcher>) -> (View, Vec<ViewEvent>) {
+pub(crate) fn run(mock: Arc<MockFetcher>) -> (View, Vec<ViewEvent>) {
     let mut v = view(mock, LoadMode::Deferred);
     let events = settle(&mut v);
     (v, events)
 }
 
-fn console(events: &[ViewEvent]) -> Vec<&str> {
+pub(crate) fn console(events: &[ViewEvent]) -> Vec<&str> {
     events
         .iter()
         .filter_map(|e| match e {
@@ -104,7 +104,7 @@ fn console(events: &[ViewEvent]) -> Vec<&str> {
         .collect()
 }
 
-fn errors(events: &[ViewEvent]) -> Vec<&str> {
+pub(crate) fn errors(events: &[ViewEvent]) -> Vec<&str> {
     events
         .iter()
         .filter_map(|e| match e {
@@ -120,7 +120,7 @@ fn sorted(events: &[ViewEvent]) -> Vec<&str> {
     lines
 }
 
-fn srcdoc(text: &str) -> String {
+pub(crate) fn srcdoc(text: &str) -> String {
     text.replace('&', "&amp;").replace('"', "&quot;")
 }
 
@@ -135,11 +135,12 @@ fn a_frame_runs_in_its_own_context_and_sees_only_its_own_document() {
             globalThis.mine = 'frame';
             console.log('frame', document.getElementById('inner') !== null,
                 document.getElementById('outer') === null, typeof secret,
-                parent === window, parent.document, parent.secret, typeof localStorage);
+                parent === window, parent.document, parent.secret, parent.eval);
         </script>"#;
+        // Without `allow-same-origin` its origin is no other's.
         let mock = page(&format!(
             r#"<p id=outer>page</p><script>globalThis.secret = 1</script>
-            <iframe srcdoc="{}"></iframe>
+            <iframe sandbox=allow-scripts srcdoc="{}"></iframe>
             <script>
               setTimeout(() => console.log('page', typeof mine,
                 document.querySelector('iframe').contentWindow.mine,
@@ -160,7 +161,7 @@ fn a_frame_runs_in_its_own_context_and_sees_only_its_own_document() {
             sorted(&events),
             [
                 // The other window is a stub: nothing of its document or globals.
-                "frame true true undefined false undefined undefined object",
+                "frame true true undefined false undefined undefined undefined",
                 "page undefined undefined undefined null"
             ]
         );
@@ -168,7 +169,7 @@ fn a_frame_runs_in_its_own_context_and_sees_only_its_own_document() {
 }
 
 /// Runs `mock`'s page until `count` lines are in the console, and a little longer.
-fn run_lines(mock: Arc<MockFetcher>, count: usize) -> (View, Vec<ViewEvent>) {
+pub(crate) fn run_lines(mock: Arc<MockFetcher>, count: usize) -> (View, Vec<ViewEvent>) {
     let (mut v, mut events) = run(mock);
     let end = Instant::now() + Duration::from_secs(8);
     while console(&events).len() < count && Instant::now() < end {
@@ -1100,7 +1101,18 @@ fn a_sandboxed_frame_without_allow_scripts_still_inserts_nothing() {
 
 #[test]
 fn a_script_a_frame_inserts_cannot_reach_the_page_globals() {
-    big_stack(|| {
+    globals_stay_apart("sandbox=allow-scripts", "undefined");
+}
+
+#[test]
+fn a_script_a_frame_of_the_same_origin_inserts_has_its_own_globals() {
+    globals_stay_apart("", "page");
+}
+
+/// The page and a frame with these `attributes` do not find each other's variables among their
+/// own; through `parent` the frame sees `through`.
+fn globals_stay_apart(attributes: &'static str, through: &'static str) {
+    big_stack(move || {
         let frame = srcdoc(
             r#"<script>setTimeout(() => {
                 const s = document.createElement('script');
@@ -1110,7 +1122,7 @@ fn a_script_a_frame_inserts_cannot_reach_the_page_globals() {
         );
         let mock = page(&format!(
             r#"<script>globalThis.secret = 'page'</script>
-            <iframe srcdoc="{frame}"></iframe>
+            <iframe {attributes} srcdoc="{frame}"></iframe>
             <script>
               let n = 0;
               const t = setInterval(() => {{
@@ -1136,7 +1148,11 @@ fn a_script_a_frame_inserts_cannot_reach_the_page_globals() {
             .copied()
             .filter(|l| l.starts_with("frame sees"))
             .collect();
-        assert_eq!(frame, ["frame sees undefined undefined"], "{events:?}");
+        assert_eq!(
+            frame,
+            [format!("frame sees undefined {through}")],
+            "{events:?}"
+        );
         let last_frame = lines
             .iter()
             .rposition(|l| l.starts_with("frame sees"))
@@ -1440,6 +1456,70 @@ impl Fetcher for WithJar {
     }
 }
 
+/// The page with a frame of `frame` and the files `extra`; what its console gets.
+fn frame_log(mode: LoadMode, frame: &str, extra: &[(&str, &str)]) -> (View, Vec<String>) {
+    let mock = page("<iframe src=/f></iframe>");
+    mock.respond("https://a.test/f", 200, &[HTML], frame.as_bytes());
+    for (path, text) in extra {
+        let url = format!("https://a.test{path}");
+        mock.respond(&url, 200, &[JS], text.as_bytes());
+    }
+    let mut v = view(mock, mode);
+    let log = settle(&mut v)
+        .into_iter()
+        .filter_map(|e| match e {
+            ViewEvent::Console { message, .. } => Some(message),
+            ViewEvent::ScriptError { message } => Some(format!("error: {message}")),
+            _ => None,
+        })
+        .collect();
+    (v, log)
+}
+
+#[test]
+fn what_a_frames_script_writes_is_parsed_next() {
+    big_stack(|| {
+        for mode in [LoadMode::Immediate, LoadMode::Deferred] {
+            let (_, log) = frame_log(
+                mode,
+                "<p>a</p><script>document.write('<b id=w>b</b><script src=/s.js><\\/script>');\
+                 console.log(!document.querySelector('i, #w'))</script><i>c</i>\
+                 <script>console.log(document.body.children.length, !!window.w);\
+                 onload = () => console.log('load', document.querySelectorAll('u, i').length)\
+                 </script>",
+                &[(
+                    "/s.js",
+                    "document.write('<u>s</u>'); console.log(!!w, document.querySelector('i'))",
+                )],
+            );
+            assert_eq!(log, ["true", "true null", "7 true", "load 2"], "{mode:?}");
+        }
+    });
+}
+
+#[test]
+fn a_frames_script_sees_the_document_so_far() {
+    big_stack(|| {
+        for mode in [LoadMode::Immediate, LoadMode::Deferred] {
+            let (_, log) = frame_log(
+                mode,
+                "<p id=a></p><script>console.log(!!a, document.getElementById('b'), \
+                 document.readyState)</script><script defer src=/d.js></script>\
+                 <script src=/s.js></script><p id=b></p>",
+                &[
+                    ("/d.js", "console.log('d', !!b, document.readyState)"),
+                    ("/s.js", "console.log('s', document.getElementById('b'))"),
+                ],
+            );
+            assert_eq!(
+                log,
+                ["true null loading", "s null", "d true interactive"],
+                "{mode:?}"
+            );
+        }
+    });
+}
+
 /// Runs `script` in a page with nothing else, and pumps until there are `lines` lines.
 fn with_page_script(script: &str, lines: usize) -> (View, Vec<ViewEvent>) {
     let mock = page(&format!("<!doctype html><body><script>{script}</script>"));
@@ -1568,7 +1648,7 @@ fn a_document_written_into_a_blank_frame_runs_its_scripts_once() {
 }
 
 #[test]
-fn only_a_blank_frame_that_is_the_pages_own_has_a_document() {
+fn a_frame_of_the_pages_origin_has_a_document_once_it_is_there() {
     big_stack(|| {
         let mock = page(
             r#"<!doctype html><iframe id=a sandbox="allow-scripts"></iframe>
@@ -1585,7 +1665,7 @@ fn only_a_blank_frame_that_is_the_pages_own_has_a_document() {
         wait_for(&mut v, &mut events, 2);
         assert_eq!(
             console(&events),
-            ["a00,b00,c00,d11,e11", "a00,b00,c00,d11,e11"]
+            ["a00,b00,c00,d11,e11", "a00,b11,c11,d11,e11"]
         );
         assert!(errors(&events).is_empty(), "{events:?}");
     });

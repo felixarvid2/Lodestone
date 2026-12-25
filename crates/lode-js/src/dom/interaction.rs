@@ -56,7 +56,7 @@ fn mode(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     }
     Ok(s.doc()?.design_mode().into())
 }
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     pub fn input_action(&mut self, cmd: Action) -> Result<crate::Value, crate::JsError> {
         let Some(slot) = self.ctx.get_data::<Slot>() else {
             return Ok(crate::Value::Undefined);

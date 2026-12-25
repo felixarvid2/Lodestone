@@ -73,15 +73,19 @@ use std::sync::Arc;
 use lode_css::{ComputedStyle, Display, Position, StyledDocument, UsedValues};
 use lode_dom::{Document, NodeId, NodeMap};
 use lode_js::dom::cssom::{CaretQuery, CaretUnit};
-use lode_js::{Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo, VisiblePart};
+use lode_js::dom::windows::WindowId;
+use lode_js::{Geometry, LayoutError, LayoutHost, Pseudo, VisiblePart};
 use lode_layout::{LayoutBox, LayoutTree, Point, Rect};
 use lode_net::Csp;
 use lode_paint::Matrix;
 use lode_text::FontContext;
 
 use crate::boxes::{Boxes, Line};
+use crate::frame_script::FrameScript;
+use crate::frames::FrameLayout;
+use crate::frames::shared::Loans;
 use crate::script::ScriptHost;
-use crate::{FlushEnv, Page, View, ViewConfig, ViewEvent};
+use crate::{FlushEnv, Page, View, ViewConfig};
 
 /// Most nodes, summed over all layouts that scripts make the engine do while the page parses
 /// (cached between changes), a page may have laid out; the next query throws
@@ -137,6 +141,52 @@ pub(crate) fn viewport_box(
         scroll_y,
     };
     snapshot.laid_out(node, true)
+}
+
+/// Most boxes [`generated_near`] tells of.
+const MAX_GENERATED_NEAR: u32 = 64;
+
+/// Boxes like those of [`viewport_box`], the `::before` or `::after` `which` of `node` among them:
+/// all in the box that it is in, for the layout does not tell which box is generated. `None` when
+/// it can be elsewhere, or when they are many.
+pub(crate) fn generated_near(
+    (doc, styles, fonts): (&Document, &StyledDocument, &FontContext),
+    (layout, boxes): (&LayoutTree, &Boxes),
+    (scroll_x, scroll_y): (f32, f32),
+    (node, which): (NodeId, lode_css::PseudoElement),
+) -> Option<Vec<[f64; 4]>> {
+    use lode_css::PseudoElement::{After, Before};
+    let (own, generated) = (styles.get(node)?, styles.pseudo(node, which)?);
+    // A box out of flow is in the box of what it is placed against.
+    let inside = match generated.position {
+        Position::Static | Position::Relative | Position::Sticky => true,
+        Position::Absolute => own.position != Position::Static || own.has_transform(),
+        Position::Fixed => false,
+    };
+    let first = boxes.first(layout, node)?;
+    let end = boxes.end(layout, first);
+    if !matches!(which, Before | After)
+        || !inside
+        || end - first > MAX_GENERATED_NEAR
+        || boxes.outermost(layout, node).len() != 1
+    {
+        return None;
+    }
+    let snapshot = Snapshot {
+        doc,
+        styles,
+        fonts,
+        layout,
+        boxes,
+        scroll_x,
+        scroll_y,
+    };
+    let rect = |at| {
+        let p = snapshot.place(at, true)?;
+        let r = (p.matrix).bounds_rect(lode_layout::placed(p.b, p.frame).border_box())?;
+        Some([r.x, r.y, r.width, r.height].map(f64::from))
+    };
+    (first..end).map(rect).collect()
 }
 
 /// Where a box is, as the walks below see it.
@@ -232,34 +282,35 @@ impl Snapshot<'_> {
                     .map(inv),
             ),
         };
-        Some(UsedValues {
+        let mut used = UsedValues {
             width: inv(width),
             height: inv(height),
             border_box: (inv(bb.width), inv(bb.height)),
-            margin: {
-                let mut margin = edges(d.margin).map(inv);
-                let own = &style.margin;
-                // A length is itself. Layout gives the margin at the end of an over-constrained
-                // block what is left of the line, and a rendered legend's the way to the border.
-                for (used, own) in
-                    margin
-                        .iter_mut()
-                        .zip([&own.top, &own.right, &own.bottom, &own.left])
-                {
-                    if let lode_css::LengthPercentageAuto::Px(own) = own {
-                        *used = *own;
-                    }
-                }
-                if let lode_css::LengthPercentageAuto::Percent(own) = own.right
-                    && matches!(style.position, Position::Static | Position::Relative)
-                {
-                    margin[1] = inv(f.parent_content.width * own / 100.0);
-                }
-                margin
-            },
+            margin: edges(d.margin).map(inv),
             padding: edges(d.padding).map(inv),
             inset,
-        })
+        };
+        if let lode_css::LengthPercentageAuto::Percent(own) = style.margin.right
+            && matches!(style.position, Position::Static | Position::Relative)
+        {
+            used.margin[1] = inv(f.parent_content.width * own / 100.0);
+        }
+        used.keep_lengths(style);
+        Some(used)
+    }
+
+    /// Whether the resolved value of `property` takes a layout to know.
+    fn needs_layout(&self, node: NodeId, pseudo: Pseudo, property: &str) -> bool {
+        // The used values of generated boxes are not shown.
+        pseudo == Pseudo::None
+            && reads_layout(property)
+            && self.styles.get(node).is_some_and(|style| {
+                !lode_css::has_no_box(style) && lode_css::needs_layout(style, property)
+            })
+            && !self.doc.flat_ancestors(node).any(|a| {
+                let style = self.styles.get(a);
+                style.is_some_and(|s| s.display == Display::None)
+            })
     }
 
     /// `grid-template-columns` or `grid-template-rows` of a grid container with a box: the used
@@ -355,15 +406,12 @@ impl Snapshot<'_> {
         {
             return Some("0px".into());
         }
-        if pseudo == Pseudo::None
-            && let Some(tracks) = self.used_tracks(node, style, property)
-        {
+        // Without that need the layout may be older than the styles.
+        let laid_out = self.needs_layout(node, pseudo, property);
+        if laid_out && let Some(tracks) = self.used_tracks(node, style, property) {
             return Some(tracks);
         }
-        let used =
-            (pseudo == Pseudo::None && reads_layout(property) && !lode_css::has_no_box(style))
-                .then(|| self.used_values(node, style))
-                .flatten();
+        let used = laid_out.then(|| self.used_values(node, style)).flatten();
         Some(lode_css::computed_property_value(style, property, used.as_ref()).unwrap_or_default())
     }
 
@@ -1278,13 +1326,16 @@ impl PageHost {
 
     /// [`PageHost::with_fresh_page`] for what depends on the styles and not on the layout, which
     /// may be older than they are.
+    /// `of`: the element whose styles these are, if they are of one alone.
     fn with_fresh_styles<R>(
         &mut self,
         doc: &mut Document,
+        of: Option<NodeId>,
         f: impl FnOnce(&mut PageHost) -> R,
     ) -> R {
         let guard = Swap::new(self, doc);
         guard.0.env.styles_only = true;
+        guard.0.env.styles_of = of;
         crate::flush_page(&mut guard.0.page, &mut guard.0.env, false);
         guard.0.env.styles_only = false;
         f(guard.0)
@@ -1339,8 +1390,8 @@ impl PageHost {
 
     /// Makes the display list and the hit map that the flush left stale.
     fn fresh_paint(&mut self) {
-        if self.page.paint_stale {
-            self.page.rebuild_paint(self.env.scroll_y);
+        if self.page.needs_paint() {
+            self.page.refresh_paint(self.env.scroll_y);
             self.env.counters.display_list_builds += 1;
             self.env.invalidate_frame(&self.page);
         }
@@ -1443,29 +1494,39 @@ impl LayoutHost for PageLease {
         node: NodeId,
     ) -> Result<Option<std::sync::Arc<str>>, LayoutError> {
         let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
-        Ok(slot.as_mut().ok_or_else(gone)?.with_fresh_page(doc, |h| {
+        let host = slot.as_mut().ok_or_else(gone)?;
+        let text = |h: &mut PageHost| {
             let p = &h.page;
             p.sheet_cache
                 .readable_link_text(&p.document, node, &p.base, &p.origin)
-        }))
+        };
+        // A sheet that is here needs no rendering update, which only starts loads. A page may
+        // read each of its sheets in the `load` event of the link.
+        match host.with_current_document(doc, text) {
+            Some(text) => Ok(Some(text)),
+            None => Ok(host.with_fresh_page(doc, text)),
+        }
     }
     fn set_link_sheet_text(
         &mut self,
         doc: &mut Document,
         node: NodeId,
-        text: &str,
+        text: std::sync::Arc<str>,
     ) -> Result<bool, LayoutError> {
         let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
-        Ok(slot.as_mut().ok_or_else(gone)?.with_fresh_page(doc, |h| {
-            let p = &mut h.page;
-            let taken = p
-                .sheet_cache
-                .set_link_text(&p.document, node, (&p.base, &p.origin), text);
-            if taken {
-                p.dirty.sheets_changed();
-            }
-            taken
-        }))
+        Ok(slot
+            .as_mut()
+            .ok_or_else(gone)?
+            .with_current_document(doc, |h| {
+                let p = &mut h.page;
+                let taken =
+                    p.sheet_cache
+                        .set_link_text(&p.document, node, (&p.base, &p.origin), text);
+                if taken {
+                    p.dirty.sheets_changed();
+                }
+                taken
+            }))
     }
     fn hits(&mut self, doc: &mut Document, x: f32, y: f32) -> Result<Vec<NodeId>, LayoutError> {
         let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
@@ -1498,7 +1559,7 @@ impl LayoutHost for PageLease {
         Ok(slot
             .as_mut()
             .ok_or_else(gone)?
-            .with_fresh_styles(doc, shown))
+            .with_fresh_styles(doc, None, shown))
     }
     fn rendered_text(
         &mut self,
@@ -1687,11 +1748,17 @@ impl LayoutHost for PageLease {
         for n in host.page.transitions.catch_up(above) {
             host.page.dirty.animate_element(doc, n);
         }
-        let value = |h: &mut PageHost| h.snapshot().computed_value(node, pseudo, property);
-        Ok(if reads_layout(property) {
-            host.with_fresh_page(doc, value)
-        } else {
-            host.with_fresh_styles(doc, value)
+        let of = (pseudo == Pseudo::None).then_some(node);
+        let known = host.with_fresh_styles(doc, of, |h| {
+            let page = h.snapshot();
+            (!page.needs_layout(node, pseudo, property))
+                .then(|| page.computed_value(node, pseudo, property))
+        });
+        Ok(match known {
+            Some(value) => value,
+            None => {
+                host.with_fresh_page(doc, |h| h.snapshot().computed_value(node, pseudo, property))
+            }
         })
     }
 }
@@ -1727,6 +1794,16 @@ impl View {
             self.page = Some(page);
             return None;
         };
+        // The frames whose documents the script can reach.
+        let mut loans = Loans::default();
+        if !page.subframes.is_empty()
+            && let Some(agent) = &host.agent
+        {
+            let env = page.layout_env();
+            loans = Loans::take(&mut page.subframes, agent, None, &env);
+            loans.open(None);
+        }
+        page.frames_lent = !loans.is_empty();
         let slot = host.layout_slot();
         let doc = std::mem::replace(&mut page.document, Document::new());
         let mut env = self.take_flush_env();
@@ -1739,83 +1816,181 @@ impl View {
         *slot.borrow_mut() = Some(Box::new(PageLease(lease.clone())));
         let mut run = Run {
             view: self,
-            slot,
             lease,
             host: Some(host),
-            doc: Some(doc),
-        };
-        let (Some(host), Some(doc)) = (run.host.as_mut(), run.doc.as_mut()) else {
-            return None;
+            doc,
+            lent: false,
+            loans,
+            runner: None,
         };
         // A panic inside the context (an engine bug the page reached) ends scripting for the
         // page, not the view: see `ScriptHost::guarded`.
-        let result = host.guarded(doc, |host, doc| {
+        let result = run.host.as_mut()?.guarded(&mut run.doc, |host, doc| {
             let result = f(host, doc);
             host.schedule_inserted(doc);
             result
         });
+        run.start_inserted();
         drop(run);
         // A pump paints what the script made stale. Without one the page is whole again now, but
         // for what has changed since.
         if self.anim_now.is_none()
             && let Some(page) = &mut self.page
-            && page.paint_stale
+            && page.needs_paint()
             && page.dirty.is_clean()
             && !page.document.has_pending_mutations()
         {
-            page.rebuild_paint(self.scroll_y);
+            page.refresh_paint(self.scroll_y);
             self.counters.display_list_builds += 1;
             self.invalidate_frame();
         }
         self.apply_script_history();
         result
     }
+
+    /// Runs `f` with the script of the frame whose window is `window` and its document, like
+    /// `frames::FrameDoc::lend`, with every other document that the script can reach lent to its
+    /// own context: the frames of the same origin and the page, if that has it too (see the
+    /// `frames::shared` module). `None` when there is no such frame, or it runs no scripts.
+    pub(crate) fn run_in_shared_frame<R>(
+        &mut self,
+        window: WindowId,
+        f: impl FnOnce(&mut FrameScript, &mut Document, &FrameLayout) -> R,
+    ) -> Option<(R, bool)> {
+        let page = self.page.as_mut()?;
+        let agent = page.subframes.agent_of(window)?;
+        let with_page = page.script.as_mut().is_some_and(|host| {
+            let shares = host.agent.as_ref().is_some_and(|a| a.is(&agent));
+            // The frame reaches the page's document whether the page has run a script or not.
+            shares && !host.disabled && host.event_loop().is_some()
+        });
+        let layout_env = page.layout_env();
+        let mut page = self.page.take()?;
+        let mut host = page.script.take_if(|_| with_page);
+        let mut loans = Loans::take(&mut page.subframes, &agent, Some(window), &layout_env);
+        loans.open(Some(window));
+        page.frames_lent = true;
+        let mut waited = Default::default();
+        if let Some(host) = &mut host {
+            host.rest();
+            waited = host.waiting();
+            std::mem::swap(&mut *host.cell.borrow_mut(), &mut page.document);
+        }
+        let mut env = self.take_flush_env();
+        env.for_script = true;
+        let lease = Rc::new(RefCell::new(Some(PageHost {
+            page,
+            env,
+            tree: None,
+        })));
+        if let Some(host) = &host {
+            *host.layout_slot().borrow_mut() = Some(Box::new(PageLease(lease.clone())));
+        }
+        let mut run = Run {
+            view: self,
+            lease,
+            doc: Document::new(),
+            lent: host.is_some(),
+            host,
+            loans,
+            runner: Some(window),
+        };
+        let result = run.loans.run(window, f);
+        run.start_inserted();
+        let changed = run.finish();
+        let after = run.host.as_ref().map(ScriptHost::waiting);
+        drop(run);
+        if after.is_some_and(|after| after != waited)
+            || (self.page.as_ref()).is_some_and(|p| p.document.has_pending_mutations())
+        {
+            self.wake();
+        }
+        self.apply_script_history();
+        Some((result?, changed))
+    }
 }
 
-/// The state of one [`View::run_in_page`]; puts everything back when it drops.
+/// The state of one [`View::run_in_page`] or [`View::run_in_shared_frame`]; puts everything back
+/// when it drops.
 struct Run<'v> {
     view: &'v mut View,
-    slot: LayoutSlot,
     lease: Rc<RefCell<Option<PageHost>>>,
+    /// The page's; `None` if a frame runs that does not reach the page.
     host: Option<ScriptHost>,
-    doc: Option<Document>,
+    /// The page's document, if the page has a host.
+    doc: Document,
+    /// That is in the cell of the page's context, for the script of a frame.
+    lent: bool,
+    loans: Loans,
+    /// The window of the frame that runs, if it is not the page.
+    runner: Option<WindowId>,
+}
+
+impl Run<'_> {
+    /// Takes the documents out of the contexts, and with that the page out of their reach.
+    fn close(&mut self) {
+        self.loans.close();
+        if let Some(host) = &self.host {
+            *host.layout_slot().borrow_mut() = None;
+            if std::mem::take(&mut self.lent)
+                && let Ok(mut cell) = host.cell.try_borrow_mut()
+            {
+                std::mem::swap(&mut *cell, &mut self.doc);
+            }
+        }
+    }
+
+    /// The script is done: starts the scripts that it inserted in documents of others.
+    fn start_inserted(&mut self) {
+        if self.runner.is_none() && self.loans.is_empty() {
+            return;
+        }
+        self.close();
+        if let Some(host) = &mut self.host {
+            host.rest();
+        }
+        self.loans.start_inserted(self.runner);
+        if let Some(host) = &mut self.host
+            && host.wake()
+            && self.runner.is_some()
+            && self.doc.has_pending_mutations()
+        {
+            host.guarded(&mut self.doc, ScriptHost::schedule_inserted);
+        }
+    }
+
+    /// Puts everything back; returns whether a frame changed. Nothing the second time.
+    fn finish(&mut self) -> bool {
+        self.close();
+        let Some(PageHost { mut page, env, .. }) = self.lease.borrow_mut().take() else {
+            return false;
+        };
+        let mut events = Vec::new();
+        if let Some(mut host) = self.host.take() {
+            page.document = std::mem::replace(&mut self.doc, Document::new());
+            // It has the engine while no other document runs.
+            host.wake();
+            let own = host.take_events().into_iter();
+            events.extend(own.map(|e| (page.url.clone(), e)));
+            page.script = Some(host);
+        }
+        let left = std::mem::take(&mut self.loans).give_back(&mut page.subframes, self.runner);
+        page.frames_lent = false;
+        page.paint_stale |= left.changed | std::mem::take(&mut page.frames_missed);
+        self.view.put_flush_env(env);
+        self.view.page = Some(page);
+        events.extend(left.events);
+        self.view.frame_events(events);
+        if left.work {
+            self.view.wake();
+        }
+        left.changed
+    }
 }
 
 impl Drop for Run<'_> {
     fn drop(&mut self) {
-        // Close the lease first: nothing can reach the page through the context any more.
-        *self.slot.borrow_mut() = None;
-        let Some(PageHost { mut page, env, .. }) = self.lease.borrow_mut().take() else {
-            return;
-        };
-        if let Some(doc) = self.doc.take() {
-            page.document = doc;
-        }
-        let host = self.host.take();
-        let events = host.as_ref().map(|h| h.take_events()).unwrap_or_default();
-        page.script = host;
-        let (nav, url) = (page.nav, page.url.clone());
-        self.view.put_flush_env(env);
-        self.view.page = Some(page);
-        for event in events {
-            match event {
-                crate::script::ScriptEvent::View(event) => self.view.events.push_back(event),
-                blocked => {
-                    if let Some(nav) = nav {
-                        let url = if let crate::script::ScriptEvent::ExternalBlocked(u) = blocked {
-                            u
-                        } else {
-                            url.clone()
-                        };
-                        self.view.events.push_back(ViewEvent::ResourceBlocked {
-                            nav,
-                            url,
-                            destination: crate::Destination::Script,
-                        });
-                    }
-                }
-            }
-        }
+        self.finish();
     }
 }
 
@@ -2108,7 +2283,8 @@ fn update(
     let kept = !dirty.needs_layout()
         && (outcome.kind == lode_css::ChangeKind::None
             || (outcome.kind < lode_css::ChangeKind::Layout
-                && lode_layout::repaint_styles(&mut layout, doc, &styles, &outcome.painted)));
+                && lode_layout::repaint_styles(&mut layout, doc, &styles, &outcome.painted)
+                    .is_some()));
     if !kept {
         (layout, _) = lode_layout::layout_with_images(
             doc,

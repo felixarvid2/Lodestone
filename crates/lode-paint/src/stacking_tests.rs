@@ -61,6 +61,7 @@ fn list(root: LayoutBox) -> DisplayList {
         document_width: 100.0,
         canvas_background: Color::WHITE,
         scroll_offsets: Default::default(),
+        tree_order: Default::default(),
     })
 }
 
@@ -281,6 +282,7 @@ fn deeply_nested_contexts_do_not_overflow_the_stack() {
         document_width: 100.0,
         canvas_background: Color::WHITE,
         scroll_offsets: Default::default(),
+        tree_order: Default::default(),
     };
     assert_eq!(build_display_list(&t).items.len(), 50_002);
     std::mem::forget(t); // avoid recursive drop overflow

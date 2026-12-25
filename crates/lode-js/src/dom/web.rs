@@ -36,7 +36,7 @@ struct Secure(bool);
 pub(super) fn secure(ctx: &Context) -> bool {
     ctx.get_data::<Secure>().is_some_and(|s| s.0)
 }
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     /// Set from trusted window ancestry before the document is installed.
     pub fn set_secure_context(&mut self, secure: bool) {
         self.ctx.insert_data(Secure(secure));
@@ -161,7 +161,7 @@ fn structured_clone(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
         None => JsValue::undefined(),
     };
     let transfer = Transferables::read_buffers(&list, &proto, ctx)?;
-    let copy = HistoryState::bounded_copy(value, &proto, ctx, &[], MAX_DATA_BYTES)?;
+    let copy = HistoryState::message_copy(value, &proto, ctx, &[], MAX_DATA_BYTES)?;
     transfer.check(&proto, ctx)?;
     transfer.detach(ctx)?;
     copy.read(ctx)
@@ -209,11 +209,12 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
             (&d, "toLocaleTimeString", lazy::METHOD | lazy::LANGUAGE),
         ],
     )?;
-    lazy.defer(
+    let ensure = lazy.defer(
         ctx,
         &wasm::BINDING,
         &[(&global, "WebAssembly", lazy::HIDDEN)],
     )?;
+    super::navigation::lend(ctx, lazy.record(), "wasm", ensure)?;
     lazy.defer(ctx, &PATTERN, &[(&global, "URLPattern", lazy::HIDDEN)])?;
     blob::install(ctx)?;
     compression::install(ctx);

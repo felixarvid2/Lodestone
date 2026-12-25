@@ -26,17 +26,21 @@
             writable:true,enumerable:true,configurable:true});
         return out;
     };
+    // The two lists of a change event, by the event: the interface has them as accessors.
+    const lists=new WeakMap(),listsOf=Function.call.bind(WeakMap.prototype.get),keepLists=Function.call.bind(WeakMap.prototype.set);
+    const Type=TypeError;
     class CookieChangeEvent extends EventCtor{
         constructor(type,init={}){
             super(type,init);
-            for(const k of ["changed","deleted"])def(this,k,{__proto__:null,value:freeze(arrayFrom(init[k]??[]))});
+            keepLists(lists,this,{__proto__:null,changed:freeze(arrayFrom(init.changed??[])),deleted:freeze(arrayFrom(init.deleted??[]))});
         }
     }
+    for(const k of ["changed","deleted"])def(CookieChangeEvent.prototype,k,{__proto__:null,enumerable:true,configurable:true,
+        get(){const l=listsOf(lists,this);if(!l)throw new Type("Illegal invocation");return l[k]}});
     // Made by the original Event constructor, so that a parent the page swaps never runs.
     function changeEvent(changed,deleted){
         const event=construct(EventCtor,["change"],CookieChangeEvent);
-        def(event,"changed",{__proto__:null,value:freeze(changed)});
-        def(event,"deleted",{__proto__:null,value:freeze(deleted)});
+        keepLists(lists,event,{__proto__:null,changed:freeze(changed),deleted:freeze(deleted)});
         return event;
     }
     const same=(a,b)=>a.name===b.name&&a.domain===b.domain&&a.path===b.path;

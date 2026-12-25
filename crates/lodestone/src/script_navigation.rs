@@ -318,7 +318,7 @@ impl ScriptNavigation {
     /// replaces the document URL as the referrer source (a `blob:` document's `blob:` URL, which
     /// sends none).
     pub(crate) fn frame(
-        url: Url,
+        (url, shown): (Url, Url),
         referrer_source: Option<Url>,
         header_policy: lode_net::ReferrerPolicy,
     ) -> Self {
@@ -332,7 +332,7 @@ impl ScriptNavigation {
         let queue = Rc::clone(&pending);
         let scripts = LinkScripts::default();
         let script_queue = Rc::clone(&scripts);
-        let model = Navigation::new(
+        let mut model = Navigation::new(
             url,
             position,
             document_base,
@@ -391,6 +391,7 @@ impl ScriptNavigation {
                 *queue.borrow_mut() = vec![action];
             },
         );
+        model.show(shown);
         Self {
             model: Rc::new(RefCell::new(model)),
             pending,

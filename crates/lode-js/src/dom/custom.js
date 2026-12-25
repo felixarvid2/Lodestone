@@ -1,6 +1,6 @@
 // The per-document registry and reactions. The eager DOM entry points
 // only use this record once a definition has been accepted.
-(function(P,expose,C,watch,local,take,inside){
+(function(P,expose,C,watch,local,take,inside,staleOwners){
     "use strict";
     const apply=P.reflectApply, construct=C.construct, setProto=P.setPrototypeOf;
     const type=C.type, owner=C.owner, connected=C.connected, first=C.first, next=C.next;
@@ -72,7 +72,7 @@
             watch(el);
         }catch(e){report(e);return}finally{building=outer;depth--}
         for(let i=0;i<initial.length;i++)invoke(el,"attributeChangedCallback",initial[i]);
-        controls.sync(invoke);
+        if(staleOwners())controls.sync(invoke);
         if(wasConnected)invoke(el,"connectedCallback",[]);
     }
     function tree(root,filter){
@@ -104,7 +104,7 @@
             if(key==="connectedCallback"&&state(instances,el)===undefined)upgrade(el);
             else invoke(el,key,args);
         }
-        controls.sync(invoke);
+        if(staleOwners())controls.sync(invoke);
     }
     function adopt(doc,n){
         const old=owner(n), moved=old!==doc && size(defs)?tree(n,e=>!!state(instances,e)):[];

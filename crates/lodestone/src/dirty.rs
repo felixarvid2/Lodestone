@@ -52,6 +52,8 @@ pub(crate) struct DirtySet {
     images: Vec<NodeId>,
     /// The canvases that were drawn on.
     canvases: NodeSet,
+    /// What the user edits changed, which shows in the paint alone.
+    edited: bool,
 }
 
 impl DirtySet {
@@ -115,6 +117,7 @@ impl DirtySet {
         self.roots.clear();
         self.images.clear();
         self.canvases.clear();
+        self.edited = false;
     }
 
     /// Takes the canvases whose pixels changed.
@@ -162,6 +165,11 @@ impl DirtySet {
 
     pub(crate) fn needs_redraw(&self) -> bool {
         self.seen & REDRAW != 0
+    }
+
+    /// Whether more than an inline `<svg>` is to be painted again although no style changed.
+    pub(crate) fn needs_new_paint(&self) -> bool {
+        self.edited
     }
 
     /// Takes the elements of [`DirtySet::images_arrived`]; `None` when it was not called.
@@ -264,8 +272,9 @@ impl DirtySet {
         }
         // The subtrees that were looked through: those of a loop that moves one are the same.
         let mut seen = NodeSet::default();
+        let torn = lode_css::form_controls_torn_out(doc, &batch.records);
         for m in &batch.records {
-            let form = || lode_css::changes_form_state(doc, m);
+            let form = || lode_css::changes_form_state(doc, m, torn);
             match m {
                 Mutation::Attribute { node, name } => {
                     if !connected(doc, *node) {
@@ -298,7 +307,9 @@ impl DirtySet {
                         if styles.generated_content_reads_attr(*node, name) {
                             bits |= LAYOUT_SELF;
                         }
-                        if draws_nothing(doc, styles, *node) {
+                        if draws_nothing(doc, styles, *node)
+                            || crate::images::only_drawn(doc, *node, name)
+                        {
                             bits &= !LAYOUT_SELF;
                         }
                         self.mark(doc, *node, bits);
@@ -380,7 +391,10 @@ impl DirtySet {
                     }
                 }
                 // Only what is painted over the boxes: the caret, the selection, the highlights.
-                Mutation::Editing { .. } => self.redraw(),
+                Mutation::Editing { .. } => {
+                    self.edited = true;
+                    self.redraw();
+                }
                 Mutation::Canvas { node } => {
                     self.canvases.insert(*node);
                 }

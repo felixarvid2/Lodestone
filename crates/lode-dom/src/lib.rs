@@ -525,6 +525,9 @@ pub fn shows_images(e: &ElementData) -> bool {
         )
 }
 
+/// See [`Document::may_have_handlers`].
+const MAX_HANDLER_NAMES: usize = 64;
+
 /// Whether the `style` attribute has `cq` in it, in any case.
 fn style_has_cq(element: &ElementData) -> bool {
     element.attr("style").is_some_and(|s| {
@@ -720,6 +723,9 @@ pub struct Document {
     had_images: bool,
     /// Whether a `style` attribute ever had `cq` in it.
     had_cq: bool,
+    /// The names in lower case, without a prefix, of the attributes from `on` that elements ever
+    /// had, when they are at most [`MAX_HANDLER_NAMES`]; more are not told apart.
+    had_handlers: Vec<String>,
     /// Where the HTML parser saw the values of some attributes start in the document's source
     /// (see [`Document::note_attribute_start`]), per element.
     attribute_starts: NodeMap<Vec<AttributeStart>>,
@@ -797,6 +803,7 @@ impl Document {
             had_base: false,
             had_images: false,
             had_cq: false,
+            had_handlers: Vec::new(),
             attribute_starts: NodeMap::default(),
             attribute_start_count: 0,
         }
@@ -1452,6 +1459,7 @@ impl Document {
             if name == "style" && !self.had_cq {
                 self.had_cq = self.element(*node).is_some_and(style_has_cq);
             }
+            self.note_handler(name);
         }
         if matches!(
             m,
@@ -2007,6 +2015,34 @@ impl Document {
         self.had_base |= element.name == "base";
         self.had_images |= shows_images(element);
         self.had_cq |= style_has_cq(element);
+        element
+            .attrs
+            .iter()
+            .for_each(|a| self.note_handler(&a.name));
+    }
+
+    fn note_handler(&mut self, name: &str) {
+        let on = |n: &str| {
+            n.as_bytes()
+                .get(..2)
+                .is_some_and(|b| b.eq_ignore_ascii_case(b"on"))
+        };
+        if on(name)
+            && self.had_handlers.len() <= MAX_HANDLER_NAMES
+            && !self
+                .had_handlers
+                .iter()
+                .any(|h| h.eq_ignore_ascii_case(name))
+        {
+            self.had_handlers.push(name.to_ascii_lowercase());
+        }
+    }
+
+    /// Whether an element can have one of the event handler content attributes `names` (in lower
+    /// case): when none can, nobody has to look for one.
+    pub fn may_have_handlers(&self, names: &[&str]) -> bool {
+        self.had_handlers.len() > MAX_HANDLER_NAMES
+            || self.had_handlers.iter().any(|h| names.contains(&&**h))
     }
 
     /// Whether the document can have an element that [`shows_images`] holds for: when it cannot,
@@ -3431,5 +3467,28 @@ mod tests {
         d.collect();
         let b = el(&mut d, "b");
         assert_eq!(format!("{b:?}"), "#1g1");
+    }
+
+    #[test]
+    fn handler_attributes_are_noticed_however_they_come() {
+        let mut d = Document::new();
+        let a = el(&mut d, "a");
+        assert!(!d.may_have_handlers(&["onwheel", "onclick"]));
+        d.set_attribute(a, "onWheel", "x()");
+        assert!(d.may_have_handlers(&["onwheel"]));
+        assert!(!d.may_have_handlers(&["onclick"]));
+        let on = Attribute::new("onclick", "y()");
+        let b = d.create_element("b", vec![on]);
+        assert!(d.may_have_handlers(&["onkeydown", "onclick"]));
+        // The names of another document come along.
+        let mut other = Document::new();
+        other.take_node(&mut d, b).unwrap();
+        assert!(other.may_have_handlers(&["onclick"]));
+        // Too many are not told apart.
+        for i in 0..MAX_HANDLER_NAMES {
+            d.set_attribute(a, &format!("on{i}"), "");
+        }
+        assert!(d.may_have_handlers(&["onkeydown"]));
+        assert!(d.had_handlers.len() <= MAX_HANDLER_NAMES + 1);
     }
 }

@@ -298,7 +298,7 @@ pub(super) fn context(ctx: &Context) -> Option<Arc<FontContext>> {
         .clone()
 }
 
-impl crate::JsContext {
+impl crate::JsCtx<'_> {
     pub fn set_font_registry(&mut self, registry: Registry) {
         self.ctx.insert_data(registry);
     }
