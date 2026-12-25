@@ -518,7 +518,8 @@ impl Animations {
             (stack.due, stack.told) = (None, None);
             self.awake = true;
         }
-        let changed = stack.sample(key, at, events);
+        // Nor does it get new values because something else was restyled.
+        let changed = stack.due.is_none() && stack.sample(key, at, events);
         if stack.runs.iter().any(|r| r.effect.scroll.is_some()) {
             self.driven.insert(key);
         } else {
