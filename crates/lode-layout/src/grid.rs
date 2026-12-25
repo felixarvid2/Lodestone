@@ -237,6 +237,7 @@
 //! expansion of the names of a repeat at most [`MAX_EXPANDED_LINE_NAMES`], and
 //! `grid-template-areas` at most 1000 rows, columns and names each (`MAX_GRID_AREAS`).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -387,7 +388,7 @@ fn subgrid_template(
     axis: &SubgridAxis,
     extra: Option<&TemplateExtra>,
     areas: Option<(&GridTemplateAreas, bool)>,
-) -> AxisTemplate {
+) -> AxisTemplate<'static> {
     let n = axis.sizes.len();
     let tracks = axis
         .sizes
@@ -477,7 +478,7 @@ fn subgrid_template(
         }
     }
     AxisTemplate {
-        tracks,
+        tracks: Cow::Owned(tracks),
         lines,
         fit: None,
         repeats: 0,
@@ -1094,12 +1095,17 @@ fn place_rows(
 /// The tracks of the implicit grid: `lead` implicit tracks, the explicit ones, then implicit
 /// ones up to `total`. Implicit tracks cycle through `auto`; the cycle is anchored at the
 /// explicit grid's edge on both sides (CSS Grid 1 §7.6).
-fn track_list(
-    explicit: &[TrackSize],
+fn track_list<'a>(
+    explicit: &Tracks<'a>,
     auto: &[TrackSize],
     lead: usize,
     total: usize,
-) -> Vec<TrackSize> {
+) -> Tracks<'a> {
+    if let (0, Cow::Borrowed(tracks)) = (lead, explicit)
+        && total <= tracks.len()
+    {
+        return Cow::Borrowed(&tracks[..total]);
+    }
     let auto_at = |i: usize| auto.get(i).cloned().unwrap_or(TrackSize::AUTO);
     (0..total)
         .map(|i| {
@@ -1126,10 +1132,15 @@ fn track_list(
 /// Most line names the explicit grid of one axis keeps after `repeat()` expansion.
 pub(crate) const MAX_EXPANDED_LINE_NAMES: usize = 10_000;
 
+/// The track sizes of an axis: those of the style itself, or a list made from them.
+type Tracks<'a> = Cow<'a, [TrackSize]>;
+
 /// The explicit grid of one axis: its tracks, its lines and the repeated tracks that collapse
 /// when empty (`auto-fit`).
-pub(crate) struct AxisTemplate {
-    pub tracks: Vec<TrackSize>,
+pub(crate) struct AxisTemplate<'a> {
+    /// Those of the style itself unless something is repeated in between: grids inside each
+    /// other are measured again and again, each with up to thousands of tracks.
+    pub tracks: Tracks<'a>,
     pub lines: AxisLines,
     /// Track indices (in the explicit grid) of the `auto-fit` repetitions.
     pub fit: Option<Range<usize>>,
@@ -1237,14 +1248,14 @@ fn repeat_count(
 /// `hypothetical` is the size of the repeat's tracks from the items' content, when it has
 /// content-sized tracks (see [`hypothetical_repeat`]).
 #[inline(never)]
-pub(crate) fn axis_template(
-    template: &[TrackSize],
+pub(crate) fn axis_template<'a>(
+    template: &'a [TrackSize],
     extra: Option<&TemplateExtra>,
     areas: Option<(&GridTemplateAreas, bool)>,
     avail: Option<f32>,
     gap: f32,
     hypothetical: Option<&[f64]>,
-) -> AxisTemplate {
+) -> AxisTemplate<'a> {
     let mut names: Vec<(usize, Arc<str>)> = Vec::new();
     let mut repeats = 0;
     let (tracks, fit) = match extra {
@@ -1280,9 +1291,9 @@ pub(crate) fn axis_template(
                 }
             }
             tracks.extend_from_slice(&template[at.min(template.len())..]);
-            (tracks, fit)
+            (Cow::Owned(tracks), fit)
         }
-        None => (template.to_vec(), None),
+        None => (Cow::Borrowed(template), None),
     };
     let area_tracks = areas.map_or(0, |(a, columns)| if columns { a.cols } else { a.rows });
     let mut lines = AxisLines::new(tracks.len().max(area_tracks));
@@ -1313,7 +1324,7 @@ pub(crate) fn axis_template(
 #[inline(never)]
 fn collapse_tracks(
     areas: &mut [Area],
-    defs: &mut Vec<TrackSize>,
+    defs: &mut Tracks<'_>,
     total: &mut usize,
     lead: usize,
     fit: &Range<usize>,
@@ -1369,7 +1380,7 @@ fn collapse_tracks(
             keep.push(d.clone());
         }
     }
-    *defs = keep;
+    *defs = Cow::Owned(keep);
     *total -= removed;
     out
 }
@@ -2761,14 +2772,14 @@ fn stretches_rows(cs: &ComputedStyle) -> bool {
 
 /// The explicit grids of both axes of a grid container (`col_avail` / `row_avail` are the sizes
 /// that auto repeats fill, when definite).
-fn grid_templates(
-    cs: &ComputedStyle,
+fn grid_templates<'a>(
+    cs: &'a ComputedStyle,
     col_avail: Option<f32>,
     row_avail: Option<f32>,
     col_gap: f32,
     row_gap: f32,
     col_hypothetical: Option<&[f64]>,
-) -> (AxisTemplate, AxisTemplate) {
+) -> (AxisTemplate<'a>, AxisTemplate<'a>) {
     let areas = cs.grid_template_areas.as_deref();
     (
         axis_template(
@@ -2791,11 +2802,11 @@ fn grid_templates(
 }
 
 /// What [`BlockLayout::grid_setup`] decides before the items are measured.
-struct GridSetup<'b> {
+struct GridSetup<'b, 'c> {
     items: Vec<GItem<'b>>,
     col_sizes: Vec<f32>,
     col_pos: Vec<f32>,
-    row_defs: Vec<TrackSize>,
+    row_defs: Tracks<'c>,
     /// The column and row gaps.
     gaps: (f32, f32),
     /// The explicit lines of both axes, for the subgrid contexts of the items.
@@ -2827,7 +2838,7 @@ struct GridRows {
 
 /// The used tracks of `setup` as scripts see them: with the collapsed ones, of size 0.
 #[inline(never)]
-fn used_tracks(setup: &GridSetup<'_>, rows: &GridRows) -> crate::GridTracks {
+fn used_tracks(setup: &GridSetup<'_, '_>, rows: &GridRows) -> crate::GridTracks {
     let axis = |i: usize, sizes: &[f32], lead: usize| {
         (!setup.subgrid[i]).then(|| {
             let mut sizes = sizes.to_vec();
@@ -2879,7 +2890,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
     /// Measures the items of `setup` in their columns (see [`Self::layout_grid`]).
     #[inline(never)]
-    fn grid_measure(&self, setup: &mut GridSetup<'_>, rtl: bool) {
+    fn grid_measure(&self, setup: &mut GridSetup<'_, '_>, rtl: bool) {
         let env = SubgridEnv {
             col_lines: &setup.col_lines,
             row_lines: &setup.row_lines,
@@ -2895,7 +2906,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     #[inline(never)]
     fn grid_final<'b>(
         &self,
-        setup: &mut GridSetup<'b>,
+        setup: &mut GridSetup<'b, '_>,
         rows: &GridRows,
         cs: &ComputedStyle,
         area: FlexArea,
@@ -3785,14 +3796,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// measured). Out of line, and boxed, so that its many temporaries stay off the frame of
     /// [`Self::layout_grid`], which is on the stack once per nesting level.
     #[inline(never)]
-    fn grid_setup<'b>(
+    fn grid_setup<'b, 'c>(
         &self,
         container: &'b BoxNode,
         boxes: &'b [BoxNode],
         abs: &[AbsChild],
-        cs: &ComputedStyle,
+        cs: &'c ComputedStyle,
         area: FlexArea,
-    ) -> Box<GridSetup<'b>> {
+    ) -> Box<GridSetup<'b, 'c>> {
         let cbw = area.width;
         let mut ordered: Vec<&'b BoxNode> = boxes.iter().collect();
         ordered.sort_by_key(|b| b.style.order);
@@ -3932,7 +3943,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
     /// The row sizes and offsets and the height of a grid whose items are measured. No layout.
     #[inline(never)]
-    fn grid_rows(&self, setup: &mut GridSetup<'_>, cs: &ComputedStyle, area: FlexArea) -> GridRows {
+    fn grid_rows(
+        &self,
+        setup: &mut GridSetup<'_, '_>,
+        cs: &ComputedStyle,
+        area: FlexArea,
+    ) -> GridRows {
         // A row subgrid has exactly the parent's rows across its span, at the parent's gap.
         if let Some(axis) = setup.row_axis.take() {
             let sizes = axis.sizes;
@@ -4018,13 +4034,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// and returns the placement with the track sizes of both axes (empty `auto-fit` repeats
     /// collapsed).
     #[inline(never)]
-    fn grid_plan(
+    fn grid_plan<'c>(
         &self,
         cs: &ComputedStyle,
         styles: &[&ComputedStyle],
-        col_t: &AxisTemplate,
-        row_t: &AxisTemplate,
-    ) -> (Placement, [Vec<TrackSize>; 2], [Vec<usize>; 2]) {
+        col_t: &AxisTemplate<'c>,
+        row_t: &AxisTemplate<'c>,
+    ) -> (Placement, [Tracks<'c>; 2], [Vec<usize>; 2]) {
         let budget = self.grid_track_budget.get();
         let cap = if budget == 0 {
             FALLBACK_TRACKS

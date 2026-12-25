@@ -138,6 +138,7 @@ pub(in crate::dom) fn create_document(
     }
     let parsed = Shared::new(ctx, Rc::new(RefCell::new(doc)), page.protos.clone(), false);
     parsed.xml.set(mime);
+    parsed.attach_layout(super::super::cssom::unrendered());
     let result = wrap(&parsed, root)?;
     registry.borrow_mut().push(Rc::downgrade(&parsed));
     Ok(result)

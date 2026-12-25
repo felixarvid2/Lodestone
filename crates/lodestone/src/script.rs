@@ -511,6 +511,23 @@ fn has_handler_attribute(doc: &Document) -> bool {
 }
 
 impl ScriptHost {
+    /// Gives the blank frames of the document, the one of the window `own`, what its scripts
+    /// wrote into them. Returns whether a frame has something new to load.
+    pub(crate) fn write_frames(
+        &self,
+        own: lode_js::dom::windows::WindowId,
+        tree: &crate::windows::Tree,
+    ) -> bool {
+        let Some(el) = &self.el else {
+            return false;
+        };
+        let mut changed = false;
+        for w in el.js().written_frames() {
+            changed |= (tree.borrow_mut()).write(own, w.iframe, w.html, w.opened);
+        }
+        changed
+    }
+
     pub(crate) fn new(header_csp: Csp) -> Self {
         ScriptHost {
             reports: Default::default(),

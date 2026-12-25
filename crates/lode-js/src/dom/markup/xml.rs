@@ -392,6 +392,13 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         if s.xml.get().is_some() {
             return Err(s.exc("InvalidStateError", "Expected HTML document"));
         }
+        if s.frame.get().is_some() {
+            if action == "close" {
+                s.insertion.borrow_mut().finish();
+                return Ok(JsValue::undefined());
+            }
+            s.insertion.borrow_mut().start();
+        }
         if action == "close" {
             if s.opened.replace(false) {
                 s.ready.set(dom::ReadyState::Complete)

@@ -5880,6 +5880,12 @@ impl FlushEnv {
 /// and before the layout (see [`transitions::settle`]): one restyle pass for their elements, one
 /// layout, one `FrameInvalidated`.
 fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
+    if !env.for_script
+        && let (Some(script), Some(window), Some(tree)) =
+            (&mut page.script, &page.window, &page.frame_env.windows)
+    {
+        page.paint_stale |= script.write_frames(window.id(), tree);
+    }
     // Scroll-driven animations can change the styles, which can change layout and with it the
     // scroll ranges: run a few style/layout passes until the animated values settle.
     for _ in 0..4 {

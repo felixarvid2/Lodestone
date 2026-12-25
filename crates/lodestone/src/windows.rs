@@ -20,6 +20,7 @@ use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -87,6 +88,28 @@ struct FrameWindow {
     id: WindowId,
     /// Nothing has been loaded in the frame yet: it shows `about:blank`.
     blank: bool,
+    /// What the scripts of the parent document made of that `about:blank`.
+    written: Option<Written>,
+}
+
+/// The markup that scripts gave a blank frame (see `lode_js::dom::windows::blank`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Written {
+    pub(crate) text: Arc<str>,
+    /// How many times the document was opened: each makes a `load` event of its own.
+    pub(crate) opened: u32,
+    /// How many such documents the frame has been given.
+    count: u32,
+}
+
+/// Documents that scripts can give one blank frame. Later changes are not shown.
+const MAX_WRITTEN_DOCUMENTS: u32 = 64;
+
+/// The scripts in `html`, the start tags with what follows up to the end tag.
+fn script_texts(html: &str) -> impl Iterator<Item = &str> {
+    html.split("<script")
+        .skip(1)
+        .map(|s| s.split("</script").next().unwrap_or(s))
 }
 struct Entry {
     /// Which document of the window this is: a later one may take its place before the handle
@@ -314,8 +337,42 @@ impl WindowTree {
             FrameWindow {
                 id: *next,
                 blank: true,
+                written: None,
             }
         })
+    }
+
+    /// The scripts of the window `parent` changed the document of its blank frame `iframe`.
+    /// Returns whether the frame loads it. Scripts in there that have run are not run again
+    /// because something beside them changed.
+    pub(crate) fn write(
+        &mut self,
+        parent: WindowId,
+        iframe: NodeId,
+        text: String,
+        opened: u32,
+    ) -> bool {
+        let written = &mut self.frame_window(parent, iframe).written;
+        let count = written.as_ref().map_or(0, |w| w.count);
+        let ran = written.as_ref().is_some_and(|w| {
+            w.opened == opened
+                && w.text.contains("<script")
+                && script_texts(&w.text).eq(script_texts(&text))
+        });
+        if ran || count >= MAX_WRITTEN_DOCUMENTS {
+            return false;
+        }
+        *written = Some(Written {
+            text: text.into(),
+            opened,
+            count: count + 1,
+        });
+        true
+    }
+
+    /// What the scripts of `parent` gave its blank frame `iframe`.
+    pub(crate) fn written(&self, parent: WindowId, iframe: NodeId) -> Option<Written> {
+        self.frames.get(&(parent, iframe))?.written.clone()
     }
 
     /// The parent window and element of the frame whose window is `id`.

@@ -1439,3 +1439,175 @@ impl Fetcher for WithJar {
         Some(Arc::new(self.1.clone()))
     }
 }
+
+/// Runs `script` in a page with nothing else, and pumps until there are `lines` lines.
+fn with_page_script(script: &str, lines: usize) -> (View, Vec<ViewEvent>) {
+    let mock = page(&format!("<!doctype html><body><script>{script}</script>"));
+    let (mut v, mut events) = run(mock);
+    wait_for(&mut v, &mut events, lines);
+    (v, events)
+}
+
+#[test]
+fn the_document_of_a_blank_frame_is_there_at_once() {
+    big_stack(|| {
+        // The hidden box airbnb.se measures the font size with: a frame in a closed shadow
+        // root, filled in the task that made it.
+        let (_, events) = with_page_script(
+            r#"
+            const host = document.createElement('div');
+            const root = host.attachShadow({ mode: 'closed' });
+            const f = document.createElement('iframe');
+            f.src = 'about:blank';
+            console.log(f.contentDocument, f.contentWindow);
+            document.body.append(host);
+            root.append(f);
+            const w = f.contentWindow, d = w.document;
+            const style = document.createElement('style');
+            d.head.appendChild(style);
+            const box = document.createElement('div');
+            d.body.appendChild(box);
+            console.log(d === f.contentDocument, d === w.document, d !== document);
+            console.log(box.ownerDocument === d, d.defaultView === w, d.URL);
+            console.log(d.body.outerHTML, typeof box.offsetWidth);
+            new ResizeObserver(() => {}).observe(box);
+            f.remove();
+            console.log(f.contentDocument, f.contentWindow, d.body.children.length);
+            setTimeout(() => {
+                root.append(f);
+                console.log(f.contentDocument !== d, f.contentDocument.body.children.length);
+            }, 40);
+            "#,
+            6,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            console(&events),
+            [
+                "null null",
+                "true true true",
+                "true true about:blank",
+                "<body><div></div></body> number",
+                "null null 1",
+                "true 0",
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_blank_frame_shows_what_the_page_puts_in_it() {
+    big_stack(|| {
+        let (mut v, mut events) = with_page_script(
+            r#"
+            const f = document.createElement('iframe');
+            f.onload = () => console.log('load');
+            document.body.append(f);
+            const p = f.contentDocument.createElement('p');
+            p.textContent = 'filled by the page';
+            f.contentDocument.body.append(p);
+            setTimeout(() => { p.textContent = 'and changed later'; console.log('later') }, 60);
+            "#,
+            2,
+        );
+        assert_eq!(console(&events), ["load", "later"]);
+        settle_more(&mut v, &mut events);
+        assert_eq!(found(&mut v, "filled by the page"), 0);
+        assert_eq!(found(&mut v, "and changed later"), 1);
+        // No second `load`: nothing was navigated or opened.
+        assert_eq!(console(&events), ["load", "later"]);
+        assert!(errors(&events).is_empty(), "{events:?}");
+    });
+}
+
+fn settle_more(v: &mut View, events: &mut Vec<ViewEvent>) {
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(5));
+        v.pump(Instant::now());
+        events.extend(v.drain_events());
+    }
+}
+
+#[test]
+fn a_document_written_into_a_blank_frame_runs_its_scripts_once() {
+    big_stack(|| {
+        let (mut v, mut events) = with_page_script(
+            r#"
+            addEventListener('message', e => {
+                console.log('page got', e.data, e.source === f.contentWindow);
+                // Beside the script: nothing runs again.
+                f.contentDocument.body.style.margin = '0';
+            });
+            const f = document.createElement('iframe');
+            document.body.append(f);
+            const d = f.contentWindow.document;
+            console.log(d.open() === d);
+            d.write('<!doctype html><title>t</title><p id=a>one');
+            d.write(' two</p><script>parent.postMessage(' +
+                'document.compatMode + " " + document.getElementById("a").textContent, "*")<\/script>');
+            d.close();
+            console.log(d.title, d.getElementById('a').textContent);
+            "#,
+            3,
+        );
+        settle_more(&mut v, &mut events);
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            console(&events),
+            ["true", "t one two", "page got CSS1Compat one two true"]
+        );
+        assert_eq!(found(&mut v, "one two"), 1);
+        assert!(errors(&events).is_empty(), "{events:?}");
+        // Written afresh, it is another document.
+        assert!(v.evaluate_script(
+            "d.open(); d.write('<script>parent.postMessage(\"again\", \"*\")<\\/script>'); d.close()"
+        ));
+        wait_for(&mut v, &mut events, 4);
+        assert_eq!(console(&events)[3], "page got again true");
+    });
+}
+
+#[test]
+fn only_a_blank_frame_that_is_the_pages_own_has_a_document() {
+    big_stack(|| {
+        let mock = page(
+            r#"<!doctype html><iframe id=a sandbox="allow-scripts"></iframe>
+            <iframe id=b srcdoc="x"></iframe><iframe id=c src="data.txt"></iframe>
+            <iframe id=d sandbox="allow-same-origin"></iframe><iframe id=e src=" About:Blank "></iframe>
+            <script>
+              const all = () => console.log([...document.querySelectorAll('iframe')].map(f =>
+                f.id + (f.contentDocument ? 1 : 0) + (f.contentWindow.document ? 1 : 0)).join());
+              all();
+              onload = all;
+            </script>"#,
+        );
+        let (mut v, mut events) = run(mock);
+        wait_for(&mut v, &mut events, 2);
+        assert_eq!(
+            console(&events),
+            ["a00,b00,c00,d11,e11", "a00,b00,c00,d11,e11"]
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+    });
+}
+
+#[test]
+fn what_a_page_writes_into_a_frame_is_under_the_pages_policy() {
+    big_stack(|| {
+        let mock = page(
+            r#"<!doctype html><meta http-equiv="Content-Security-Policy"
+              content="script-src 'nonce-ok'"><body><script nonce=ok>
+            addEventListener('message', e => console.log(e.data));
+            const f = document.createElement('iframe');
+            document.body.append(f);
+            f.contentDocument.write('<p>text</p><script>parent.postMessage("no nonce","*")<\/script>' +
+                '<script nonce=ok>parent.postMessage("nonce","*")<\/script>');
+            f.contentDocument.close();
+            </script>"#,
+        );
+        let (mut v, mut events) = run(mock);
+        wait_for(&mut v, &mut events, 1);
+        settle_more(&mut v, &mut events);
+        assert_eq!(console(&events), ["nonce"]);
+    });
+}
