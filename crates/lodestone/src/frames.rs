@@ -15,6 +15,7 @@
 //!   parent's (the `<meta>` ones are added).
 //! - no `src`, an empty or unparsable `src`, or `about:blank`: an empty document.
 //! - `data:` URLs, decoded by `lode_net::data_url` (`text/html`, or `text/plain` as `<pre>`).
+//!   The document keeps its source fragment for Location and selector matching.
 //! - `file:` URLs (only from a `file:` page, and only when [`crate::EngineConfig`] allows files).
 //! - `http(s)` through the view's fetcher (redirects followed, the embedder's [`ResourcePolicy`]
 //!   asked for every hop with [`lode_net::Destination::Frame`]).
@@ -929,9 +930,8 @@ pub(crate) struct FrameDoc {
     /// An author sheet has a rule that mentions `:hover` or `:active`: only then is the
     /// pointer's position stored in the document (and restyles the frame).
     pointer_rules: bool,
-    /// An author sheet has a rule that mentions `:target` or `:target-within`: only then is the
-    /// document's target stored (and a fragment change restyles the frame).
-    target_rules: bool,
+    /// Either script can query the target or a sheet uses target state.
+    tracks_target: bool,
     /// `:hover`, `:active` or focus changed, or an image or a font arrived: the next refresh
     /// styles and lays out the whole document again.
     restyle: bool,
@@ -1632,7 +1632,7 @@ impl FrameSet {
                 }
                 if slot.loaded.is_none() {
                     if let Source::Url(url) = source_of(el, owner, cx.env.max_document_bytes) {
-                        cx.blocked.push(url);
+                        cx.blocked.push(without_fragment(&url));
                     }
                     slot.loaded = Some((Source::Blank, 0));
                     changed = true;
@@ -1779,7 +1779,7 @@ impl FrameSet {
                         if matches!(o, Outcome::Blocked)
                             && let Source::Url(url) = &desired
                         {
-                            cx.blocked.push(url.clone());
+                            cx.blocked.push(without_fragment(url));
                         }
                         // Complete an HTTP(S) load, of the `src` or of a link or form, without
                         // exposing an error reason, document or window. Local sources keep
@@ -3044,8 +3044,12 @@ fn source_of(el: &lode_dom::ElementData, owner: &Owner<'_>, limit: u64) -> Sourc
     }
     let src = el.attr("src").unwrap_or_default();
     let src = src.trim_matches(|c: char| c.is_ascii_whitespace());
-    lode_net::join_url(owner.base, src)
-        .map_or(Source::Blank, |url| Source::Url(without_fragment(&url)))
+    lode_net::join_url(owner.base, src).map_or(Source::Blank, |mut url| {
+        if url.scheme() != "data" {
+            url.set_fragment(None);
+        }
+        Source::Url(url)
+    })
 }
 
 /// A hash of the raw `src` and `srcdoc` attributes of the iframe `el` (see `Slot::attrs_hash`).
@@ -3166,6 +3170,16 @@ fn load(
         Source::Url(url) => {
             let referrer = nav.map(|n| n.referrer.as_ref());
             let form = nav.and_then(|n| n.form.as_ref());
+            // Keep the request, policy checks and decoder fragment-free.
+            // Only a successfully loaded data document gets its fragment back.
+            if url.scheme() == "data" && url.fragment().is_some() {
+                let mut step =
+                    load_url(el, &without_fragment(url), referrer, form, owner, path, cx);
+                if let Step::Done(Outcome::Doc(doc)) = &mut step {
+                    doc.url.set_fragment(url.fragment());
+                }
+                return step;
+            }
             load_url(el, url, referrer, form, owner, path, cx)
         }
     }
@@ -4667,10 +4681,9 @@ impl FrameDoc {
         let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
         let mut transitions = lode_css::Transitions::new();
-        // The frame document's `:target` is set before its first styles are computed, and only
-        // when a sheet styles `:target` or `:target-within`.
-        let target_rules = author.iter().any(|s| s.uses_target_state());
-        if target_rules {
+        // Script can query :target even without any author styles.
+        let tracks_target = script.is_some() || author.iter().any(|s| s.uses_target_state());
+        if tracks_target {
             let target = loaded
                 .url
                 .fragment()
@@ -4796,7 +4809,7 @@ impl FrameDoc {
             layered: Default::default(),
             as_layer: false,
             pointer_rules,
-            target_rules,
+            tracks_target,
             restyle: false,
             dirty: crate::dirty::DirtySet::default(),
             show_scrollbars: env.show_scrollbars,
@@ -4831,7 +4844,7 @@ impl FrameDoc {
         self.images.set_referrer_policy(policy);
         self.fonts.set_referrer_policy(policy);
         self.parsing = self.script.as_ref().is_some_and(|s| s.parsing());
-        if !self.parsing && self.target_rules {
+        if !self.parsing && self.tracks_target {
             let fragment = self.url.fragment().map(str::to_owned);
             self.update_target(fragment.as_deref());
         }
@@ -4863,10 +4876,10 @@ impl FrameDoc {
     }
 
     /// Updates the document's `:target` element to the one `fragment` names (`None` for no
-    /// fragment, an empty one or one that names nothing) when an author sheet uses `:target` or
-    /// `:target-within`. Returns whether the target changed (the frame must then be restyled).
+    /// fragment, an empty one or one that names nothing) for script and style queries.
+    /// Returns whether the target changed (the frame must then be restyled).
     fn update_target(&mut self, fragment: Option<&str>) -> bool {
-        if !self.target_rules {
+        if !self.tracks_target {
             return false;
         }
         let wanted = fragment
@@ -5471,7 +5484,8 @@ impl FrameDoc {
         self.author = collected.sheets;
         self.blocked_sheets.extend(collected.newly_blocked);
         self.pointer_rules = self.author.iter().any(|s| s.uses_pointer_state());
-        self.target_rules = self.author.iter().any(|s| s.uses_target_state());
+        self.tracks_target =
+            self.script.is_some() || self.author.iter().any(|s| s.uses_target_state());
         self.layout_cache = lode_layout::LayoutCache::new();
     }
 

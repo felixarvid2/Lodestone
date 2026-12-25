@@ -10,6 +10,10 @@
     const numeric=k=>typeof k==="string"&&k!=="4294967295"&&str(k>>>0)===k;
     let ensure;
     function intercept(p,options){
+        // Web IDL gives indexed interfaces the realm's Array values function.
+        // Iterating the live indices triggers the same lazy lookup as select[0].
+        Object.defineProperty(p,Symbol.iterator,{__proto__:null,value:Array.prototype.values,
+            writable:true,configurable:true});
         const parent=Object.create(HTMLElement.prototype);
         Object.setPrototypeOf(p,new Proxy(parent,{__proto__:null,
             get(t,k,r){

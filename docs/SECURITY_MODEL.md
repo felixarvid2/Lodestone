@@ -2453,9 +2453,12 @@ A detached ARIA lookup examines at most 8192 descendant elements for each of 256
 
 Immutable blob data is limited to 4096 parts and 16 MiB per object with a
 64 MiB per-context total: a page can hold as much in its own arrays, and the renderer's
-address space bounds both. Failed part conversion releases the partial allocation.
-Blob data stays in memory. There is no filesystem access or binary request
-upload path. The idle queue has 4096 slots. Remaining frame
+address space bounds both. Argument conversion stages at most 32 Mi UTF-16
+code units of text across the parts, allowing for CRLF pairs that become a
+single byte. Failed part conversion releases the partial allocation.
+Blob streams copy at most 1 MiB per byte pull or 64 KiB per text pull.
+Blob data stays in memory. Uploads go through the Fetch host and do not
+grant filesystem access. The idle queue has 4096 slots. Remaining frame
 time is rounded down to whole milliseconds.
 
 ### `blob:` URLs (`lode_net::blob`, `lodestone::script_fetch`, `lodestone::images`, `lodestone::script_loader`, `lodestone::stylesheets`, `lodestone::fonts`, `lodestone::frames`)
@@ -3307,6 +3310,12 @@ on the documents that scripts can create and modify.
   (`MAX_LARGE_PARSED_DOCUMENTS`) all of them together hold at most `MAX_DOC_NODES` nodes. Each has a separate node arena and
   wrapper map, with no script execution, layout or resource loader. An insertion adopts
   a node of another document within the caps of `adoptNode`; its scripts stay inert. The registry holds only weak references.
+- Processing instruction attributes are a view of character data. The view
+  accepts at most 1024 names of up to 1024 bytes each and decoded values of
+  up to 1 MiB each. Malformed or oversized data yields an empty view. Writes
+  use the 16 MiB text limit and report one character data mutation. Only
+  numeric references and the five predefined XML entities are decoded, once.
+  Reading or editing the view invokes no XML parser or external resolver.
 - Selectors: `querySelector` / `querySelectorAll` take at most 64 KiB of selector text
   (`MAX_SELECTOR_BYTES`, else `SyntaxError`); the selector parser's own caps apply (128 compounds,
   nesting 8, 512 nodes). One query builds the sibling index of its tree (`O(n)`) and walks the scope's
@@ -3504,6 +3513,9 @@ these facts:
   Text, names and media types count UTF-16 units and file contents count bytes.
   FileReader uses the same 16 MiB Blob limit for binary strings. It ignores charset
   hints in Blob types above 64 KiB and never follows metadata to another resource.
+  Fetch and XHR parse at most 65,536 UTF-16 code units of MIME metadata. A longer
+  XHR override falls back to `application/octet-stream`. Only the response metadata
+  exposed by the host is available. Overrides do not change transport decisions.
   `Request.formData()` and `Response.formData()` read at most 16 MiB of encoded bytes
   and use the same field and Blob limits. Multipart decoding accepts a 1–70 byte
   boundary, at most 128 header lines and 64 KiB of headers per part. It checks the
