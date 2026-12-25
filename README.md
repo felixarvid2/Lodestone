@@ -232,9 +232,11 @@ and highlighting does not change it.
   `:required` and the other form pseudo-classes match. Controls take focus (click, Tab) and can be
   edited: typing, Backspace / Delete, arrows, Home / End, undo and redo (Ctrl / Meta + Z,
   Ctrl / Meta + Y or Shift + Z), a caret placed by click, selection inside
-  fields (Shift + keys, Shift + click, drag, double click, Ctrl + A / C / X), long values scrolling,
-  ArrowUp / ArrowDown in a textarea moving along its laid-out visual lines (soft wraps, empty
-  lines and preserved newlines, keeping the preferred column, in page and frame documents),
+  fields (Shift + keys, Shift + click, drag in page and frame documents, double click, Ctrl + A / C / X),
+  long values scrolling, a drag outside the content box auto-scrolling the field toward the pointer at
+  most 16 CSS px per frame, ArrowUp / ArrowDown in a textarea moving along its laid-out visual lines
+  (soft wraps, empty lines and preserved newlines, keeping the preferred column, in page and frame
+  documents),
   `maxlength`, `readonly`, a textarea's Enter; a click or Space toggles a checkbox and checks a
   radio (its group unchecks);
   the arrow keys change a select's option (no pop-up). A list box (`<select multiple>` or `size`

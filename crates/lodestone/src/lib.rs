@@ -2434,6 +2434,9 @@ impl View {
         if let Some(wake) = self.selection_tick(now) {
             next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
         }
+        if let Some(wake) = self.field_drag_tick(now) {
+            next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
+        }
         if let Some(wake) = self.transitions_wakeup(now) {
             next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
         }
@@ -3505,6 +3508,7 @@ impl View {
             self.hidden = !visible;
             if self.hidden {
                 self.sel_input.pause_scroll();
+                self.pointer.pause_field_scroll();
             }
             let max = self.max_touch;
             self.run_in_page(|host, doc| {
@@ -5832,7 +5836,10 @@ impl View {
                 p.details_press,
                 p.image_press,
                 p.range_drag,
-                p.field_drag,
+                p.field_drag
+                    .as_ref()
+                    .filter(|d| d.path.is_empty())
+                    .map(|d| d.node),
                 p.bar_drag.as_ref().and_then(|d| d.owner()),
                 page.image_doc,
                 page.field_marked,
@@ -5842,9 +5849,12 @@ impl View {
             .flatten(),
         );
         // A frame bar drag names its outermost `<iframe>` of the page's document; the frames
-        // below it are held by the frames themselves.
+        // below it are held by the frames themselves. A frame field drag holds its iframes too.
         if let Some(d) = &p.bar_drag {
             keep.extend(d.path().first().copied());
+        }
+        if let Some(d) = &p.field_drag {
+            keep.extend(d.path.first().copied());
         }
         if let Some(s) = &page.selection {
             keep.extend([s.anchor.node, s.focus.node]);

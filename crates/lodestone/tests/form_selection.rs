@@ -758,3 +758,131 @@ fn textarea_visual_arrows_keep_clusters_and_cross_empty_lines() {
     type_text(&mut v, "Y");
     assert_eq!(v.form_value(t).unwrap(), "aYb\nX\ncd");
 }
+
+#[test]
+fn dragging_a_field_outside_its_box_auto_scrolls_horizontally() {
+    use std::time::{Duration, Instant};
+    let value = "0123456789".repeat(5);
+    let mut v = view(&format!(
+        "<input id=a style='width:100px;box-sizing:border-box' value={value}>"
+    ));
+    let a = node(&mut v, "a");
+    let now = Instant::now();
+    press(&mut v, bx(1.0), 15.0);
+    // The pointer is outside the content box on the right: the caret goes to the nearest
+    // visible boundary, not to the end of the value.
+    mv(&mut v, 250.0, 15.0);
+    let first = v.selected_text();
+    assert!(!first.is_empty(), "a selection from the press anchor");
+    assert!(
+        first.len() < value.len(),
+        "clamped to the visible text: {first:?}"
+    );
+    assert_eq!(v.scroll_offset_of(a), Some((0.0, 0.0)));
+    let due = v.pump(now).next_wakeup.unwrap();
+    assert!(due > now);
+    assert_eq!(v.scroll_offset_of(a), Some((0.0, 0.0)));
+    v.pump(due);
+    let (ox, _) = v.scroll_offset_of(a).unwrap();
+    assert!(ox > 0.0 && ox <= 16.0, "one bounded step: {ox}");
+    let second = v.selected_text();
+    assert!(
+        second.len() > first.len(),
+        "selection follows the visible edge"
+    );
+    assert!(second.len() < value.len());
+    // A late tick takes at most one more bounded step (no catch-up).
+    v.pump(due + Duration::from_secs(60));
+    let (ox2, _) = v.scroll_offset_of(a).unwrap();
+    assert!(ox2 > ox && ox2 - ox <= 16.0, "{ox} -> {ox2}");
+    // Moving back inside the content box stops scrolling.
+    mv(&mut v, 50.0, 15.0);
+    v.pump(due + Duration::from_secs(61));
+    assert_eq!(v.scroll_offset_of(a).unwrap().0, ox2);
+    // Moving outside on the left scrolls back toward the pointer.
+    mv(&mut v, -50.0, 15.0);
+    let wake = v.pump(due + Duration::from_secs(62)).next_wakeup.unwrap();
+    v.pump(wake);
+    let back = v.scroll_offset_of(a).unwrap().0;
+    assert!(back < ox2 && ox2 - back <= 16.0, "{ox2} -> {back}");
+    // Release stops the timer.
+    release(&mut v, -50.0, 15.0);
+    let stopped = v.scroll_offset_of(a).unwrap().0;
+    v.pump(wake + Duration::from_secs(1));
+    assert_eq!(v.scroll_offset_of(a).unwrap().0, stopped);
+}
+
+#[test]
+fn dragging_a_textarea_outside_its_box_auto_scrolls_vertically() {
+    use std::time::{Duration, Instant};
+    let lines: Vec<String> = (0..10).map(|i| format!("line{i}")).collect();
+    let value = lines.join("\n");
+    let mut v = view(&format!(
+        "<textarea id=t rows=3 style='width:200px'>{value}</textarea>"
+    ));
+    let t = node(&mut v, "t");
+    let now = Instant::now();
+    press(&mut v, bx(1.0), 4.0 + 12.0);
+    mv(&mut v, bx(1.0), 190.0);
+    let first = v.selected_text();
+    assert!(!first.is_empty());
+    assert!(
+        first.len() < value.len(),
+        "only the visible lines: {first:?}"
+    );
+    let due = v.pump(now).next_wakeup.unwrap();
+    assert!(due > now);
+    assert_eq!(v.scroll_offset_of(t).unwrap().1, 0.0);
+    v.pump(due);
+    let (_, oy) = v.scroll_offset_of(t).unwrap();
+    assert!(oy > 0.0 && oy <= 16.0, "one bounded step: {oy}");
+    let second = v.selected_text();
+    assert!(second.len() > first.len(), "selection reaches further");
+    assert!(second.len() < value.len());
+    v.pump(due + Duration::from_secs(60));
+    let (_, oy2) = v.scroll_offset_of(t).unwrap();
+    assert!(oy2 > oy && oy2 - oy <= 16.0, "{oy} -> {oy2}");
+    // Moving above the content box scrolls back toward the pointer, one bounded step.
+    mv(&mut v, bx(1.0), -30.0);
+    let wake = v.pump(due + Duration::from_secs(61)).next_wakeup.unwrap();
+    let (_, back) = v.scroll_offset_of(t).unwrap();
+    assert!(back < oy2 && oy2 - back <= 16.0, "{oy2} -> {back}");
+    release(&mut v, bx(1.0), -30.0);
+    let stopped = v.scroll_offset_of(t).unwrap().1;
+    v.pump(wake + Duration::from_secs(1));
+    assert_eq!(v.scroll_offset_of(t).unwrap().1, stopped);
+}
+
+#[test]
+fn field_auto_scroll_is_bounded_and_ignores_bad_points() {
+    use std::time::{Duration, Instant};
+    let value = "0123456789".repeat(5);
+    let mut v = view(&format!(
+        "<input id=a style='width:100px;box-sizing:border-box' value={value}>"
+    ));
+    let a = node(&mut v, "a");
+    let now = Instant::now();
+    press(&mut v, bx(1.0), 15.0);
+    // Many pointer moves outside the box still arm one step per frame.
+    for x in [200.0, 300.0, 400.0, 500.0, 1.0e30] {
+        mv(&mut v, x, 15.0);
+    }
+    let due = v.pump(now).next_wakeup.unwrap();
+    v.pump(due);
+    let (ox, _) = v.scroll_offset_of(a).unwrap();
+    assert!(ox > 0.0 && ox <= 16.0, "one step after many moves: {ox}");
+    // A non-finite point stops auto-scroll without panicking.
+    mv(&mut v, f32::NAN, 15.0);
+    v.pump(due + Duration::from_secs(1));
+    assert_eq!(v.scroll_offset_of(a).unwrap().0, ox);
+    // Hiding stops it too.
+    mv(&mut v, 400.0, 15.0);
+    let wake = v.pump(due + Duration::from_secs(2)).next_wakeup.unwrap();
+    v.set_visible(false);
+    v.pump(wake);
+    assert_eq!(v.scroll_offset_of(a).unwrap().0, ox);
+    v.set_visible(true);
+    v.pump(wake + Duration::from_secs(1));
+    assert_eq!(v.scroll_offset_of(a).unwrap().0, ox);
+    release(&mut v, 400.0, 15.0);
+}

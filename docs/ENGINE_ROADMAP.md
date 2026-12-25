@@ -3207,9 +3207,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   move along its laid-out visual lines (soft wraps, empty lines and preserved newlines), keeping
   the preferred column across consecutive moves (and with Shift), in page and frame documents;
   the layout is brought current first, so a move after an edit or from a script sees the new
-  lines. Not done: IME, spellcheck, drag and drop of text, bidi-aware caret movement and selection
-  in fields (logical order), auto-scroll while dragging outside
-  the box (each pointer move reveals the caret instead), caret blink.
+  lines. A primary drag works in page and frame documents, and a pointer outside the field's
+  content box clamps the caret to the nearest visible grapheme boundary and auto-scrolls the
+  field's scroll container toward the pointer by at most 16 CSS px per frame with no catch-up
+  (stopping on release, pointer leave, hiding, focus loss or the scroll end). Not done: IME,
+  spellcheck, drag and drop of text, bidi-aware caret movement and selection
+  in fields (logical order), caret blink.
 - Form controls, phase C part 3 (submission, reset and `<label>`, `crates/lodestone/src/submit.rs`,
   `lode_dom::forms::entry_list`, `lode_net::form`): **Done** (partial). A submit button (click, Enter
   or Space when focused; `<button>` without `type`, `type=submit`, `<input type=submit>`) or Enter in

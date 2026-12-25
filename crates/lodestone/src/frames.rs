@@ -1490,6 +1490,48 @@ impl FrameSet {
         frame.frames.point_in_frame(rest, node_local)
     }
 
+    /// The content box of the text control `node` of the frame at `path`, in that frame's
+    /// viewport coordinates.
+    pub(crate) fn field_content_rect(&self, path: &[NodeId], node: NodeId) -> Option<Rect> {
+        self.frame_at(path)?.field_content_rect_vp(node)
+    }
+
+    /// The char offsets of the viewport point `(x, y)` of the frame at `path`, clamped to the
+    /// content box of its text control `node`.
+    pub(crate) fn field_point_clamped(
+        &self,
+        path: &[NodeId],
+        node: NodeId,
+        point: (f32, f32),
+    ) -> Option<(usize, usize)> {
+        self.frame_at(path)?.field_point_clamped(node, point)
+    }
+
+    /// Scrolls the text control `node` of the frame at `path` by `(dx, dy)`, clamped.
+    pub(crate) fn scroll_field_by(
+        &mut self,
+        path: &[NodeId],
+        node: NodeId,
+        dx: f32,
+        dy: f32,
+    ) -> bool {
+        self.frame_mut(path)
+            .is_some_and(|f| f.scroll_field_by(node, dx, dy))
+    }
+
+    /// Sets the caret of the text control `node` of the frame at `path` (see
+    /// [`FrameDoc::set_field_caret`]).
+    pub(crate) fn set_field_caret(
+        &mut self,
+        path: &[NodeId],
+        node: NodeId,
+        caret: usize,
+        reveal: bool,
+    ) -> bool {
+        self.frame_mut(path)
+            .is_some_and(|f| f.set_field_caret(node, caret, reveal))
+    }
+
     /// The selected text of the innermost frame under `local` when the point is on it.
     pub(crate) fn selection_text_under(&self, node: NodeId, local: (f32, f32)) -> Option<String> {
         if !self.inside(node, local) {
@@ -4223,6 +4265,70 @@ impl FrameDoc {
                 y + self.scroll_y,
             )
         })
+    }
+
+    /// The content box of the text control `node` in this frame's viewport coordinates (the
+    /// scroll offsets of the field's own and ancestor containers applied, the frame's own
+    /// scroll subtracted).
+    pub(crate) fn field_content_rect_vp(&self, node: NodeId) -> Option<Rect> {
+        self.with_paint_tree(|tree| crate::forms::field_content_rect(tree, node))
+            .map(|r| Rect {
+                x: r.x - self.scroll_x,
+                y: r.y - self.scroll_y,
+                ..r
+            })
+    }
+
+    /// The char offsets of the point `(x, y)` (this frame's viewport coordinates) clamped to
+    /// the content box of the text control `node`.
+    pub(crate) fn field_point_clamped(
+        &self,
+        node: NodeId,
+        (x, y): (f32, f32),
+    ) -> Option<(usize, usize)> {
+        self.with_paint_tree(|tree| {
+            let content = crate::forms::field_content_rect(tree, node)?;
+            let (px, py) =
+                crate::forms::clamp_to_rect((x + self.scroll_x, y + self.scroll_y), content);
+            crate::forms::field_point(&self.document, tree, node, px, py)
+        })
+    }
+
+    /// Scrolls the text control `node` (its own scroll container) by `(dx, dy)`, clamped.
+    /// Returns whether the offset changed; marks the frame stale.
+    pub(crate) fn scroll_field_by(&mut self, node: NodeId, dx: f32, dy: f32) -> bool {
+        if !(dx.is_finite() && dy.is_finite()) {
+            return false;
+        }
+        let Some(c) = self.scrollers.get(&node).copied() else {
+            return false;
+        };
+        let before = self.offset(node);
+        let to = c.clamp((before.0 + dx, before.1 + dy));
+        if to == before {
+            return false;
+        }
+        self.set_offset(node, to);
+        self.stale = true;
+        true
+    }
+
+    /// Moves the caret of the text control `node` to `caret`, clearing the preferred column;
+    /// stores whether the next paint must reveal it. Returns whether the caret changed.
+    pub(crate) fn set_field_caret(&mut self, node: NodeId, caret: usize, reveal: bool) -> bool {
+        if self.document.focus() != Some(node) {
+            return false;
+        }
+        let changed = self.document.control_caret(node) != caret;
+        if changed {
+            self.document.set_control_caret(node, caret);
+            self.vertical_goal = None;
+        }
+        if changed || self.reveal_field != reveal {
+            self.reveal_field = reveal;
+            self.stale = true;
+        }
+        changed
     }
 
     /// Calls `f` with this frame's layout as painted (its scroll containers and sticky boxes

@@ -46,6 +46,8 @@
 //! drag, touch. Presses on overlay scrollbars belong to the
 //! `scrollbar` module and never reach the content.
 
+use std::time::Instant;
+
 use lode_dom::NodeId;
 use lode_net::Origin;
 
@@ -187,15 +189,50 @@ pub(crate) struct PointerState {
     /// The range slider a primary press started on; moving sets its value (see `forms`).
     pub(crate) range_drag: Option<NodeId>,
     /// The text field or textarea a primary press put the caret in; moving selects (see `forms`).
-    pub(crate) field_drag: Option<NodeId>,
+    pub(crate) field_drag: Option<FieldDrag>,
     /// The scrollbar thumb being dragged (see the `scrollbar` module).
     pub(crate) bar_drag: Option<crate::scrollbar::BarDrag>,
+}
+
+/// A primary drag that started in a text field or textarea (see the `forms` module).
+#[derive(Clone, Debug)]
+pub(crate) struct FieldDrag {
+    /// The iframes down to the frame document (empty for the page).
+    pub(crate) path: Vec<NodeId>,
+    /// The text control.
+    pub(crate) node: NodeId,
+    /// The page viewport point of the frame's client origin (`0, 0` for the page).
+    pub(crate) frame_origin: (f32, f32),
+    /// The pointer outside the field's content box that requests auto-scroll.
+    pub(crate) auto: Option<FieldAutoScroll>,
+}
+
+/// A pending auto-scroll of a field's scroll container toward the pointer.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct FieldAutoScroll {
+    /// The pointer in viewport coordinates.
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    /// The next frame at which a step may run; `None` until the first pump of the edge.
+    pub(crate) due: Option<Instant>,
 }
 
 impl PointerState {
     /// A new document: nothing is hovered or pressed, the cursor is the default one.
     pub(crate) fn reset(&mut self) {
         *self = PointerState::default();
+    }
+
+    /// Ends the field drag and its auto-scroll.
+    pub(crate) fn clear_field_drag(&mut self) {
+        self.field_drag = None;
+    }
+
+    /// Stops the field auto-scroll but keeps the drag (hide, pointer leave).
+    pub(crate) fn pause_field_scroll(&mut self) {
+        if let Some(drag) = self.field_drag.as_mut() {
+            drag.auto = None;
+        }
     }
 }
 
@@ -395,11 +432,13 @@ impl View {
     fn pointer_move(&mut self, x: f32, y: f32) {
         if self.scrollbar_dragging() {
             self.sel_input.pause_scroll();
+            self.pointer.pause_field_scroll();
             self.scrollbar_drag(x, y);
             return;
         }
         if self.over_scrollbar(x, y) {
             self.sel_input.pause_scroll();
+            self.pointer.pause_field_scroll();
             self.update_boundaries(None, (x, y));
             // A scrollbar is no link or text: the default cursor, nothing hovered.
             self.set_hover(None);
@@ -449,6 +488,9 @@ impl View {
         // Retire any interrupted selection gesture, even if a scrollbar
         // or a canceled mousedown takes this new primary press.
         self.selection_release(button);
+        if button == PointerButton::Primary {
+            self.pointer.clear_field_drag();
+        }
         // A scrollbar is above the content: the press is its own, whatever is under it.
         if self.scrollbar_press(x, y, button == PointerButton::Primary) {
             self.pointer.press = None;
@@ -536,7 +578,7 @@ impl View {
             );
             if pressed {
                 if let Some(point) = target.as_ref().and_then(|t| t.frame.as_ref()) {
-                    self.frame_field_press(point, modifiers, field_was_focused);
+                    self.frame_field_press(point, modifiers, field_was_focused, x, y);
                 } else {
                     self.edit_place(x, y, false);
                 }
@@ -563,6 +605,9 @@ impl View {
     }
 
     fn pointer_up(&mut self, x: f32, y: f32, button: PointerButton, modifiers: Modifiers) {
+        if button == PointerButton::Primary {
+            self.pointer.clear_field_drag();
+        }
         if button == PointerButton::Primary && self.scrollbar_release() {
             return;
         }
