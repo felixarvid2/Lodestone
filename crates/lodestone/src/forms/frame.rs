@@ -119,6 +119,8 @@ impl View {
         point: &crate::frames::FramePoint,
         modifiers: Modifiers,
         was_focused: bool,
+        x: f32,
+        y: f32,
     ) {
         let path = &point.path;
         let Some(frame) = self.page.as_ref().and_then(|p| p.subframes.frame_at(path)) else {
@@ -165,6 +167,14 @@ impl View {
                 cell,
             )
         };
+        if clicks == 1 {
+            self.pointer.field_drag = Some(crate::pointer::FieldDrag {
+                path: path.to_vec(),
+                node,
+                frame_origin: (x - point.client.0, y - point.client.1),
+                auto: None,
+            });
+        }
         self.clear_selection();
         self.set_frame_vertical_goal(path, None);
         self.update_frame_control(path, |d| {

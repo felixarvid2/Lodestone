@@ -5903,11 +5903,19 @@ that grows past about 800 changed lines.
   rendering flush makes the layout current for page and frame documents, boundary moves go to
   the start or end of the value, and Shift keeps the anchor while extending. Tests in
   `lodestone/tests/form_selection.rs` and `iframe_input.rs`.
-- [ ] Auto-scroll while dragging a selection in a text field or textarea
+- [x] Auto-scroll while dragging a selection in a text field or textarea
   A primary drag whose pointer leaves the content box scrolls the field's scroll container
   toward the pointer and moves the selection to the nearest visible grapheme boundary, bounded
   per pointer move and frame, in page and frame documents; tests for horizontal fields and
   vertical textareas, with the caps recorded in `docs/SECURITY_MODEL.md`.
+  Done: a primary drag in a text field or textarea now also works in frame documents; a pointer
+  outside the content box clamps the caret to the nearest visible grapheme boundary through
+  `forms::field_content_rect` / `clamp_to_rect` and arms a frame-driven auto-scroll in
+  `View::field_drag_tick` that moves the field's scroll container toward the pointer by at most
+  `forms::MAX_FIELD_SCROLL_STEP` (16) CSS px per frame with no catch-up. Frame drags store the
+  frame origin at the press so a pointer outside the frame still maps to its field; release,
+  pointer leave, hide, focus loss and the scroll end stop it. Tests in
+  `lodestone/tests/form_selection.rs` and `iframe_input.rs`; caps in `docs/SECURITY_MODEL.md`.
 - [ ] `<meta name="theme-color">`
   Parse the first valid `<meta name="theme-color">` (a CSS colour, with an optional `media`
   query that matches the current media) and report it to the embedder through a new

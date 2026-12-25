@@ -2154,10 +2154,17 @@ See "Host devices and pickers" for limits and multipart handling.
 
 ### Selection and caret in form fields (`lodestone::forms`)
 
-- No new caps: a field's text is at most `MAX_CONTROL_CHARS` (524 288 characters), so a press, a drag
+- A field's text is at most `MAX_CONTROL_CHARS` (524 288 characters), so a press, a drag
   step, a caret reveal, a vertical caret move or a highlight walks at most that many chars of one
   control's fragments; a vertical move also collects the grapheme cluster boundaries of the value
-  once (linear in its characters) and keeps one preferred x per document. The
+  once (linear in its characters) and keeps one preferred x per document. A drag whose pointer
+  leaves the field's content box maps to the nearest visible grapheme boundary with one layout
+  walk per pointer move and one per frame step, and auto-scrolls the field's scroll container
+  toward the pointer by at most one step per frame (`FRAME_INTERVAL`, by the distance outside the
+  content box clamped to 1..=`forms::MAX_FIELD_SCROLL_STEP`, 16 CSS px), with no catch-up on late
+  ticks; a frame drag stores the frame origin at the press and maps the pointer through it, so a
+  pointer outside the frame still addresses its field. Release, pointer leave, hiding, focus loss
+  and the scroll end stop it; non-finite pointer coordinates stop it on the frame. The
   selection anchor is one index per control and is clamped to the value. Copy and cut are events
   (`CopyRequested`) and a `password` field never produces one (its text is neither copied nor cut);
   `selected_text()` is empty for it. Paste is `InputEvent::Text` from the embedder, cleaned and
