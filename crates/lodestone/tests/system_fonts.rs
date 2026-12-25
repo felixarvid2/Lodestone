@@ -101,3 +101,41 @@ fn host_snapshot_obeys_the_opt_in_and_does_not_change_default_output() {
     };
     assert!(render_snapshot(false) != render_snapshot(true));
 }
+
+/// A script that draws while the page is parsed has the fonts of the machine too.
+#[test]
+fn canvas_text_has_the_fonts_of_the_host_from_the_first_script() {
+    let body = || {
+        let engine = Engine::with_font_data(
+            EngineConfig {
+                system_fonts: true,
+                scripting: true,
+                ..Default::default()
+            },
+            vec![include_bytes!("../../lode-text/fonts/OpszTest.ttf").to_vec()],
+        );
+        let size = ViewConfig {
+            width: 320,
+            height: 80,
+            scale_factor: 1.0,
+        };
+        let mut view = engine.create_view(size, Box::new(AllowAll));
+        view.load_html(
+            "<p id=out></p><script>const c = document.createElement('canvas').getContext('2d');
+            const width = (f) => (c.font = '24px ' + f, c.measureText('HH H').width);
+            const early = width('OpszTest');
+            onload = () => out.textContent =
+                [early === width('OpszTest'), early === width('sans-serif')];
+            </script>",
+            Url::parse("https://example.test/").unwrap(),
+        );
+        view.pump(std::time::Instant::now());
+        let out = view.mutate(|d| {
+            let p = d.element_by_id("out").unwrap();
+            d.text_content(p)
+        });
+        assert_eq!(out.as_deref(), Some("true,false"));
+    };
+    let thread = std::thread::Builder::new().stack_size(256 << 20);
+    thread.spawn(body).unwrap().join().unwrap();
+}

@@ -5256,6 +5256,10 @@ impl View {
             .unzip();
         let mut script = (self.engine_config.scripting && !xml)
             .then(|| ahead.unwrap_or_else(|| script::ScriptHost::new(header_csp.clone())));
+        if let Some(host) = &script {
+            // For the text of a canvas until the page has fonts of its own.
+            host.fonts.set_context(self.fonts.clone());
+        }
         self.environment.scripting = script.is_some();
         let window = script.is_some().then(|| {
             windows::WindowTree::register(&self.windows, None, (origin.clone(), url.clone()))
