@@ -272,6 +272,10 @@ fn site(path: &str) -> Option<(&'static str, String)> {
             "<a href=/form>To the form</a><div style='height:3000px'></div>
              <img src=/never>",
         ),
+        "/late" => page(
+            "Late",
+            "<p id=p>early</p><script>setTimeout(()=>p.textContent='late',1500)</script>",
+        ),
         "/get" => page("Get", "<a href=/file download=notes.txt>Get file</a>"),
         _ => None,
     }
@@ -392,6 +396,20 @@ fn an_agent_looks_around_quickly_on_a_page_that_never_stops_fetching() {
     let form = a.control("To the form");
     let place = a.call("click", json!({"control": form}));
     assert!(place[0].contains("/form") && !place[0].contains("Still"));
+    a.finish();
+}
+
+/// Each question is answered without a turn of the page, and none may put its next turn off.
+#[test]
+fn an_agent_that_keeps_reading_does_not_hold_up_the_timers() {
+    let origin = serve(site);
+    let mut a = Agent::start(&["--allow-network", "--enable-javascript"]);
+    a.call("open_url", json!({"url": format!("{origin}/late")}));
+    let start = std::time::Instant::now();
+    while !a.read().0.contains("late") {
+        assert!(start.elapsed().as_secs() < 15, "the timer never ran");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     a.finish();
 }
 

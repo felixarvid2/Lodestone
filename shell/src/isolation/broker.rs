@@ -752,7 +752,9 @@ pub(super) struct Session {
     pub(super) pending: bool,
     pub(super) find: Option<lode_ipc::FindCount>,
     pub(super) title: String,
-    pub(super) next: Option<Duration>,
+    /// When the page has something to do. A moment, not a time to wait: a question to the page
+    /// brings no new one, and must not put the page's timers off.
+    pub(super) next: Option<Instant>,
     pub(super) quiet: bool,
 }
 impl Session {
@@ -1054,16 +1056,17 @@ impl Session {
         for line in events.lines() {
             eprintln!("{}", clean(line));
         }
-        self.next = next_ms.map(|n| Duration::from_millis(n.clamp(1, 60000).into()));
+        let mut next = next_ms.map(|n| Duration::from_millis(n.clamp(1, 60000).into()));
         if leaving.is_some() {
             self.leaving = leaving;
             self.pending = true;
-            self.next = Some(Duration::from_millis(1));
+            next = Some(Duration::from_millis(1));
         }
         if self.source.local.is_none() {
-            let next = self.next.into_iter().chain(self.children.next);
-            self.next = Some(next.fold(REST, Duration::min));
+            let all = next.into_iter().chain(self.children.next);
+            next = Some(all.fold(REST, Duration::min));
         }
+        self.next = next.map(|wait| Instant::now() + wait);
         Ok(())
     }
     pub(super) fn scale(&self) -> f32 {
