@@ -108,10 +108,11 @@ def says(text, name):
 
 
 def is_article(title, text, link):
-    """Whether the page shows a headline, and more text than that. A front page often words its
+    """Whether the page shows a headline, and more text than that. The title alone is no sign: it
+    can come before the article does. A front page often words its
     link in another way than the article does, and then the page's own title is its headline."""
     top = text[:3000]
-    return len(words(text)) > 80 and (says(title + " " + top, link) or says(top, title))
+    return len(words(text)) > 80 and (says(top, link) or says(top, title))
 
 
 class Failed(Exception):
