@@ -907,7 +907,8 @@ to the layout scroll range. The top-level viewport scrolls vertically (`scrollX`
 zero). `scrollTo`, `scrollBy` and `scrollIntoView` honor the host's scroll behavior.
 `scrollIntoView` reads its options once before moving any ancestor. The default container
 is `all`. Choosing `nearest` stops after the first scroll container identified by layout.
-Invalid behavior, alignment or container values throw a TypeError. The host coalesces
+Invalid behavior, alignment or container values throw a TypeError. `scrollIntoViewIfNeeded`
+leaves an element in full view where it is. The host coalesces
 `scroll` notifications per pump and delivers up to 128 changed containers per turn.
 
 The top-level View samples `ResizeObserver` and `IntersectionObserver` after layout.
@@ -993,7 +994,8 @@ plain objects. The members of `window` and `document` that say the same for ever
 `legacy.rs`.
 
 `innerText` reads the text as rendered (`crates/lodestone/src/inner_text.rs`); an element that is
-not rendered, and every element in a frame, gives its `textContent`. `document.write()` works for the script the
+not rendered, and every element in a frame, gives its `textContent`. `outerText` reads the same
+and puts its text in the place of the element. `document.write()` works for the script the
 parser waits for, in the top-level document; elsewhere it does nothing.
 
 ### HTML from script

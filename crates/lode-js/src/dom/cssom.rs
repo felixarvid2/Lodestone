@@ -42,7 +42,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use boa_engine::object::{ConstructorBuilder, FunctionObjectBuilder, builtins::JsArray};
-use boa_engine::property::Attribute;
+use boa_engine::property::{Attribute, PropertyDescriptor};
 use boa_engine::{
     Context, JsData, JsError, JsObject, JsResult, JsString, JsSymbol, JsValue, NativeFunction,
     js_string,
@@ -669,11 +669,42 @@ fn get_computed_style(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRes
         }
         doc.pin(id);
     }
-    Ok(JsObject::from_proto_and_data(
-        shared.protos.style_decl.clone(),
-        StyleDecl { id, shared, pseudo },
-    )
-    .into())
+    let proto = indexed_proto(&shared, ctx)?;
+    Ok(JsObject::from_proto_and_data(proto, StyleDecl { id, shared, pseudo }).into())
+}
+
+/// The prototype of the computed styles, between them and `CSSStyleDeclaration.prototype`.
+struct IndexedProto(JsObject);
+
+/// The names by index, `style[0]`, are the same for every element: they are properties of one
+/// object that the declarations inherit from, made when a page first asks for a style. A proxy
+/// for each declaration would make every other read slower.
+fn indexed_proto(shared: &Shared, ctx: &mut Context) -> JsResult<JsObject> {
+    if let Some(proto) = ctx.get_data::<IndexedProto>() {
+        return Ok(proto.0.clone());
+    }
+    let proto = JsObject::with_null_proto();
+    proto.set_prototype_of(Some(shared.protos.style_decl.clone()), ctx)?;
+    for (i, name) in ordered_names().enumerate() {
+        let name = PropertyDescriptor::builder()
+            .value(JsString::from(name))
+            .writable(false)
+            .enumerable(true)
+            .configurable(true);
+        proto.define_property_or_throw(i as u32, name, ctx)?;
+    }
+    ctx.insert_data(IndexedProto(proto.clone()));
+    Ok(proto)
+}
+
+/// The properties of a computed style in the order of their indexes. Serialization uses a
+/// lexically sorted table for binary search. CSSOM enumerates standard names first, then the
+/// vendor-prefixed group.
+fn ordered_names() -> impl Iterator<Item = &'static str> {
+    let properties = lode_css::COMPUTED_PROPERTIES;
+    let (prefixed, standard) =
+        properties.split_at(properties.partition_point(|(name, _)| name.starts_with('-')));
+    standard.iter().chain(prefixed).map(|(name, _)| *name)
 }
 
 fn no_modification() -> impl Fn(&Rc<Shared>) -> JsError {
@@ -761,17 +792,7 @@ fn item(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
     if !exists(id, &shared, pseudo)? {
         return Ok(js_str(""));
     }
-    // Serialization uses a lexically sorted table for binary search. CSSOM
-    // enumerates standard names first, then the vendor-prefixed group.
-    let properties = lode_css::COMPUTED_PROPERTIES;
-    let (prefixed, standard) =
-        properties.split_at(properties.partition_point(|(name, _)| name.starts_with('-')));
-    let name = standard
-        .iter()
-        .chain(prefixed)
-        .nth(i as usize)
-        .map_or("", |(name, _)| *name);
-    Ok(js_str(name))
+    Ok(js_str(ordered_names().nth(i as usize).unwrap_or("")))
 }
 
 fn set_property(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {

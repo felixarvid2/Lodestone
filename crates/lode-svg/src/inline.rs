@@ -183,6 +183,7 @@ impl Writer<'_> {
                 }
                 let mut link = None;
                 let mut outer = false;
+                let mut shape_of = Vec::new();
                 if let Some(styled) = &mut self.styled {
                     outer = styled.shared;
                     match e.name.as_str() {
@@ -219,6 +220,7 @@ impl Writer<'_> {
                         styled.want(id);
                     }
                     if let Some(s) = styled.styles.get(id) {
+                        shape_of = geometry(&e.name, s);
                         let above = (depth > 0)
                             .then(|| d.node(id).parent().and_then(|p| styled.styles.get(p)))
                             .flatten();
@@ -249,8 +251,16 @@ impl Writer<'_> {
                     self.escape(id)?;
                     self.push("\"")?;
                 }
+                for (name, value) in &shape_of {
+                    self.push(" ")?;
+                    self.push(name)?;
+                    self.push("=\"")?;
+                    self.escape(value)?;
+                    self.push("\"")?;
+                }
                 for a in &e.attrs {
                     if (link.is_some() && a.name == "href")
+                        || shape_of.iter().any(|(name, _)| *name == a.name)
                         || a.name == "xmlns"
                         || a.name == COMPUTED
                         || a.name == MARK
@@ -549,6 +559,45 @@ fn fragment(v: &str) -> Option<&str> {
         .trim()
         .trim_matches(['\'', '"'])
         .strip_prefix('#')
+}
+
+/// The attributes of the shape `name` that its style gives. The attributes of the element are
+/// part of the style, except `d`, `width` and `height`: those stay when no rule has another.
+fn geometry(name: &str, s: &ComputedStyle) -> Vec<(&'static str, String)> {
+    use lode_css::{LengthPercentage as Lp, LengthPercentageAuto as Lpa};
+    let text = |v: &Lp| match v {
+        Lp::Px(v) => format!("{v}"),
+        Lp::Percent(v) => format!("{v}%"),
+        Lp::Calc(c) => format!("{}", c.resolve(0.0)),
+    };
+    let mut out = Vec::new();
+    if let Some(o) = &s.svg_own {
+        let g = &o.geometry;
+        let lengths: &[(&'static str, &Option<Lp>)] = match name {
+            "circle" => &[("cx", &g.cx), ("cy", &g.cy), ("r", &g.r)],
+            "ellipse" => &[("cx", &g.cx), ("cy", &g.cy), ("rx", &g.rx), ("ry", &g.ry)],
+            "rect" => &[("x", &g.x), ("y", &g.y), ("rx", &g.rx), ("ry", &g.ry)],
+            "image" | "use" | "svg" => &[("x", &g.x), ("y", &g.y)],
+            _ => &[],
+        };
+        for (name, v) in lengths {
+            out.extend(v.as_ref().map(|v| (*name, text(v))));
+        }
+        if let ("path", Some(d)) = (name, &g.d) {
+            out.push(("d", d.to_string()));
+        }
+    }
+    if matches!(name, "rect" | "image") {
+        for (name, v) in [("width", &s.width), ("height", &s.height)] {
+            out.extend(match v {
+                Lpa::Px(v) => Some((name, format!("{v}"))),
+                Lpa::Percent(v) => Some((name, format!("{v}%"))),
+                Lpa::Calc(c) => Some((name, format!("{}", c.resolve(0.0)))),
+                _ => None,
+            });
+        }
+    }
+    out
 }
 
 /// The computed values of an element as declarations. Values that are inherited are left out

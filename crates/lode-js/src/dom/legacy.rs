@@ -229,7 +229,10 @@ fn set_dimension(
 /// The members of the HTML interface `name` that are not plain reflection (see `idl`).
 pub(super) fn html_members(b: &mut ConstructorBuilder<'_>, name: &str) {
     match name {
-        "HTMLElement" => accessor(b, "innerText", inner_text, set_inner_text),
+        "HTMLElement" => {
+            accessor(b, "innerText", inner_text, set_inner_text);
+            accessor(b, "outerText", inner_text, set_outer_text);
+        }
         "HTMLBaseElement" => accessor(
             b,
             "href",
@@ -395,6 +398,23 @@ fn set_inner_text(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
     if !plain.contains(['\n', '\r']) {
         return tree::set_text_content(this, &[text.into()], ctx);
     }
+    markup::replace_children(this, &lines(&plain))
+}
+
+/// `outerText`: the text takes the place of the element.
+fn set_outer_text(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (id, s) = this_element(this)?;
+    let empty = JsValue::from(js_string!(""));
+    let value = args.first().filter(|v| !v.is_null()).unwrap_or(&empty);
+    let text = value.to_string(ctx)?.to_std_string_lossy();
+    if read(&s, id, |d| d.node(id).parent().is_none())? {
+        return Err(s.exc("NoModificationAllowedError", "The element has no parent"));
+    }
+    markup::replace_element(this, &lines(&text))
+}
+
+/// Markup for a text with a `br` for every line break.
+fn lines(plain: &str) -> String {
     let mut html = String::with_capacity(plain.len() + 16);
     let mut chars = plain.chars().peekable();
     while let Some(c) = chars.next() {
@@ -406,7 +426,7 @@ fn set_inner_text(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
             c => html.push(c),
         }
     }
-    markup::replace_children(this, &html)
+    html
 }
 
 pub(super) static BINDING: lazy::Binding = lazy::Binding {

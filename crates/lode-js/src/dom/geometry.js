@@ -157,4 +157,22 @@
             if(container==="nearest")break;
         }
     });
+    // Of WebKit, in every browser but one: an element in full view stays where it is, another
+    // goes to the middle, or with `false` to the nearest edge.
+    method(proto, "scrollIntoViewIfNeeded", function (center = true) {
+        const place=center?"center":"nearest";
+        if (!fragments(this).length) return;
+        const html = root(P.page);
+        const view = mode(P.page) === "BackCompat" ? null : html;
+        let g = metrics(this);
+        for (let p = parent(this); p && !g[21]; p = parent(p)) {
+            g = metrics(p === html ? view : p);
+            if (p !== html && !g[17] && !g[18]) continue;
+            const port = p === html ? {__proto__:null,x: 0, y: 0} : rect(p);
+            const r = rect(this), x = r.x-port.x-g[0], y = r.y-port.y-g[1];
+            scroll(p === html ? view : p,
+                g[4] + (x >= 0 && x+r.width <= g[2] ? 0 : delta(x, r.width, g[2], place)),
+                g[5] + (y >= 0 && y+r.height <= g[3] ? 0 : delta(y, r.height, g[3], place)));
+        }
+    });
 })
