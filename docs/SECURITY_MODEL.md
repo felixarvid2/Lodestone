@@ -1019,7 +1019,7 @@ Known limits of these controls:
   In isolated Linux mode, the same opt-in selects a bounded subset of public root-owned files
   under `/usr/share/fonts`. The host skips links, writable-by-group or world-writable entries
   and non-regular files. It scans at most 4096 entries over six levels. It sends at most
-  64 files totalling 32 MiB after the sandbox handshake. The renderer registers up to 64
+  64 files totalling 48 MiB after the sandbox handshake. The renderer registers up to 64
   faces from memory. It cannot ask the host for fonts or open paths. The snapshot is specific
   to the machine and observable through layout. See [the isolated renderer design](design/RENDERER_ISOLATION.md#system-fonts-in-isolated-linux-processes).
   In ordinary mode font files are memory mapped by `fontique`. A file truncated while mapped

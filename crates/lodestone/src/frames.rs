@@ -5345,6 +5345,16 @@ impl FrameDoc {
             )
             .is_some()
             {
+                if crate::scroll::moves_scrolled(
+                    &o.painted,
+                    &self.document,
+                    &self.styles,
+                    &self.scrollers,
+                ) {
+                    self.refresh_scroll();
+                }
+                self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
+                self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll());
                 self.stale = true;
                 return;
             }
