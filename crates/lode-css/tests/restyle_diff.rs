@@ -790,6 +790,35 @@ fn incremental_equals_full_with_has_in_every_position() {
     assert_all_kept(&stats, &[]);
 }
 
+/// What `:nth-child(.. of S)` counts in a `:has()` is next to what it looks for.
+#[test]
+fn incremental_equals_full_with_has_that_counts() {
+    let mut stats = Stats::default();
+    for seed in 600..=640 {
+        let css = ".a:has(:nth-child(-n+2 of .b)) > * { margin: 3px } \
+             :has(+ :nth-child(2 of .c)) { padding: 2px } \
+             li:has(~ * > :nth-last-child(1 of :not(.d))) { height: 4px } \
+             .c:has(:not(:nth-child(2n of :is(.a, [data-x])))) li { width: 5px } \
+             :nth-child(1 of :has(> :nth-child(1 of .d:first-child))) { top: 1px } \
+             div:has(:nth-child(2 of :nth-child(odd of .e, .a))) { left: 2px }";
+        stats.add(&run(seed, css, 30, 40));
+    }
+    assert!(stats.incremental > 10 * stats.fallback, "{stats:?}");
+    // What is counted can be named by what is around it too.
+    for (i, css) in [
+        ".a:has(:nth-child(1 of .b .c)) { color: red } div:has(:nth-child(2 of .d + li)) { top: 1px }",
+        ".c:has(:nth-child(1 of :first-child > .a)) { color: red }",
+        "ul:has(:nth-child(1 of :is(.b > .c, .e))) { color: red }",
+    ]
+    .iter()
+    .enumerate()
+    {
+        for seed in 0..15 {
+            run(650 + 100 * i as u64 + seed, css, 30, 40);
+        }
+    }
+}
+
 #[test]
 fn incremental_equals_full_with_every_way_to_reach_an_element() {
     let mut stats = Stats::default();

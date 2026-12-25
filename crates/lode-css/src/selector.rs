@@ -1432,6 +1432,39 @@ fn complex_contains_has(parts: &[Part]) -> bool {
     parts.iter().any(|p| compound_contains_has(&p.compound))
 }
 
+/// `c` without the `S` of `:nth-child(.. of S)` where that is one compound, and that one: of
+/// something below an anchor the siblings are below it too.
+fn own_and_beside(c: &Compound) -> Vec<Compound> {
+    fn split(c: &Compound, beside: &mut Vec<Compound>) -> Compound {
+        let mut own = c.clone();
+        for p in &mut own.pseudos {
+            match p {
+                Pseudo::NthOf { of, .. } => of.retain(|s| match &s[..] {
+                    [only] => {
+                        let s = split(&only.compound, beside);
+                        beside.push(s);
+                        false
+                    }
+                    _ => true,
+                }),
+                Pseudo::Logical(_, args) => {
+                    for a in args {
+                        if let [only] = &mut a[..] {
+                            only.compound = split(&only.compound, beside);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        own
+    }
+    let mut all = Vec::new();
+    let own = split(c, &mut all);
+    all.push(own);
+    all
+}
+
 /// Whether an argument of `:is()` and the like in `c` asks for the place among its siblings of
 /// something other than its subject.
 fn asks_for_places_above(c: &Compound) -> bool {
@@ -1443,7 +1476,7 @@ fn asks_for_places_above(c: &Compound) -> bool {
         })
     }
     c.pseudos.iter().any(|p| match p {
-        Pseudo::Logical(_, args) => args.iter().any(|parts| {
+        Pseudo::Logical(_, args) | Pseudo::NthOf { of: args, .. } => args.iter().any(|parts| {
             let Some((last, above)) = parts.split_last() else {
                 return false;
             };
@@ -1854,9 +1887,9 @@ fn lacks(parts: &[Part], names: &NamesOfNew) -> bool {
                 .as_ref()
                 .is_some_and(|t| missing(Name::Tag(folded(t))))
             || c.pseudos.iter().any(|p| match p {
-                Pseudo::Logical(Logical::Is | Logical::Where, args) => {
-                    args.iter().all(|a| lacks(a, names))
-                }
+                // What is counted is one of what is counted.
+                Pseudo::Logical(Logical::Is | Logical::Where, args)
+                | Pseudo::NthOf { of: args, .. } => args.iter().all(|a| lacks(a, names)),
                 _ => false,
             })
     })
@@ -2212,7 +2245,9 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
                 for part in rels.iter().flat_map(|r| &r.parts) {
                     let to = Targets::default();
                     scan_compound(&part.compound, Pos::Both, None, &to, &mut all);
-                    scan_compound(&part.compound, Pos::Own, None, &to, &mut beyond);
+                    for c in own_and_beside(&part.compound) {
+                        scan_compound(&c, Pos::Own, None, &to, &mut beyond);
+                    }
                 }
                 let mut outer = beyond.anc;
                 outer.add(beyond.sib);
