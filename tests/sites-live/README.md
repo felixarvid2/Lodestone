@@ -39,7 +39,37 @@ site, and `results.csv` with what a script can tell:
 The reviewer fills in `task_result`, `first_view` (readable or not), `usable` and `reason`,
 following the rule in the exit test: the primary content is readable in the first view, the
 task completes with an observable result, nothing covers the main content, and the browser
-stays responsive. Tasks are not automated yet.
+stays responsive.
+
+## The tasks
+
+`tasks.py` does the task of each site as a person would, in a window through the browser's own
+MCP server: it reads what the page shows, clicks, types and scrolls. The steps are in
+[tasks.txt](tasks.txt), and each one waits up to 30 s for its result.
+
+```sh
+python3 -B tests/sites-live/tasks.py target/release/lode-shell
+python3 -B tests/sites-live/tasks.py target/release/lode-shell --only 011,029
+```
+
+It needs a display, or Xvfb to start one of its own. Every site gets a new profile. It buys
+nothing and signs in nowhere: a shop's task ends with the cart, a login's with the message about
+an empty form. The run writes `site-results/live-tasks/<date>/`: for each site a picture of
+the first view, a picture and the text of the last page, the browser's log, and a row in
+`results.csv`:
+
+| Column | Meaning |
+| --- | --- |
+| `task_result` | `done` when every step had its result, else `failed` |
+| `failed_step` | the step that did not, and what it waited for |
+| `seconds` | wall time, start of the browser to the last picture |
+| `answer_p95_ms`, `longest_ms` | how long the browser took to answer (waits for the page left out) |
+| `renderer_ends` | processes of tabs and frames that ended before their page did |
+| `address`, `title` | the page it ended at |
+
+For a counted run of gate 2 a person then looks at the pictures and fills in `first_view`,
+`usable` and `reason` by the rule above. `done` alone is not `usable`. When a site changes, change
+its steps, not what its task asks for.
 
 ## Changing the list
 
@@ -61,6 +91,12 @@ about the engine and does not count for the exit test.
 | 2026-12-22 | Agent container, sandboxed (development run, does not count) | 39 / 50 | The page's own requests run in parallel. A second run counts 38, and the build before that 37 on the same day, so most of the difference from 31 is the network. 048 and 049 are new in both runs. 9 loads unfinished: 003, 010, 015, 021, 023, 025, 028, 031 and 042. 041 and 044 are blank. The count includes the error pages of 001, 004–007 and 009, which the proxy refuses. |
 | 2026-12-22 | Agent container, sandboxed (development run, does not count) | 40 / 50 | 041 and 044 show their sign-in forms. 042 is blank. 9 loads unfinished: 003, 010, 021, 023, 025, 026, 028, 031 and 034. 002 shows only its loading state, as before. The count includes the error pages of 001, 004–007 and 009, which the proxy refuses, and of 039 and 040, which answer that there are too many requests. |
 | 2026-12-22 | Agent container, sandboxed (development run, does not count) | 40 / 50 | 042 shows its whole sign-in form with `--wait 20000`; in the run it is still unfinished when the picture is taken. 10 loads unfinished: 003, 010, 021, 023–026, 028, 031 and 042. The run shared the machine with a build. The count includes the same error pages as the run before. |
+
+Runs of `tasks.py`:
+
+| Date | Where | Tasks done | Notes |
+| --- | --- | ---: | --- |
+| 2026-12-25 | Agent container, in the sandbox (development run, does not count) | 41 / 50 | The nine others are refused here: 001, 004–007 and 009 by the container's egress proxy, 024, 028 (the cart) and 036 by the sites' own protection. 027 needs a fix of `for…in` in the script engine that is not on `main` yet. No process of a tab or frame ended. The browser answered within 252 ms at the longest, and 95 % within 161 ms on all sites but 020 and 022 (229 and 250 ms). |
 
 ## Paired performance comparison (gate 5)
 

@@ -742,6 +742,64 @@ fn anchor_size_function_works_in_all_sizing_and_margin_properties() {
 }
 
 #[test]
+fn anchor_size_function_works_in_all_inset_properties() {
+    let s = one(
+        "top: anchor-size(--a height); right: anchor-size(--a width); \
+         bottom: anchor-size(--a height); left: anchor-size(--a width)",
+    );
+    for (v, size) in [
+        (&s.inset.top, AnchorSize::Height),
+        (&s.inset.right, AnchorSize::Width),
+        (&s.inset.bottom, AnchorSize::Height),
+        (&s.inset.left, AnchorSize::Width),
+    ] {
+        assert_eq!(anchor_size_of(v).1, Some(size));
+    }
+    // The `inset` shorthand expands to the four sides.
+    let s = one("inset: anchor-size(--a height) auto 5% 10px");
+    assert_eq!(anchor_size_of(&s.inset.top).1, Some(AnchorSize::Height));
+    assert_eq!(s.inset.right, LengthPercentageAuto::Auto);
+    assert_eq!(s.inset.bottom, LengthPercentageAuto::Percent(5.0));
+    assert_eq!(s.inset.left, LengthPercentageAuto::Px(10.0));
+    // Logical inset properties map to the physical side before the value is parsed.
+    let s = one("inset-inline-start: anchor-size(--a width); \
+         inset-block-end: anchor-size(--a height)");
+    assert_eq!(anchor_size_of(&s.inset.left).1, Some(AnchorSize::Width));
+    assert_eq!(anchor_size_of(&s.inset.bottom).1, Some(AnchorSize::Height));
+    let s = one("inset-block: anchor-size(--b width) 4px; \
+         inset-inline: 6px anchor-size(--c height)");
+    assert_eq!(anchor_size_of(&s.inset.top).1, Some(AnchorSize::Width));
+    assert_eq!(s.inset.bottom, LengthPercentageAuto::Px(4.0));
+    assert_eq!(s.inset.left, LengthPercentageAuto::Px(6.0));
+    assert_eq!(anchor_size_of(&s.inset.right).1, Some(AnchorSize::Height));
+    // Negative fallbacks are valid in insets; omitted keywords serialize as written.
+    let s = one("top: anchor-size(--a height, -10px); left: anchor-size(--a)");
+    assert_eq!(
+        s.inset.top,
+        LengthPercentageAuto::AnchorSize(Arc::new(AnchorSizeFunction {
+            name: Some(Arc::from("--a")),
+            size: Some(AnchorSize::Height),
+            fallback: Some(LengthPercentageAuto::Px(-10.0)),
+        }))
+    );
+    assert_eq!(
+        computed_property_value(&s, "top", None).as_deref(),
+        Some("anchor-size(--a height, -10px)")
+    );
+    assert_eq!(
+        computed_property_value(&s, "left", None).as_deref(),
+        Some("anchor-size(--a)")
+    );
+    // The name cap applies in insets too.
+    let name = |len: usize| format!("--{}", "a".repeat(len - 2));
+    let s = one(&format!(
+        "top: 3px; top: anchor-size({} width)",
+        name(MAX_ANCHOR_NAME_BYTES + 1)
+    ));
+    assert_eq!(s.inset.top, LengthPercentageAuto::Px(3.0));
+}
+
+#[test]
 fn anchor_size_invalid_values_are_ignored() {
     for bad in [
         "",
@@ -782,12 +840,9 @@ fn anchor_size_invalid_values_are_ignored() {
         let s = one(&format!("margin-top: 3px; margin-top: {bad}"));
         assert_eq!(s.margin.top, LengthPercentageAuto::Px(3.0), "{bad}");
     }
-    // `anchor-size()` is only valid in the sizing and margin properties.
+    // `anchor-size()` is only valid in the sizing, margin and inset properties.
     for decl in [
         "padding-top: anchor-size(--a width)",
-        "top: anchor-size(--a width)",
-        "left: anchor-size(--a height)",
-        "inset: anchor-size(--a width)",
         "scroll-padding-top: anchor-size(--a width)",
         "flex-basis: anchor-size(--a width)",
         "font-size: anchor-size(--a width)",
@@ -799,6 +854,28 @@ fn anchor_size_invalid_values_are_ignored() {
         assert_eq!(s.margin.top, LengthPercentageAuto::Px(0.0), "{decl}");
         assert_eq!(s.inset.top, LengthPercentageAuto::Auto, "{decl}");
         assert_eq!(s.padding.top, LengthPercentage::Px(0.0), "{decl}");
+    }
+    // Malformed `anchor-size()` in an inset property is ignored like in the others.
+    for bad in [
+        "anchor-size(--foo width,)",
+        "anchor-size(--foo, width)",
+        "anchor-size(--foo width, 1)",
+        "anchor-size(--foo top)",
+        "anchor-size() extra",
+        "anchor-size(--foo width, anchor-size(bar width))",
+    ] {
+        for prop in ["top", "right", "bottom", "left"] {
+            let s = one(&format!("{prop}: 3px; {prop}: {bad}"));
+            let v = match prop {
+                "top" => &s.inset.top,
+                "right" => &s.inset.right,
+                "bottom" => &s.inset.bottom,
+                _ => &s.inset.left,
+            };
+            assert_eq!(*v, LengthPercentageAuto::Px(3.0), "{prop}: {bad}");
+        }
+        let s = one(&format!("inset: 3px; inset: {bad}"));
+        assert_eq!(s.inset.top, LengthPercentageAuto::Px(3.0), "{bad}");
     }
     // `anchor()` is still invalid in the sizing and margin properties.
     let s = one("width: 3px; width: anchor(--a top)");
@@ -906,7 +983,7 @@ fn anchor_size_function_works_with_var_substitution() {
 
 #[test]
 fn anchor_size_parser_is_bounded() {
-    let keep = "width: 3px; margin-top: 4px; ";
+    let keep = "width: 3px; margin-top: 4px; top: 5px; ";
     let cases = [
         format!(
             "{keep}width: anchor-size(--n width, {})",
@@ -920,11 +997,20 @@ fn anchor_size_parser_is_bounded() {
             "1px ".repeat(10_000)
         ),
         format!("{keep}width: anchor-size(\u{0})"),
+        format!(
+            "{keep}top: anchor-size(--n width, {})",
+            "1px ".repeat(10_000)
+        ),
+        format!("{keep}top: anchor-size({}", "--n ".repeat(10_000)),
+        format!("{keep}top: anchor-size(--{}, width)", "a".repeat(100_000)),
+        format!("{keep}top: anchor-size({}", "(".repeat(100_000)),
+        format!("{keep}top: anchor-size(\u{0})"),
     ];
     for css in cases {
         let s = one(&css);
         assert_eq!(s.width, LengthPercentageAuto::Px(3.0), "{:.60}", css);
         assert_eq!(s.margin.top, LengthPercentageAuto::Px(4.0), "{:.60}", css);
+        assert_eq!(s.inset.top, LengthPercentageAuto::Px(5.0), "{:.60}", css);
     }
 }
 

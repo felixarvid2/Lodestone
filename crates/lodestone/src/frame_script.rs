@@ -37,7 +37,8 @@
 //! submission (`form.submit()`, `requestSubmit()`) is planned in the frame and carried out by
 //! the view at the next pump under the frame's `allow-forms`, CSP `form-action` and target
 //! rules, as without user activation (the view only with plain `allow-top-navigation`, or from
-//! an unsandboxed frame same-origin with the page; see the `submit` module). Storage and
+//! an unsandboxed frame that is same-origin with the page or that the user has used; see the
+//! `submit` module). Storage and
 //! `document.cookie` are the page's, and only for a frame that is same-origin with the page and
 //! every frame between (see `storage::PageStorage::frame`). A frame's requests carry the top-level
 //! page's URL (third-party cookies are blocked for them). Pointer and key input inside a frame is

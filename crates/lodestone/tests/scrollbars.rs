@@ -2,7 +2,7 @@
 //! and clicks them without touching the content under them.
 
 use lodestone::{
-    AllowAll, Engine, EngineConfig, Frame, InputEvent, Modifiers, NodeHandle, PointerButton,
+    AllowAll, Engine, EngineConfig, Frame, InputEvent, Key, Modifiers, NodeHandle, PointerButton,
     ScrollbarInfo, Url, View, ViewConfig,
 };
 
@@ -516,4 +516,86 @@ fn horizontal_page_thumb_drags_and_track_stays_at_the_viewport_edge() {
     let moved = bar_of(&v, None, false).unwrap();
     assert_eq!(moved.track.x, bar.track.x);
     assert!(moved.thumb.x > bar.thumb.x);
+}
+
+fn wheel(v: &mut View, x: f32, y: f32, delta_y: f32) {
+    v.send_input(InputEvent::WheelAt {
+        x,
+        y,
+        delta_x: 0.0,
+        delta_y,
+    });
+}
+
+/// Pages lock their scroll this way under an open dialog.
+#[test]
+fn a_page_that_hides_its_overflow_is_not_scrolled_by_the_user() {
+    let tall = "<div style='height:1000px;width:900px'></div><p id=end>";
+    for (css, x, y) in [
+        ("", true, true),
+        ("html{overflow:hidden}", false, false),
+        ("body{overflow:hidden}", false, false),
+        ("html{overflow-x:hidden}", false, true),
+        ("body{overflow-y:hidden}", true, false),
+        ("html{overflow:auto}body{overflow:hidden}", false, true),
+        ("html{overflow:clip}", false, false),
+    ] {
+        let mut v = view(&format!(
+            "<!DOCTYPE html><style>body{{margin:0}}{css}</style>{tall}"
+        ));
+        assert_eq!(bar_of(&v, None, true).is_some(), y, "{css}");
+        assert_eq!(bar_of(&v, None, false).is_some(), x, "{css}");
+        assert!(y || v.paint_snapshot().unwrap().scroll_limit.is_none());
+        wheel(&mut v, 10.0, 10.0, 50.0);
+        assert_eq!(v.scroll_y() > 0.0, y, "{css}");
+        for key in [Key::End, Key::ArrowRight] {
+            v.send_input(InputEvent::Key {
+                key,
+                modifiers: Modifiers::default(),
+                pressed: true,
+            });
+        }
+        assert_eq!((v.scroll_x() > 0.0, v.scroll_y() > 700.0), (x, y), "{css}");
+        // The page itself still scrolls.
+        v.scroll_page_to(300.0);
+        assert_eq!(v.scroll_y(), 300.0, "{css}");
+    }
+}
+
+#[test]
+fn a_scroll_lock_set_while_the_page_is_open_takes_effect_and_ends() {
+    let mut v = view(&TALL.replace("<div", "<body id=b><div"));
+    let set = |v: &mut View, style: &str| {
+        v.mutate(|e| {
+            let body = e.element_by_id("b").unwrap();
+            e.set_attribute(body, "style", style)
+        });
+        v.render();
+    };
+    set(&mut v, "overflow:hidden");
+    assert!(v.scrollbars().is_empty());
+    wheel(&mut v, 10.0, 10.0, 50.0);
+    assert_eq!(v.scroll_y(), 0.0);
+    set(&mut v, "");
+    assert_eq!(v.scrollbars().len(), 1);
+    wheel(&mut v, 10.0, 10.0, 50.0);
+    assert_eq!(v.scroll_y(), 50.0);
+}
+
+#[test]
+fn a_box_that_does_not_show_has_no_bar() {
+    for (style, bar) in [
+        ("", true),
+        ("visibility:hidden", false),
+        ("opacity:0", false),
+        ("opacity:.5", true),
+    ] {
+        for (outer, inner) in [(style, ""), ("", style)] {
+            let v = view(&format!(
+                "<!DOCTYPE html><div style='{outer}'><div style='height:50px;width:50px;overflow:auto;{inner}'>\
+                 <p style='height:300px'></div></div>"
+            ));
+            assert_eq!(v.scrollbars().len(), usize::from(bar), "{outer}/{inner}");
+        }
+    }
 }

@@ -389,7 +389,7 @@ fn styled_box(rect: Rect, shadows: Vec<BoxShadow>) -> LayoutBox {
         ..Default::default()
     };
     LayoutBox {
-        order: 0,
+        order: Default::default(),
         kind: BoxKind::Block,
         node: None,
         style: lode_css::SharedStyle::new(style),

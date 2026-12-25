@@ -1611,7 +1611,7 @@ impl<'b> ClaimQueue<'b> {
         let heap = work
             .iter()
             .enumerate()
-            .filter_map(|(i, p)| p.as_ref().map(|p| Reverse((p.node.order, i))))
+            .filter_map(|(i, p)| p.as_ref().map(|p| Reverse((p.node.order.key, i))))
             .collect();
         ClaimQueue {
             work,
@@ -1623,7 +1623,7 @@ impl<'b> ClaimQueue<'b> {
 
     fn push(&mut self, p: PendingAbs<'b>) {
         let i = self.work.len();
-        self.heap.push(Reverse((p.node.order, i)));
+        self.heap.push(Reverse((p.node.order.key, i)));
         self.work.push(Some(p));
     }
 
@@ -1706,7 +1706,7 @@ impl AnchorIndex {
                 let i = idx.ancestors.len();
                 idx.ancestors.push(Anc {
                     node,
-                    order: b.order,
+                    order: b.order.key,
                     abs: matches!(b.style.position, Position::Absolute | Position::Fixed),
                     parent,
                 });
@@ -1752,7 +1752,7 @@ impl AnchorIndex {
                 let i = self.ancestors.len();
                 self.ancestors.push(Anc {
                     node,
-                    order: b.order,
+                    order: b.order.key,
                     abs: matches!(b.style.position, Position::Absolute | Position::Fixed),
                     parent,
                 });
@@ -2059,7 +2059,7 @@ pub(crate) fn has_anchor_inset(style: &ComputedStyle) -> bool {
         || matches!(&style.inset.left, LengthPercentageAuto::Anchor(_))
 }
 
-/// Whether a sizing or margin property of `style` is an `anchor-size()` function.
+/// Whether a sizing, margin or inset property of `style` is an `anchor-size()` function.
 pub(crate) fn has_anchor_size(style: &ComputedStyle) -> bool {
     let is = |v: &LengthPercentageAuto| matches!(v, LengthPercentageAuto::AnchorSize(_));
     is(&style.width)
@@ -2072,6 +2072,10 @@ pub(crate) fn has_anchor_size(style: &ComputedStyle) -> bool {
         || is(&style.margin.right)
         || is(&style.margin.bottom)
         || is(&style.margin.left)
+        || is(&style.inset.top)
+        || is(&style.inset.right)
+        || is(&style.inset.bottom)
+        || is(&style.inset.left)
 }
 
 /// The physical axis of an `anchor-size()` function whose size keyword is omitted: the
@@ -3133,11 +3137,6 @@ pub(crate) fn is_float(child: &BoxNode) -> bool {
         )
 }
 
-/// A block-level in-flow child with `column-span: all` (a float is not a spanner).
-fn is_spanner(child: &BoxNode) -> bool {
-    child.style.column_span == lode_css::ColumnSpan::All && child.style.float == Float::None
-}
-
 /// The used content width of the floating block `child` in a containing block `cbw` wide
 /// (CSS 2.1 §10.3.5): the declared width or shrink-to-fit `min(max(min-content,
 /// available), max-content)`, clamped by `min-width` / `max-width`. Auto horizontal margins
@@ -3900,7 +3899,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let mut one = g.clone();
         one.h.width = columns.width;
         if let BoxContent::Blocks(boxes) = &b.content
-            && boxes.iter().any(is_spanner)
+            && boxes.iter().any(crate::multicol::is_spanner)
         {
             self.flow_multicol_spans(b, boxes, (g, &one), (columns, gap), st);
             return;
@@ -3951,19 +3950,22 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         st: &mut Flowed<'b>,
     ) {
         let spanners: Vec<usize> = (0..boxes.len())
-            .filter(|&i| is_spanner(&boxes[i]))
+            .filter(|&i| crate::multicol::is_spanner(&boxes[i]))
             .take(crate::multicol::MAX_SPANNERS)
             .collect();
         let mut start = 0;
         for end in spanners.iter().copied().chain([boxes.len()]) {
             if start < end {
                 let outer_top = st.content_y.take();
+                let seg_start = st.cursor;
                 let mark = st.children.len();
                 self.flow_blocks_range(b, boxes, start..end, one, st);
+                // An empty segment (only floats) takes no content line, but its floats still
+                // make a column of their own.
                 let seg_top = st.content_y.take();
                 st.content_y = outer_top.or(seg_top);
                 let children = st.children.split_off(mark);
-                if let Some(top) = seg_top
+                if let Some(top) = seg_top.or_else(|| (!children.is_empty()).then_some(seg_start))
                     && !children.is_empty()
                 {
                     let out = crate::multicol::layout_columns(
@@ -5890,11 +5892,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }))
     }
 
-    /// Resolves the `anchor-size()` functions in the sizing and margin properties of `style`
-    /// against the anchors of this containing block (CSS Anchor Positioning 1 §5.1), returning
-    /// a copy with each replaced by its length, its fallback, or the property's initial value
-    /// (`auto` for sizes, `0` for margins) when it has no fallback. `None` when `style` has
-    /// no `anchor-size()`.
+    /// Resolves the `anchor-size()` functions in the sizing, margin and inset properties of
+    /// `style` against the anchors of this containing block (CSS Anchor Positioning 1 §5.1),
+    /// returning a copy with each replaced by its length, its fallback, or the property's
+    /// initial value (`auto` for sizes, margins' `0` for margins, `auto` for insets) when it
+    /// has no fallback. `None` when `style` has no `anchor-size()`.
     fn resolved_anchor_sizes(
         &self,
         style: &ComputedStyle,
@@ -5953,6 +5955,29 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             AnchorAxis::Vertical,
             LengthPercentageAuto::Auto,
         );
+        // Inset properties take `anchor-size()` too (CSS Anchor Positioning 1 §5.1); an
+        // unresolvable one without a fallback is the initial `auto`, leaving the side to the
+        // ordinary inset resolution.
+        s.inset.top = resolve(
+            &style.inset.top,
+            AnchorAxis::Vertical,
+            LengthPercentageAuto::Auto,
+        );
+        s.inset.right = resolve(
+            &style.inset.right,
+            AnchorAxis::Horizontal,
+            LengthPercentageAuto::Auto,
+        );
+        s.inset.bottom = resolve(
+            &style.inset.bottom,
+            AnchorAxis::Vertical,
+            LengthPercentageAuto::Auto,
+        );
+        s.inset.left = resolve(
+            &style.inset.left,
+            AnchorAxis::Horizontal,
+            LengthPercentageAuto::Auto,
+        );
         Some(s)
     }
 
@@ -5969,7 +5994,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     ) -> (Flow, ContainingBlock, Option<f32>, AbsVertical, Rect) {
         let node = p.node;
         let pos_node = p.node.node;
-        let pos_order = p.node.order;
+        let pos_order = p.node.order.key;
         let pa = self.resolve_position_area(own, cb, owner, anchors, pos_node, pos_order);
         let cb = pa.as_ref().map_or(cb, |a| a.rect);
         let resolved = self.resolved_anchor_sizes(own, owner, anchors, pos_node, pos_order);

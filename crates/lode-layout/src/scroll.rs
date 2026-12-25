@@ -163,6 +163,30 @@ fn user_scrolls(o: Overflow) -> bool {
     matches!(o, Overflow::Scroll | Overflow::Auto)
 }
 
+/// Whether the user can scroll the viewport on each axis, `(x, y)`: not where the `overflow` that
+/// belongs to it, the root element's or else the HTML `<body>`'s (CSS Overflow 3 §3.3), is
+/// `hidden` or `clip`, as a page has it under an open dialog. Scripts, fragments and focus scroll it
+/// all the same.
+pub fn viewport_user_scrolls(
+    doc: &lode_dom::Document,
+    styles: &lode_css::StyledDocument,
+) -> (bool, bool) {
+    let Some(root) = doc.document_element() else {
+        return (true, true);
+    };
+    let of = |n| styles.get(n).map(|s| (s.overflow_x, s.overflow_y));
+    let set = |o: &(Overflow, Overflow)| o.0.clips() || o.1.clips();
+    let (x, y) = of(root)
+        .filter(set)
+        .or_else(|| {
+            let body = doc.is_element(root, "html").then(|| doc.body()).flatten()?;
+            of(body)
+        })
+        .unwrap_or_default();
+    let user = |o| !matches!(o, Overflow::Hidden | Overflow::Clip);
+    (user(x), user(y))
+}
+
 /// Whether `b` is a scroll container: [`scrollable_area`] measures what is in it.
 pub fn is_container(b: &LayoutBox) -> bool {
     b.node.is_some() && (scrolls(b.style.overflow_x) || scrolls(b.style.overflow_y))

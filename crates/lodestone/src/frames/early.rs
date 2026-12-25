@@ -93,7 +93,7 @@ pub(super) struct Side<'a> {
 impl Side<'_> {
     pub(super) fn script(self, sheets: Rc<RefCell<FrameSheets>>) -> FrameScript {
         let Services { net, storage, .. } = self.services;
-        let storage = storage.as_ref().and_then(|page| {
+        let storage = storage.as_ref().map(|page| {
             let outer = self.services.outer_origins.iter().flatten();
             page.frame(self.origin, outer.chain(self.above))
         });
@@ -102,6 +102,7 @@ impl Side<'_> {
             self.window,
             &ScriptNet {
                 top_level: self.top_level.cloned(),
+                strangers: (self.above.first()).is_some_and(|page| !page.is_opaque()),
                 fetcher: self.fetcher,
                 ..net.clone()
             },

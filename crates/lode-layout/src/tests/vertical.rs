@@ -1332,6 +1332,123 @@ fn text_underline_position_left_and_right_pick_the_side_in_vertical_text() {
 }
 
 #[test]
+fn vertical_decoration_thickness_and_style_survive_the_transposition() {
+    use TextDecorationStyle as S;
+    for mode in [WritingMode::VerticalLr, WritingMode::VerticalRl] {
+        for (thickness, style, want_t, want_second) in [
+            (TextDecorationThickness::Px(4.0), S::Double, 4.0, 5.0),
+            (TextDecorationThickness::Em(0.25), S::Dashed, 4.0, 5.0),
+            (TextDecorationThickness::FromFont, S::Dotted, 1.0, 3.0),
+            (TextDecorationThickness::Auto, S::Wavy, 1.0, 3.0),
+            (TextDecorationThickness::Px(0.0), S::Solid, 1.0, 2.0),
+        ] {
+            let (t, c, _) = vertical_text(mode, "ab", |s| {
+                s.text_decorations = vec![TextDecoration {
+                    style,
+                    thickness,
+                    ..deco_with(true, true, true, TextUnderlinePosition::Auto)
+                }];
+            });
+            let f = &get(&t, c).lines[0].fragments[0];
+            // Every line keeps its kind, style and whole-pixel thickness, cut into one
+            // segment across the fragment (none crosses the fake glyphs' ink here).
+            assert_eq!(f.decorations.len(), 3, "{mode:?} {style:?}");
+            for d in &f.decorations {
+                assert_eq!(d.style, style, "{mode:?} {style:?}");
+                assert!(
+                    approx(d.thickness, want_t) && approx(d.second, want_second),
+                    "{mode:?} {thickness:?} {style:?}: {d:?}"
+                );
+                assert!(
+                    approx(d.x, 0.0) && approx(d.width, 16.0),
+                    "{mode:?} {thickness:?}: {d:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The segments `(x, width)` of the decoration `kind` of a vertical `"AB"` laid out with
+/// [`InkText`], plus the physical x of its line relative to the fragment's baseline.
+fn vertical_ink_segments(
+    mode: WritingMode,
+    skip_ink: TextDecorationSkipInk,
+    kind: DecorationKind,
+) -> (Vec<(f32, f32)>, f32) {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        vertical(mode, |s| {
+            s.width = LPA::Px(200.0);
+            s.height = LPA::Px(100.0);
+            s.font_size = 16.0;
+            s.text_decorations = vec![TextDecoration {
+                skip_ink,
+                ..deco_with(
+                    kind == DecorationKind::Underline,
+                    kind == DecorationKind::Overline,
+                    kind == DecorationKind::LineThrough,
+                    TextUnderlinePosition::Auto,
+                )
+            }];
+        }),
+    );
+    d.text(c, "AB");
+    let text = InkText::default();
+    let tree = layout_with(&d.doc, &d.styles, &text, VIEWPORT, None).into_absolute();
+    let f = &get(&tree, c).lines[0].fragments[0];
+    let mut segs = Vec::new();
+    let mut y = 0.0;
+    for l in &f.decorations {
+        assert_eq!(l.kind, kind);
+        segs.push((l.x, l.width));
+        y = l.y;
+    }
+    (segs, y - f.origin.x)
+}
+
+#[test]
+fn vertical_skip_ink_cuts_the_decoration_around_the_glyph_ink() {
+    use TextDecorationSkipInk as S;
+    // The same fake ink as the horizontal skip-ink test: each 8 px glyph's ink is 4.8 px wide
+    // between 1.6 and 6.4 px along the column; gaps take the ink and as much on each side as
+    // the line is thick (1 px), and the 0.6 px at the ends go. The decorations lie across the
+    // column (physical x), so the cuts run along the column (physical y).
+    for mode in [WritingMode::VerticalLr, WritingMode::VerticalRl] {
+        for (skip_ink, kind, want) in [
+            (S::Auto, DecorationKind::Underline, vec![(7.4f32, 1.2f32)]),
+            (S::None, DecorationKind::Underline, vec![(0.0, 16.0)]),
+            (S::Auto, DecorationKind::Overline, vec![(7.4, 1.2)]),
+            (S::Auto, DecorationKind::LineThrough, vec![(0.0, 16.0)]),
+            (S::All, DecorationKind::LineThrough, vec![(7.4, 1.2)]),
+        ] {
+            let (got, y) = vertical_ink_segments(mode, skip_ink, kind);
+            assert_eq!(
+                got.len(),
+                want.len(),
+                "{mode:?} {skip_ink:?} {kind:?}: {got:?}"
+            );
+            for (g, w) in got.iter().zip(want.iter().copied()) {
+                assert!(
+                    approx(g.0, w.0) && approx(g.1, w.1),
+                    "{mode:?} {skip_ink:?} {kind:?}: {got:?} != {want:?}"
+                );
+            }
+            // The line stays on its side of the baseline: the underline on the under (left)
+            // side, the overline on the over (right) side, and the line-through across the
+            // ascent side of the glyphs.
+            match kind {
+                DecorationKind::Underline => assert!(y < 0.0, "{mode:?}: {y}"),
+                DecorationKind::Overline => assert!(y > 0.0, "{mode:?}: {y}"),
+                DecorationKind::LineThrough => assert!(y > 0.0, "{mode:?}: {y}"),
+            }
+        }
+    }
+}
+
+#[test]
 fn vertical_emphasis_marks_are_upright_beside_each_character() {
     // FakeText: a 16px mark at half size is 8px tall and 4px wide, with ascent 6.4 and
     // descent 1.6. With `right` (the default) the marks grow the transposed top (the physical

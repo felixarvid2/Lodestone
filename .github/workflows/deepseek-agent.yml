@@ -242,7 +242,8 @@ jobs:
           for prev in $runs; do
             d="$RUNNER_TEMP/previous-$prev"
             gh run download "$prev" --repo "$GITHUB_REPOSITORY" --name agent-out --dir "$d" || continue
-            python3 -I .github/deepseek/previous.py match --task "$TASK" --dir "$d" || continue
+            python3 -I .github/deepseek/previous.py match --task "$TASK" --dir "$d" \
+              --backlog docs/agent/BACKLOG.md || continue
             to="$RUNNER_TEMP/agent-context/previous"
             mkdir -p "$to"
             cp "$d/change.patch" "$to/"

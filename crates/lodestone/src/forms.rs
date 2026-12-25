@@ -49,6 +49,17 @@
 //!   embedder pastes by sending the clipboard's text as [`crate::InputEvent::Text`], which
 //!   replaces the selection like typing (so `maxlength`, `number` filtering and line-break
 //!   cleaning apply). There is no clipboard API.
+//! - **Undo and redo**: Ctrl or Meta + Z takes back the last value-changing edit of the focused
+//!   editable text field or textarea; Ctrl or Meta + Shift + Z and Ctrl or Meta + Y replay it.
+//!   Each value-changing edit (typing, Backspace, Delete, cutting, Enter, a number field's arrow
+//!   step) is one step, with no grouping of typed runs; caret and selection moves are not steps.
+//!   Undo restores the value, caret and selection before the edit and redo those after it; a
+//!   new edit clears the redo steps. A document keeps at most [`lode_dom::forms::MAX_UNDO_STEPS`]
+//!   steps for each of at most [`lode_dom::forms::MAX_UNDO_CONTROLS`] controls (a new control
+//!   drops the others) and at most [`lode_dom::forms::MAX_UNDO_BYTES`] of text. Setting a value through [`View::set_form_value`] or a script, and a
+//!   form reset, clear the control's history. A `beforeinput` listener can cancel an undo or
+//!   redo (`historyUndo` / `historyRedo`); an applied undo or redo fires an `input` event of the
+//!   same `inputType` and a `selectionchange` event. Frame documents do the same.
 //! - **Scrolling**: a field is a scroll container (`overflow: hidden`, the user-agent default,
 //!   or `auto` / `scroll`) and its offset is the one of the `scroll` module (clamped to the
 //!   text's extent, kept across relayouts): after an edit, a caret move or a press the offset
@@ -83,7 +94,7 @@
 //!   focused editable control at the caret (it does not blink), not while a selection exists.
 //!   Not done: wrapped-line (visual) caret movement in a `textarea` (ArrowUp / ArrowDown move
 //!   between newline-separated lines), bidi-aware caret movement and selection (arrows move in
-//!   logical order, a mixed-direction value highlights in logical order), IME, undo and redo,
+//!   logical order, a mixed-direction value highlights in logical order), IME,
 //!   spellcheck, drag and drop of text, `input` / `change` events for scripts.
 
 mod frame;
@@ -455,8 +466,9 @@ fn edit_field(doc: &mut Document, node: NodeId, edit: &Edit, extend: bool) -> Ed
     };
     let new_anchor = extend.then_some(anchor);
     if new != value {
+        doc.push_control_undo(node);
         doc.mark_text_edit(node, value);
-        doc.set_control_value(node, &new);
+        doc.set_edited_control_value(node, &new);
         doc.set_control_caret(node, new_caret);
         Edited::Value
     } else if new_caret != caret || new_anchor.unwrap_or(new_caret) != anchor {
@@ -528,7 +540,8 @@ fn step_number(d: &mut Document, node: NodeId, key: Key) -> bool {
         && value != old
     {
         d.commit_text_edit(node);
-        d.set_control_value(node, &value);
+        d.push_control_undo(node);
+        d.set_edited_control_value(node, &value);
 
         true
     } else {
@@ -869,11 +882,17 @@ impl View {
         }
     }
 
-    /// Ctrl or Meta + A, C, X, V in a focused text control. Returns whether the key was taken.
+    /// Ctrl or Meta + A, C, X, V, Z (shift: redo) and Y in a focused text control. Returns
+    /// whether the key was taken.
     fn field_command(&mut self, node: NodeId, key: Key, modifiers: Modifiers) -> bool {
         let Key::Char(c) = key else {
             return false;
         };
+        let lower = c.to_ascii_lowercase();
+        if matches!(lower, 'z' | 'y') && !modifiers.alt {
+            let redo = lower == 'y' || modifiers.shift;
+            return self.field_history(node, redo);
+        }
         if modifiers.shift {
             return false;
         }
@@ -920,6 +939,38 @@ impl View {
             'v' => true,
             _ => false,
         }
+    }
+
+    /// Ctrl or Meta + Z (undo), Shift + Z or Y (redo) in a focused text control. The history
+    /// holds value-changing edits only; selection moves do not add a step. A read-only field
+    /// takes the key and changes nothing.
+    fn field_history(&mut self, node: NodeId, redo: bool) -> bool {
+        if !self.editable(node) {
+            return true;
+        }
+        let kind = if redo { "historyRedo" } else { "historyUndo" };
+        // Listeners can cancel the command, move focus or make the field read-only.
+        if self.dom_listening()
+            && (!self.input_event(node, kind, None, true)
+                || !self.editable(node)
+                || !matches!(self.focused_control(), Some((id, Control::Text { .. })) if id == node))
+        {
+            return true;
+        }
+        let Some(page) = self.page.as_mut() else {
+            return false;
+        };
+        let changed = if redo {
+            page.document.redo_control(node)
+        } else {
+            page.document.undo_control(node)
+        };
+        if changed {
+            page.reveal = Some(node);
+            self.notify_control(node, Some((kind, None)));
+            self.control_event(node, "selectionchange");
+        }
+        true
     }
 
     /// The text of the selection in the focused text field, if it has one (empty for a

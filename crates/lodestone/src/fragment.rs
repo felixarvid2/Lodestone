@@ -274,6 +274,8 @@ impl View {
             url: url.clone(),
             cause,
             referrer: None,
+            replaces: false,
+            post: None,
         };
         if self.delegate.navigation_request(&request) == NavigationDecision::Deny {
             self.fail_load(id, url.to_string(), LoadError::Denied);

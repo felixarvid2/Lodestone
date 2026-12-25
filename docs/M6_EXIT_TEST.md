@@ -132,9 +132,37 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-25, morning: gate 2, the 50 tasks run by themselves
+  ([tasks.py](../tests/sites-live/README.md#the-tasks)), and 41 are done in one development run. The
+  other nine are refused to this container by its proxy or by the sites. What stopped tasks before:
+  policies with `'strict-dynamic'` (Bing, D30), and links stretched over a card by an empty `::after`,
+  which no click hit (Elgiganten). Kjell's search (027) needs a fix of `for…in` in the script engine that
+  is not on `main` yet. Counted runs need an ordinary internet connection, a week apart.
+- 2026-12-25: gate 1, Ferrite Lodestone 0.1.0-alpha.2 is published, with scripts on in the sandbox and a
+  profile of its own. A new user can start it, and it and an installed Ferrite do not notice each other
+  ([the record](M6_VERIFICATION.md#gate-1-delivery)). It takes another release, from the tested commit.
+- 2026-12-24, late night: gate 2, a frame of another origin may go on to a third, as a card payment does
+  by way of the buyer's bank, and back to the shop's own origin (D27). A CSP around it no longer holds
+  it to one address. The page may send its frame to another origin with a form, a script, a link or a
+  redirect of its own server. A frame may send the tab on, as to the shop's receipt, from the origin
+  of the page or after the user has used it (D28). Hidden frames of other origins run, as silent logins
+  need, and a frame of a full page no longer stays empty for its size.
 - 2026-12-24, evening: gate 2, `javascript:` links run in the document that holds them (D22), as the
   owner decided. Steam's (022) cart takes a game, so 40 of the 50 tasks are done in development runs:
   the number gate 2 asks for, but not a counted run.
+- 2026-12-24, night: gates 2 and 6, frames and drawings, decided by the agent. Eight frames of other
+  origins at a time instead of four, and messages between them are structured clones of up to 1 MiB
+  (D26). SVG files may define entities of plain text and be 4 MiB. Gate 3: the fuzzer found text left
+  as it was painted when the host repeated its size after a script had read a style, corrected.
+  Images that nothing shows make room for new ones once a page has used half of its budget. A page that
+  goes on before it has loaded replaces its history entry, so Back does not lead to it.
+- 2026-12-24, late evening: gate 2 and gate 6, limits and policies the owner left to the agent.
+  A page in the sandbox may leave for another origin by script, refresh and form (D23). A site is a
+  registrable domain, so a form from `www` to `login` of one shop keeps its cookies. `style-src` hashes match.
+  Hidden fields and long lists are submitted whole. A page may make any number of requests, with
+  images up to 65,535 px on a side and 4,096 per page. All with their bounds in SECURITY_MODEL.
+  Scripts reach other hosts of the page's site with cookies when the server allows it (D24). Frames of
+  other origins POST, open WebSockets and have storage that ends with the page (D25).
 - 2026-12-24, evening: gate 3, the 5 s on the main thread. The longest single step of a renderer
   while each of 38 reachable sites loads in the sandbox: Discord 3.2 s, Apple 3.0 s, Webhallen
   2.2 s, Dropbox 1.3 s, all others at most 1.2 s. Elgiganten (028), whose own first script takes

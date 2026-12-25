@@ -78,6 +78,10 @@ pub trait StorageHost {
     fn key(&self, area: Area, index: usize) -> Result<Option<Vec<u16>>, StorageError>;
     fn get(&self, area: Area, key: &[u16]) -> Result<Option<Vec<u16>>, StorageError>;
     fn change(&self, area: Area, change: StorageChange<'_>) -> Result<(), StorageError>;
+    /// Whether a cookie that is set here can be there afterwards.
+    fn cookies_enabled(&self) -> bool {
+        self.allowed()
+    }
     fn cookie(&self, url: &Url) -> String;
     fn set_cookie(&self, url: &Url, value: &str);
 }
@@ -241,7 +245,7 @@ impl crate::JsCtx<'_> {
 /// `navigator.cookieEnabled`: whether `document.cookie` can be used here.
 pub(super) fn cookies_work(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let s = super::events::shared_of(ctx)?;
-    Ok(access(&s).is_ok().into())
+    Ok(access(&s).is_ok_and(|h| h.cookies_enabled()).into())
 }
 
 fn install(ctx: &mut Context) -> JsResult<()> {

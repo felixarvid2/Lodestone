@@ -679,7 +679,8 @@ impl Page {
     /// box the user can scroll or `<iframe>` (whose document takes the wheel first) that the
     /// regions cannot follow, no viewport snapping and nothing painted for the current offset.
     pub(crate) fn compositor_scrollable(&self) -> bool {
-        self.wheel_listeners_placed()
+        self.user_scrolls().1
+            && self.wheel_listeners_placed()
             && !self.paint_follows_scroll()
             && (self.bar_items == 0 || !self.viewport_bar_moves())
             && !self.snaps.snaps_viewport()
@@ -1128,6 +1129,11 @@ impl Page {
                 ratio: bar.travel_ratio(),
             }
         })
+    }
+
+    /// See [`lode_layout::viewport_user_scrolls`].
+    pub(crate) fn user_scrolls(&self) -> (bool, bool) {
+        lode_layout::viewport_user_scrolls(&self.document, &self.styles)
     }
 
     pub(crate) fn max_scroll_x(&self) -> f32 {
@@ -1620,13 +1626,16 @@ impl View {
         h * 0.9
     }
 
-    /// One directional step. Vertical snapping is applied together with the containers
-    /// in snap_after_scroll, which also handles vertical-only host gestures.
-    fn scroll_viewport_step(&mut self, dx: f32, dy: f32) {
+    /// One directional step by the user, on the axes the page lets them scroll. Vertical
+    /// snapping is applied together with the containers in snap_after_scroll, which also
+    /// handles vertical-only host gestures.
+    pub(crate) fn scroll_viewport_step(&mut self, dx: f32, dy: f32) {
+        let Some(p) = self.page.as_ref() else { return };
+        let user = p.user_scrolls();
+        let (dx, dy) = (if user.0 { dx } else { 0. }, if user.1 { dy } else { 0. });
         if dx == 0. && dy == 0. {
             return;
         }
-        let Some(p) = self.page.as_ref() else { return };
         let before = (p.scroll_x, self.scroll_y);
         let after = (
             (p.scroll_x + dx).clamp(0., p.max_scroll_x()),
@@ -1675,11 +1684,14 @@ impl View {
             .unwrap_or_default();
         let before_y = self.scroll_y;
         let Some(&n) = chain.first() else {
-            if end {
-                self.scroll_page_by(self.document_height());
-            } else {
-                self.scroll_page_by(-self.scroll_y);
-            }
+            self.scroll_viewport_step(
+                0.,
+                if end {
+                    self.document_height()
+                } else {
+                    -self.scroll_y
+                },
+            );
             self.snap_after_scroll(&before, before_y);
             return;
         };

@@ -81,6 +81,21 @@ class MatchTest(unittest.TestCase):
         (self.dir / "TASK.txt").unlink()
         self.assertFalse(previous.match("First", self.dir))
 
+    def test_a_task_the_agent_picked_itself_is_continued_until_it_is_done(self):
+        (self.dir / "TASK.txt").write_text("Undo in text fields\n")
+        (self.dir / "change.patch").write_text("diff\n")
+        self.assertTrue(previous.match("", self.dir, "- [ ] Undo in text fields\n- [x] Other\n"))
+        self.assertTrue(previous.match("", self.dir, "- [x] Other\n"))
+        self.assertFalse(previous.match("", self.dir, "- [x] Undo in  text fields\n"))
+        # A run that has a task of its own takes no other.
+        self.assertFalse(previous.match("Other", self.dir, ""))
+        # An assigned task stays in the backlog, so the chooser hands it out again.
+        (self.dir / "assigned-task.txt").write_text("Undo in text fields\n")
+        self.assertFalse(previous.match("", self.dir, ""))
+        (self.dir / "assigned-task.txt").unlink()
+        (self.dir / "TASK.txt").write_text("\n")
+        self.assertFalse(previous.match("", self.dir, ""))
+
     def test_the_assigned_task_wins_over_the_ticked_one(self):
         (self.dir / "TASK.txt").write_text("Other task\n")
         (self.dir / "assigned-task.txt").write_text("First task\n")

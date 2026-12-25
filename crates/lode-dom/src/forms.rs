@@ -27,6 +27,13 @@ pub const MAX_ANCESTOR_STEPS: usize = 512;
 pub const MAX_CONTROL_CHARS: usize = 1 << 19;
 /// Characters of a button's or an option's label and of a placeholder.
 pub const MAX_LABEL_CHARS: usize = 2000;
+/// Undo steps kept per text control (the oldest are dropped).
+pub const MAX_UNDO_STEPS: usize = 64;
+/// Controls per document whose undo history is kept; a new one drops the others.
+pub const MAX_UNDO_CONTROLS: usize = 32;
+/// Bytes of text in the undo histories of a document. Past it the other controls' histories go,
+/// then the oldest steps.
+pub const MAX_UNDO_BYTES: usize = 16 << 20;
 
 /// Script can choose an explicit direction even for a collapsed selection.
 /// Editor changes derive it from the live anchor and caret.
@@ -41,6 +48,30 @@ pub enum SelectionDirection {
 struct SelectionAnchor {
     index: usize,
     direction: Option<SelectionDirection>,
+}
+
+/// One point in a text control's edit history: its value, caret and selection anchor (the
+/// anchor is `None` when the selection was collapsed).
+#[derive(Clone, Debug)]
+struct UndoState {
+    value: String,
+    caret: usize,
+    anchor: Option<usize>,
+}
+
+/// The undo and redo stacks of one text control. Neither stack is longer than
+/// [`MAX_UNDO_STEPS`].
+#[derive(Clone, Debug, Default)]
+struct History {
+    undo: Vec<UndoState>,
+    redo: Vec<UndoState>,
+}
+
+impl History {
+    fn bytes(&self) -> usize {
+        let steps = self.undo.iter().chain(&self.redo);
+        steps.map(|s| s.value.len()).sum()
+    }
 }
 
 /// The edited state of the form controls of one document: values of text fields and
@@ -67,6 +98,7 @@ pub struct FormState {
     anchors: crate::NodeMap<SelectionAnchor>,
     /// What the user entered in date and time inputs.
     pub(crate) fields: crate::NodeMap<Box<crate::date_fields::DateFields>>,
+    history: crate::NodeMap<History>,
 }
 
 impl FormState {
@@ -84,6 +116,7 @@ impl FormState {
             && self.carets.is_empty()
             && self.anchors.is_empty()
             && self.fields.is_empty()
+            && self.history.is_empty()
     }
 
     /// Drops the entries of freed nodes (see `Document::collect`).
@@ -110,6 +143,7 @@ impl FormState {
         self.carets.retain(|k, _| !gone.contains(k));
         self.anchors.retain(|k, _| !gone.contains(k));
         self.fields.retain(|k, _| !gone.contains(k));
+        self.history.retain(|k, _| !gone.contains(k));
     }
 }
 
@@ -143,6 +177,9 @@ impl Document {
         }
         if let Some(fields) = self.form.fields.remove(&old) {
             dest.form.fields.insert(new, fields);
+        }
+        if let Some(history) = self.form.history.remove(&old) {
+            dest.form.history.insert(new, history);
         }
         self.form.edited.take_if(|(node, _)| *node == old);
     }
@@ -182,8 +219,24 @@ impl Document {
     }
     /// Sets the current value of the text field or textarea `node` (line breaks are removed
     /// for a field; at most [`MAX_CONTROL_CHARS`] characters are kept) and puts the caret at
-    /// its end. Returns false, changing nothing, for any other node.
+    /// its end. A programmatic write clears the control's undo history. Returns false, changing
+    /// nothing, for any other node.
     pub fn set_control_value(&mut self, node: NodeId, value: &str) -> bool {
+        if !self.write_control_value(node, value) {
+            return false;
+        }
+        // A value set by a script or the embedder starts a new editing history.
+        self.form.history.remove(&node);
+        true
+    }
+
+    /// Sets the value of the text field or textarea `node` for a user edit, keeping its undo
+    /// and redo history (call [`Document::push_control_undo`] first for a value change).
+    pub fn set_edited_control_value(&mut self, node: NodeId, value: &str) -> bool {
+        self.write_control_value(node, value)
+    }
+
+    fn write_control_value(&mut self, node: NodeId, value: &str) -> bool {
         let Some(kind) = text_kind(self, node) else {
             return false;
         };
@@ -678,6 +731,119 @@ impl Document {
     /// Drops the selection of every control (the document selection took over).
     pub fn clear_control_anchors(&mut self) {
         self.form.anchors.clear();
+    }
+
+    /// The current state of the text control `node` as an undo step, or `None` for any other
+    /// node.
+    fn undo_state(&self, node: NodeId) -> Option<UndoState> {
+        text_kind(self, node)?;
+        Some(UndoState {
+            value: current_text(self, node),
+            caret: self.control_caret(node),
+            anchor: self
+                .control_selection(node)
+                .map(|_| self.control_anchor(node)),
+        })
+    }
+
+    /// Records the state of the text control `node` before a user edit, drops its redo stack
+    /// and keeps at most [`MAX_UNDO_STEPS`] undo steps. At most [`MAX_UNDO_CONTROLS`] controls
+    /// of a document keep a history: a new one drops the others.
+    pub fn push_control_undo(&mut self, node: NodeId) {
+        let Some(state) = self.undo_state(node) else {
+            return;
+        };
+        if !self.form.history.contains_key(&node) && self.form.history.len() >= MAX_UNDO_CONTROLS {
+            self.form.history.retain(|k, _| *k == node);
+        }
+        let history = self.form.history.entry(node).or_default();
+        if history.undo.len() >= MAX_UNDO_STEPS {
+            history.undo.remove(0);
+        }
+        history.undo.push(state);
+        history.redo.clear();
+        self.trim_history(node);
+    }
+
+    /// Keeps the histories within [`MAX_UNDO_BYTES`]; that of `node` is the last to lose steps.
+    fn trim_history(&mut self, node: NodeId) {
+        let mut bytes: usize = self.form.history.values().map(History::bytes).sum();
+        if bytes <= MAX_UNDO_BYTES {
+            return;
+        }
+        self.form.history.retain(|k, _| *k == node);
+        let Some(history) = self.form.history.get_mut(&node) else {
+            return;
+        };
+        bytes = history.bytes();
+        while bytes > MAX_UNDO_BYTES {
+            // The step farthest from the present on the longer side.
+            let steps = if history.undo.len() >= history.redo.len() {
+                &mut history.undo
+            } else {
+                &mut history.redo
+            };
+            if steps.is_empty() {
+                break;
+            }
+            bytes -= steps.remove(0).value.len();
+        }
+    }
+
+    /// Takes back the last edit of the text control `node`, restoring its value, caret and
+    /// selection, and returns whether it changed. The state before the undo becomes the redo
+    /// step.
+    pub fn undo_control(&mut self, node: NodeId) -> bool {
+        let Some(current) = self.undo_state(node) else {
+            return false;
+        };
+        let Some(history) = self.form.history.get_mut(&node) else {
+            return false;
+        };
+        let Some(state) = history.undo.pop() else {
+            return false;
+        };
+        if history.redo.len() >= MAX_UNDO_STEPS {
+            history.redo.remove(0);
+        }
+        history.redo.push(current);
+        self.trim_history(node);
+        self.restore_undo_state(node, state);
+        true
+    }
+
+    /// Replays the last undone edit of the text control `node`, restoring its value, caret and
+    /// selection, and returns whether it changed.
+    pub fn redo_control(&mut self, node: NodeId) -> bool {
+        let Some(current) = self.undo_state(node) else {
+            return false;
+        };
+        let Some(history) = self.form.history.get_mut(&node) else {
+            return false;
+        };
+        let Some(state) = history.redo.pop() else {
+            return false;
+        };
+        if history.undo.len() >= MAX_UNDO_STEPS {
+            history.undo.remove(0);
+        }
+        history.undo.push(current);
+        self.trim_history(node);
+        self.restore_undo_state(node, state);
+        true
+    }
+
+    fn restore_undo_state(&mut self, node: NodeId, state: UndoState) {
+        let changed = current_text(self, node) != state.value;
+        self.form.values.insert(node, state.value);
+        if changed {
+            self.record(Mutation::Attribute {
+                node,
+                name: "value".to_owned(),
+            });
+        }
+        self.set_control_caret(node, state.caret);
+        self.set_control_anchor(node, state.anchor);
     }
 }
 
@@ -1880,14 +2046,15 @@ pub fn form_controls(doc: &Document, form: NodeId) -> Vec<NodeId> {
 
 impl Document {
     /// Resets the user state of the form control `node` (its value, checkedness or selected
-    /// option and caret) to what its content attributes say, as the form reset algorithm does
-    /// (HTML §4.10.18.4). A change is logged like the writes of `set_control_*`.
+    /// option, caret and undo history) to what its content attributes say, as the form reset
+    /// algorithm does (HTML §4.10.18.4). A change is logged like the writes of `set_control_*`.
     pub fn reset_control(&mut self, node: NodeId) {
         self.set_files_selected(node, false);
         self.mark_interaction(node, false);
         self.reset_reaction(node);
         self.form.carets.remove(&node);
         self.form.anchors.remove(&node);
+        self.form.history.remove(&node);
         let fields = self.form.fields.remove(&node).is_some();
         if self.form.values.remove(&node).is_some() || fields {
             self.record(Mutation::Attribute {
@@ -3308,5 +3475,103 @@ mod tests {
             entry_list_with_files(&doc, form, None, 3),
             Err(EntryListError::TooLarge)
         );
+    }
+
+    #[test]
+    fn undo_and_redo_are_bounded_and_cleared_by_scripts_and_reset() {
+        let (mut d, r) = root();
+        let t = el(&mut d, r, "input", &[("value", "hello")]);
+        d.set_control_caret(t, 5);
+        d.set_control_anchor(t, Some(1));
+        d.push_control_undo(t);
+        assert!(d.set_edited_control_value(t, "h"));
+        assert_eq!(d.control_selection(t), None);
+        assert!(d.undo_control(t));
+        assert_eq!(current_text(&d, t), "hello");
+        assert_eq!(d.control_caret(t), 5);
+        assert_eq!(d.control_selection(t), Some((1, 5)));
+        assert!(d.redo_control(t));
+        assert_eq!(current_text(&d, t), "h");
+        assert_eq!(d.control_caret(t), 1);
+        assert_eq!(d.control_selection(t), None);
+        assert!(d.undo_control(t));
+        assert!(!d.undo_control(t));
+
+        // A new edit after undo clears the redo steps.
+        assert!(d.set_edited_control_value(t, "he"));
+        d.push_control_undo(t);
+        assert!(d.set_edited_control_value(t, "hey"));
+        assert!(d.undo_control(t));
+        assert_eq!(current_text(&d, t), "he");
+        d.push_control_undo(t);
+        assert!(d.set_edited_control_value(t, "hex"));
+        assert!(!d.redo_control(t));
+
+        // At most MAX_UNDO_STEPS steps are kept.
+        let long = el(&mut d, r, "textarea", &[]);
+        for i in 0..(MAX_UNDO_STEPS + 5) {
+            d.push_control_undo(long);
+            assert!(d.set_edited_control_value(long, &"a".repeat(i + 1)));
+        }
+        let mut steps = 0;
+        while d.undo_control(long) {
+            steps += 1;
+        }
+        assert_eq!(steps, MAX_UNDO_STEPS);
+        assert_eq!(current_text(&d, long).chars().count(), 5);
+        let mut redos = 0;
+        while d.redo_control(long) {
+            redos += 1;
+        }
+        assert_eq!(redos, MAX_UNDO_STEPS);
+        assert_eq!(current_text(&d, long).chars().count(), MAX_UNDO_STEPS + 5);
+
+        // A programmatic value or a reset starts a new history.
+        d.push_control_undo(t);
+        assert!(d.set_edited_control_value(t, "x"));
+        assert!(d.set_control_value(t, "q"));
+        assert!(!d.undo_control(t) && !d.redo_control(t));
+        d.push_control_undo(t);
+        assert!(d.set_edited_control_value(t, "qr"));
+        d.reset_control(t);
+        assert!(!d.undo_control(t));
+
+        // Long values count by their bytes: the other control's steps go first.
+        d.push_control_undo(t);
+        assert!(d.set_edited_control_value(t, "z"));
+        let area = el(&mut d, r, "textarea", &[]);
+        let big = "a".repeat(MAX_CONTROL_CHARS);
+        for i in 0..MAX_UNDO_STEPS {
+            d.push_control_undo(area);
+            assert!(d.set_edited_control_value(area, &format!("{i}{}", &big[2..])));
+        }
+        let bytes = |d: &Document| d.form.history.values().map(History::bytes).sum::<usize>();
+        assert!(bytes(&d) <= MAX_UNDO_BYTES);
+        assert!(!d.undo_control(t));
+        let mut steps = 0;
+        while d.undo_control(area) {
+            assert!(bytes(&d) <= MAX_UNDO_BYTES);
+            steps += 1;
+        }
+        assert!(
+            (16..=MAX_UNDO_BYTES / big.len() + 1).contains(&steps),
+            "{steps}"
+        );
+
+        // Non-text controls have no history.
+        let c = el(&mut d, r, "input", &[("type", "checkbox")]);
+        d.push_control_undo(c);
+        assert!(!d.undo_control(c) && !d.redo_control(c));
+
+        // Adoption moves the history with the value.
+        let (mut source, sr) = root();
+        let old = el(&mut source, sr, "input", &[("value", "a")]);
+        source.push_control_undo(old);
+        assert!(source.set_edited_control_value(old, "b"));
+        let (mut dest, dr) = root();
+        let new = el(&mut dest, dr, "input", &[("value", "a")]);
+        source.adopt_input_state(old, &mut dest, new);
+        assert!(dest.undo_control(new));
+        assert_eq!(current_text(&dest, new), "a");
     }
 }

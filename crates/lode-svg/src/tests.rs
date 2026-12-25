@@ -165,12 +165,14 @@ fn a_doctype_that_declares_nothing_is_skipped() {
         "<!DOCTYPE svg>",
         "<?xml version='1.0'?>\n<!-- <!DOCTYPE x> > -->\n<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\">\n",
         "<!DOCTYPE svg SYSTEM 'a>b'>",
+        "<!DOCTYPE svg []>",
+        "<!DOCTYPE svg [<!ENTITY a 'b'>\n<!-- ]> --><!ATTLIST svg a CDATA '>'> ] >",
     ] {
         assert_eq!(px(&image(&format!("{before}{svg}")), 2, 2), RED, "{before}");
     }
     for before in [
-        "<!DOCTYPE svg []>",
-        "<!DOCTYPE svg [<!ENTITY a 'b'>]>",
+        "<!DOCTYPE svg [<!ENTITY a 'b'>",
+        "<!DOCTYPE svg [%a;]>",
         "<!DOCTYPE svg SYSTEM 'a>",
         "<!DOCTYPE svg",
         "<!-- <!DOCTYPE svg>",
@@ -182,6 +184,54 @@ fn a_doctype_that_declares_nothing_is_skipped() {
             "{before}"
         );
     }
+}
+
+/// Drawing programs declare the namespaces they use as entities.
+#[test]
+fn entities_of_plain_text_are_put_in() {
+    let doctype = r#"<?xml version="1.0"?>
+        <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/x.dtd" [
+            <!ENTITY ns_svg "http://www.w3.org/2000/svg">
+            <!ENTITY side '4'><!ENTITY side "9">
+            <!ENTITY markup "<rect/>"><!ENTITY nested "&side;"><!ENTITY file SYSTEM "a.txt">
+        ]>"#;
+    let svg = |s: &str| {
+        format!("{doctype}<svg xmlns='&ns_svg;' width='&side;' height='4'>{s}</svg>").into_bytes()
+    };
+    let good = svg(
+        "<!-- &side; --><style><![CDATA[rect{fill:red}]]></style><rect width='&side;' height='4'/>",
+    );
+    let i = decode(&good, &ImageLimits::DEFAULT).unwrap();
+    assert_eq!((i.width(), i.height()), (4, 4));
+    assert_eq!(px(&i, 3, 3), RED);
+    for bad in ["&markup;", "&nested;", "&file;", "&other;"] {
+        assert!(decode(&svg(bad), &ImageLimits::DEFAULT).is_err(), "{bad}");
+    }
+    // What comes out is no longer than a file may be.
+    let long = format!("<!DOCTYPE svg [<!ENTITY a '{}'>]>", "a".repeat(1000));
+    let many = |n| {
+        format!(
+            "{long}<svg width='4' height='4'><desc>{}</desc></svg>",
+            "&a;".repeat(n)
+        )
+    };
+    assert!(decode(many(4000).as_bytes(), &ImageLimits::DEFAULT).is_ok());
+    assert!(decode(many(5000).as_bytes(), &ImageLimits::DEFAULT).is_err());
+}
+
+#[test]
+fn a_large_drawing_is_shown() {
+    let mut s = String::from("<svg width='100' height='100'>");
+    for i in 0..10_000 {
+        s += &format!(
+            "<path class='some-longer-name' d='M{} {}h1v1h-1z' fill='#f00'/>",
+            i % 100,
+            i / 100
+        );
+    }
+    s += &format!("<desc>{}</desc></svg>", "x".repeat(2 << 20));
+    let i = image(&s);
+    assert_eq!((px(&i, 0, 0), px(&i, 99, 99)), (RED, RED));
 }
 
 #[test]
@@ -926,4 +976,81 @@ fn a_clip_around_everything_leaves_all() {
     ] {
         assert!(draw(clip) != whole, "{clip}");
     }
+}
+
+/// Whether each point is painted in a 40 px image with `content` in it.
+fn painted<const N: usize>(content: &str, points: [(u32, u32); N]) -> [bool; N] {
+    let i = image(&format!("<svg width='40' height='40'>{content}</svg>"));
+    points.map(|(x, y)| px(&i, x, y)[3] > 127)
+}
+
+#[test]
+fn a_clip_path_can_be_a_shape_of_css() {
+    let at = [(12, 12), (20, 20), (28, 28), (28, 12)];
+    let rect = |clip: &str| {
+        format!("<rect x='10' y='10' width='20' height='20' style='clip-path:{clip}'/>")
+    };
+    // From the corner of the box of the element, not that of the viewport.
+    for (clip, shown) in [
+        ("path(\"M0 0h10v10h-10z\")", [true, false, false, false]),
+        ("polygon(0 0,100% 0,100% 110%)", [true; 4]),
+        (
+            "polygon(evenodd, 0 0, 100% 0, 0 100%)",
+            [true, false, false, false],
+        ),
+        ("circle(25%)", [false, true, false, false]),
+        ("circle(5px at right top)", [false, false, false, true]),
+        ("ellipse(12px 6px at 50% 100%)", [false, false, true, false]),
+        ("inset(0 0 50% 50%)", [false, false, false, true]),
+        ("inset(0 0 60%) view-box", [true, false, false, true]),
+        ("circle(0)", [false; 4]),
+        ("fill-box", [true; 4]),
+        // Not a value: as `none`.
+        ("path(\"M0 0h10v10h-10z)", [true; 4]),
+        ("polygon(0 0, 1)", [true; 4]),
+        ("circle(1px 2px)", [true; 4]),
+        ("star(5)", [true; 4]),
+        ("url(#missing)", [true; 4]),
+    ] {
+        assert_eq!(painted(&rect(clip), at), shown, "{clip}");
+    }
+}
+
+#[test]
+fn the_shape_of_a_group_clips_all_in_it_with_its_fill_rule() {
+    let group = |clip: &str| {
+        format!(
+            "<g opacity='.9' style='clip-path:{clip}'><rect width='20' height='40'/>\
+             <rect x='20' width='20' height='40'/></g>"
+        )
+    };
+    let ring = "\"M0 0h40v40h-40zM10 10h20v20h-20z\"";
+    let at = [(5, 5), (20, 20), (35, 35)];
+    let rule = |r: &str| painted(&group(&format!("path({r}{ring})")), at);
+    assert_eq!(rule("evenodd, "), [true, false, true]);
+    assert_eq!(rule(""), [true; 3]);
+    // The box with the stroke is the default.
+    let stroked = |clip: &str| {
+        let s = "stroke='red' stroke-width='10'";
+        let r = format!("<rect x='10' y='10' width='20' height='20' {s} clip-path='{clip}'/>");
+        painted(&r, [(7, 7), (17, 17)])
+    };
+    assert_eq!(stroked("inset(0 20px 20px 0)"), [true, false]);
+    assert_eq!(stroked("inset(0 10px 10px 0) fill-box"), [false, true]);
+    let of_group = |clip: &str| {
+        let r = "<rect x='10' y='10' width='20' height='20' stroke='red' stroke-width='10'/>";
+        painted(
+            &format!("<g clip-path='{clip}'>{r}</g>"),
+            [(7, 7), (17, 17)],
+        )
+    };
+    assert_eq!(of_group("inset(0 20px 20px 0)"), [true, false]);
+    assert_eq!(of_group("inset(0 10px 10px 0) fill-box"), [false, true]);
+    // Without a stroke the two are the same.
+    let r = "<rect x='10' y='10' width='20' height='20' stroke-width='10' \
+             clip-path='inset(0 10px 10px 0)'/>";
+    assert_eq!(
+        painted(r, [(7, 7), (17, 17), (22, 22)]),
+        [false, true, false]
+    );
 }

@@ -26,13 +26,13 @@ revised by adding a new entry that supersedes it; old entries are kept.
 | D15 | `unicode-bidi` for UAX #9 | Accepted |
 | D16 | Scripting wiring: document lease, parse-time scripts, off by default | Accepted |
 | D17 | JavaScript bindings: hand-written over Boa's builders, with a small helper layer | Accepted |
-| D18 | One script context per frame document | Accepted; same-origin access by D24 |
+| D18 | One script context per frame document | Accepted; same-origin access by D32 |
 | D19 | Ferrite gets Lodestone first as a separate alpha download | Accepted (narrows D14 for now) |
 | D20 | A patched copy of Boa | Superseded by D21 |
 | D21 | Our own JavaScript engine, JavaScript-lodestone | Accepted (supersedes D11 and D20) |
 | D22 | `javascript:` links run, other `javascript:` URLs do not | Accepted |
-| D23 | WebAssembly: our own interpreter, `wasmparser` to validate | Accepted |
-| D24 | Documents of one origin in a page share a script engine | Accepted (supersedes D18 in part) |
+| D31 | WebAssembly: our own interpreter, `wasmparser` to validate | Accepted |
+| D32 | Documents of one origin in a page share a script engine | Accepted (supersedes D18 in part) |
 
 ## D1: Separate repository, no Ferrite dependency
 
@@ -493,6 +493,10 @@ engine, and it would run unsandboxed pages inside the browser people use every d
 
 **Revisit** when the engine has a renderer sandbox (D12) or the owner wants the setting of D14.
 
+**Update, 2026-12-25.** The sandboxed renderer of D12 exists, so 0.1.0-alpha.2 runs JavaScript in it by
+default and has an address bar, tabs and a profile of its own. It stays a separate download: the
+owner decided on 2026-12-21 that the setting of D14 is not part of M6.
+
 **Consequences.** People can try the engine without touching Ferrite. The release notes must
 say what it is: a test host with no sandbox and no JavaScript, one process, HTTP/1.1, no
 address bar. A new Lodestone in the alpha is a change of the pinned commit in Ferrite.
@@ -596,7 +600,172 @@ URL that a page takes from its user to become a script, for uses not seen on the
 **Consequences.** A page that puts an unchecked URL in a link can be made to run a script, as in
 other browsers. `script-src` without `'unsafe-inline'` stops that.
 
-## D23: WebAssembly in our own interpreter
+## D23: A page in the sandbox may leave for another origin on its own
+
+Date: 2026-12-24
+
+**Context.** In the sandbox a tab went to another origin only by a clicked link or a redirect. Sites use
+the other ways every day: a search box or a login that posts to another host, a script that sets
+`location` after a choice, `link.click()`. They did nothing. The refusal protected little, because any
+page could do the same by a redirect on its own server. The owner left such decisions to the agent.
+
+**Decision.** A script, a refresh and a form may take the tab to another origin, with GET and with a
+form's POST. The parent process opens the address in new processes, under the rules that redirects
+have. Frames of another origin still stay in their origin.
+
+**Alternatives.** Only after a click: scripts often go on after an answer from their server, when the click
+is long past, and the redirect remains open anyway.
+
+**Consequences.** A page can take the user away without a click, as in every browser; the address bar
+shows where, and the way back stays. A hostile page can post a form to any public site. That
+request has no `SameSite=Lax` or `Strict` cookies of the other site and names its origin, which is
+what servers check. It cannot reach the local network.
+
+## D24: Scripts reach other origins of the page's site with cookies
+
+Date: 2026-12-24
+
+**Context.** A site is often several hosts: the page is at `www`, the cart and the account at `api`. Its
+script asks there with `credentials: 'include'`. The sandbox sent no cookies, so the user was a
+stranger there however often they logged in.
+
+**Decision.** Such a request, and a WebSocket, has the cookies when the target is of the page's site
+(scheme and registrable domain by the public suffix list). It goes through a service process of its own,
+which gives the renderer an answer only if the server allows the page's origin by name, with
+credentials (CORS). Processes stay divided by origin.
+
+**Alternatives.** Cookies for every request to the site, as browsers do: images and scripts carry no
+such leave, so a compromised renderer could read what they return. Cookies for all sites
+(third-party cookies): no.
+
+**Consequences.** Logins that live on a host beside the page work. A server that names an origin of its
+own site trusts that origin with the user's data, as in every browser.
+
+## D25: Frames of other origins work like pages, with storage that ends with the page
+
+Date: 2026-12-24
+
+**Context.** A payment form, a login, a chat or a map is a frame of another origin. In the sandbox such a
+frame could only GET, opened no WebSocket and had no `localStorage`; reading the name was an error that
+ended its script. No frame had cookies, not even that of `login.shop.example` in `www.shop.example`.
+
+**Decision.** (1) The frame's scripts and forms may use every method and WebSockets, under the rules of a
+page. (2) It has storage and IndexedDB of its own, in memory, for as long as the page is open.
+(3) It has cookies when the page and all frames between are of its site and none is sandboxed.
+
+**Alternatives.** Storage by the pair of page and frame that stays, as other browsers keep it: useful once
+storage is kept on disk, and nothing here prevents it. The frame's normal storage: it would let a
+site follow a reader over all pages that embed it.
+
+**Consequences.** What the methods reach is what the frame's own server can do itself: no cookies go along
+from another site, a third server is asked first, and the local network stays closed. A
+site that is embedded in another of its own hosts knows its user, as in every browser.
+
+## D26: Eight frames of other origins at a time, and whole structured clones between them
+
+Date: 2026-12-24
+
+**Context.** A page in the sandbox showed four frames of other origins; a fifth was empty. Between
+processes a message was plain JSON of at most 4096 bytes, and others vanished without an error. A
+payment form, a map or a login widget sends `undefined`, dates, buffers and longer texts.
+
+**Decision.** Eight frames at a time and 48 starts per page. A message is any structured clone without
+ports and Blobs, up to 1 MiB. What does not fit in one exchange goes with the next.
+
+**Alternatives.** A frame per origin without a limit: each is a process with its services, and a page
+could take the machine's memory. A binary format for the clones: faster for large buffers, but one
+more parser that reads what a compromised renderer wrote.
+
+**Consequences.** A page may hold up to eight renderers beside its own. The reader of a message checks
+every index and field, so a compromised frame can send only what a script there could have sent. Ports
+(`MessageChannel`) to a frame of another origin remain a gap.
+
+## D27: A frame of another origin may go on to a third, in a new process
+
+Date: 2026-12-24
+
+**Context.** In the sandbox a frame of another origin was held to its first origin, and to its first
+address when the page around it had any CSP. A card payment that the buyer's bank must confirm, and
+a login that goes by way of another host, stopped there with an empty frame.
+
+**Decision.** The frame may go on by redirect, link, script, refresh and form. Each origin gets a
+renderer and services of its own, and the old ones end first. The parent process decides and writes
+who led there. The owner's renderer is asked whether its CSP allows the new origin, and labels messages
+with it from then on. Within its origin a frame goes where it likes, whatever CSP the owner has.
+
+**Alternatives.** Telling the owner the whole address, to compare the paths of its `frame-src` too: the
+address can hold a secret of the bank or the shop. A redirect of an allowed server already escapes
+those paths in CSP, so only the origin is compared. Keeping the old renderer and unlocking its
+origin: a page of one origin could then read what is left of another.
+
+**Consequences.** A payment can go from the shop's frame to a bank and back to the shop. `frame-src` with
+a path holds for the address the owner gives, not for where the frame goes later within that origin.
+A page back at the owner's origin is still in another process, so the two reach each other by messages only.
+The owner may also send its frame there with a form, a link or a script, as a shop opens the bank's
+question about a card, and by a redirect of its own server.
+
+## D28: A frame may send the tab elsewhere after the user has used it
+
+Date: 2026-12-24
+
+**Context.** A payment or login in a frame ends with the whole tab at the shop's receipt, by a link or
+form with the target `_top` or by `top.location`. In the sandbox a frame in its own process could not
+do that at all, and `top.location` and `parent.location` did nothing in any mode.
+
+**Decision.** A frame without a sandbox may do it from the origin of the page in the tab, or once the
+user has gone into it with a press or Tab and pressed or typed there. In a sandbox its flags decide.
+In the process sandbox the parent process decides, from the input that it sent itself.
+
+**Alternatives.** Only within five seconds of a click: the bank's page often waits longer for its
+server. Always, as the standard has it for a frame without a sandbox: an advertisement could then take
+the reader away unasked, which other browsers stop too.
+
+**Consequences.** A frame that the user has clicked in can take the tab to any address that a link in
+it could. The address bar shows where. A key that lands in a frame because a script in it took the
+focus does not count.
+
+## D29: A sandboxed frame uses the network as a stranger
+
+Date: 2026-12-25
+
+**Context.** The scripts of a frame with `sandbox` but without `allow-same-origin` had no network at
+all. Widgets, players and advertisements that a page keeps apart this way stayed empty.
+
+**Decision.** Such a frame of a page from the web loads scripts and modules and uses `fetch()` and XHR.
+Its origin is `null` to every server, the one it came from included. In the process sandbox all its
+subresources go through the service for other origins, which has no cookies, never through the one that
+speaks for the page.
+
+**Alternatives.** The page's own service with a mark on each request: a mistake there would give the
+frame the user's cookies, and the sandbox is there to prevent just that. Text that the embedder loads
+with `load_html` stays without a network, and so do opaque frames in it.
+
+**Consequences.** What the frame may read is what a server gives to anyone (`*` or `null`). In the
+process sandbox its images and style sheets come without cookies too, also those with `SameSite=None`.
+Because that service checks addresses, a sandboxed frame of a site that a public name gives a local
+address loads nothing there. WebSockets, workers and `blob:` scripts stay refused in such a frame.
+
+## D30: `'strict-dynamic'` passes trust on
+
+Date: 2026-12-25
+
+**Context.** A policy with `'strict-dynamic'` turned its sources by URL off and gave nothing in their
+place. Pages with such a policy load a first script by nonce and the rest from it. On bing.com the search
+field had no suggestions and Enter put a line break in it, because the scripts for it were refused.
+
+**Decision.** As in CSP 3 and other browsers: a script, module or worker that a running script asks for is
+allowed under such a policy without a nonce or digest of its own. What the parser finds still needs one, the
+markup of `document.write` included. Handler attributes and `javascript:` links get no trust this way.
+Every policy of the page has to allow the script, so another without the keyword still decides for itself.
+
+**Alternatives.** To keep the refusal: stricter than what the page's author asked for, and it breaks the
+pages that follow the usual advice for a strict policy.
+
+**Consequences.** Under such a policy, a page's own script that inserts a script from data an attacker
+controls runs it, as in other browsers. Trusted Types is there for that. An `import()` in a classic script
+still has no nonce of that script, so a policy with nonces alone refuses it, where Chromium allows it.
+
+## D31: WebAssembly in our own interpreter
 
 Date: 2026-12-24
 
@@ -628,7 +797,7 @@ hostile input, for nothing a page would notice.
 interpreter's while a module does: their bytes move between the two without a copy. Nothing a store
 holds is freed before the document ends, but for the values of `externref`s.
 
-## D24: Documents of one origin share an engine
+## D32: Documents of one origin share an engine
 
 Date: 2026-12-24
 

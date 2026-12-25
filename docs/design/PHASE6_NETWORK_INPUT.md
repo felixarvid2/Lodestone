@@ -179,7 +179,7 @@ re-entered"), so its inputs must come from data the delegate owns.
 | Web font body; web fonts per page | 16 MiB; 64 MiB (256 declared rules, 256 faces) |
 | Concurrent fetches | 16 images and 16 fonts per view, 6 per host; `network_threads` per engine |
 | Decoded image | ≤ 65535 px per side and ≤ 2^25 px, checked from the header before allocating |
-| Decoded images total | 512 MiB; then new images fail (no eviction yet) |
+| Decoded images total | 512 MiB; from half of it images that nothing shows are given up, and past it new images fail |
 | Redirects; time | 20; connect 30 s, read 30 s, total 120 s |
 
 ## 5. Input and hit testing

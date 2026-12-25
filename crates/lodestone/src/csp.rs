@@ -96,10 +96,6 @@ pub(crate) struct InForce {
 }
 
 impl InForce {
-    pub(crate) fn unrestricted(&self) -> bool {
-        self.csp.is_empty()
-    }
-
     /// `built` is the document's policy at its build, `live` the cell its resource policy reads.
     pub(crate) fn new(built: Arc<Csp>, live: Option<LiveCsp>) -> Self {
         InForce {

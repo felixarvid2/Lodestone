@@ -120,6 +120,8 @@ mod windows;
 pub use lode_js::dom::permissions::{
     Decision as WebDecision, GamepadSnapshot, PickedFile, Request as WebRequest, SpeechVoice,
 };
+#[doc(hidden)]
+pub use windows::exercise_mail;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -308,6 +310,7 @@ impl Engine {
             windows: windows::WindowTree::new_tree(),
             frame_turn: 0,
             outer_origins: None,
+            outer_referrer: None,
             controls_read: Vec::new(),
             focus_exit: false,
             hidden: false,
@@ -624,7 +627,7 @@ pub enum NavigationCause {
     Script,
     /// A form submission (a submit button, or Enter in a field); see the `submit` module. The
     /// delegate is asked like for a link, with the action URL (after the query of a `GET`
-    /// submission was set); it is not told the method or the body.
+    /// submission was set) and what a `POST` sends.
     FormSubmit,
     /// A declarative refresh fired (`<meta http-equiv=refresh>` or the `Refresh` header; see the
     /// `refresh` module). The delegate is asked with the target URL like for a link; a reload of
@@ -639,6 +642,17 @@ pub struct NavigationRequest {
     /// The `Referer` that goes with it, as the page's Referrer Policy says. `None` as well for a
     /// question about where a redirect led.
     pub referrer: Option<Url>,
+    /// It takes the place of the current history entry.
+    pub replaces: bool,
+    /// What a form sends with `POST`. `None` for a `GET` and for every other cause.
+    pub post: Option<PostData>,
+}
+
+/// The body of a form's `POST`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostData {
+    pub body: Vec<u8>,
+    pub content_type: String,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -2005,6 +2019,12 @@ enum NavTarget {
     Invalid { url: String, error: LoadError },
 }
 
+/// Whether the page itself goes somewhere, not the embedder or the history.
+fn by_page(cause: NavigationCause) -> bool {
+    use NavigationCause::{FormSubmit, LinkClick, Refresh, Script};
+    matches!(cause, LinkClick | Refresh | Script | FormSubmit)
+}
+
 impl NavTarget {
     fn url(&self) -> String {
         match self {
@@ -2026,6 +2046,7 @@ impl PendingNavigation {
 pub struct View {
     // Only set by the isolated host, before loading an inert embedding page.
     outer_origins: Option<Vec<lode_net::Origin>>,
+    outer_referrer: Option<Url>,
     /// The controls of the last [`View::read_page`]: the iframes down to each one's document,
     /// and its element there.
     controls_read: Vec<(Vec<lode_dom::NodeId>, lode_dom::NodeId)>,
@@ -3113,10 +3134,13 @@ impl View {
     pub fn resize(&mut self, config: ViewConfig) {
         let config = config.sanitized();
         if config == self.embedder_viewport {
-            // A style read can consume the mutations while leaving layout pending.
-            // Respect the same parser stylesheet barrier as render().
+            // A style read can consume the mutations while leaving layout pending, or lay out
+            // and leave the paint. Respect the same parser stylesheet barrier as render().
             if self.page.as_ref().is_some_and(|p| {
-                p.document.has_pending_mutations() || !p.dirty.is_clean() || p.new_sheets
+                p.document.has_pending_mutations()
+                    || !p.dirty.is_clean()
+                    || p.new_sheets
+                    || p.paint_stale
             }) {
                 self.flush_for_frame();
             }
@@ -3501,7 +3525,7 @@ impl View {
                         .map(|p| p.offsets.clone())
                         .unwrap_or_default();
                     let before_y = self.scroll_y;
-                    self.scroll_page_by(delta_y);
+                    self.scroll_viewport_step(0., delta_y);
                     self.snap_after_scroll(&before, before_y);
                 }
             }
@@ -4083,7 +4107,7 @@ impl View {
             self.ahead = None;
             match outcome {
                 LoadOutcome::Committed(url) => self.record_history(target, Some(url), Some(cause)),
-                LoadOutcome::Failed(error) => self.fail_navigation(id, target, error),
+                LoadOutcome::Failed(error) => self.fail_navigation(id, target, cause, error),
                 LoadOutcome::InFlight(_) | LoadOutcome::Download => {}
             }
         }
@@ -4115,6 +4139,8 @@ impl View {
                     url: doc.url.clone(),
                     cause,
                     referrer: None,
+                    replaces: false,
+                    post: None,
                 })
             });
             if decision == NavigationDecision::Deny {
@@ -4535,11 +4561,12 @@ impl View {
                     return;
                 }
                 self.prepare_script_position(&target);
-                match self.load_entry(id, entry, cause) {
+                let replaces = matches!(target, NavTarget::Replace(_));
+                match self.load_entry(id, entry, cause, replaces) {
                     LoadOutcome::Committed(url) => {
                         self.record_history(target, Some(url), Some(cause));
                     }
-                    LoadOutcome::Failed(error) => self.fail_navigation(id, target, error),
+                    LoadOutcome::Failed(error) => self.fail_navigation(id, target, cause, error),
                     LoadOutcome::Download => {}
                     LoadOutcome::InFlight(cancel) => {
                         self.inflight = Some(InFlight {
@@ -4555,6 +4582,21 @@ impl View {
         }
     }
 
+    /// For a page-initiated navigation the same URL policy as for a page's subresources applies,
+    /// so a web page cannot send the view to a `file:` URL (the delegate and `allow_file_urls`
+    /// come on top of this, not instead).
+    fn page_refuses(&self, url: &Url, cause: NavigationCause) -> Option<String> {
+        let page = self.page.as_ref().filter(|_| by_page(cause))?;
+        match lode_net::policy::check_request(
+            url,
+            Destination::Document,
+            lode_net::Initiator::Document(&page.url),
+        ) {
+            lode_net::Verdict::Block(reason) => Some(reason.to_string()),
+            _ => None,
+        }
+    }
+
     /// Starts the load of one navigation. `file:`, `about:blank` and `load_html` documents are
     /// read and committed right here (synchronously, also inside `pump()`; they are local and
     /// bounded by `max_document_bytes`). An `http(s)` document is fetched through the
@@ -4566,28 +4608,14 @@ impl View {
         nav: NavigationId,
         entry: &HistoryEntry,
         cause: NavigationCause,
+        replaces: bool,
     ) -> LoadOutcome {
         let url = entry.url.clone();
         if let (Some(hint), "data") = (&entry.download, url.scheme()) {
             return self.download_data_url(nav, cause, url, hint);
         }
-        // For a page-initiated navigation the same URL policy as for a
-        // page's subresources applies, so a web page cannot send the view to a `file:` URL
-        // (the delegate and `allow_file_urls` come on top of this, not instead).
-        if matches!(
-            cause,
-            NavigationCause::LinkClick
-                | NavigationCause::Refresh
-                | NavigationCause::Script
-                | NavigationCause::FormSubmit
-        ) && let Some(page) = &self.page
-            && let lode_net::Verdict::Block(reason) = lode_net::policy::check_request(
-                &url,
-                Destination::Document,
-                lode_net::Initiator::Document(&page.url),
-            )
-        {
-            return LoadOutcome::Failed(LoadError::Blocked(reason.to_string()));
+        if let Some(reason) = self.page_refuses(&url, cause) {
+            return LoadOutcome::Failed(LoadError::Blocked(reason));
         }
         // Strings are already text: UTF-8. Files are decoded below.
         let mut encoding = Encoding::Utf8;
@@ -4642,6 +4670,11 @@ impl View {
             cause,
             referrer: (entry.referrer.as_ref())
                 .and_then(|r| lode_net::referrer::referrer_for_policy(&r.source, &url, r.policy)),
+            replaces,
+            post: entry.submission.as_ref().map(|s| PostData {
+                body: s.body.clone(),
+                content_type: s.content_type.clone(),
+            }),
         };
         if self.delegate.navigation_request(&request) == NavigationDecision::Deny {
             return LoadOutcome::Failed(LoadError::Denied);
@@ -4773,6 +4806,8 @@ impl View {
                     url: doc.url.clone(),
                     cause,
                     referrer: None,
+                    replaces: false,
+                    post: None,
                 })
             });
             if decision == NavigationDecision::Deny {
@@ -4848,6 +4883,8 @@ impl View {
             url: url.clone(),
             cause,
             referrer: None,
+            replaces: false,
+            post: None,
         };
         if self.delegate.navigation_request(&request) == NavigationDecision::Deny {
             return LoadOutcome::Failed(LoadError::Denied);
@@ -4866,11 +4903,32 @@ impl View {
     /// Reports a failed navigation: queues `LoadFailed`, and with
     /// [`EngineConfig::error_pages`] commits the built-in error page for the failed URL (the
     /// history entry keeps the real URL, so reload retries it).
-    fn fail_navigation(&mut self, nav: NavigationId, target: NavTarget, error: LoadError) {
+    fn fail_navigation(
+        &mut self,
+        nav: NavigationId,
+        target: NavTarget,
+        cause: NavigationCause,
+        error: LoadError,
+    ) {
         self.navigation_signal("denied");
         let url = target.url();
         self.fail_load(nav, url.clone(), error.clone());
+        // A page that may not go to an address, such as a web page to a `file:` URL, or that names
+        // a scheme of another program, stays.
+        let entry = match &target {
+            NavTarget::Push(e) | NavTarget::Replace(e) | NavTarget::Traverse { entry: e, .. } => {
+                Some(&e.url)
+            }
+            NavTarget::Invalid { .. } => None,
+        };
+        let kept = entry.is_some_and(|url| {
+            self.page_refuses(url, cause).is_some()
+                || (by_page(cause)
+                    && self.page.is_some()
+                    && matches!(error, LoadError::UnsupportedScheme(_)))
+        });
         let shown = self.engine_config.error_pages
+            && !kept
             && !matches!(
                 error,
                 LoadError::Aborted | LoadError::Denied | LoadError::InvalidUrl(_)
@@ -5540,6 +5598,7 @@ impl View {
         let title = document.title();
         let frame_env = frames::FrameEnv {
             outer_origins: self.outer_origins.clone(),
+            outer_referrer: self.outer_referrer.clone(),
             fetcher: self.net.fetcher.clone(),
             policy: self.net.policy.clone(),
             image_net: self.net.image_net(),

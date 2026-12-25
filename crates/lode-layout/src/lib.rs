@@ -127,6 +127,7 @@ pub use scroll::{
     MIN_OVERFLOW, SCROLLBAR_GUTTER, ScrollContainer, ScrollFrame, THIN_SCROLLBAR_GUTTER,
     apply_scroll, box_frames, container_gutter, container_gutters, is_container, overflow_area,
     scroll_containers, scroll_frames, scrollable_area, scrollbar_gutter, scrollbar_gutters,
+    viewport_user_scrolls,
 };
 pub use sticky::{
     MAX_STICKY_DEPTH, ScrollerSticky, StickyShift, StickyStep, apply_sticky, compositor_sticky,
@@ -707,7 +708,7 @@ pub struct LayoutBox {
     /// in-flow ones of their containing block, so the order of `children` is not the tree
     /// order; painting sorts the positioned boxes of a stacking context by this key. 0 for
     /// anonymous and synthetic boxes (never layered) and in hand-built trees.
-    pub order: u32,
+    pub order: BoxOrder,
     /// Boxed to keep `LayoutBox` small; `ComputedStyle` is large.
     pub style: SharedStyle,
     pub dimensions: Dimensions,
@@ -721,6 +722,21 @@ pub struct LayoutBox {
     pub replaced: Option<ReplacedContent>,
     /// The used tracks of a grid container (`None` for every other box), for scripts that ask.
     pub tracks: Option<std::sync::Arc<GridTracks>>,
+}
+
+/// Where a box is in the document's tree order, see [`LayoutBox::order`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BoxOrder {
+    pub key: u32,
+    /// The element whose pseudo-element the box is, for those that have a box of their own.
+    /// It is what a pointer over the box is over.
+    pub pseudo: Option<NodeId>,
+}
+
+impl From<u32> for BoxOrder {
+    fn from(key: u32) -> BoxOrder {
+        BoxOrder { key, pseudo: None }
+    }
 }
 
 /// The used track sizes of a grid container, implicit tracks included.
@@ -878,8 +894,12 @@ pub(crate) fn layout_images<T: TextSystem>(
             cache.and_then(|c| c.boxes.as_ref()),
         )
     };
-    let mut root = built.and_then(|(mut root_box, layers)| {
+    let mut root = built.and_then(|(mut root_box, mut layers)| {
         propagate_overflow_boxes(doc, styles, &mut root_box);
+        multicol::promote_spanners(&mut root_box);
+        for layer in &mut layers {
+            multicol::promote_spanners(layer);
+        }
         let cb = ContainingBlock {
             x: gutter_left,
             width: inner_width,

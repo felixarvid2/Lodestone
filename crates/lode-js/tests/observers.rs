@@ -7,7 +7,12 @@ fn check(script: &'static str, expected: &'static str) {
         .spawn(move || {
             let d = lode_html::parse_document("<body><p id=p title=old>abc</p><div></div></body>")
                 .document;
-            let mut js = JsContext::new(Limits::default());
+            // Some of these make tens of thousands of records, which a debug build on a busy
+            // machine does not always do in the second that a script has.
+            let mut js = JsContext::new(Limits {
+                deadline: None,
+                ..Limits::default()
+            });
             js.attach_document(Rc::new(RefCell::new(d))).unwrap();
             js.eval("const p=document.getElementById('p'),out=[],t=p.firstChild;")
                 .unwrap();

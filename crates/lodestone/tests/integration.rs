@@ -155,6 +155,8 @@ mod form_controls_part5;
 mod form_editing;
 #[path = "form_frames.rs"]
 mod form_frames;
+#[path = "form_history.rs"]
+mod form_history;
 #[path = "form_list_box_style.rs"]
 mod form_list_box_style;
 #[path = "form_selection.rs"]

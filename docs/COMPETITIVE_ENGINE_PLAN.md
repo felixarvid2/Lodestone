@@ -469,7 +469,7 @@ Stages follow the gates of section 5.1.
    generational, incremental collector that also traces DOM wrappers so that cycles between script
    and DOM are collected; a baseline compiler; an optimising compiler with deoptimisation; code
    caching between visits. Each tier lands with differential fuzzing against the interpreter.
-8. **WebAssembly**: an interpreter with the JavaScript API is in place (`lode-wasm`, D23). Left: a
+8. **WebAssembly**: an interpreter with the JavaScript API is in place (`lode-wasm`, D31). Left: a
    compiler crate under D9 (the Cranelift family is on the licence allowlist), streaming
    compilation, threads, SIMD, and the garbage-collection proposal once it can share the JavaScript
    heap.

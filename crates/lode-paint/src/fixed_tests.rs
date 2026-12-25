@@ -312,7 +312,7 @@ fn fixed_items(list: &DisplayList) -> (usize, usize) {
 
 fn boxed(color: u8, rect: Rect) -> lode_layout::LayoutBox {
     lode_layout::LayoutBox {
-        order: 0,
+        order: Default::default(),
         kind: lode_layout::BoxKind::Block,
         node: None,
         style: lode_css::SharedStyle::new(lode_css::ComputedStyle {

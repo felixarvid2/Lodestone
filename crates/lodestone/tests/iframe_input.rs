@@ -190,6 +190,21 @@ fn key(v: &mut View, k: Key) {
     }
 }
 
+fn ctrl_key(v: &mut View, k: Key, shift: bool) {
+    let modifiers = Modifiers {
+        ctrl: true,
+        shift,
+        ..Modifiers::default()
+    };
+    for pressed in [true, false] {
+        v.send_input(InputEvent::Key {
+            key: k,
+            modifiers,
+            pressed,
+        });
+    }
+}
+
 fn px(f: &lodestone::Frame, x: u32, y: u32) -> [u8; 4] {
     let i = ((y * f.width + x) * 4) as usize;
     [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2], f.rgba[i + 3]]
@@ -903,5 +918,37 @@ fn a_zoomed_vertical_range_uses_frame_coordinates_and_the_rendered_size() {
         click(&mut v, INSET + 10., INSET + 88.);
         key(&mut v, Key::ArrowUp);
         assert_eq!(lines(&mut v), ["5/2/92", "10/2/92", "9/2/92"]);
+    });
+}
+
+#[test]
+fn a_frame_field_undoes_and_redoes_its_edits() {
+    big_stack(|| {
+        let doc = format!(
+            "{FRAME_STYLE}<style>input{{font:20px monospace}}</style>\
+             <input id=a value=ab style='width:200px'>\
+             <script>const a=document.getElementById('a');\
+             document.addEventListener('input',e=>console.log(e.inputType+' '+a.value));\
+             let n=0;a.addEventListener('beforeinput',e=>{{if(e.inputType==='historyUndo'&&++n===1)e.preventDefault()}});\
+             </script>"
+        );
+        let mut v = load(&page_html(&format!("srcdoc=\"{}\"", srcdoc(&doc)), ""));
+        click(&mut v, INSET + 150., INSET + 15.);
+        v.send_input(InputEvent::Text { text: "c".into() });
+        ctrl_key(&mut v, Key::Char('z'), false);
+        ctrl_key(&mut v, Key::Char('z'), false);
+        ctrl_key(&mut v, Key::Char('y'), false);
+        ctrl_key(&mut v, Key::Char('z'), false);
+        ctrl_key(&mut v, Key::Char('z'), true);
+        assert_eq!(
+            lines(&mut v),
+            [
+                "insertText abc",
+                "historyUndo ab",
+                "historyRedo abc",
+                "historyUndo ab",
+                "historyRedo abc",
+            ]
+        );
     });
 }

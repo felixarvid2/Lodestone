@@ -1,7 +1,7 @@
 //! Child process. Only this process runs page code. A single pipe owner
 //! multiplexes synchronous and asynchronous fetches with View commands.
 use super::{network, tip::Tip};
-use lode_ipc::{Input, Kind, Message, Sender, Size, Socket, receive, send};
+use lode_ipc::{Input, Kind, Leave, Message, Sender, Size, Socket, receive, send};
 use lode_net::cookies::DocumentCookies;
 use lode_net::websocket::{self, SocketEvent, SocketMessage, SocketSink};
 use lode_net::{
@@ -148,13 +148,15 @@ impl Read for Arriving {
 }
 struct Transport {
     out: SyncSender<Out>,
-    /// The URL of the document around a frame of another origin, its source and Referrer Policy.
-    container: Mutex<Option<(Url, String, &'static str)>>,
+    /// The URL of the document around a frame of another origin, and its source.
+    container: Mutex<Option<(Url, String)>>,
     cookies: Arc<Cookies>,
     /// The page's own origin: the URL of the frame in a renderer for one.
     own: Url,
     /// The number of the last WebSocket.
     sockets: AtomicU32,
+    leave: Arc<Mutex<Option<Leaving>>>,
+    going: Arc<Mutex<Option<Url>>>,
 }
 impl Transport {
     fn request(
@@ -192,9 +194,9 @@ impl Transport {
             whole: false,
         })
     }
-    /// A subresource of another origin, without cookies. A script request with a body, another
-    /// method than GET and HEAD, or a header of its own goes as it is: the service makes its
-    /// preflight (see `asks_first`).
+    /// A subresource of another origin. Only the broker knows whether cookies go along. A script
+    /// request with a body, another method than GET and HEAD, or a header of its own goes as it
+    /// is: the service makes its preflight (see `asks_first`).
     fn foreign(
         &self,
         r: &FetchRequest,
@@ -226,6 +228,7 @@ impl Transport {
                 .collect(),
             content_type: r.content_type.clone(),
             credentials: r.include_credentials(),
+            cookie: None,
             sender,
             // A style sheet of another origin that asks for more is not named.
             referrer: (r.referrer.as_ref())
@@ -235,7 +238,9 @@ impl Transport {
         if network::foreign(&self.own, &message).is_none() {
             return Err(denied());
         }
-        self.request(message, body(r)?, cancel)
+        let reply = self.request(message, body(r)?, cancel);
+        self.cookies.forget();
+        reply
     }
 }
 
@@ -324,14 +329,6 @@ fn container_html(surface: &lode_ipc::Surface) -> String {
         escape(&surface.url)
     )
 }
-/// What the frame's `document.referrer` says. The broker writes the `Referer` itself.
-fn container_policy(surface: &lode_ipc::Surface) -> &'static str {
-    if surface.names_owner {
-        "strict-origin"
-    } else {
-        "no-referrer"
-    }
-}
 impl Fetcher for Transport {
     fn asks_first(&self) -> bool {
         true
@@ -379,17 +376,14 @@ impl Fetcher for Transport {
             return Err(FetchError::Cancelled);
         }
         if r.destination == Destination::Document
-            && let Some((parent, html, policy)) = self.container.lock().unwrap().take()
+            && let Some((parent, html)) = self.container.lock().unwrap().take()
         {
             if r.url != parent || r.method != Method::Get {
                 return Err(denied());
             }
             return Ok(FetchResponse::new(
                 200,
-                vec![
-                    ("content-type".into(), "text/html; charset=utf-8".into()),
-                    ("referrer-policy".into(), policy.into()),
-                ],
+                vec![("content-type".into(), "text/html; charset=utf-8".into())],
                 Box::new(Cursor::new(html.into_bytes())),
             ));
         }
@@ -413,8 +407,34 @@ impl Fetcher for Transport {
                 Box::new(Cursor::new(bytes)),
             ))
         };
-        if r.url.origin() != self.own.origin() && !matches!(kind, Kind::Document | Kind::Frame) {
+        // The page's own service speaks in its name, which a sandboxed document must not have.
+        let boxed = (r.initiator.as_ref()).is_some_and(lode_net::Origin::is_opaque);
+        if (boxed || r.url.origin() != self.own.origin())
+            && !matches!(kind, Kind::Document | Kind::Frame)
+        {
             return answer(self.foreign(r, kind, cancel)?);
+        }
+        let going =
+            (self.going.lock().unwrap()).take_if(|url| kind == Kind::Frame && *url == r.url);
+        if going.is_some() {
+            let post = (r.method == Method::Post)
+                .then(|| r.content_type.clone().ok_or_else(denied))
+                .transpose()?;
+            let body = body(r)?;
+            if post.as_ref().is_none_or(|kind| kind.len() <= 1024)
+                && body.len() <= lode_ipc::MAX_REQUEST
+            {
+                let leave = Leave {
+                    url: r.url.to_string(),
+                    named: r.referrer.is_some(),
+                    link: false,
+                    replaces: false,
+                    post,
+                    top: false,
+                };
+                *self.leave.lock().unwrap() = Some((leave, body));
+            }
+            return Err(denied());
         }
         let message = Message::Fetch {
             id: 0,
@@ -440,6 +460,7 @@ impl Fetcher for Transport {
             credentials: r.include_credentials(),
             cookie: None,
             from: None,
+            posted: None,
         };
         if r.progressive {
             let mut arriving = self.start(message, body(r)?, cancel)?;
@@ -455,28 +476,72 @@ impl Fetcher for Transport {
     }
 }
 
+type Leaving = (Leave, Vec<u8>);
 #[derive(Clone)]
 struct Lock {
     initial: Url,
     remote: bool,
     child: Option<Url>,
-    allow_navigation: bool,
-    /// Where a clicked link leads, and whether the page may be named there.
-    link: Arc<Mutex<Option<(String, bool)>>>,
+    /// Where the page goes in another origin, with the body of a form.
+    leave: Arc<Mutex<Option<Leaving>>>,
+    /// Where the frame goes in another origin, until it is asked for.
+    going: Arc<Mutex<Option<Url>>>,
+}
+/// The device pixels of a frame in another process: at least one, and no more than a bitmap of it
+/// may have.
+fn surface_size(width: f32, height: f32, scale: f32) -> Size {
+    const SIDE: u32 = 16384;
+    let width = (width.round() as u32).clamp(1, SIDE);
+    let most = (lode_ipc::MAX_SURFACE_PIXELS as u32 / width).min(SIDE);
+    let height = (height.round() as u32).clamp(1, most);
+    Size {
+        width,
+        height,
+        scale,
+    }
+}
+impl Lock {
+    /// Whether the frame that this renderer is for goes to another origin.
+    fn left(&self) -> bool {
+        let leave = self.leave.lock().unwrap();
+        self.child.is_some() && leave.as_ref().is_some_and(|(leave, _)| !leave.top)
+    }
 }
 impl EmbedderDelegate for Lock {
     fn navigation_request(&self, r: &NavigationRequest) -> NavigationDecision {
         if r.cause == NavigationCause::Embedder && r.url == self.initial {
             return NavigationDecision::Allow;
         }
-        if self.child.is_some() {
-            return NavigationDecision::Deny;
-        }
-        if network::allowed(&r.url) && r.url.origin() == self.initial.origin() {
+        // What navigates the inert page around a frame is the frame, and means the tab.
+        if self.child.is_none()
+            && network::allowed(&r.url)
+            && r.url.origin() == self.initial.origin()
+        {
             return NavigationDecision::Allow;
         }
-        if r.cause == NavigationCause::LinkClick && network::allowed(&r.url) {
-            *self.link.lock().unwrap() = Some((r.url.to_string(), r.referrer.is_some()));
+        let link = r.cause == NavigationCause::LinkClick;
+        let page = matches!(
+            r.cause,
+            NavigationCause::Script | NavigationCause::FormSubmit | NavigationCause::Refresh
+        );
+        let post = r.post.as_ref();
+        if (link || page)
+            && network::allowed(&r.url)
+            && r.url.as_str().len() <= lode_ipc::MAX_URL
+            && post.is_none_or(|p| {
+                p.body.len() <= lode_ipc::MAX_REQUEST && p.content_type.len() <= 1024
+            })
+        {
+            let leave = Leave {
+                url: r.url.to_string(),
+                named: r.referrer.is_some(),
+                link,
+                replaces: r.replaces,
+                top: self.child.is_some(),
+                post: post.map(|p| p.content_type.clone()),
+            };
+            let body = post.map(|p| p.body.clone()).unwrap_or_default();
+            *self.leave.lock().unwrap() = Some((leave, body));
         }
         NavigationDecision::Deny
     }
@@ -489,7 +554,8 @@ impl ResourcePolicy for Lock {
     }
     fn resource_request(&self, r: &ResourceRequest) -> ResourceDecision {
         if r.mode == RequestMode::WebSocket {
-            return if self.child.is_none() && network::socket(&self.initial, &r.url).is_some() {
+            let page = self.child.as_ref().unwrap_or(&self.initial);
+            return if network::socket(page, &r.url).is_some() {
                 ResourceDecision::Allow
             } else {
                 ResourceDecision::Block
@@ -498,14 +564,21 @@ impl ResourcePolicy for Lock {
         if r.destination == Destination::Frame
             && let Some(child) = &self.child
         {
-            let same_origin = self.allow_navigation
-                && r.document_url == self.initial
-                && network::allowed(&r.url)
-                && r.url.origin() == child.origin();
-            return if same_origin
-                || (!r.redirected
-                    && ((r.url == *child && r.document_url == self.initial)
-                        || self.isolate_frame(&r.document_url, &r.url)))
+            // To another origin it goes with a new renderer (see [`Transport::fetch`]).
+            let goes = r.document_url == self.initial
+                && network::can_enter(&self.initial, &r.url)
+                && network::can_navigate(child, &r.url);
+            if goes && r.url.origin() != child.origin() {
+                *self.going.lock().unwrap() = Some(r.url.clone());
+            }
+            // The frames in it that are of its own origin are in this process.
+            let own = r.document_url.origin() == child.origin()
+                && r.url.origin() == child.origin()
+                && network::allowed(&r.url);
+            return if goes
+                || own
+                || (r.url == *child && r.document_url == self.initial)
+                || self.isolate_frame(&r.document_url, &r.url)
             {
                 ResourceDecision::Allow
             } else {
@@ -663,6 +736,7 @@ struct Page {
     /// How long until the next look for what other threads have.
     look: Duration,
     embedded: Option<u64>,
+    left: bool,
     view: View,
     lock: Lock,
     cookies: Arc<Cookies>,
@@ -696,6 +770,8 @@ impl Page {
         if (local && initial.scheme() != "file") || (!local && !network::allowed(&initial)) {
             return Err("invalid initial URL".into());
         }
+        let mut referrer =
+            (referrer.map(|r| Url::parse(&r)).transpose()).map_err(|_| "invalid referrer")?;
         let child = container
             .as_ref()
             .map(|s| Url::parse(&s.url))
@@ -703,16 +779,16 @@ impl Page {
             .map_err(|e| e.to_string())?;
         if child
             .as_ref()
-            .is_some_and(|target| !network::can_frame(&initial, target))
+            .is_some_and(|target| !network::can_enter(&initial, target))
         {
             return Err("invalid frame target".into());
         }
         let lock = Lock {
             initial: initial.clone(),
             remote,
-            allow_navigation: container.as_ref().is_some_and(|s| s.allow_navigation),
             child,
-            link: Arc::default(),
+            leave: Arc::default(),
+            going: Arc::default(),
         };
         let cookies = Arc::new(Cookies {
             out: out.clone(),
@@ -726,11 +802,13 @@ impl Page {
                 container: Mutex::new(
                     container
                         .as_ref()
-                        .map(|s| (initial.clone(), container_html(s), container_policy(s))),
+                        .map(|s| (initial.clone(), container_html(s))),
                 ),
                 cookies: cookies.clone(),
                 own: lock.child.as_ref().unwrap_or(&initial).clone(),
                 sockets: AtomicU32::new(0),
+                leave: lock.leave.clone(),
+                going: lock.going.clone(),
             }));
         }
         let engine = Engine::with_font_data(
@@ -767,29 +845,27 @@ impl Page {
                     Ok(lode_net::Origin::of(&url))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            view.configure_embedded(origins);
+            view.configure_embedded(origins, referrer.take());
         }
         if local {
             let html =
                 String::from_utf8(bytes).map_err(|_| "isolated local page requires UTF-8")?;
             view.load_html(&html, initial);
         } else {
-            match referrer.map(|r| Url::parse(&r)).transpose() {
-                Ok(Some(from)) => view.load_url_from(initial, from),
-                Ok(None) => view.load_url(&url),
-                Err(_) => return Err("invalid referrer".into()),
+            match referrer {
+                Some(from) => view.load_url_from(initial, from),
+                None => view.load_url(&url),
             };
         }
+        // The first answer can lead elsewhere: then the broker hears that, and nothing is shown.
+        let left = lock.left();
         let embedded = lock
             .child
             .as_ref()
+            .filter(|_| !left)
             .map(|url| {
-                if lock.allow_navigation {
-                    view.bind_embedded_origin(url)
-                } else {
-                    view.bind_embedded_frame(url)
-                }
-                .ok_or("iframe denied or unavailable")
+                view.bind_embedded_origin(url)
+                    .ok_or("iframe denied or unavailable")
             })
             .transpose()?;
         Ok(Self {
@@ -797,6 +873,7 @@ impl Page {
             tip: None,
             look: FIRST_LOOK,
             embedded,
+            left,
             view,
             lock,
             cookies,
@@ -810,14 +887,27 @@ impl Page {
         self.cookies.forget();
         // Never reuse the previous window's mailbox on a navigation.
         // Leave the broker's tuple and synthetic ancestor chain unchanged.
-        if let Some(token) = self.embedded
+        // A frame that has gone to another origin has nothing more to say or to hear.
+        self.left |= self.lock.left();
+        if self.left {
+            match cmd {
+                // But for what it wrote before it left.
+                Message::Exchange { id, .. } => {
+                    let last = (self.embedded.filter(|_| id == 0))
+                        .and_then(|token| self.view.embedded_messages(token, &[]));
+                    let (loaded, mail) = last.unwrap_or_default();
+                    return Ok((Message::Letters { loaded }, lode_ipc::join_mail(&mail)));
+                }
+                Message::Survey => return Ok((Message::Surfaces(vec![]), vec![])),
+                _ => {}
+            }
+        } else if let Some(token) = self.embedded
             && !self.view.embedded_frame_current(token)
         {
             let child = self
                 .lock
                 .child
                 .as_ref()
-                .filter(|_| self.lock.allow_navigation)
                 .ok_or("embedded document replaced")?;
             self.embedded = Some(
                 self.view
@@ -825,13 +915,7 @@ impl Page {
                     .ok_or("replacement denied")?,
             );
             if let Message::Exchange { id: 0, .. } = cmd {
-                return Ok((
-                    Message::Letters {
-                        loaded: false,
-                        mail: vec![],
-                    },
-                    vec![],
-                ));
+                return Ok((Message::Letters { loaded: false }, vec![]));
             }
         }
         let copying = matches!(cmd, Message::Copy);
@@ -876,28 +960,25 @@ impl Page {
             }
             Message::Survey if self.lock.remote || self.embedded.is_some() => {
                 let scale = self.view.effective_scale();
-                let allow_navigation = self.view.remote_navigation_unrestricted();
                 let list = self
                     .view
                     .remote_frames()
                     .into_iter()
                     .map(|f| lode_ipc::Surface {
                         id: f.id,
-                        allow_navigation,
                         linear: f.linear,
                         pointer: f.pointer,
                         inert: f.inert,
                         url: f.url.to_string(),
                         names_owner: f.names_owner,
+                        foreign: f.foreign,
+                        post: f.post,
                         name: Some(f.name).filter(|n| !n.is_empty() && lode_ipc::fits(n)),
                         sandbox: f.sandbox,
                         x: (f.rect.x * scale).round() as i32,
                         y: (f.rect.y * scale).round() as i32,
-                        size: Size {
-                            width: (f.rect.width * scale).round() as u32,
-                            height: (f.rect.height * scale).round() as u32,
-                            scale,
-                        },
+                        shown: f.shown,
+                        size: surface_size(f.rect.width * scale, f.rect.height * scale, scale),
                     })
                     .filter(|s| s.valid())
                     .take(lode_ipc::MAX_SURFACES)
@@ -908,7 +989,17 @@ impl Page {
                 let frame = self.view.remote_mask(id).ok_or("stale frame")?;
                 return Ok((Message::Frame(self.size), frame.rgba));
             }
-            Message::Exchange { id, loaded, mail } => {
+            Message::TakeForm(id) => {
+                let body = self.view.take_remote_form(id).ok_or("stale frame")?;
+                return Ok((Message::Form, body));
+            }
+            Message::Move { id, origin } => {
+                let url = Url::parse(&origin).map_err(|_| "invalid origin")?;
+                let moved = self.view.remote_moves(id, &url).ok_or("stale frame")?;
+                return Ok((Message::Moved(moved), vec![]));
+            }
+            Message::Exchange { id, loaded } => {
+                let mail = lode_ipc::split_mail(&body).map_err(|e| e.to_string())?;
                 let (loaded, mail) = if let Some(token) = self.embedded.filter(|_| id == 0) {
                     self.view
                         .embedded_messages(token, &mail)
@@ -923,7 +1014,7 @@ impl Page {
                 } else {
                     return Err("no proxy".into());
                 };
-                return Ok((Message::Letters { loaded, mail }, vec![]));
+                return Ok((Message::Letters { loaded }, lode_ipc::join_mail(&mail)));
             }
             Message::Read { whole } if self.embedded.is_none() => {
                 let mut page = content(&mut self.view, whole);
@@ -998,7 +1089,13 @@ impl Page {
         let status = self.view.pump(Instant::now());
         self.tip.take_if(|t| t.until <= Instant::now());
         let mut quiet = !status.wants_frame && had_tip == self.tip.is_some();
-        let link = self.lock.link.lock().unwrap().take();
+        // A copied text takes the payload: the page leaves with the next answer.
+        let leave = if copying {
+            None
+        } else {
+            self.left |= self.lock.left();
+            self.lock.leave.lock().unwrap().take()
+        };
         let mut download = None;
         let mut events = if reading {
             format!("reading zoom: {}\n", self.view.zoom())
@@ -1017,7 +1114,7 @@ impl Page {
                 continue;
             }
             if let ViewEvent::LoadFailed { ref error, .. } = e
-                && link.is_none()
+                && leave.is_none()
                 && self.view.url().is_none()
             {
                 return Err(format!("load failed: {error}").chars().take(1024).collect());
@@ -1056,6 +1153,8 @@ impl Page {
             events.extend(line.chars().take(1024));
             events.push('\n');
         }
+        let (leave, body) = leave.unzip();
+        let body = body.unwrap_or_default();
         let url = self.view.url().unwrap_or(&self.lock.initial).to_string();
         let title = self
             .view
@@ -1098,10 +1197,10 @@ impl Page {
                 next_ms,
                 pending: self.view.loading(),
                 download,
-                link,
+                leave,
                 url,
             },
-            copied,
+            if copying { copied } else { body },
         ))
     }
 }
@@ -1344,7 +1443,7 @@ pub(super) fn serve() -> io::Result<()> {
                     let _ = tx.send(receive(&mut input)?);
                 }
                 Out::Reply((m, data)) => {
-                    if matches!(m, Message::Update { link: Some(_), .. }) {
+                    if matches!(m, Message::Update { leave: Some(_), .. }) {
                         // This process ends now. The click may have sent something, such as a
                         // logout, that a network thread is still about to hand over.
                         let end = Instant::now() + LEAVING;

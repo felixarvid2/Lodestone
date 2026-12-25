@@ -9,10 +9,15 @@ Last updated: 2026-12-22
   [isolated renderer](design/RENDERER_ISOLATION.md) with separate HTTP service, an origin
   lock, mandatory seccomp and optional Landlock. Cross-origin network subframes are blocked
   by default. With `--remote-frames --allow-network`, a compromised unsandboxed renderer
-  can request frames at permitted origins. Each has a separate renderer and GET service without
-  cookies.
-  The broker limits the tree to four slots and 16 starts, supplies the outer origin
-  chain and refuses delegation through sandboxed slots.
+  can request frames at permitted origins. Each has a separate renderer and network services, and
+  cookies only when it is of the page's site (D25). One that goes on to another origin gets new ones there,
+  if the CSP of its owner lets a redirect lead to that origin (D27). Such a frame sends the
+  tab elsewhere only from the page's own origin or after a press or key that the parent sent into it, and
+  from a sandbox by its flags (D28).
+  The broker limits the tree to eight slots and 48 starts, supplies the outer origin
+  chain and refuses delegation through sandboxed slots. Messages between a frame and its parent are
+  at most 1 MiB each, 256 and 4 MiB per exchange. The receiving renderer checks the graph of each
+  one before a script sees it ([messages](design/RENDERER_ISOLATION.md#direct-cross-origin-frames)).
   The services, broker and optional GPU presentation stack are trusted. A compromised
   renderer retains access to its network origin with that origin's cookies, except that it cannot
   read the HttpOnly ones ([requests and cookies](design/RENDERER_ISOLATION.md#requests-and-cookies)).
@@ -266,10 +271,16 @@ In place or being built:
     bounded.
     Boxes nested more than 64 deep inside a
     container are not cut (they move whole), so a deep chain cannot make a cut cost more than
-    64 fragments per column per chain. A multicol container is laid out once (not per column). `column-span: all` children split a
-    container into segments, each cut and balanced on its own: at most 64 spanners per container
-    (`lode_layout::multicol::MAX_SPANNERS`), further ones act as `column-span: none`, so the extra
-    work is linear in the boxes plus at most 65 segment passes.
+    64 fragments per column per chain. A multicol container is laid out once (not per column).
+    Before layout, one iterative pre-order walk of the box tree promotes `column-span: all`
+    blocks from in-flow block and float wrappers to direct children of their multicol container,
+    splitting each ancestor into fragments; every wrapper is visited once and the split
+    recursion is limited to `MAX_FRAG_DEPTH` (64) levels, so promotion is linear in the boxes of
+    the container with a bounded stack.
+    Spanners split a container into segments, each cut and balanced on its own: at most 64
+    spanners per container (`lode_layout::multicol::MAX_SPANNERS`), counting direct and promoted
+    ones in tree order, further ones act as `column-span: none`, so the extra work is linear in
+    the boxes plus at most 65 segment passes.
   - Tables: at most 1000 columns (`lode_layout::table_grid::MAX_TABLE_COLUMNS`: also the most
     cells taken from one row, the cap of `colspan` and of a `<col>` / `<colgroup>` `span`, and
     the total of the columns that `<col>` elements make; a `<colgroup>` keeps at most that many
@@ -387,7 +398,7 @@ In place or being built:
     the declaration and bounded by allocation for the names stored. `position-anchor` takes one
     name (at most 256 bytes). `position-area` takes at most two keywords (the token count is
     checked before parsing) and no allocation. `anchor()` (in an inset property),
-    `anchor-size()` (in a sizing or margin property) and `position-area` (on a positioned
+    `anchor-size()` (in a sizing, margin or inset property) and `position-area` (on a positioned
     box with a default anchor) are resolved by layout only for an absolutely or fixed
     positioned box; each takes one optional name (at most 256 bytes) and a `<length-percentage>`
     fallback. The anchor index of a containing block is built only when such a box is resolved,
@@ -864,7 +875,12 @@ In place or being built:
   computed arithmetically, never by looping on the value): a huge value such as 2^31 - 1 is out of
   the style's reach and uses the fallback (ending in decimal). Numeric and alphabetic output is
   at most 32 symbols for an `i32`. `range` limits apply before the algorithm; a value outside
-  every range uses the fallback. A representation is at most 512 x 64 bytes plus 64 x 64 bytes of
+  every range uses the fallback. The complex longhand East Asian styles of CSS Counter Styles 3
+  §7.1 work on at most four four-digit groups (range ±(10^16 − 1)) and append at most a bounded
+  number of digit and group markers per group (under 64 characters for any value), so their work
+  is constant and independent of the value's magnitude. The predefined `ethiopic-numeric` style of
+  §7.2 works on at most ten two-digit groups for an `i64` and emits at most two digits and one
+  separator per group (under 32 characters), also constant work. A representation is at most 512 x 64 bytes plus 64 x 64 bytes of
   padding and counts towards the existing 64 KiB per generated string and 4 MiB computed text
   budgets. `url()` and other non-string, non-identifier symbols are invalid, so no resource is
   ever requested.
@@ -1122,7 +1138,8 @@ documents is not consulted, by design).
   delegate says later. `data:` top-level navigation only when the embedder starts it (question 7);
   `data:` subresources are allowed from any document.
 - Origins: tuple for `http(s)`, opaque for `data:`, `file:` and `about:blank`. Sites are scheme
-  plus full host, not the registrable domain: stricter than browsers, never looser.
+  plus registrable domain, by the public suffix list that is built in; `SameSite` and the partitions
+  of the HTTP cache go by site, all else by origin.
 - CORS (`lode_net::cors`, enforced by the redirect driver for every `Fetcher`): a `cors`-mode request
   (`@font-face`, `<img crossorigin>`, `<link rel=stylesheet crossorigin>`) that is or becomes cross-origin sends
   `Origin` and its response, redirect responses included, must pass the Fetch CORS check (exactly one
@@ -1137,9 +1154,9 @@ documents is not consulted, by design).
   `same-origin` credentials mode, no `no-cors` image or sheet is origin-clean), and
   `X-Frame-Options: SAMEORIGIN` refuses a frame such a document embeds. Unchanged on purpose: CSP
   `'self'`, mixed content and the referrer still use the document URL (the policy's self-origin, as
-  browsers do for sandboxed documents); a script in an opaque document has no network client at all
-  (no `fetch()`, XHR, external scripts or modules: stricter than browsers, which would send
-  `Origin: null`); and an opaque document's canvas treats every non-`data:` image as tainted, even a
+  browsers do for sandboxed documents); the scripts of such a frame load
+  classic scripts and modules and use `fetch()` and XHR as `Origin: null` when the page in the tab has a
+  real origin (D29), but no WebSocket, worker or `blob:` script; and an opaque document's canvas treats every non-`data:` image as tainted, even a
   CORS-approved one (stricter). Credentials
   mode `omit` (and `same-origin` towards another origin) sends and stores no cookies, on top of the cookie
   jar's own third-party policy. The CORS origin and credentials checks cap each value at
@@ -1226,8 +1243,8 @@ documents is not consulted, by design).
   **Third-party cookies are blocked**: a request sends
   and stores cookies only if it is same-site with the top-level document (`top_level_url`, or
   the initiator when that is missing; no context at all counts as a top-level navigation).
-  Sites are scheme plus full host, so subdomains of one registrable
-  domain count as different sites: this blocks more than a browser, never less. A top-level
+  Sites are scheme plus registrable domain, so `www.shop.example` and `login.shop.example` are one,
+  as in browsers. A top-level
   navigation started from another site (`Request::initiator`, an opaque one included) withholds
   `SameSite=Strict` cookies, and with an unsafe method (a form `POST`) also `Lax` ones (and
   those without `SameSite`): only `SameSite=None` goes. A frame navigation (a frame's form
@@ -1332,15 +1349,18 @@ for M3.2.
   renderer verifies the root. The document sniffer is unchanged. No DTD, external reference,
   embedded script, event handler, embedded document or network font runs or loads. Only ID
   fragments in that image may resolve. Canvas uses the existing image origin check.
-  Limits per SVG are 1 MiB UTF-8, 8192 XML nodes, 4096 elements, 128 attributes per element,
-  depth 48, 16384 visits, 512 expansions, 65536 segment units, 16 KiB of shaped text,
-  128 style rules, 128 gradient stops and 8 MiB of repeated attribute and rule work. The
+  Limits per SVG are 4 MiB UTF-8, 65536 XML nodes, 16384 elements, 128 attributes per element,
+  depth 48, 65536 visits, 4096 expansions, 262144 segment units, 16 KiB of shaped text,
+  512 style rules, 128 gradient stops and 32 MiB of repeated attribute and rule work. The
   raster is at most 4096 px per axis and 4194304 pixels. Offscreen layers, masks and the
   pictures of a filter that are in use at the same time have a 32 MiB budget. A separate
   64 Mi-unit budget charges area and path scan work, also for every layer and every pass of a
   filter. A filter has at most 32 primitives, a deviation of 100 px and a radius of 64 px; one
   that would use more than half of the work that is left is not applied.
-  A DOCTYPE without an internal subset is skipped, not read; one with declarations is an error.
+  A DOCTYPE is taken out before the XML parser, which accepts none. Of its declarations only
+  entities of plain text count (no markup, no reference in them, at most 64 and 1 KiB each); their
+  text is put in once, and what comes out is at most 4 MiB. An external DTD or entity is never
+  asked for.
   The file is drawn again for each size it is shown at, with the same limits per drawing. An
   image keeps at most 8 such rasters and 16 MiB of them, and has 2^31 units of work for all of
   them; after that its last or natural raster is scaled.
@@ -1366,13 +1386,14 @@ for M3.2.
 - Per page (`lodestone::images`): `<img>` URLs are looked up once each (a resource map keyed by URL
   without fragment; a failure is remembered). At most 4096 distinct URLs, 128 MiB of encoded
   bytes and 512 MiB of decoded pixels per page: the pixels left in that budget become the
-  `max_pixels` of the next decode, so a later image that does not fit is a broken image (no
-  eviction). Decoding is synchronous during the page build, so a hostile page can make the load
+  `max_pixels` of the next decode, so a later image that does not fit is a broken image. When a page
+  has used half of one of the three, images that nothing shows are given up, the oldest first, and
+  what they took is given back. Decoding is synchronous during the page build, so a hostile page can make the load
   take as long as decoding 512 MiB of pixels; moving it off-thread is part of the async work.
 - Mutations: an `<img>` inserted or given a new `src` by `View::mutate` loads at the next
-  rendering update through the same path and counts against the same per-page totals; the
-  resource map is never emptied, so inserting and removing images cannot be used to get past the
-  caps or to decode the same URL twice. The sync is a linear walk of the document, once per
+  rendering update through the same path and counts against the same per-page totals. The caps bound
+  what a page holds at a time. Over its life it can load more, as with `fetch()`: at most
+  `MAX_CONCURRENT_FETCHES_PER_VIEW` at once. The sync is a linear walk of the document, once per
   update that has child-list or `src` mutations. No new cap was added.
 - Smoothing: an image shown at under half size is reduced by a 2x2 box filter per level (at most
   12 levels) at each draw; the temporary is smaller than the image and the work is linear in its
@@ -1590,7 +1611,7 @@ script changed it, a CSSOM edit of one of its link sheets, a pointer or focus ch
 resize) loads the images of inserted or changed `<img>` elements under the same rules (the
 frame's CSP, the embedder's policy, the frame's caps and its own `blob:` store); before, a
 frame loaded only the images present at its build.
-Frame scripts (`lodestone::frame_script`, decisions D18 and D24). A frame document with scripting gets
+Frame scripts (`lodestone::frame_script`, decisions D18 and D32). A frame document with scripting gets
 its own script context, event loop, module map and script loaders. The contexts of documents with the
 same origin value (`lode_net::Origin`, as the host computed it, never compared by URL) are realms of
 one engine and use each other's objects; HTML makes them one agent. Documents of different origins are
@@ -1644,8 +1665,10 @@ started, plus the pool-refusal deadline (10 s) if the full worker queue held it 
 The frame's script services use the frame's own origin: the response URL's for `http(s)`, the
 owner's origin value (never one recomputed from a URL) for `srcdoc`, `about:blank` and `blob:`, a fresh
 opaque origin for `data:` and for a `sandbox` without `allow-same-origin`. A `srcdoc` frame of a
-page loaded with `load_html` (opaque) is therefore opaque too. An opaque origin gets no
-`fetch()`, no external classic scripts and no modules. Scripts, `fetch()` and modules follow the
+page loaded with `load_html` (opaque) is therefore opaque too, and neither the page nor
+any opaque frame in it gets `fetch()`, external classic scripts or modules. An opaque frame of a page
+from the web gets them as a stranger: every server, its own included, sees `Origin: null`, or no
+`Origin` for a classic script, and must answer `*` or `null` for what a script may read (D29). Scripts, `fetch()` and modules follow the
 frame's own CSP (header and `<meta>`, or the parent's for `srcdoc`, `about:blank` and `blob:`), and the
 embedder's `ResourcePolicy`. The parent's policy is the one in force when the frame is created
 (`csp::InForce`): its policy when it was built, plus every `<meta>` policy seen among the
@@ -1684,17 +1707,21 @@ frame's realm but sends nothing, and `FormSubmissionBlocked` reports `Sandboxed`
 for their target (see Part 3 of the form controls). The CSP `sandbox` directive is not honoured. A frame document that is
 same-origin with the page and with every frame between them shares the page's `localStorage`,
 `sessionStorage`, IndexedDB and `document.cookie`, as in any browser; it could read them through the
-page as well. Every other frame has none: one of another origin, one inside such a frame (even of
-the page's own origin), one without a tuple origin and one sandboxed without `allow-same-origin`.
+page as well. A frame of another origin, or inside such a frame (even of the page's own origin), has
+storage and databases apart from these, by its origin. They are in memory and end with the page
+(D25), so that no site finds a reader again in the frames of another. It has `document.cookie` only
+when the page and every frame between them are of its site. A frame without a tuple origin, or
+sandboxed without `allow-same-origin`, has neither.
 No `storage` event tells one document of another's changes. A frame's requests (document, sheets, images, fonts, scripts, modules, `fetch()`)
 carry the top-level page's URL, so the third-party cookie rule applies to them: a frame of another
 site sends and stores no cookies, even towards its own site. The navigations a frame script asks
 for (`location`, `link.click()`, `form.submit()`, `requestSubmit()`; the last one counts) are
 carried out by the view at the next pump, under the rules of the frame's links and forms and
 through every check of a frame navigation, as without user activation: the view only from a
-sandboxed frame with plain `allow-top-navigation` or from an unsandboxed frame that is same-origin
-with the page (a cross-origin frame's script cannot navigate the view this way), never a new view,
-and no download. `location` set to a `javascript:` URL throws, and a frame has no history to go back in.
+sandboxed frame with plain `allow-top-navigation`, or from an unsandboxed frame that is same-origin
+with the page or that the user has used (D28: put the focus in it with a press or Tab, and pressed or
+typed there; a key that lands there because a script took the focus does not count), never a new view,
+and no download. `top.location` and `parent.location` can be set under the same rules. `location` set to a `javascript:` URL throws, and a frame has no history to go back in.
 Frame scripts never run inside a page script: a frame built during a forced layout runs its
 scripts at the next `View::pump`. A script a frame inserts later (from a timer, a listener or a
 promise job) is prepared after that run or event in the frame, with the page's checks (CSP and
@@ -2016,7 +2043,7 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
   shared by both): the frame itself and its descendants, a same-origin ancestor or a
   same-origin frame by name (a sandboxed frame only itself and its descendants), the view only with
   `allow-top-navigation` (or `-by-user-activation` for a click or key; a script's submission has
-  no activation: plain `allow-top-navigation`, or for an unsandboxed frame the page's origin),
+  no activation: plain `allow-top-navigation`, or for an unsandboxed frame the page's origin or earlier use, D28),
   and `_blank` only with `allow-popups` and `allow-popups-to-escape-sandbox`, where
   it navigates the view under the `_top` rule (no new view). Anything else does nothing. A frame
   fires no `invalid` events (an invalid form just does not submit), and a `submit` while the
@@ -2112,7 +2139,10 @@ See "Host devices and pickers" for limits and multipart handling.
   (`CopyRequested`) and a `password` field never produces one (its text is neither copied nor cut);
   `selected_text()` is empty for it. Paste is `InputEvent::Text` from the embedder, cleaned and
   limited like typing (`maxlength`, 524 288 characters). The scroll offset of a field is clamped by the
-  scroll container code.
+  scroll container code. The undo history is bounded: a control keeps at most `MAX_UNDO_STEPS` (64)
+  steps each way, a document has histories for at most `MAX_UNDO_CONTROLS` (32) controls (a new one
+  drops the others), and their text is at most `MAX_UNDO_BYTES` (16 MiB) in all (past it the other
+  controls' histories go, then the oldest steps). An undo or redo copies one value and moves one step.
 
 ### Scrollbars (`lodestone`)
 
@@ -2187,7 +2217,6 @@ Known remaining gaps (not fixed, by decision or scope):
 - `Content-Encoding` parsing of `HttpFetcher` (the only header parser of its own that is not in the fuzz targets)
   is tested with sockets, not fuzzed. Header injection through an embedder's own `Fetcher` is that embedder's concern.
 - Sniffing remains a subset (no audio, video, font, archive, PDF, XML signatures; no charset handling of the header).
-- Sites are full hosts, not registrable domains (stricter than browsers, see Origins).
 - Time-of-check differences between a `file:` path check and its read (a symlink swapped in between) are not
   addressed: the loader opens the path it checked with `metadata` but does not pin the handle.
 
@@ -2230,7 +2259,7 @@ The same host answers the other layout queries of a frame script (geometry, comp
 testing, scrolling, canvas images, font rules) about the frame's own document. For a run the
 frame's document state (styles, layout, images, fonts, scroll offsets) moves out of the page
 into that lease, so nothing of the page or of another frame is reachable through it. For a run in one
-of several documents that share an engine (D24), each has its own lease with its own frame's state
+of several documents that share an engine (D32), each has its own lease with its own frame's state
 (`frames::shared::Loans`), and a query about a node goes to the lease of the node's document. Coordinates are relative to the
 frame's own viewport: a frame learns nothing of where the page shows it, and its
 `IntersectionObserver` with the implicit root reports it visible even where the page clips it or
@@ -2786,7 +2815,7 @@ The document cookie serializer supplies both the text and Cookie Store metadata.
 HttpOnly, path, domain, SameSite, transport and header size decisions are shared. Cookie Store
 actions use the active document URL only (up to 4096 units for a supplied URL). Set and delete
 go through the document setter and the existing 4096-byte jar limit. Events compare only
-visible entries. A frame has the page's storage host only under the rule for frames above.
+visible entries. What a frame has is under the rule for frames above.
 
 Beacon and keepalive share a 65536-byte pending body budget per document, charged in bytes
 after encoding and released on completion or abort. Request construction, header filtering,
@@ -3142,7 +3171,7 @@ receives bytes only after the read completes and the abort state is checked agai
   so a script can take what it can allocate before its deadline, and an allocation failure aborts
   the process. That needs the sandboxed renderer or an address-space limit (D12).
 
-#### WebAssembly (`lode-wasm`, D23)
+#### WebAssembly (`lode-wasm`, D31)
 
 A module is hostile input and so is what it does when it runs. `wasmparser` validates it before
 anything else reads it, and the interpreter is safe Rust: an index that validation should have ruled
@@ -3406,7 +3435,12 @@ these facts:
   falls back to `script-src` then `default-src`. A nonce or hash disables the blanket
   `'unsafe-inline'` grant. External grants can use URLs, a nonce or a list covering all
   supported integrity digests. SHA-256, SHA-384 and SHA-512 cover UTF-8 inline text or raw
-  external bytes. `'strict-dynamic'` disables host grants without propagating trust.
+  external bytes. `'strict-dynamic'` turns the sources by URL off and passes trust on, as in
+  CSP 3: a script, module or worker that a running script asks for (an inserted element,
+  `import()`, `new Worker`, `importScripts`) needs no nonce or digest of its own, while what
+  the parser finds, `document.write` included, still does. Handler attributes and
+  `javascript:` links never get that trust, and `worker-src` or `child-src` decide for
+  workers when they are there (D30).
   `script-src-attr` controls handler attributes separately. `eval` and `Function` require
   `'unsafe-eval'` under `script-src` or its default fallback.
 - **Script transport.** Only HTTP(S) sources without embedded credentials are accepted.
@@ -3428,7 +3462,8 @@ these facts:
   request has a 10 second deadline. `View::stop` and page destruction cancel pending
   work. The host tracks at most 1000 script elements created by script. Integrity
   metadata is capped at 16 KiB and 64 tokens.
-- **Script Fetch.** Available to HTTP(S) documents with a transport. Opaque pages have no client.
+- **Script Fetch.** Available to HTTP(S) documents with a transport. Opaque pages have no client; an opaque
+  frame of a page from the web has one that sends `Origin: null` (D29).
   Only HTTP(S) URLs without embedded credentials are accepted. Each hop is constrained by URL
   policy, `connect-src` with `default-src` fallback and the embedder's resource policy.
   Removing a CSP meta element cannot revoke restrictions already seen by a script.

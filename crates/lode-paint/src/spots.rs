@@ -28,7 +28,7 @@ pub(super) enum Of {
 
 impl Of {
     fn the(b: &LayoutBox) -> Of {
-        b.node.map_or(Of::Order(b.order), Of::Node)
+        b.node.map_or(Of::Order(b.order.key), Of::Node)
     }
 }
 

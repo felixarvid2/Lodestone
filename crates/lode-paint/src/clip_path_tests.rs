@@ -33,7 +33,7 @@ fn pct(v: f32) -> Lp {
 
 fn lbox(rect: Rect, bg: Color) -> LayoutBox {
     LayoutBox {
-        order: 0,
+        order: Default::default(),
         kind: BoxKind::Block,
         node: None,
         style: lode_css::SharedStyle::new(ComputedStyle {

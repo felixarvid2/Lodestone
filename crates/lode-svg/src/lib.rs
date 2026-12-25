@@ -3,6 +3,8 @@
 //! lookup outside the bundled faces. Only local fragment links are followed.
 pub mod bounds;
 mod canvas;
+mod clip_shape;
+mod doctype;
 mod filter;
 mod image;
 pub mod inline;
@@ -44,10 +46,10 @@ mod shapes;
 mod style;
 mod text;
 use canvas::{Canvas, Cover, Part};
+use doctype::without_doctype;
 pub use image::Pictures;
 use lode_image::{DecodedImage, Drawing, ImageError, ImageLimits, NaturalSize};
 use roxmltree::{Document, ParsingOptions};
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 use style::Style;
@@ -56,9 +58,12 @@ use tiny_skia::{self as sk, FillRule, Mask, Path, Transform};
 type N<'a> = roxmltree::Node<'a, 'a>;
 const MAX_SIDE: u32 = 4096;
 const MAX_PIXELS: u64 = 4 * 1024 * 1024;
-const MAX_INPUT: u64 = 1024 * 1024;
+const MAX_INPUT: u64 = 4 * 1024 * 1024;
+const MAX_XML_NODES: u32 = 65536;
+/// Bytes of attributes and rules that the elements of one drawing are matched and read with.
+const MAX_STYLE_WORK: usize = 32 * 1024 * 1024;
 const MAX_DEPTH: usize = 48;
-const MAX_ELEMENTS: usize = 4096;
+const MAX_ELEMENTS: usize = 16384;
 
 fn invalid() -> ImageError {
     ImageError::Corrupt("Invalid or over-budget SVG image".into())
@@ -226,6 +231,8 @@ struct Scene<'a> {
     layers: u64,
     /// The opacity of the shape that is drawn next.
     fade: f32,
+    /// Whether the strokes count in the boxes that are looked for.
+    strokes: bool,
     /// The pictures of the `<image>` elements so far, by their `href`, and where they come from.
     pictures: HashMap<&'a str, Option<Arc<DecodedImage>>>,
     given: Option<Pictures<'a>>,
@@ -245,14 +252,15 @@ impl<'a> Scene<'a> {
         Scene {
             ids,
             rules,
-            visits: 16384,
-            bytes_left: 8 * 1024 * 1024,
-            segments: 65536,
-            expansions: 512,
+            visits: 65536,
+            bytes_left: MAX_STYLE_WORK,
+            segments: 262_144,
+            expansions: 4096,
             text_bytes: 16384,
             work,
             layers,
             fade: 1.,
+            strokes: false,
             pictures: HashMap::new(),
             given: None,
             limits: ImageLimits::default(),
@@ -476,30 +484,67 @@ impl<'a> Scene<'a> {
         }
         Some(())
     }
+    /// Where a box of `n` is and its size, in its own coordinates. A stroke counts as if it went
+    /// half its width out on every side.
+    fn reference_box(
+        &mut self,
+        n: N<'a>,
+        s: &Style<'a>,
+        sp: Space,
+        reference: clip_shape::Reference,
+    ) -> Option<((f32, f32), (f32, f32))> {
+        if reference == clip_shape::Reference::View {
+            return Some(((0., 0.), sp.size));
+        }
+        if let Some(p) = shapes::shape(n, sp.size, &mut self.segments) {
+            let b = p.bounds();
+            let stroke = if reference == clip_shape::Reference::Stroke {
+                s.stroke_extent()
+            } else {
+                0.
+            };
+            return Some((
+                (b.x() - stroke / 2., b.y() - stroke / 2.),
+                (b.width() + stroke, b.height() + stroke),
+            ));
+        }
+        let strokes = reference == clip_shape::Reference::Stroke;
+        let before = std::mem::replace(&mut self.strokes, strokes);
+        let found = self.untransformed_box(n, s, sp);
+        self.strokes = before;
+        let [l, t, r, b] = found?;
+        Some(((l, t), (r - l, b - t)))
+    }
+    /// The shape that the `clip-path` of `n` is, if it is one. A viewport has none.
+    #[inline(never)]
+    fn clip_shape(&mut self, n: N<'a>, s: &Style<'a>, sp: Space) -> Option<Vec<Clip>> {
+        if n.has_tag_name("svg") {
+            return None;
+        }
+        let value = clip_shape::value(s.get("clip-path"))?;
+        let (at, size) = self.reference_box(n, s, sp, value.reference)?;
+        let (path, rule) = value.outline(at, size, &mut self.segments)?;
+        Some(
+            path.into_iter()
+                .map(|path| Clip { path, rule, sp })
+                .collect(),
+        )
+    }
     /// The coordinates in `n`, whose style is `s`, in the coordinates `sp`: its transform, and
     /// the viewport of a nested `<svg>`.
     fn placed(&mut self, n: N<'a>, s: &Style<'a>, mut sp: Space) -> Space {
-        let mut origin = (0., 0.);
-        let mut size = sp.size;
+        let (mut origin, mut size) = ((0., 0.), sp.size);
         // A box is only looked for where something turns about it: that of a group takes a walk
         // through all that is in it.
-        if matches!(s.get("transform-box"), "fill-box" | "stroke-box")
-            && !matches!(s.get("transform"), "" | "none")
+        let reference = match s.get("transform-box") {
+            "fill-box" => clip_shape::Reference::Fill,
+            "stroke-box" => clip_shape::Reference::Stroke,
+            _ => clip_shape::Reference::View,
+        };
+        if !matches!(s.get("transform"), "" | "none")
+            && let Some(b) = self.reference_box(n, s, sp, reference)
         {
-            if let Some(p) = shapes::shape(n, size, &mut self.segments) {
-                let b = p.bounds();
-                let stroke = if s.get("transform-box") == "stroke-box"
-                    && s.get("vector-effect") != "non-scaling-stroke"
-                {
-                    s.stroke(&p).map_or(0., |s| s.width)
-                } else {
-                    0.
-                };
-                origin = (b.x() - stroke / 2., b.y() - stroke / 2.);
-                size = (b.width() + stroke, b.height() + stroke);
-            } else if let Some([l, t, r, b]) = self.untransformed_box(n, s, sp) {
-                (origin, size) = ((l, t), (r - l, b - t));
-            }
+            (origin, size) = b;
         }
         // One value leaves the other in the middle, and two names of sides come in any order.
         let mut pos = s.get("transform-origin").split_ascii_whitespace();
@@ -580,13 +625,18 @@ impl<'a> Scene<'a> {
             .and_then(|id| self.ids.get(id))
             .copied()
             .filter(|n| n.has_tag_name("clipPath"));
+        let mut clips = match s.get("clip-path") {
+            "" | "none" => None,
+            _ if clip.is_some() => Some(Vec::new()),
+            _ => self.clip_shape(n, &s, sp),
+        };
         let luminance = fragment(s.get("mask"))
             .and_then(|id| self.ids.get(id))
             .copied()
             .filter(|n| n.has_tag_name("mask"));
         let (w, h) = (pix.width(), pix.height());
         let filter = self.filter(n, &s, sp, (w, h));
-        if clip.is_none() && luminance.is_none() && filter.is_none() {
+        if clips.is_none() && luminance.is_none() && filter.is_none() {
             if opacity == 1. {
                 return self.content(pix, n, &s, sp, instance);
             }
@@ -597,23 +647,24 @@ impl<'a> Scene<'a> {
                 return done;
             }
         }
-        let mut clips = Vec::new();
-        if let Some(root) = clip {
-            self.clip(&mut clips, root, sp)?;
+        if let Some(clips) = &mut clips {
+            if let Some(root) = clip {
+                self.clip(clips, root, sp)?;
+            }
             if luminance.is_none() && filter.is_none() {
-                return self.clipped(pix, n, &s, sp, (&clips, opacity, instance));
+                return self.clipped(pix, n, &s, sp, (clips, opacity, instance));
             }
         }
         let area = u64::from(w) * u64::from(h);
         let before = self.layers;
-        self.layers = self.layers.checked_sub(area * u64::from(clip.is_some()))?;
+        self.layers = self.layers.checked_sub(area * u64::from(clips.is_some()))?;
         let Some((layer, at)) = self.layer(filter, n, &s, sp, (w, h), instance)? else {
             self.layers = before;
             return Some(());
         };
         let mut cover = None;
-        if clip.is_some() {
-            let mask = self.clip_mask(&clips, (0, 0), (w, h))?;
+        if let Some(clips) = &clips {
+            let mask = self.clip_mask(clips, (0, 0), (w, h))?;
             cover = Some(Cover { mask, at: (0, 0) });
         }
         if let Some(root) = luminance {
@@ -923,12 +974,12 @@ fn render(
         return Err(ImageError::EncodedTooLarge { limit });
     }
     let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
-    let text = without_doctype(text);
+    let text = without_doctype(text).ok_or_else(invalid)?;
     let doc = Document::parse_with_options(
         &text,
         ParsingOptions {
             allow_dtd: false,
-            nodes_limit: 8192,
+            nodes_limit: MAX_XML_NODES,
             ..Default::default()
         },
     )
@@ -942,7 +993,7 @@ fn render(
         View::Inline(..) => None,
     };
     let rules = style::rules(root, target).ok_or_else(invalid)?;
-    let mut budget = 8 * 1024 * 1024;
+    let mut budget = MAX_STYLE_WORK;
     let outer = Style::default()
         .cascade(root, &rules, &mut budget)
         .ok_or_else(invalid)?;
@@ -1037,45 +1088,6 @@ fn render(
     let image = DecodedImage::from_premultiplied(width, height, pix.into_pixmap().take())
         .ok_or_else(invalid)?;
     Ok((image, natural))
-}
-
-/// `text` without a document type declaration that declares nothing itself (as many drawing
-/// programs write). It names a DTD, which is never loaded, and the parser takes none. One with
-/// declarations of its own stays, and is an error.
-fn without_doctype(text: &str) -> Cow<'_, str> {
-    // The declaration comes after the XML declaration, comments and processing instructions.
-    let mut rest = text.trim_start_matches('\u{feff}').trim_start();
-    loop {
-        let end = if rest.starts_with("<?") {
-            "?>"
-        } else if rest.starts_with("<!--") {
-            "-->"
-        } else {
-            break;
-        };
-        let Some(at) = rest.find(end) else {
-            return Cow::Borrowed(text);
-        };
-        rest = rest[at + end.len()..].trim_start();
-    }
-    if !rest.starts_with("<!DOCTYPE") {
-        return Cow::Borrowed(text);
-    }
-    let mut quote = None;
-    for (i, c) in rest.char_indices() {
-        match (quote, c) {
-            (Some(q), c) if q == c => quote = None,
-            (Some(_), _) => {}
-            (None, '"' | '\'') => quote = Some(c),
-            (None, '[') => break,
-            (None, '>') => {
-                let start = text.len() - rest.len();
-                return Cow::Owned([&text[..start], &rest[i + 1..]].concat());
-            }
-            _ => {}
-        }
-    }
-    Cow::Borrowed(text)
 }
 
 #[cfg(test)]

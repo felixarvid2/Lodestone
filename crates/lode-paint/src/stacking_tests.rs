@@ -16,7 +16,7 @@ fn r(x: f32, y: f32, w: f32, h: f32) -> Rect {
 /// A box whose background is `Color::rgb(id, 0, 0)`, so display items can be told apart.
 fn node(id: u8, rect: Rect) -> LayoutBox {
     LayoutBox {
-        order: 0,
+        order: Default::default(),
         kind: BoxKind::Block,
         node: None,
         style: lode_css::SharedStyle::new(ComputedStyle {
@@ -331,7 +331,7 @@ fn rasterised_order_follows_z_index() {
 
 /// `b` with the tree-order key `key`.
 fn keyed(mut b: LayoutBox, key: u32) -> LayoutBox {
-    b.order = key;
+    b.order = key.into();
     b
 }
 

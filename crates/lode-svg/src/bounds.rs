@@ -54,7 +54,7 @@ pub fn places(source: &str, size: (f32, f32)) -> Option<Vec<(usize, Place)>> {
         source,
         ParsingOptions {
             allow_dtd: false,
-            nodes_limit: 8192,
+            nodes_limit: crate::MAX_XML_NODES,
             ..Default::default()
         },
     )
@@ -203,6 +203,16 @@ impl<'a> Scene<'a> {
         if name != "text" {
             record(n, own, sp, out);
         }
+        let shape = matches!(
+            name,
+            "rect" | "path" | "circle" | "ellipse" | "line" | "polyline" | "polygon"
+        );
+        let more = if self.strokes && shape {
+            s.stroke_extent() / 2.
+        } else {
+            0.
+        };
+        let own = own.map(|[l, t, r, b]| [l - more, t - more, r + more, b + more]);
         Some(own.and_then(|b| into(around, sp, b)))
     }
 

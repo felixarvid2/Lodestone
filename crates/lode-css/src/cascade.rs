@@ -4426,6 +4426,9 @@ fn compute_element_into(
                     .as_ref()
                     .map(|f| lpa_from_lp(resolve_lp(f, &ctx))),
             }),
+            // `anchor-size()` (§5.1) is likewise resolved by layout, with its fallback
+            // computed now like any length-percentage.
+            Act::Value(Value::AnchorSize(a)) => resolve_anchor_size(a, &ctx),
             Act::Value(_) => LengthPercentageAuto::Auto,
         };
     }

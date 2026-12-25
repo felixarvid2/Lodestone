@@ -78,6 +78,16 @@ pub(crate) fn settle(v: &mut View) -> Vec<ViewEvent> {
     }
 }
 
+/// Pumps until there are `lines` console lines, or for a few seconds.
+fn wait_for(v: &mut View, events: &mut Vec<ViewEvent>, lines: usize) {
+    let start = Instant::now();
+    while console(events).len() < lines && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(5));
+        v.pump(Instant::now());
+        events.extend(v.drain_events());
+    }
+}
+
 pub(crate) fn run(mock: Arc<MockFetcher>) -> (View, Vec<ViewEvent>) {
     let mut v = view(mock, LoadMode::Deferred);
     let events = settle(&mut v);
@@ -476,6 +486,71 @@ fn origins_follow_the_source_and_the_sandbox() {
     });
 }
 
+/// A document in a sandbox without `allow-same-origin` loads scripts and fetches, as a stranger with
+/// `Origin: null` to every server, its own included.
+#[test]
+fn a_sandboxed_document_loads_scripts_as_a_stranger() {
+    big_stack(|| {
+        let mock = page("<iframe sandbox=allow-scripts src='https://w.test/widget'></iframe>");
+        let any = ("Access-Control-Allow-Origin", "*");
+        let null = ("Access-Control-Allow-Origin", "null");
+        let named = ("Access-Control-Allow-Origin", "https://w.test");
+        mock.respond(
+            "https://w.test/widget",
+            200,
+            &[HTML],
+            br#"<script src=own.js></script><script src='https://c.test/other.js'></script>
+            <script type=module src=closed.js></script>
+            <script type=module>
+              import v from 'https://w.test/open.js';
+              const get = u => fetch(u).then(r => r.text(), e => e.name);
+              console.log([v, await get('closed'), await get('open'), await get('named'),
+                await fetch('open', { mode: 'same-origin' }).catch(e => e.name)].join());
+              try { new Worker('own.js').onerror = () => console.log('no worker') }
+              catch (e) { console.log('no worker') }
+            </script>"#,
+        )
+        .respond("https://w.test/own.js", 200, &[JS], b"console.log('own')")
+        .respond(
+            "https://c.test/other.js",
+            200,
+            &[JS],
+            b"console.log('other')",
+        )
+        .respond(
+            "https://w.test/closed.js",
+            200,
+            &[JS],
+            b"console.log('closed')",
+        )
+        .respond(
+            "https://w.test/open.js",
+            200,
+            &[JS, any],
+            b"export default 'module'",
+        )
+        .respond("https://w.test/closed", 200, &[TEXT], b"closed")
+        .respond("https://w.test/open", 200, &[TEXT, null], b"open")
+        .respond("https://w.test/named", 200, &[TEXT, named], b"named");
+        let (mut v, mut events) = run(mock.clone());
+        wait_for(&mut v, &mut events, 4);
+        assert_eq!(
+            console(&events),
+            [
+                "own",
+                "other",
+                "module,TypeError,open,TypeError,TypeError",
+                "no worker"
+            ]
+        );
+        for call in mock.calls() {
+            let opaque = (call.initiator.as_ref()).is_some_and(lode_net::Origin::is_opaque);
+            let inner = !matches!(call.url.path(), "/page" | "/widget");
+            assert_eq!(opaque, inner, "{}", call.url);
+        }
+    });
+}
+
 #[test]
 fn srcdoc_frames_of_an_opaque_page_stay_opaque() {
     big_stack(|| {
@@ -490,12 +565,7 @@ fn srcdoc_frames_of_an_opaque_page_stay_opaque() {
             Url::parse("https://a.test/").unwrap(),
         );
         let mut events = settle(&mut v);
-        let start = Instant::now();
-        while console(&events).is_empty() && start.elapsed() < Duration::from_secs(2) {
-            std::thread::sleep(Duration::from_millis(5));
-            v.pump(Instant::now());
-            events.extend(v.drain_events());
-        }
+        wait_for(&mut v, &mut events, 1);
         assert_eq!(console(&events), ["TypeError"], "{events:?}");
         assert!(mock.calls().iter().all(|c| c.url.path() != "/data.txt"));
     });
@@ -1194,15 +1264,13 @@ fn a_detached_image_a_frame_script_creates_is_fetched() {
 }
 
 #[test]
-fn a_sandboxed_frames_fetch_and_xhr_reach_nothing_even_with_cors_allowed() {
-    // The frame's URL stands for `https://a.test/page`, its origin is opaque. Stricter than
-    // browsers (which would send `Origin: null` and pass `Access-Control-Allow-Origin: *`): an
-    // opaque document's script network client does not exist, so neither the same-URL-origin
-    // `/data.txt` nor `/open.txt` (with `*`) is requested at all.
+fn a_sandboxed_frames_fetch_and_xhr_read_only_what_a_server_gives_to_all() {
+    // The frame's URL stands for `https://a.test/page`, its origin is opaque. `/data.txt` of the same
+    // server does not say that anyone may read it, `/open.txt` does (with `*`).
     big_stack(|| {
         let probe = srcdoc(
             r#"<script>
-            fetch('/open.txt').then(() => console.log('fetch leak'), e => console.log('fetch', e.name));
+            fetch('/open.txt').then(() => console.log('fetch read'), e => console.log('fetch', e.name));
             const x = new XMLHttpRequest();
             x.open('GET', '/data.txt');
             x.onload = () => console.log('xhr leak');
@@ -1220,25 +1288,16 @@ fn a_sandboxed_frames_fetch_and_xhr_reach_nothing_even_with_cors_allowed() {
             b"open",
         );
         let (mut v, mut events) = run(mock.clone());
-        let start = Instant::now();
-        while console(&events).len() < 2 && start.elapsed() < Duration::from_secs(3) {
-            std::thread::sleep(Duration::from_millis(5));
-            v.pump(Instant::now());
-            events.extend(v.drain_events());
-        }
-        assert_eq!(
-            sorted(&events),
-            ["fetch TypeError", "xhr error"],
-            "{events:?}"
-        );
-        assert!(
-            !mock.calls().iter().any(|c| c.url.path().ends_with(".txt")),
-            "{:?}",
-            mock.calls()
-                .iter()
-                .map(|c| c.url.to_string())
-                .collect::<Vec<_>>()
-        );
+        wait_for(&mut v, &mut events, 2);
+        assert_eq!(sorted(&events), ["fetch read", "xhr error"], "{events:?}");
+        let calls = mock.calls();
+        let texts = || (calls.iter()).filter(|c| c.url.path().ends_with(".txt"));
+        assert_eq!(texts().count(), 2);
+        assert!(texts().all(|c| {
+            c.initiator
+                .as_ref()
+                .is_some_and(lode_net::Origin::is_opaque)
+        }));
     });
 }
 
@@ -1296,8 +1355,8 @@ fn a_frame_reports_its_own_encoding_and_its_scripts_fall_back_to_it() {
     });
 }
 
-/// Storage and cookies are the page's for a frame that is same-origin with everything above it,
-/// and no other frame has any.
+/// Storage and cookies are the page's for a frame that is same-origin with everything above it.
+/// Any other has storage of its own and no cookies, unless all above it are of its site.
 #[test]
 fn a_frame_has_the_pages_storage_only_when_all_above_it_have_its_origin() {
     const LOOK: &str = r#"
@@ -1321,7 +1380,8 @@ fn a_frame_has_the_pages_storage_only_when_all_above_it_have_its_origin() {
                <iframe sandbox="allow-scripts allow-same-origin" src=/kept></iframe>
                <iframe sandbox=allow-scripts src=/opaque></iframe>
                <iframe src="data:text/html,{1}"></iframe>
-               <iframe src=https://b.test/frame></iframe>"#,
+               <iframe src=https://b.test/frame></iframe>
+               <iframe src=https://api.a.test/near></iframe>"#,
             srcdoc(&frame("srcdoc", "")),
             srcdoc(&frame("data", "").replace('\n', " ")),
         ));
@@ -1334,14 +1394,17 @@ fn a_frame_has_the_pages_storage_only_when_all_above_it_have_its_origin() {
             ("https://a.test/opaque", frame("opaque", "")),
             ("https://a.test/back", frame("back", "")),
             ("https://b.test/frame", frame("other", back)),
+            ("https://api.a.test/near", frame("near", "")),
         ] {
             mock.respond(url, 200, &[HTML], html.as_bytes());
         }
         let jar = lode_net::CookieJar::new();
+        let near = Url::parse("https://api.a.test/").unwrap();
+        jar.store_response(&near, &["n=4"]);
         let mut v = view(Arc::new(WithJar(mock, jar.clone())), LoadMode::Immediate);
         let mut events = settle(&mut v);
         let own = ["own", "inner", "srcdoc", "kept"];
-        let others = ["opaque", "data", "other", "back"];
+        let others = ["opaque", "data", "other", "back", "near"];
         let start = Instant::now();
         while console(&events).len() < own.len() + others.len()
             && start.elapsed() < Duration::from_secs(20)
@@ -1366,17 +1429,19 @@ fn a_frame_has_the_pages_storage_only_when_all_above_it_have_its_origin() {
         for own in own {
             has(own, "1|2|c=3");
         }
-        let none = "ReferenceError|ReferenceError|SecurityError|false|SecurityError";
-        for other in others {
-            has(other, none);
+        for opaque in ["opaque", "data"] {
+            has(opaque, "SecurityError|SecurityError|SecurityError|");
         }
+        has("other", "null|null||false|object");
+        has("back", "null|null||false|object");
+        has("near", "null|null|n=4|true|object");
         for own in own {
             assert!(page.contains(&format!("from {own}")) && page.contains(&format!("from_{own}")));
         }
         for other in others {
             assert!(!page.contains(&format!("from {other}")), "{page}");
         }
-        assert_eq!(jar.len(), 5);
+        assert_eq!(jar.len(), 7);
     });
 }
 

@@ -112,8 +112,7 @@ pub enum SiteContext {
 ///   Different sites (or an opaque one) are [`SiteContext::CrossSite`].
 /// - With neither, there is no site context and the request counts as a top-level navigation.
 ///
-/// Sites are `scheme + full host` ([`crate::Site`]; no public suffix list), so `a.example.com`
-/// and `b.example.com` are different sites here: this blocks more, never less, than a browser.
+/// Sites are the scheme and the registrable domain ([`crate::Site`]).
 pub fn site_context(req: &FetchRequest) -> SiteContext {
     let own = crate::Site::of(&req.url);
     let foreign = req.initiator.as_ref().is_some_and(|init| {
@@ -1583,9 +1582,9 @@ mod tests {
         assert_eq!(site_context(&r), SiteContext::SameSite);
         r.top_level_url = Some(u("http://b.test/page"));
         assert_eq!(site_context(&r), SiteContext::CrossSite);
-        // Subdomains and schemes are different sites here (no public suffix list).
+        // A subdomain is the same site, another scheme is not.
         r.top_level_url = Some(u("http://www.a.test/page"));
-        assert_eq!(site_context(&r), SiteContext::CrossSite);
+        assert_eq!(site_context(&r), SiteContext::SameSite);
         r.top_level_url = Some(u("https://a.test/page"));
         assert_eq!(site_context(&r), SiteContext::CrossSite);
         // The initiator is the fallback.
