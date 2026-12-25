@@ -3432,6 +3432,45 @@ fn inline_block_clip_keeps_the_line_baseline_but_hidden_scrolls() {
 }
 
 #[test]
+fn an_inline_flex_box_that_scrolls_keeps_the_baseline_of_its_content() {
+    use lode_css::Overflow;
+    for (display, height, inside) in [
+        (Display::InlineFlex, None, true),
+        (Display::InlineGrid, None, true),
+        (Display::InlineFlex, Some(5.0), false),
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = para(&mut d, body, None);
+        let b = d.el(
+            p,
+            "span",
+            ib_with(|s| {
+                s.display = display;
+                s.overflow_x = Overflow::Hidden;
+                s.overflow_y = Overflow::Hidden;
+                if let Some(h) = height {
+                    s.height = LPA::Px(h);
+                }
+                s.margin.bottom = LPA::Px(7.0);
+            }),
+        );
+        d.text(b, "label");
+        let t = d.layout();
+        let line = &get(&t, p).lines[0];
+        let inner = &line.atomics[0].layout;
+        let expected = if inside {
+            inner.children[0].lines[0].baseline
+        } else {
+            // Not outside the box.
+            let border = inner.dimensions.border_box();
+            border.y + border.height
+        };
+        assert!(approx(line.baseline, expected), "{display:?} {height:?}");
+    }
+}
+
+#[test]
 fn inline_block_baseline_is_its_last_line() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();
@@ -4577,6 +4616,32 @@ fn text_transform_in_pre_keeps_layout_of_spaces() {
     d.text(p, "a  b\nc");
     let t = d.layout();
     assert_eq!(line_texts(get(&t, p)), ["A  B", "C"]);
+}
+
+#[test]
+fn a_space_that_does_not_wrap_allows_no_break_after_it() {
+    let nowrap = || ComputedStyle {
+        text_wrap_mode: lode_css::TextWrapMode::Nowrap,
+        ..inline()
+    };
+    for (before, held, after, lines) in [
+        ("aaaa bb ", "- ", "cccc", ["aaaa bb", "- cccc"]),
+        ("aaaa bb", " ", "cccc", ["aaaa", "bb cccc"]),
+        // The wrapping space keeps its opportunity when it collapses into the other.
+        ("aaaa bb ", "- ", " cccc", ["aaaa bb -", "cccc"]),
+        ("aaaa bb ", "-", " cccc", ["aaaa bb -", "cccc"]),
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        // Ten characters.
+        let p = d.el(body, "p", text_block(80.0, |_| {}));
+        d.text(p, before);
+        let span = d.el(p, "span", nowrap());
+        d.text(span, held);
+        d.text(p, after);
+        let t = d.layout();
+        assert_eq!(line_texts(get(&t, p)), lines, "{before}[{held}]{after}");
+    }
 }
 
 #[test]

@@ -484,6 +484,21 @@ pub(crate) fn make_bar(
     })
 }
 
+/// Whether nothing of `node`'s own box shows: it is not `visible`, or it or an ancestor has
+/// `opacity: 0`. Bars are painted after the page, outside the groups that would hide them.
+pub(crate) fn unseen(
+    doc: &lode_dom::Document,
+    styles: &lode_css::StyledDocument,
+    node: NodeId,
+) -> bool {
+    styles
+        .get(node)
+        .is_some_and(|s| s.visibility != lode_css::Visibility::Visible)
+        || std::iter::once(node)
+            .chain(doc.flat_ancestors(node))
+            .any(|n| styles.get(n).is_some_and(|s| s.opacity <= 0.0))
+}
+
 fn moved(r: Rect, x: f32, y: f32) -> Rect {
     Rect {
         x: r.x + x,
@@ -526,7 +541,7 @@ impl Page {
             let Some(thickness) = thickness_of(style.scrollbar_width) else {
                 continue;
             };
-            if f.transformed {
+            if f.transformed || unseen(&self.document, &self.styles, *node) {
                 continue;
             }
             let show_y = c.user_y && (c.always_y || c.max_y() > 0.0);
@@ -570,8 +585,10 @@ impl Page {
             .document
             .document_element()
             .and_then(|r| self.styles.get(r));
-        let max_x = self.max_scroll_x();
-        if (doc_h > vh || max_x > 0.)
+        let user = self.user_scrolls();
+        let max_x = if user.0 { self.max_scroll_x() } else { 0. };
+        let show_y = user.1 && doc_h > vh;
+        if (show_y || max_x > 0.)
             && let Some(style) = root_style
             && let Some(thickness) = thickness_of(style.scrollbar_width)
         {
@@ -594,11 +611,9 @@ impl Page {
                 ..b
             };
             if max_x > 0. {
-                bars.extend(
-                    make_bar(&at, false, doc_h > vh, self.scroll_x, max_x).map(on_viewport),
-                );
+                bars.extend(make_bar(&at, false, show_y, self.scroll_x, max_x).map(on_viewport));
             }
-            if doc_h > vh {
+            if show_y {
                 bars.extend(make_bar(&at, true, max_x > 0., scroll_y, doc_h - vh).map(on_viewport));
             }
         }

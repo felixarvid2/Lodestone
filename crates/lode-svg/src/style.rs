@@ -479,6 +479,16 @@ impl<'a> Style<'a> {
             (f32::from(c.a) * opacity).round() as u8,
         ))
     }
+    /// How much larger the box of a shape is with its stroke, in its own coordinates.
+    pub fn stroke_extent(&self) -> f32 {
+        if matches!(self.get("stroke"), "" | "none")
+            || self.get("vector-effect") == "non-scaling-stroke"
+        {
+            return 0.;
+        }
+        let width = length(self.get("stroke-width"), 1.).unwrap_or(1.);
+        width.clamp(0., 1024.)
+    }
     pub fn stroke(&self, p: &sk::Path) -> Option<sk::Stroke> {
         let width = length(self.get("stroke-width"), 1.)
             .unwrap_or(1.)

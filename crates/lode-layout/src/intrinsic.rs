@@ -45,7 +45,7 @@ use crate::text_system::{
     MAX_COORD, TextSystem, emoji_variant, finite, non_negative, seam_kern, select_font,
     used_font_size,
 };
-use crate::whitespace::{Paragraph, Run, SMALL_CAPS_SCALE, Styling, process_with_trim};
+use crate::whitespace::{Mark, Paragraph, Run, SMALL_CAPS_SCALE, Styling, process_with_trim};
 use lode_css::{
     ComputedStyle, Display, FlexDirection, FlexWrap, Gap, LengthPercentage, LineBreak,
     OverflowWrap, SharedStyle,
@@ -727,7 +727,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         } else {
             Vec::new()
         };
-        let mut floats = floats.into_iter().peekable();
+        let mut floats = LineFloats(&floats);
         let mut m = Measure {
             engine: self,
             items,
@@ -759,16 +759,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             // without the white space at its end.
             let (mut row, mut rows, mut body) = (0.0f32, 0.0f32, line);
             let mut start = 0;
-            let mut marks = p.marks.iter().peekable();
+            let mut marks = p.marks.as_slice();
             for (end, mandatory) in break_cuts(self.text, p) {
                 // A float shares the line with the text around it when there is room.
-                while let Some(m) = marks.next_if(|m| floats.peek().is_some() && m.offset < end) {
-                    if let Some(f) = floats.next_if(|f| f.item == m.item) {
-                        row = f.beside(row);
-                        rows = rows.max(row);
-                        out = out.union(Intrinsic::new(f.widths.min, finite(body + rows)));
-                    }
-                }
+                floats.meet(&mut marks, end, body, (&mut row, &mut rows), &mut out);
                 let s = m.segment(p, start, end, line);
                 start = end;
                 // A line broken at a soft hyphen ends in a hyphen: it widens the min-content
@@ -794,23 +788,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     (line, row, rows, body) = (0.0, 0.0, 0.0, 0.0);
                 }
             }
-            for m in marks {
-                if let Some(f) = floats.next_if(|f| f.item == m.item) {
-                    row = f.beside(row);
-                    rows = rows.max(row);
-                    out = out.union(Intrinsic::new(f.widths.min, finite(body + rows)));
-                }
-            }
+            floats.meet(
+                &mut marks,
+                usize::MAX,
+                body,
+                (&mut row, &mut rows),
+                &mut out,
+            );
             after_break = p.forced_end && !p.soft_end;
             first_para = false;
         }
-        // Those that no line has met.
-        let mut row = 0.0;
-        for f in floats {
-            row = f.beside(row);
-            out = out.union(Intrinsic::new(f.widths.min, row));
-        }
-        out
+        floats.rest(out)
     }
 
     /// The floats among `abs`, by the index of their marker in `items`.
@@ -864,6 +852,47 @@ impl LineFloatWidths {
     /// The width of the row of floats `row` with this one.
     fn beside(&self, row: f32) -> f32 {
         finite(if self.below { 0.0 } else { row } + self.widths.max)
+    }
+}
+
+/// The floats that no line has met yet.
+struct LineFloats<'a>(&'a [LineFloatWidths]);
+
+impl LineFloats<'_> {
+    /// Takes the floats whose markers are among `marks` before the offset `end`: they are beside a
+    /// line that is `body` wide. `row` is the last row of floats and the widest one.
+    #[inline(never)]
+    fn meet(
+        &mut self,
+        marks: &mut &[Mark],
+        end: usize,
+        body: f32,
+        (row, rows): (&mut f32, &mut f32),
+        out: &mut Intrinsic,
+    ) {
+        while let Some((f, rest)) = self.0.split_first()
+            && let Some((m, after)) = marks.split_first()
+            && m.offset < end
+        {
+            *marks = after;
+            if f.item == m.item {
+                self.0 = rest;
+                *row = f.beside(*row);
+                *rows = rows.max(*row);
+                *out = out.union(Intrinsic::new(f.widths.min, finite(body + *rows)));
+            }
+        }
+    }
+
+    /// `out` with the floats that are left, in rows of their own.
+    #[inline(never)]
+    fn rest(self, mut out: Intrinsic) -> Intrinsic {
+        let mut row = 0.0;
+        for f in self.0 {
+            row = f.beside(row);
+            out = out.union(Intrinsic::new(f.widths.min, row));
+        }
+        out
     }
 }
 
@@ -1096,10 +1125,7 @@ impl<T: TextSystem> Measure<'_, '_, T> {
             body_max: 0.0,
             full_max: 0.0,
         };
-        let marks: Vec<(usize, usize, bool)> = p
-            .segment_marks(start, end)
-            .map(|m| (m.offset, m.item, m.open))
-            .collect();
+        let marks = marks_of(p, start, end);
         let mut next_mark = 0;
         // The run before in this segment, when nothing is between it and the next.
         let mut before: Option<&Run> = None;
@@ -1117,15 +1143,13 @@ impl<T: TextSystem> Measure<'_, '_, T> {
                 if lo >= hi {
                     continue;
                 }
-                while let Some(&(offset, item, open)) = marks.get(next_mark)
-                    && offset <= lo
-                {
-                    let (e, joins) = self.edge(item, open);
-                    w.add(e, e, false);
-                    next_mark += 1;
-                    before = before.filter(|_| joins);
+                if !self.edges_to(lo, &marks, &mut next_mark, &mut w) {
+                    before = None;
                 }
-                if let Some(a) = before.replace(run).filter(|a| !hang && a.item != run.item) {
+                if let Some(a) = before.replace(run)
+                    && !hang
+                    && a.item != run.item
+                {
                     let kern = self.seam(p, a, run, lo);
                     w.add(kern, kern, false);
                 }
@@ -1133,10 +1157,38 @@ impl<T: TextSystem> Measure<'_, '_, T> {
                 w.add(min, max, hang);
             }
         }
-        for &(_, item, open) in &marks[next_mark..] {
-            let (e, _) = self.edge(item, open);
-            w.add(e, e, false);
-        }
+        self.edges_to(usize::MAX, &marks, &mut next_mark, &mut w);
         w
     }
+
+    /// Adds the edges from `next` on that are at `to` or before it. Whether the text on both sides
+    /// of them is joined. Out of line, as `marks_of`: the frame of [`Self::segment`] is there for
+    /// every level of nested inline boxes.
+    #[inline(never)]
+    fn edges_to(
+        &mut self,
+        to: usize,
+        marks: &[(usize, usize, bool)],
+        next: &mut usize,
+        w: &mut SegmentWidths,
+    ) -> bool {
+        let mut joined = true;
+        while let Some(&(offset, item, open)) = marks.get(*next)
+            && offset <= to
+        {
+            let (e, joins) = self.edge(item, open);
+            w.add(e, e, false);
+            *next += 1;
+            joined &= joins;
+        }
+        joined
+    }
+}
+
+/// The offset, the item and the side of every edge of an inline element in a segment.
+#[inline(never)]
+fn marks_of(p: &Paragraph, start: usize, end: usize) -> Vec<(usize, usize, bool)> {
+    p.segment_marks(start, end)
+        .map(|m| (m.offset, m.item, m.open))
+        .collect()
 }

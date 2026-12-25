@@ -2350,7 +2350,7 @@ impl Builder<'_> {
                 }
                 self.collect(c, cs, a, depth + 1, out);
                 if boxed {
-                    out.push(Child::Inline(InlineItem::Close));
+                    push_close(out);
                 }
                 break 'element;
             }
@@ -2368,12 +2368,12 @@ impl Builder<'_> {
                 }
                 self.collect_use(c, cs, a, depth, out);
                 if boxed {
-                    out.push(Child::Inline(InlineItem::Close));
+                    push_close(out);
                 }
                 break 'element;
             }
             if is_br(e) && self.generates_boxes(e, cs) {
-                out.push(Child::Inline(InlineItem::LineBreak(cs.clear)));
+                push_line_break(out, cs);
                 break 'element;
             }
             match cs.display {
@@ -2416,10 +2416,10 @@ impl Builder<'_> {
                     }
                     self.collect(c, cs, a, depth + 1, out);
                     if e.name == "wbr" && e.namespace == lode_dom::Namespace::Html {
-                        out.push(Self::word_break(c, cs));
+                        Self::push_word_break(c, cs, out);
                     }
                     if boxed {
-                        out.push(Child::Inline(InlineItem::Close));
+                        push_close(out);
                     }
                 }
                 Display::Flex | Display::Grid | Display::Table => {
@@ -2440,7 +2440,7 @@ impl Builder<'_> {
                     );
                 }
                 Display::TableColumn | Display::TableColumnGroup => {
-                    out.push(Child::Table(self.column_box(c, cs), false));
+                    self.push_column(c, cs, out);
                 }
                 Display::InlineBlock
                 | Display::InlineFlex
@@ -2467,7 +2467,7 @@ impl Builder<'_> {
                     }
                     self.collect(c, cs, a, depth + 1, out);
                     if boxed {
-                        out.push(Child::Inline(InlineItem::Close));
+                        push_close(out);
                     }
                 }
             }
@@ -2475,6 +2475,18 @@ impl Builder<'_> {
         if scoped {
             self.counters.borrow_mut().exit_style_scope();
         }
+    }
+
+    /// See [`push_close`].
+    #[inline(never)]
+    fn push_word_break(c: NodeId, cs: &SharedStyle, out: &mut Vec<Child>) {
+        out.push(Self::word_break(c, cs));
+    }
+
+    /// See [`push_close`].
+    #[inline(never)]
+    fn push_column(&self, c: NodeId, cs: &SharedStyle, out: &mut Vec<Child>) {
+        out.push(Child::Table(self.column_box(c, cs), false));
     }
 
     /// Number of ruby containers around `el`, for `ruby-position: alternate`.
@@ -4394,6 +4406,20 @@ fn plain_br(e: &lode_dom::ElementData, cs: &ComputedStyle) -> bool {
         && cs.counter_reset.is_empty()
         && cs.counter_increment.is_empty()
         && cs.counter_set.is_empty()
+}
+
+/// Ends an inline element. Out of line, as the functions that push a [`Child`] for
+/// [`Builder::collect_element`] are: a debug build gives each of them room in the frame, which
+/// there is one of for every level of the document.
+#[inline(never)]
+fn push_close(out: &mut Vec<Child>) {
+    out.push(Child::Inline(InlineItem::Close));
+}
+
+/// See [`push_close`].
+#[inline(never)]
+fn push_line_break(out: &mut Vec<Child>, style: &ComputedStyle) {
+    out.push(Child::Inline(InlineItem::LineBreak(style.clear)));
 }
 
 /// Whether an inline element needs its own box in the item list: it paints a background or

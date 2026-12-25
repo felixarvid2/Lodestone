@@ -648,3 +648,21 @@ fn a_frame_with_bars_is_a_scroll_layer_and_its_boxes_bars_move_with_their_groups
     let b_now = groups.iter().find(|g| g.node == b.node).expect("b's group");
     assert_eq!(b_now.offset.y, 10.0);
 }
+
+#[test]
+fn a_frame_that_hides_its_overflow_leaves_the_wheel_to_the_page() {
+    for (css, moves) in [("", true), ("overflow:hidden", false)] {
+        let doc = TALL_DOC.replace("margin:0", &format!("margin:0;{css}"));
+        let mut v = view(&(framed(&doc, "") + "<div style='height:900px'></div>"));
+        let page_bars = v.scrollbars().len();
+        assert_eq!(page_bars, 1, "{css}");
+        v.send_input(InputEvent::WheelAt {
+            x: 10.0,
+            y: 10.0,
+            delta_x: 0.0,
+            delta_y: 40.0,
+        });
+        assert_eq!(v.scroll_y() == 0.0, moves, "{css}");
+        assert_eq!(frame_scroll(&v) > 0.0, moves, "{css}");
+    }
+}
