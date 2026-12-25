@@ -1,0 +1,1460 @@
+en scientific bit 0 0E0 bits
+en scientific bit 1 1E0 bit
+en scientific bit 2 2E0 bits
+en scientific bit 5 5E0 bits
+en scientific bit 10 1E1 bits
+en scientific bit 21 2.1E1 bits
+en scientific bit 1000 1E3 bits
+en scientific bit 10000 1E4 bits
+en scientific bit 1000000 1E6 bits
+en scientific bit 12345 1.235E4 bits
+en scientific bit 1500000 1.5E6 bits
+en scientific bit 10000000 1E7 bits
+en scientific bit 0.1 1E-1 bits
+en scientific bit 0.01 1E-2 bits
+en scientific bit 0.001 1E-3 bits
+en scientific bit 0.25 2.5E-1 bits
+en scientific day 0 0E0 days
+en scientific day 1 1E0 day
+en scientific day 2 2E0 days
+en scientific day 5 5E0 days
+en scientific day 10 1E1 days
+en scientific day 21 2.1E1 days
+en scientific day 1000 1E3 days
+en scientific day 10000 1E4 days
+en scientific day 1000000 1E6 days
+en scientific day 12345 1.235E4 days
+en scientific day 1500000 1.5E6 days
+en scientific day 10000000 1E7 days
+en scientific day 0.1 1E-1 days
+en scientific day 0.01 1E-2 days
+en scientific day 0.001 1E-3 days
+en scientific day 0.25 2.5E-1 days
+en scientific kilometer 0 0E0 kilometers
+en scientific kilometer 1 1E0 kilometer
+en scientific kilometer 2 2E0 kilometers
+en scientific kilometer 5 5E0 kilometers
+en scientific kilometer 10 1E1 kilometers
+en scientific kilometer 21 2.1E1 kilometers
+en scientific kilometer 1000 1E3 kilometers
+en scientific kilometer 10000 1E4 kilometers
+en scientific kilometer 1000000 1E6 kilometers
+en scientific kilometer 12345 1.235E4 kilometers
+en scientific kilometer 1500000 1.5E6 kilometers
+en scientific kilometer 10000000 1E7 kilometers
+en scientific kilometer 0.1 1E-1 kilometers
+en scientific kilometer 0.01 1E-2 kilometers
+en scientific kilometer 0.001 1E-3 kilometers
+en scientific kilometer 0.25 2.5E-1 kilometers
+en engineering bit 0 0E0 bits
+en engineering bit 1 1E0 bit
+en engineering bit 2 2E0 bits
+en engineering bit 5 5E0 bits
+en engineering bit 10 10E0 bits
+en engineering bit 21 21E0 bits
+en engineering bit 1000 1E3 bits
+en engineering bit 10000 10E3 bits
+en engineering bit 1000000 1E6 bits
+en engineering bit 12345 12.345E3 bits
+en engineering bit 1500000 1.5E6 bits
+en engineering bit 10000000 10E6 bits
+en engineering bit 0.1 100E-3 bits
+en engineering bit 0.01 10E-3 bits
+en engineering bit 0.001 1E-3 bits
+en engineering bit 0.25 250E-3 bits
+en engineering day 0 0E0 days
+en engineering day 1 1E0 day
+en engineering day 2 2E0 days
+en engineering day 5 5E0 days
+en engineering day 10 10E0 days
+en engineering day 21 21E0 days
+en engineering day 1000 1E3 days
+en engineering day 10000 10E3 days
+en engineering day 1000000 1E6 days
+en engineering day 12345 12.345E3 days
+en engineering day 1500000 1.5E6 days
+en engineering day 10000000 10E6 days
+en engineering day 0.1 100E-3 days
+en engineering day 0.01 10E-3 days
+en engineering day 0.001 1E-3 days
+en engineering day 0.25 250E-3 days
+en engineering kilometer 0 0E0 kilometers
+en engineering kilometer 1 1E0 kilometer
+en engineering kilometer 2 2E0 kilometers
+en engineering kilometer 5 5E0 kilometers
+en engineering kilometer 10 10E0 kilometers
+en engineering kilometer 21 21E0 kilometers
+en engineering kilometer 1000 1E3 kilometers
+en engineering kilometer 10000 10E3 kilometers
+en engineering kilometer 1000000 1E6 kilometers
+en engineering kilometer 12345 12.345E3 kilometers
+en engineering kilometer 1500000 1.5E6 kilometers
+en engineering kilometer 10000000 10E6 kilometers
+en engineering kilometer 0.1 100E-3 kilometers
+en engineering kilometer 0.01 10E-3 kilometers
+en engineering kilometer 0.001 1E-3 kilometers
+en engineering kilometer 0.25 250E-3 kilometers
+en compact bit 0 0 bits
+en compact bit 1 1 bit
+en compact bit 2 2 bits
+en compact bit 5 5 bits
+en compact bit 10 10 bits
+en compact bit 21 21 bits
+en compact bit 1000 1K bits
+en compact bit 10000 10K bits
+en compact bit 1000000 1M bits
+en compact bit 1500000 1.5M bits
+en compact bit 10000000 10M bits
+en compact bit 0.1 0.1 bits
+en compact bit 0.01 0.01 bits
+en compact bit 0.001 0.001 bits
+en compact bit 0.25 0.25 bits
+en compact day 0 0 days
+en compact day 1 1 day
+en compact day 2 2 days
+en compact day 5 5 days
+en compact day 10 10 days
+en compact day 21 21 days
+en compact day 1000 1K days
+en compact day 10000 10K days
+en compact day 1000000 1M days
+en compact day 1500000 1.5M days
+en compact day 10000000 10M days
+en compact day 0.1 0.1 days
+en compact day 0.01 0.01 days
+en compact day 0.001 0.001 days
+en compact day 0.25 0.25 days
+en compact kilometer 0 0 kilometers
+en compact kilometer 1 1 kilometer
+en compact kilometer 2 2 kilometers
+en compact kilometer 5 5 kilometers
+en compact kilometer 10 10 kilometers
+en compact kilometer 21 21 kilometers
+en compact kilometer 1000 1K kilometers
+en compact kilometer 10000 10K kilometers
+en compact kilometer 1000000 1M kilometers
+en compact kilometer 1500000 1.5M kilometers
+en compact kilometer 10000000 10M kilometers
+en compact kilometer 0.1 0.1 kilometers
+en compact kilometer 0.01 0.01 kilometers
+en compact kilometer 0.001 0.001 kilometers
+en compact kilometer 0.25 0.25 kilometers
+sv scientific bit 0 0×10^0 bit
+sv scientific bit 1 1×10^0 bit
+sv scientific bit 2 2×10^0 bit
+sv scientific bit 5 5×10^0 bit
+sv scientific bit 10 1×10^1 bit
+sv scientific bit 21 2,1×10^1 bit
+sv scientific bit 1000 1×10^3 bit
+sv scientific bit 10000 1×10^4 bit
+sv scientific bit 1000000 1×10^6 bit
+sv scientific bit 12345 1,235×10^4 bit
+sv scientific bit 1500000 1,5×10^6 bit
+sv scientific bit 10000000 1×10^7 bit
+sv scientific bit 0.1 1×10^−1 bit
+sv scientific bit 0.01 1×10^−2 bit
+sv scientific bit 0.001 1×10^−3 bit
+sv scientific bit 0.25 2,5×10^−1 bit
+sv scientific day 0 0×10^0 dygn
+sv scientific day 1 1×10^0 dygn
+sv scientific day 2 2×10^0 dygn
+sv scientific day 5 5×10^0 dygn
+sv scientific day 10 1×10^1 dygn
+sv scientific day 21 2,1×10^1 dygn
+sv scientific day 1000 1×10^3 dygn
+sv scientific day 10000 1×10^4 dygn
+sv scientific day 1000000 1×10^6 dygn
+sv scientific day 12345 1,235×10^4 dygn
+sv scientific day 1500000 1,5×10^6 dygn
+sv scientific day 10000000 1×10^7 dygn
+sv scientific day 0.1 1×10^−1 dygn
+sv scientific day 0.01 1×10^−2 dygn
+sv scientific day 0.001 1×10^−3 dygn
+sv scientific day 0.25 2,5×10^−1 dygn
+sv scientific kilometer 0 0×10^0 kilometer
+sv scientific kilometer 1 1×10^0 kilometer
+sv scientific kilometer 2 2×10^0 kilometer
+sv scientific kilometer 5 5×10^0 kilometer
+sv scientific kilometer 10 1×10^1 kilometer
+sv scientific kilometer 21 2,1×10^1 kilometer
+sv scientific kilometer 1000 1×10^3 kilometer
+sv scientific kilometer 10000 1×10^4 kilometer
+sv scientific kilometer 1000000 1×10^6 kilometer
+sv scientific kilometer 12345 1,235×10^4 kilometer
+sv scientific kilometer 1500000 1,5×10^6 kilometer
+sv scientific kilometer 10000000 1×10^7 kilometer
+sv scientific kilometer 0.1 1×10^−1 kilometer
+sv scientific kilometer 0.01 1×10^−2 kilometer
+sv scientific kilometer 0.001 1×10^−3 kilometer
+sv scientific kilometer 0.25 2,5×10^−1 kilometer
+sv engineering bit 0 0×10^0 bit
+sv engineering bit 1 1×10^0 bit
+sv engineering bit 2 2×10^0 bit
+sv engineering bit 5 5×10^0 bit
+sv engineering bit 10 10×10^0 bit
+sv engineering bit 21 21×10^0 bit
+sv engineering bit 1000 1×10^3 bit
+sv engineering bit 10000 10×10^3 bit
+sv engineering bit 1000000 1×10^6 bit
+sv engineering bit 12345 12,345×10^3 bit
+sv engineering bit 1500000 1,5×10^6 bit
+sv engineering bit 10000000 10×10^6 bit
+sv engineering bit 0.1 100×10^−3 bit
+sv engineering bit 0.01 10×10^−3 bit
+sv engineering bit 0.001 1×10^−3 bit
+sv engineering bit 0.25 250×10^−3 bit
+sv engineering day 0 0×10^0 dygn
+sv engineering day 1 1×10^0 dygn
+sv engineering day 2 2×10^0 dygn
+sv engineering day 5 5×10^0 dygn
+sv engineering day 10 10×10^0 dygn
+sv engineering day 21 21×10^0 dygn
+sv engineering day 1000 1×10^3 dygn
+sv engineering day 10000 10×10^3 dygn
+sv engineering day 1000000 1×10^6 dygn
+sv engineering day 12345 12,345×10^3 dygn
+sv engineering day 1500000 1,5×10^6 dygn
+sv engineering day 10000000 10×10^6 dygn
+sv engineering day 0.1 100×10^−3 dygn
+sv engineering day 0.01 10×10^−3 dygn
+sv engineering day 0.001 1×10^−3 dygn
+sv engineering day 0.25 250×10^−3 dygn
+sv engineering kilometer 0 0×10^0 kilometer
+sv engineering kilometer 1 1×10^0 kilometer
+sv engineering kilometer 2 2×10^0 kilometer
+sv engineering kilometer 5 5×10^0 kilometer
+sv engineering kilometer 10 10×10^0 kilometer
+sv engineering kilometer 21 21×10^0 kilometer
+sv engineering kilometer 1000 1×10^3 kilometer
+sv engineering kilometer 10000 10×10^3 kilometer
+sv engineering kilometer 1000000 1×10^6 kilometer
+sv engineering kilometer 12345 12,345×10^3 kilometer
+sv engineering kilometer 1500000 1,5×10^6 kilometer
+sv engineering kilometer 10000000 10×10^6 kilometer
+sv engineering kilometer 0.1 100×10^−3 kilometer
+sv engineering kilometer 0.01 10×10^−3 kilometer
+sv engineering kilometer 0.001 1×10^−3 kilometer
+sv engineering kilometer 0.25 250×10^−3 kilometer
+sv compact bit 0 0 bit
+sv compact bit 1 1 bit
+sv compact bit 2 2 bit
+sv compact bit 5 5 bit
+sv compact bit 10 10 bit
+sv compact bit 21 21 bit
+sv compact bit 1000 1 tn bit
+sv compact bit 10000 10 tn bit
+sv compact bit 1000000 1 mn bit
+sv compact bit 1500000 1,5 mn bit
+sv compact bit 10000000 10 mn bit
+sv compact bit 0.1 0,1 bit
+sv compact bit 0.01 0,01 bit
+sv compact bit 0.001 0,001 bit
+sv compact bit 0.25 0,25 bit
+sv compact day 0 0 dygn
+sv compact day 1 1 dygn
+sv compact day 2 2 dygn
+sv compact day 5 5 dygn
+sv compact day 10 10 dygn
+sv compact day 21 21 dygn
+sv compact day 1000 1 tn dygn
+sv compact day 10000 10 tn dygn
+sv compact day 1000000 1 mn dygn
+sv compact day 1500000 1,5 mn dygn
+sv compact day 10000000 10 mn dygn
+sv compact day 0.1 0,1 dygn
+sv compact day 0.01 0,01 dygn
+sv compact day 0.001 0,001 dygn
+sv compact day 0.25 0,25 dygn
+sv compact kilometer 0 0 kilometer
+sv compact kilometer 1 1 kilometer
+sv compact kilometer 2 2 kilometer
+sv compact kilometer 5 5 kilometer
+sv compact kilometer 10 10 kilometer
+sv compact kilometer 21 21 kilometer
+sv compact kilometer 1000 1 tn kilometer
+sv compact kilometer 10000 10 tn kilometer
+sv compact kilometer 1000000 1 mn kilometer
+sv compact kilometer 1500000 1,5 mn kilometer
+sv compact kilometer 10000000 10 mn kilometer
+sv compact kilometer 0.1 0,1 kilometer
+sv compact kilometer 0.01 0,01 kilometer
+sv compact kilometer 0.001 0,001 kilometer
+sv compact kilometer 0.25 0,25 kilometer
+de scientific bit 0 0E0 Bit
+de scientific bit 1 1E0 Bit
+de scientific bit 2 2E0 Bit
+de scientific bit 5 5E0 Bit
+de scientific bit 10 1E1 Bit
+de scientific bit 21 2,1E1 Bit
+de scientific bit 1000 1E3 Bit
+de scientific bit 10000 1E4 Bit
+de scientific bit 1000000 1E6 Bit
+de scientific bit 12345 1,235E4 Bit
+de scientific bit 1500000 1,5E6 Bit
+de scientific bit 10000000 1E7 Bit
+de scientific bit 0.1 1E-1 Bit
+de scientific bit 0.01 1E-2 Bit
+de scientific bit 0.001 1E-3 Bit
+de scientific bit 0.25 2,5E-1 Bit
+de scientific day 0 0E0 Tage
+de scientific day 1 1E0 Tag
+de scientific day 2 2E0 Tage
+de scientific day 5 5E0 Tage
+de scientific day 10 1E1 Tage
+de scientific day 21 2,1E1 Tage
+de scientific day 1000 1E3 Tage
+de scientific day 10000 1E4 Tage
+de scientific day 1000000 1E6 Tage
+de scientific day 12345 1,235E4 Tage
+de scientific day 1500000 1,5E6 Tage
+de scientific day 10000000 1E7 Tage
+de scientific day 0.1 1E-1 Tage
+de scientific day 0.01 1E-2 Tage
+de scientific day 0.001 1E-3 Tage
+de scientific day 0.25 2,5E-1 Tage
+de scientific kilometer 0 0E0 Kilometer
+de scientific kilometer 1 1E0 Kilometer
+de scientific kilometer 2 2E0 Kilometer
+de scientific kilometer 5 5E0 Kilometer
+de scientific kilometer 10 1E1 Kilometer
+de scientific kilometer 21 2,1E1 Kilometer
+de scientific kilometer 1000 1E3 Kilometer
+de scientific kilometer 10000 1E4 Kilometer
+de scientific kilometer 1000000 1E6 Kilometer
+de scientific kilometer 12345 1,235E4 Kilometer
+de scientific kilometer 1500000 1,5E6 Kilometer
+de scientific kilometer 10000000 1E7 Kilometer
+de scientific kilometer 0.1 1E-1 Kilometer
+de scientific kilometer 0.01 1E-2 Kilometer
+de scientific kilometer 0.001 1E-3 Kilometer
+de scientific kilometer 0.25 2,5E-1 Kilometer
+de engineering bit 0 0E0 Bit
+de engineering bit 1 1E0 Bit
+de engineering bit 2 2E0 Bit
+de engineering bit 5 5E0 Bit
+de engineering bit 10 10E0 Bit
+de engineering bit 21 21E0 Bit
+de engineering bit 1000 1E3 Bit
+de engineering bit 10000 10E3 Bit
+de engineering bit 1000000 1E6 Bit
+de engineering bit 12345 12,345E3 Bit
+de engineering bit 1500000 1,5E6 Bit
+de engineering bit 10000000 10E6 Bit
+de engineering bit 0.1 100E-3 Bit
+de engineering bit 0.01 10E-3 Bit
+de engineering bit 0.001 1E-3 Bit
+de engineering bit 0.25 250E-3 Bit
+de engineering day 0 0E0 Tage
+de engineering day 1 1E0 Tag
+de engineering day 2 2E0 Tage
+de engineering day 5 5E0 Tage
+de engineering day 10 10E0 Tage
+de engineering day 21 21E0 Tage
+de engineering day 1000 1E3 Tage
+de engineering day 10000 10E3 Tage
+de engineering day 1000000 1E6 Tage
+de engineering day 12345 12,345E3 Tage
+de engineering day 1500000 1,5E6 Tage
+de engineering day 10000000 10E6 Tage
+de engineering day 0.1 100E-3 Tage
+de engineering day 0.01 10E-3 Tage
+de engineering day 0.001 1E-3 Tage
+de engineering day 0.25 250E-3 Tage
+de engineering kilometer 0 0E0 Kilometer
+de engineering kilometer 1 1E0 Kilometer
+de engineering kilometer 2 2E0 Kilometer
+de engineering kilometer 5 5E0 Kilometer
+de engineering kilometer 10 10E0 Kilometer
+de engineering kilometer 21 21E0 Kilometer
+de engineering kilometer 1000 1E3 Kilometer
+de engineering kilometer 10000 10E3 Kilometer
+de engineering kilometer 1000000 1E6 Kilometer
+de engineering kilometer 12345 12,345E3 Kilometer
+de engineering kilometer 1500000 1,5E6 Kilometer
+de engineering kilometer 10000000 10E6 Kilometer
+de engineering kilometer 0.1 100E-3 Kilometer
+de engineering kilometer 0.01 10E-3 Kilometer
+de engineering kilometer 0.001 1E-3 Kilometer
+de engineering kilometer 0.25 250E-3 Kilometer
+de compact bit 0 0 Bit
+de compact bit 1 1 Bit
+de compact bit 2 2 Bit
+de compact bit 5 5 Bit
+de compact bit 10 10 Bit
+de compact bit 21 21 Bit
+de compact bit 1000 1000 Bit
+de compact bit 10000 10.000 Bit
+de compact bit 1000000 1 Mio. Bit
+de compact bit 1500000 1,5 Mio. Bit
+de compact bit 10000000 10 Mio. Bit
+de compact bit 0.1 0,1 Bit
+de compact bit 0.01 0,01 Bit
+de compact bit 0.001 0,001 Bit
+de compact bit 0.25 0,25 Bit
+de compact day 0 0 Tage
+de compact day 1 1 Tag
+de compact day 2 2 Tage
+de compact day 5 5 Tage
+de compact day 10 10 Tage
+de compact day 21 21 Tage
+de compact day 1000 1000 Tage
+de compact day 10000 10.000 Tage
+de compact day 1000000 1 Mio. Tage
+de compact day 1500000 1,5 Mio. Tage
+de compact day 10000000 10 Mio. Tage
+de compact day 0.1 0,1 Tage
+de compact day 0.01 0,01 Tage
+de compact day 0.001 0,001 Tage
+de compact day 0.25 0,25 Tage
+de compact kilometer 0 0 Kilometer
+de compact kilometer 1 1 Kilometer
+de compact kilometer 2 2 Kilometer
+de compact kilometer 5 5 Kilometer
+de compact kilometer 10 10 Kilometer
+de compact kilometer 21 21 Kilometer
+de compact kilometer 1000 1000 Kilometer
+de compact kilometer 10000 10.000 Kilometer
+de compact kilometer 1000000 1 Mio. Kilometer
+de compact kilometer 1500000 1,5 Mio. Kilometer
+de compact kilometer 10000000 10 Mio. Kilometer
+de compact kilometer 0.1 0,1 Kilometer
+de compact kilometer 0.01 0,01 Kilometer
+de compact kilometer 0.001 0,001 Kilometer
+de compact kilometer 0.25 0,25 Kilometer
+fr scientific bit 0 0E0 bit
+fr scientific bit 1 1E0 bit
+fr scientific bit 2 2E0 bits
+fr scientific bit 5 5E0 bits
+fr scientific bit 10 1E1 bits
+fr scientific bit 21 2,1E1 bits
+fr scientific bit 1000 1E3 bits
+fr scientific bit 10000 1E4 bits
+fr scientific bit 1000000 1E6 bits
+fr scientific bit 12345 1,235E4 bits
+fr scientific bit 1500000 1,5E6 bits
+fr scientific bit 10000000 1E7 bits
+fr scientific bit 0.1 1E-1 bits
+fr scientific bit 0.01 1E-2 bits
+fr scientific bit 0.001 1E-3 bits
+fr scientific bit 0.25 2,5E-1 bits
+fr scientific day 0 0E0 jour
+fr scientific day 1 1E0 jour
+fr scientific day 2 2E0 jours
+fr scientific day 5 5E0 jours
+fr scientific day 10 1E1 jours
+fr scientific day 21 2,1E1 jours
+fr scientific day 1000 1E3 jours
+fr scientific day 10000 1E4 jours
+fr scientific day 1000000 1E6 jours
+fr scientific day 12345 1,235E4 jours
+fr scientific day 1500000 1,5E6 jours
+fr scientific day 10000000 1E7 jours
+fr scientific day 0.1 1E-1 jours
+fr scientific day 0.01 1E-2 jours
+fr scientific day 0.001 1E-3 jours
+fr scientific day 0.25 2,5E-1 jours
+fr scientific kilometer 0 0E0 kilomètre
+fr scientific kilometer 1 1E0 kilomètre
+fr scientific kilometer 2 2E0 kilomètres
+fr scientific kilometer 5 5E0 kilomètres
+fr scientific kilometer 10 1E1 kilomètres
+fr scientific kilometer 21 2,1E1 kilomètres
+fr scientific kilometer 1000 1E3 kilomètres
+fr scientific kilometer 10000 1E4 kilomètres
+fr scientific kilometer 1000000 1E6 kilomètres
+fr scientific kilometer 12345 1,235E4 kilomètres
+fr scientific kilometer 1500000 1,5E6 kilomètres
+fr scientific kilometer 10000000 1E7 kilomètres
+fr scientific kilometer 0.1 1E-1 kilomètres
+fr scientific kilometer 0.01 1E-2 kilomètres
+fr scientific kilometer 0.001 1E-3 kilomètres
+fr scientific kilometer 0.25 2,5E-1 kilomètres
+fr engineering bit 0 0E0 bit
+fr engineering bit 1 1E0 bit
+fr engineering bit 2 2E0 bits
+fr engineering bit 5 5E0 bits
+fr engineering bit 10 10E0 bits
+fr engineering bit 21 21E0 bits
+fr engineering bit 1000 1E3 bits
+fr engineering bit 10000 10E3 bits
+fr engineering bit 1000000 1E6 bits
+fr engineering bit 12345 12,345E3 bits
+fr engineering bit 1500000 1,5E6 bits
+fr engineering bit 10000000 10E6 bits
+fr engineering bit 0.1 100E-3 bits
+fr engineering bit 0.01 10E-3 bits
+fr engineering bit 0.001 1E-3 bits
+fr engineering bit 0.25 250E-3 bits
+fr engineering day 0 0E0 jour
+fr engineering day 1 1E0 jour
+fr engineering day 2 2E0 jours
+fr engineering day 5 5E0 jours
+fr engineering day 10 10E0 jours
+fr engineering day 21 21E0 jours
+fr engineering day 1000 1E3 jours
+fr engineering day 10000 10E3 jours
+fr engineering day 1000000 1E6 jours
+fr engineering day 12345 12,345E3 jours
+fr engineering day 1500000 1,5E6 jours
+fr engineering day 10000000 10E6 jours
+fr engineering day 0.1 100E-3 jours
+fr engineering day 0.01 10E-3 jours
+fr engineering day 0.001 1E-3 jours
+fr engineering day 0.25 250E-3 jours
+fr engineering kilometer 0 0E0 kilomètre
+fr engineering kilometer 1 1E0 kilomètre
+fr engineering kilometer 2 2E0 kilomètres
+fr engineering kilometer 5 5E0 kilomètres
+fr engineering kilometer 10 10E0 kilomètres
+fr engineering kilometer 21 21E0 kilomètres
+fr engineering kilometer 1000 1E3 kilomètres
+fr engineering kilometer 10000 10E3 kilomètres
+fr engineering kilometer 1000000 1E6 kilomètres
+fr engineering kilometer 12345 12,345E3 kilomètres
+fr engineering kilometer 1500000 1,5E6 kilomètres
+fr engineering kilometer 10000000 10E6 kilomètres
+fr engineering kilometer 0.1 100E-3 kilomètres
+fr engineering kilometer 0.01 10E-3 kilomètres
+fr engineering kilometer 0.001 1E-3 kilomètres
+fr engineering kilometer 0.25 250E-3 kilomètres
+fr compact bit 0 0 bit
+fr compact bit 1 1 bit
+fr compact bit 2 2 bits
+fr compact bit 5 5 bits
+fr compact bit 10 10 bits
+fr compact bit 21 21 bits
+fr compact bit 1000 1 k bits
+fr compact bit 10000 10 k bits
+fr compact bit 1000000 1 M bits
+fr compact bit 1500000 1,5 M bits
+fr compact bit 10000000 10 M bits
+fr compact bit 0.1 0,1 bit
+fr compact bit 0.01 0,01 bit
+fr compact bit 0.001 0,001 bit
+fr compact bit 0.25 0,25 bit
+fr compact day 0 0 jour
+fr compact day 1 1 jour
+fr compact day 2 2 jours
+fr compact day 5 5 jours
+fr compact day 10 10 jours
+fr compact day 21 21 jours
+fr compact day 1000 1 k jours
+fr compact day 10000 10 k jours
+fr compact day 1000000 1 M jours
+fr compact day 1500000 1,5 M jours
+fr compact day 10000000 10 M jours
+fr compact day 0.1 0,1 jour
+fr compact day 0.01 0,01 jour
+fr compact day 0.001 0,001 jour
+fr compact day 0.25 0,25 jour
+fr compact kilometer 0 0 kilomètre
+fr compact kilometer 1 1 kilomètre
+fr compact kilometer 2 2 kilomètres
+fr compact kilometer 5 5 kilomètres
+fr compact kilometer 10 10 kilomètres
+fr compact kilometer 21 21 kilomètres
+fr compact kilometer 1000 1 k kilomètres
+fr compact kilometer 10000 10 k kilomètres
+fr compact kilometer 1000000 1 M kilomètres
+fr compact kilometer 1500000 1,5 M kilomètres
+fr compact kilometer 10000000 10 M kilomètres
+fr compact kilometer 0.1 0,1 kilomètre
+fr compact kilometer 0.01 0,01 kilomètre
+fr compact kilometer 0.001 0,001 kilomètre
+fr compact kilometer 0.25 0,25 kilomètre
+es scientific bit 0 0E0 bits
+es scientific bit 1 1E0 bit
+es scientific bit 2 2E0 bits
+es scientific bit 5 5E0 bits
+es scientific bit 10 1E1 bits
+es scientific bit 21 2,1E1 bits
+es scientific bit 1000 1E3 bits
+es scientific bit 10000 1E4 bits
+es scientific bit 1000000 1E6 bits
+es scientific bit 12345 1,235E4 bits
+es scientific bit 1500000 1,5E6 bits
+es scientific bit 10000000 1E7 bits
+es scientific bit 0.1 1E-1 bits
+es scientific bit 0.01 1E-2 bits
+es scientific bit 0.001 1E-3 bits
+es scientific bit 0.25 2,5E-1 bits
+es scientific day 0 0E0 días
+es scientific day 1 1E0 día
+es scientific day 2 2E0 días
+es scientific day 5 5E0 días
+es scientific day 10 1E1 días
+es scientific day 21 2,1E1 días
+es scientific day 1000 1E3 días
+es scientific day 10000 1E4 días
+es scientific day 1000000 1E6 días
+es scientific day 12345 1,235E4 días
+es scientific day 1500000 1,5E6 días
+es scientific day 10000000 1E7 días
+es scientific day 0.1 1E-1 días
+es scientific day 0.01 1E-2 días
+es scientific day 0.001 1E-3 días
+es scientific day 0.25 2,5E-1 días
+es scientific kilometer 0 0E0 kilómetros
+es scientific kilometer 1 1E0 kilómetro
+es scientific kilometer 2 2E0 kilómetros
+es scientific kilometer 5 5E0 kilómetros
+es scientific kilometer 10 1E1 kilómetros
+es scientific kilometer 21 2,1E1 kilómetros
+es scientific kilometer 1000 1E3 kilómetros
+es scientific kilometer 10000 1E4 kilómetros
+es scientific kilometer 1000000 1E6 kilómetros
+es scientific kilometer 12345 1,235E4 kilómetros
+es scientific kilometer 1500000 1,5E6 kilómetros
+es scientific kilometer 10000000 1E7 kilómetros
+es scientific kilometer 0.1 1E-1 kilómetros
+es scientific kilometer 0.01 1E-2 kilómetros
+es scientific kilometer 0.001 1E-3 kilómetros
+es scientific kilometer 0.25 2,5E-1 kilómetros
+es engineering bit 0 0E0 bits
+es engineering bit 1 1E0 bit
+es engineering bit 2 2E0 bits
+es engineering bit 5 5E0 bits
+es engineering bit 10 10E0 bits
+es engineering bit 21 21E0 bits
+es engineering bit 1000 1E3 bits
+es engineering bit 10000 10E3 bits
+es engineering bit 1000000 1E6 bits
+es engineering bit 12345 12,345E3 bits
+es engineering bit 1500000 1,5E6 bits
+es engineering bit 10000000 10E6 bits
+es engineering bit 0.1 100E-3 bits
+es engineering bit 0.01 10E-3 bits
+es engineering bit 0.001 1E-3 bits
+es engineering bit 0.25 250E-3 bits
+es engineering day 0 0E0 días
+es engineering day 1 1E0 día
+es engineering day 2 2E0 días
+es engineering day 5 5E0 días
+es engineering day 10 10E0 días
+es engineering day 21 21E0 días
+es engineering day 1000 1E3 días
+es engineering day 10000 10E3 días
+es engineering day 1000000 1E6 días
+es engineering day 12345 12,345E3 días
+es engineering day 1500000 1,5E6 días
+es engineering day 10000000 10E6 días
+es engineering day 0.1 100E-3 días
+es engineering day 0.01 10E-3 días
+es engineering day 0.001 1E-3 días
+es engineering day 0.25 250E-3 días
+es engineering kilometer 0 0E0 kilómetros
+es engineering kilometer 1 1E0 kilómetro
+es engineering kilometer 2 2E0 kilómetros
+es engineering kilometer 5 5E0 kilómetros
+es engineering kilometer 10 10E0 kilómetros
+es engineering kilometer 21 21E0 kilómetros
+es engineering kilometer 1000 1E3 kilómetros
+es engineering kilometer 10000 10E3 kilómetros
+es engineering kilometer 1000000 1E6 kilómetros
+es engineering kilometer 12345 12,345E3 kilómetros
+es engineering kilometer 1500000 1,5E6 kilómetros
+es engineering kilometer 10000000 10E6 kilómetros
+es engineering kilometer 0.1 100E-3 kilómetros
+es engineering kilometer 0.01 10E-3 kilómetros
+es engineering kilometer 0.001 1E-3 kilómetros
+es engineering kilometer 0.25 250E-3 kilómetros
+es compact bit 0 0 bits
+es compact bit 1 1 bit
+es compact bit 2 2 bits
+es compact bit 5 5 bits
+es compact bit 10 10 bits
+es compact bit 21 21 bits
+es compact bit 1000 1 mil bits
+es compact bit 10000 10 mil bits
+es compact bit 1000000 1 M bits
+es compact bit 1500000 1,5 M bits
+es compact bit 10000000 10 M bits
+es compact bit 0.1 0,1 bits
+es compact bit 0.01 0,01 bits
+es compact bit 0.001 0,001 bits
+es compact bit 0.25 0,25 bits
+es compact day 0 0 días
+es compact day 1 1 día
+es compact day 2 2 días
+es compact day 5 5 días
+es compact day 10 10 días
+es compact day 21 21 días
+es compact day 1000 1 mil días
+es compact day 10000 10 mil días
+es compact day 1000000 1 M días
+es compact day 1500000 1,5 M días
+es compact day 10000000 10 M días
+es compact day 0.1 0,1 días
+es compact day 0.01 0,01 días
+es compact day 0.001 0,001 días
+es compact day 0.25 0,25 días
+es compact kilometer 0 0 kilómetros
+es compact kilometer 1 1 kilómetro
+es compact kilometer 2 2 kilómetros
+es compact kilometer 5 5 kilómetros
+es compact kilometer 10 10 kilómetros
+es compact kilometer 21 21 kilómetros
+es compact kilometer 1000 1 mil kilómetros
+es compact kilometer 10000 10 mil kilómetros
+es compact kilometer 1000000 1 M kilómetros
+es compact kilometer 1500000 1,5 M kilómetros
+es compact kilometer 10000000 10 M kilómetros
+es compact kilometer 0.1 0,1 kilómetros
+es compact kilometer 0.01 0,01 kilómetros
+es compact kilometer 0.001 0,001 kilómetros
+es compact kilometer 0.25 0,25 kilómetros
+pl scientific bit 0 0E0 bitów
+pl scientific bit 1 1E0 bit
+pl scientific bit 2 2E0 bity
+pl scientific bit 5 5E0 bitów
+pl scientific bit 10 1E1 bitów
+pl scientific bit 21 2,1E1 bitów
+pl scientific bit 1000 1E3 bitów
+pl scientific bit 10000 1E4 bitów
+pl scientific bit 1000000 1E6 bitów
+pl scientific bit 12345 1,235E4 bitów
+pl scientific bit 1500000 1,5E6 bitów
+pl scientific bit 10000000 1E7 bitów
+pl scientific bit 0.1 1E-1 bita
+pl scientific bit 0.01 1E-2 bita
+pl scientific bit 0.001 1E-3 bita
+pl scientific bit 0.25 2,5E-1 bita
+pl scientific day 0 0E0 dni
+pl scientific day 1 1E0 dzień
+pl scientific day 2 2E0 dni
+pl scientific day 5 5E0 dni
+pl scientific day 10 1E1 dni
+pl scientific day 21 2,1E1 dni
+pl scientific day 1000 1E3 dni
+pl scientific day 10000 1E4 dni
+pl scientific day 1000000 1E6 dni
+pl scientific day 12345 1,235E4 dni
+pl scientific day 1500000 1,5E6 dni
+pl scientific day 10000000 1E7 dni
+pl scientific day 0.1 1E-1 dnia
+pl scientific day 0.01 1E-2 dnia
+pl scientific day 0.001 1E-3 dnia
+pl scientific day 0.25 2,5E-1 dnia
+pl scientific kilometer 0 0E0 kilometrów
+pl scientific kilometer 1 1E0 kilometr
+pl scientific kilometer 2 2E0 kilometry
+pl scientific kilometer 5 5E0 kilometrów
+pl scientific kilometer 10 1E1 kilometrów
+pl scientific kilometer 21 2,1E1 kilometrów
+pl scientific kilometer 1000 1E3 kilometrów
+pl scientific kilometer 10000 1E4 kilometrów
+pl scientific kilometer 1000000 1E6 kilometrów
+pl scientific kilometer 12345 1,235E4 kilometrów
+pl scientific kilometer 1500000 1,5E6 kilometrów
+pl scientific kilometer 10000000 1E7 kilometrów
+pl scientific kilometer 0.1 1E-1 kilometra
+pl scientific kilometer 0.01 1E-2 kilometra
+pl scientific kilometer 0.001 1E-3 kilometra
+pl scientific kilometer 0.25 2,5E-1 kilometra
+pl engineering bit 0 0E0 bitów
+pl engineering bit 1 1E0 bit
+pl engineering bit 2 2E0 bity
+pl engineering bit 5 5E0 bitów
+pl engineering bit 10 10E0 bitów
+pl engineering bit 21 21E0 bitów
+pl engineering bit 1000 1E3 bitów
+pl engineering bit 10000 10E3 bitów
+pl engineering bit 1000000 1E6 bitów
+pl engineering bit 12345 12,345E3 bitów
+pl engineering bit 1500000 1,5E6 bitów
+pl engineering bit 10000000 10E6 bitów
+pl engineering bit 0.1 100E-3 bita
+pl engineering bit 0.01 10E-3 bita
+pl engineering bit 0.001 1E-3 bita
+pl engineering bit 0.25 250E-3 bita
+pl engineering day 0 0E0 dni
+pl engineering day 1 1E0 dzień
+pl engineering day 2 2E0 dni
+pl engineering day 5 5E0 dni
+pl engineering day 10 10E0 dni
+pl engineering day 21 21E0 dni
+pl engineering day 1000 1E3 dni
+pl engineering day 10000 10E3 dni
+pl engineering day 1000000 1E6 dni
+pl engineering day 12345 12,345E3 dni
+pl engineering day 1500000 1,5E6 dni
+pl engineering day 10000000 10E6 dni
+pl engineering day 0.1 100E-3 dnia
+pl engineering day 0.01 10E-3 dnia
+pl engineering day 0.001 1E-3 dnia
+pl engineering day 0.25 250E-3 dnia
+pl engineering kilometer 0 0E0 kilometrów
+pl engineering kilometer 1 1E0 kilometr
+pl engineering kilometer 2 2E0 kilometry
+pl engineering kilometer 5 5E0 kilometrów
+pl engineering kilometer 10 10E0 kilometrów
+pl engineering kilometer 21 21E0 kilometrów
+pl engineering kilometer 1000 1E3 kilometrów
+pl engineering kilometer 10000 10E3 kilometrów
+pl engineering kilometer 1000000 1E6 kilometrów
+pl engineering kilometer 12345 12,345E3 kilometrów
+pl engineering kilometer 1500000 1,5E6 kilometrów
+pl engineering kilometer 10000000 10E6 kilometrów
+pl engineering kilometer 0.1 100E-3 kilometra
+pl engineering kilometer 0.01 10E-3 kilometra
+pl engineering kilometer 0.001 1E-3 kilometra
+pl engineering kilometer 0.25 250E-3 kilometra
+pl compact bit 0 0 bitów
+pl compact bit 1 1 bit
+pl compact bit 2 2 bity
+pl compact bit 5 5 bitów
+pl compact bit 10 10 bitów
+pl compact bit 21 21 bitów
+pl compact bit 1000 1 tys. bitów
+pl compact bit 10000 10 tys. bitów
+pl compact bit 1000000 1 mln bitów
+pl compact bit 1500000 1,5 mln bitów
+pl compact bit 10000000 10 mln bitów
+pl compact bit 0.1 0,1 bita
+pl compact bit 0.01 0,01 bita
+pl compact bit 0.001 0,001 bita
+pl compact bit 0.25 0,25 bita
+pl compact day 0 0 dni
+pl compact day 1 1 dzień
+pl compact day 2 2 dni
+pl compact day 5 5 dni
+pl compact day 10 10 dni
+pl compact day 21 21 dni
+pl compact day 1000 1 tys. dni
+pl compact day 10000 10 tys. dni
+pl compact day 1000000 1 mln dni
+pl compact day 1500000 1,5 mln dni
+pl compact day 10000000 10 mln dni
+pl compact day 0.1 0,1 dnia
+pl compact day 0.01 0,01 dnia
+pl compact day 0.001 0,001 dnia
+pl compact day 0.25 0,25 dnia
+pl compact kilometer 0 0 kilometrów
+pl compact kilometer 1 1 kilometr
+pl compact kilometer 2 2 kilometry
+pl compact kilometer 5 5 kilometrów
+pl compact kilometer 10 10 kilometrów
+pl compact kilometer 21 21 kilometrów
+pl compact kilometer 1000 1 tys. kilometrów
+pl compact kilometer 10000 10 tys. kilometrów
+pl compact kilometer 1000000 1 mln kilometrów
+pl compact kilometer 1500000 1,5 mln kilometrów
+pl compact kilometer 10000000 10 mln kilometrów
+pl compact kilometer 0.1 0,1 kilometra
+pl compact kilometer 0.01 0,01 kilometra
+pl compact kilometer 0.001 0,001 kilometra
+pl compact kilometer 0.25 0,25 kilometra
+ru scientific bit 0 0E0 бит
+ru scientific bit 1 1E0 бит
+ru scientific bit 2 2E0 бита
+ru scientific bit 5 5E0 бит
+ru scientific bit 10 1E1 бит
+ru scientific bit 21 2,1E1 бит
+ru scientific bit 1000 1E3 бит
+ru scientific bit 10000 1E4 бит
+ru scientific bit 1000000 1E6 бит
+ru scientific bit 12345 1,235E4 бит
+ru scientific bit 1500000 1,5E6 бит
+ru scientific bit 10000000 1E7 бит
+ru scientific bit 0.1 1E-1 бита
+ru scientific bit 0.01 1E-2 бита
+ru scientific bit 0.001 1E-3 бита
+ru scientific bit 0.25 2,5E-1 бита
+ru scientific day 0 0E0 дней
+ru scientific day 1 1E0 день
+ru scientific day 2 2E0 дня
+ru scientific day 5 5E0 дней
+ru scientific day 10 1E1 дней
+ru scientific day 21 2,1E1 день
+ru scientific day 1000 1E3 дней
+ru scientific day 10000 1E4 дней
+ru scientific day 1000000 1E6 дней
+ru scientific day 12345 1,235E4 дней
+ru scientific day 1500000 1,5E6 дней
+ru scientific day 10000000 1E7 дней
+ru scientific day 0.1 1E-1 дня
+ru scientific day 0.01 1E-2 дня
+ru scientific day 0.001 1E-3 дня
+ru scientific day 0.25 2,5E-1 дня
+ru scientific kilometer 0 0E0 километров
+ru scientific kilometer 1 1E0 километр
+ru scientific kilometer 2 2E0 километра
+ru scientific kilometer 5 5E0 километров
+ru scientific kilometer 10 1E1 километров
+ru scientific kilometer 21 2,1E1 километр
+ru scientific kilometer 1000 1E3 километров
+ru scientific kilometer 10000 1E4 километров
+ru scientific kilometer 1000000 1E6 километров
+ru scientific kilometer 12345 1,235E4 километров
+ru scientific kilometer 1500000 1,5E6 километров
+ru scientific kilometer 10000000 1E7 километров
+ru scientific kilometer 0.1 1E-1 километра
+ru scientific kilometer 0.01 1E-2 километра
+ru scientific kilometer 0.001 1E-3 километра
+ru scientific kilometer 0.25 2,5E-1 километра
+ru engineering bit 0 0E0 бит
+ru engineering bit 1 1E0 бит
+ru engineering bit 2 2E0 бита
+ru engineering bit 5 5E0 бит
+ru engineering bit 10 10E0 бит
+ru engineering bit 21 21E0 бит
+ru engineering bit 1000 1E3 бит
+ru engineering bit 10000 10E3 бит
+ru engineering bit 1000000 1E6 бит
+ru engineering bit 12345 12,345E3 бит
+ru engineering bit 1500000 1,5E6 бит
+ru engineering bit 10000000 10E6 бит
+ru engineering bit 0.1 100E-3 бита
+ru engineering bit 0.01 10E-3 бита
+ru engineering bit 0.001 1E-3 бита
+ru engineering bit 0.25 250E-3 бита
+ru engineering day 0 0E0 дней
+ru engineering day 1 1E0 день
+ru engineering day 2 2E0 дня
+ru engineering day 5 5E0 дней
+ru engineering day 10 10E0 дней
+ru engineering day 21 21E0 день
+ru engineering day 1000 1E3 дней
+ru engineering day 10000 10E3 дней
+ru engineering day 1000000 1E6 дней
+ru engineering day 12345 12,345E3 дней
+ru engineering day 1500000 1,5E6 дней
+ru engineering day 10000000 10E6 дней
+ru engineering day 0.1 100E-3 дня
+ru engineering day 0.01 10E-3 дня
+ru engineering day 0.001 1E-3 дня
+ru engineering day 0.25 250E-3 дня
+ru engineering kilometer 0 0E0 километров
+ru engineering kilometer 1 1E0 километр
+ru engineering kilometer 2 2E0 километра
+ru engineering kilometer 5 5E0 километров
+ru engineering kilometer 10 10E0 километров
+ru engineering kilometer 21 21E0 километр
+ru engineering kilometer 1000 1E3 километров
+ru engineering kilometer 10000 10E3 километров
+ru engineering kilometer 1000000 1E6 километров
+ru engineering kilometer 12345 12,345E3 километров
+ru engineering kilometer 1500000 1,5E6 километров
+ru engineering kilometer 10000000 10E6 километров
+ru engineering kilometer 0.1 100E-3 километра
+ru engineering kilometer 0.01 10E-3 километра
+ru engineering kilometer 0.001 1E-3 километра
+ru engineering kilometer 0.25 250E-3 километра
+ru compact bit 0 0 бит
+ru compact bit 1 1 бит
+ru compact bit 2 2 бита
+ru compact bit 5 5 бит
+ru compact bit 10 10 бит
+ru compact bit 21 21 бит
+ru compact bit 1000 1 тыс. бит
+ru compact bit 10000 10 тыс. бит
+ru compact bit 1000000 1 млн бит
+ru compact bit 1500000 1,5 млн бит
+ru compact bit 10000000 10 млн бит
+ru compact bit 0.1 0,1 бита
+ru compact bit 0.01 0,01 бита
+ru compact bit 0.001 0,001 бита
+ru compact bit 0.25 0,25 бита
+ru compact day 0 0 дней
+ru compact day 1 1 день
+ru compact day 2 2 дня
+ru compact day 5 5 дней
+ru compact day 10 10 дней
+ru compact day 21 21 день
+ru compact day 1000 1 тыс. дней
+ru compact day 10000 10 тыс. дней
+ru compact day 1000000 1 млн дней
+ru compact day 1500000 1,5 млн дней
+ru compact day 10000000 10 млн дней
+ru compact day 0.1 0,1 дня
+ru compact day 0.01 0,01 дня
+ru compact day 0.001 0,001 дня
+ru compact day 0.25 0,25 дня
+ru compact kilometer 0 0 километров
+ru compact kilometer 1 1 километр
+ru compact kilometer 2 2 километра
+ru compact kilometer 5 5 километров
+ru compact kilometer 10 10 километров
+ru compact kilometer 21 21 километр
+ru compact kilometer 1000 1 тыс. километров
+ru compact kilometer 10000 10 тыс. километров
+ru compact kilometer 1000000 1 млн километров
+ru compact kilometer 1500000 1,5 млн километров
+ru compact kilometer 10000000 10 млн километров
+ru compact kilometer 0.1 0,1 километра
+ru compact kilometer 0.01 0,01 километра
+ru compact kilometer 0.001 0,001 километра
+ru compact kilometer 0.25 0,25 километра
+ar scientific bit 0 0E0 بت
+ar scientific bit 1 1E0 بت
+ar scientific bit 2 2E0 بت
+ar scientific bit 5 5E0 بت
+ar scientific bit 10 1E1 بت
+ar scientific bit 21 2.1E1 بت
+ar scientific bit 1000 1E3 بت
+ar scientific bit 10000 1E4 بت
+ar scientific bit 1000000 1E6 بت
+ar scientific bit 12345 1.235E4 بت
+ar scientific bit 1500000 1.5E6 بت
+ar scientific bit 10000000 1E7 بت
+ar scientific bit 0.1 1E‎-1 بت
+ar scientific bit 0.01 1E‎-2 بت
+ar scientific bit 0.001 1E‎-3 بت
+ar scientific bit 0.25 2.5E‎-1 بت
+ar scientific day 0 0E0 يوم
+ar scientific day 1 يوم
+ar scientific day 2 يومان
+ar scientific day 5 5E0 أيام
+ar scientific day 10 1E1 أيام
+ar scientific day 21 2.1E1 يومًا
+ar scientific day 1000 1E3 يوم
+ar scientific day 10000 1E4 يوم
+ar scientific day 1000000 1E6 يوم
+ar scientific day 12345 1.235E4 يومًا
+ar scientific day 1500000 1.5E6 يوم
+ar scientific day 10000000 1E7 يوم
+ar scientific day 0.1 1E‎-1 يوم
+ar scientific day 0.01 1E‎-2 يوم
+ar scientific day 0.001 1E‎-3 يوم
+ar scientific day 0.25 2.5E‎-1 يوم
+ar scientific kilometer 0 0E0 كيلومتر
+ar scientific kilometer 1 1E0 كيلومتر
+ar scientific kilometer 2 2E0 كيلومتر
+ar scientific kilometer 5 5E0 كيلومترات
+ar scientific kilometer 10 1E1 كيلومترات
+ar scientific kilometer 21 2.1E1 كيلومترًا
+ar scientific kilometer 1000 1E3 كيلومتر
+ar scientific kilometer 10000 1E4 كيلومتر
+ar scientific kilometer 1000000 1E6 كيلومتر
+ar scientific kilometer 12345 1.235E4 كيلومترًا
+ar scientific kilometer 1500000 1.5E6 كيلومتر
+ar scientific kilometer 10000000 1E7 كيلومتر
+ar scientific kilometer 0.1 1E‎-1 كيلومتر
+ar scientific kilometer 0.01 1E‎-2 كيلومتر
+ar scientific kilometer 0.001 1E‎-3 كيلومتر
+ar scientific kilometer 0.25 2.5E‎-1 كيلومتر
+ar engineering bit 0 0E0 بت
+ar engineering bit 1 1E0 بت
+ar engineering bit 2 2E0 بت
+ar engineering bit 5 5E0 بت
+ar engineering bit 10 10E0 بت
+ar engineering bit 21 21E0 بت
+ar engineering bit 1000 1E3 بت
+ar engineering bit 10000 10E3 بت
+ar engineering bit 1000000 1E6 بت
+ar engineering bit 12345 12.345E3 بت
+ar engineering bit 1500000 1.5E6 بت
+ar engineering bit 10000000 10E6 بت
+ar engineering bit 0.1 100E‎-3 بت
+ar engineering bit 0.01 10E‎-3 بت
+ar engineering bit 0.001 1E‎-3 بت
+ar engineering bit 0.25 250E‎-3 بت
+ar engineering day 0 0E0 يوم
+ar engineering day 1 يوم
+ar engineering day 2 يومان
+ar engineering day 5 5E0 أيام
+ar engineering day 10 10E0 أيام
+ar engineering day 21 21E0 يومًا
+ar engineering day 1000 1E3 يوم
+ar engineering day 10000 10E3 يوم
+ar engineering day 1000000 1E6 يوم
+ar engineering day 12345 12.345E3 يومًا
+ar engineering day 1500000 1.5E6 يوم
+ar engineering day 10000000 10E6 يوم
+ar engineering day 0.1 100E‎-3 يوم
+ar engineering day 0.01 10E‎-3 يوم
+ar engineering day 0.001 1E‎-3 يوم
+ar engineering day 0.25 250E‎-3 يوم
+ar engineering kilometer 0 0E0 كيلومتر
+ar engineering kilometer 1 1E0 كيلومتر
+ar engineering kilometer 2 2E0 كيلومتر
+ar engineering kilometer 5 5E0 كيلومترات
+ar engineering kilometer 10 10E0 كيلومترات
+ar engineering kilometer 21 21E0 كيلومترًا
+ar engineering kilometer 1000 1E3 كيلومتر
+ar engineering kilometer 10000 10E3 كيلومتر
+ar engineering kilometer 1000000 1E6 كيلومتر
+ar engineering kilometer 12345 12.345E3 كيلومترًا
+ar engineering kilometer 1500000 1.5E6 كيلومتر
+ar engineering kilometer 10000000 10E6 كيلومتر
+ar engineering kilometer 0.1 100E‎-3 كيلومتر
+ar engineering kilometer 0.01 10E‎-3 كيلومتر
+ar engineering kilometer 0.001 1E‎-3 كيلومتر
+ar engineering kilometer 0.25 250E‎-3 كيلومتر
+ar compact bit 0 0 بت
+ar compact bit 1 1 بت
+ar compact bit 2 2 بت
+ar compact bit 5 5 بت
+ar compact bit 10 10 بت
+ar compact bit 21 21 بت
+ar compact bit 1000 1 ألف بت
+ar compact bit 10000 10 ألف بت
+ar compact bit 1000000 1 مليون بت
+ar compact bit 1500000 1.5 مليون بت
+ar compact bit 10000000 10 مليون بت
+ar compact bit 0.1 0.1 بت
+ar compact bit 0.01 0.01 بت
+ar compact bit 0.001 0.001 بت
+ar compact bit 0.25 0.25 بت
+ar compact day 0 0 يوم
+ar compact day 1 يوم
+ar compact day 2 يومان
+ar compact day 5 5 أيام
+ar compact day 10 10 أيام
+ar compact day 21 21 يومًا
+ar compact day 1000 1 ألف يوم
+ar compact day 10000 10 ألف يوم
+ar compact day 1000000 1 مليون يوم
+ar compact day 1500000 1.5 مليون يوم
+ar compact day 10000000 10 مليون يوم
+ar compact day 0.1 0.1 يوم
+ar compact day 0.01 0.01 يوم
+ar compact day 0.001 0.001 يوم
+ar compact day 0.25 0.25 يوم
+ar compact kilometer 0 0 كيلومتر
+ar compact kilometer 1 1 كيلومتر
+ar compact kilometer 2 2 كيلومتر
+ar compact kilometer 5 5 كيلومترات
+ar compact kilometer 10 10 كيلومترات
+ar compact kilometer 21 21 كيلومترًا
+ar compact kilometer 1000 1 ألف كيلومتر
+ar compact kilometer 10000 10 ألف كيلومتر
+ar compact kilometer 1000000 1 مليون كيلومتر
+ar compact kilometer 1500000 1.5 مليون كيلومتر
+ar compact kilometer 10000000 10 مليون كيلومتر
+ar compact kilometer 0.1 0.1 كيلومتر
+ar compact kilometer 0.01 0.01 كيلومتر
+ar compact kilometer 0.001 0.001 كيلومتر
+ar compact kilometer 0.25 0.25 كيلومتر
+lv scientific bit 0 0E0 bitu
+lv scientific bit 1 1E0 bits
+lv scientific bit 2 2E0 biti
+lv scientific bit 5 5E0 biti
+lv scientific bit 10 1E1 bitu
+lv scientific bit 21 2,1E1 bits
+lv scientific bit 1000 1E3 bitu
+lv scientific bit 10000 1E4 bitu
+lv scientific bit 1000000 1E6 bitu
+lv scientific bit 12345 1,235E4 bitu
+lv scientific bit 1500000 1,5E6 bitu
+lv scientific bit 10000000 1E7 bitu
+lv scientific bit 0.1 1E-1 bits
+lv scientific bit 0.01 1E-2 bits
+lv scientific bit 0.001 1E-3 bits
+lv scientific bit 0.25 2,5E-1 biti
+lv scientific day 0 0E0 dienu
+lv scientific day 1 1E0 diena
+lv scientific day 2 2E0 dienas
+lv scientific day 5 5E0 dienas
+lv scientific day 10 1E1 dienu
+lv scientific day 21 2,1E1 diena
+lv scientific day 1000 1E3 dienu
+lv scientific day 10000 1E4 dienu
+lv scientific day 1000000 1E6 dienu
+lv scientific day 12345 1,235E4 dienu
+lv scientific day 1500000 1,5E6 dienu
+lv scientific day 10000000 1E7 dienu
+lv scientific day 0.1 1E-1 diena
+lv scientific day 0.01 1E-2 diena
+lv scientific day 0.001 1E-3 diena
+lv scientific day 0.25 2,5E-1 dienas
+lv scientific kilometer 0 0E0 kilometru
+lv scientific kilometer 1 1E0 kilometrs
+lv scientific kilometer 2 2E0 kilometri
+lv scientific kilometer 5 5E0 kilometri
+lv scientific kilometer 10 1E1 kilometru
+lv scientific kilometer 21 2,1E1 kilometrs
+lv scientific kilometer 1000 1E3 kilometru
+lv scientific kilometer 10000 1E4 kilometru
+lv scientific kilometer 1000000 1E6 kilometru
+lv scientific kilometer 12345 1,235E4 kilometru
+lv scientific kilometer 1500000 1,5E6 kilometru
+lv scientific kilometer 10000000 1E7 kilometru
+lv scientific kilometer 0.1 1E-1 kilometrs
+lv scientific kilometer 0.01 1E-2 kilometrs
+lv scientific kilometer 0.001 1E-3 kilometrs
+lv scientific kilometer 0.25 2,5E-1 kilometri
+lv engineering bit 0 0E0 bitu
+lv engineering bit 1 1E0 bits
+lv engineering bit 2 2E0 biti
+lv engineering bit 5 5E0 biti
+lv engineering bit 10 10E0 bitu
+lv engineering bit 21 21E0 bits
+lv engineering bit 1000 1E3 bitu
+lv engineering bit 10000 10E3 bitu
+lv engineering bit 1000000 1E6 bitu
+lv engineering bit 12345 12,345E3 biti
+lv engineering bit 1500000 1,5E6 bitu
+lv engineering bit 10000000 10E6 bitu
+lv engineering bit 0.1 100E-3 biti
+lv engineering bit 0.01 10E-3 biti
+lv engineering bit 0.001 1E-3 bits
+lv engineering bit 0.25 250E-3 biti
+lv engineering day 0 0E0 dienu
+lv engineering day 1 1E0 diena
+lv engineering day 2 2E0 dienas
+lv engineering day 5 5E0 dienas
+lv engineering day 10 10E0 dienu
+lv engineering day 21 21E0 diena
+lv engineering day 1000 1E3 dienu
+lv engineering day 10000 10E3 dienu
+lv engineering day 1000000 1E6 dienu
+lv engineering day 12345 12,345E3 dienas
+lv engineering day 1500000 1,5E6 dienu
+lv engineering day 10000000 10E6 dienu
+lv engineering day 0.1 100E-3 dienas
+lv engineering day 0.01 10E-3 dienas
+lv engineering day 0.001 1E-3 diena
+lv engineering day 0.25 250E-3 dienas
+lv engineering kilometer 0 0E0 kilometru
+lv engineering kilometer 1 1E0 kilometrs
+lv engineering kilometer 2 2E0 kilometri
+lv engineering kilometer 5 5E0 kilometri
+lv engineering kilometer 10 10E0 kilometru
+lv engineering kilometer 21 21E0 kilometrs
+lv engineering kilometer 1000 1E3 kilometru
+lv engineering kilometer 10000 10E3 kilometru
+lv engineering kilometer 1000000 1E6 kilometru
+lv engineering kilometer 12345 12,345E3 kilometri
+lv engineering kilometer 1500000 1,5E6 kilometru
+lv engineering kilometer 10000000 10E6 kilometru
+lv engineering kilometer 0.1 100E-3 kilometri
+lv engineering kilometer 0.01 10E-3 kilometri
+lv engineering kilometer 0.001 1E-3 kilometrs
+lv engineering kilometer 0.25 250E-3 kilometri
+lv compact bit 0 0 bitu
+lv compact bit 1 1 bits
+lv compact bit 2 2 biti
+lv compact bit 5 5 biti
+lv compact bit 10 10 bitu
+lv compact bit 21 21 bits
+lv compact bit 1000 1 tūkst. bitu
+lv compact bit 10000 10 tūkst. bitu
+lv compact bit 1000000 1 milj. bitu
+lv compact bit 1500000 1,5 milj. bitu
+lv compact bit 10000000 10 milj. bitu
+lv compact bit 0.1 0,1 bits
+lv compact bit 0.01 0,01 bits
+lv compact bit 0.001 0,001 bits
+lv compact bit 0.25 0,25 biti
+lv compact day 0 0 dienu
+lv compact day 1 1 diena
+lv compact day 2 2 dienas
+lv compact day 5 5 dienas
+lv compact day 10 10 dienu
+lv compact day 21 21 diena
+lv compact day 1000 1 tūkst. dienu
+lv compact day 10000 10 tūkst. dienu
+lv compact day 1000000 1 milj. dienu
+lv compact day 1500000 1,5 milj. dienu
+lv compact day 10000000 10 milj. dienu
+lv compact day 0.1 0,1 diena
+lv compact day 0.01 0,01 diena
+lv compact day 0.001 0,001 diena
+lv compact day 0.25 0,25 dienas
+lv compact kilometer 0 0 kilometru
+lv compact kilometer 1 1 kilometrs
+lv compact kilometer 2 2 kilometri
+lv compact kilometer 5 5 kilometri
+lv compact kilometer 10 10 kilometru
+lv compact kilometer 21 21 kilometrs
+lv compact kilometer 1000 1 tūkst. kilometru
+lv compact kilometer 10000 10 tūkst. kilometru
+lv compact kilometer 1000000 1 milj. kilometru
+lv compact kilometer 1500000 1,5 milj. kilometru
+lv compact kilometer 10000000 10 milj. kilometru
+lv compact kilometer 0.1 0,1 kilometrs
+lv compact kilometer 0.01 0,01 kilometrs
+lv compact kilometer 0.001 0,001 kilometrs
+lv compact kilometer 0.25 0,25 kilometri
+pt scientific bit 0 0E0 bit
+pt scientific bit 1 1E0 bit
+pt scientific bit 2 2E0 bits
+pt scientific bit 5 5E0 bits
+pt scientific bit 10 1E1 bits
+pt scientific bit 21 2,1E1 bits
+pt scientific bit 1000 1E3 bits
+pt scientific bit 10000 1E4 bits
+pt scientific bit 1000000 1E6 bits
+pt scientific bit 12345 1,235E4 bits
+pt scientific bit 1500000 1,5E6 bits
+pt scientific bit 10000000 1E7 bits
+pt scientific bit 0.1 1E-1 bits
+pt scientific bit 0.01 1E-2 bits
+pt scientific bit 0.001 1E-3 bits
+pt scientific bit 0.25 2,5E-1 bits
+pt scientific day 0 0E0 dia
+pt scientific day 1 1E0 dia
+pt scientific day 2 2E0 dias
+pt scientific day 5 5E0 dias
+pt scientific day 10 1E1 dias
+pt scientific day 21 2,1E1 dias
+pt scientific day 1000 1E3 dias
+pt scientific day 10000 1E4 dias
+pt scientific day 1000000 1E6 dias
+pt scientific day 12345 1,235E4 dias
+pt scientific day 1500000 1,5E6 dias
+pt scientific day 10000000 1E7 dias
+pt scientific day 0.1 1E-1 dias
+pt scientific day 0.01 1E-2 dias
+pt scientific day 0.001 1E-3 dias
+pt scientific day 0.25 2,5E-1 dias
+pt scientific kilometer 0 0E0 quilômetro
+pt scientific kilometer 1 1E0 quilômetro
+pt scientific kilometer 2 2E0 quilômetros
+pt scientific kilometer 5 5E0 quilômetros
+pt scientific kilometer 10 1E1 quilômetros
+pt scientific kilometer 21 2,1E1 quilômetros
+pt scientific kilometer 1000 1E3 quilômetros
+pt scientific kilometer 10000 1E4 quilômetros
+pt scientific kilometer 1000000 1E6 quilômetros
+pt scientific kilometer 12345 1,235E4 quilômetros
+pt scientific kilometer 1500000 1,5E6 quilômetros
+pt scientific kilometer 10000000 1E7 quilômetros
+pt scientific kilometer 0.1 1E-1 quilômetros
+pt scientific kilometer 0.01 1E-2 quilômetros
+pt scientific kilometer 0.001 1E-3 quilômetros
+pt scientific kilometer 0.25 2,5E-1 quilômetros
+pt engineering bit 0 0E0 bit
+pt engineering bit 1 1E0 bit
+pt engineering bit 2 2E0 bits
+pt engineering bit 5 5E0 bits
+pt engineering bit 10 10E0 bits
+pt engineering bit 21 21E0 bits
+pt engineering bit 1000 1E3 bits
+pt engineering bit 10000 10E3 bits
+pt engineering bit 1000000 1E6 bits
+pt engineering bit 12345 12,345E3 bits
+pt engineering bit 1500000 1,5E6 bits
+pt engineering bit 10000000 10E6 bits
+pt engineering bit 0.1 100E-3 bits
+pt engineering bit 0.01 10E-3 bits
+pt engineering bit 0.001 1E-3 bits
+pt engineering bit 0.25 250E-3 bits
+pt engineering day 0 0E0 dia
+pt engineering day 1 1E0 dia
+pt engineering day 2 2E0 dias
+pt engineering day 5 5E0 dias
+pt engineering day 10 10E0 dias
+pt engineering day 21 21E0 dias
+pt engineering day 1000 1E3 dias
+pt engineering day 10000 10E3 dias
+pt engineering day 1000000 1E6 dias
+pt engineering day 12345 12,345E3 dias
+pt engineering day 1500000 1,5E6 dias
+pt engineering day 10000000 10E6 dias
+pt engineering day 0.1 100E-3 dias
+pt engineering day 0.01 10E-3 dias
+pt engineering day 0.001 1E-3 dias
+pt engineering day 0.25 250E-3 dias
+pt engineering kilometer 0 0E0 quilômetro
+pt engineering kilometer 1 1E0 quilômetro
+pt engineering kilometer 2 2E0 quilômetros
+pt engineering kilometer 5 5E0 quilômetros
+pt engineering kilometer 10 10E0 quilômetros
+pt engineering kilometer 21 21E0 quilômetros
+pt engineering kilometer 1000 1E3 quilômetros
+pt engineering kilometer 10000 10E3 quilômetros
+pt engineering kilometer 1000000 1E6 quilômetros
+pt engineering kilometer 12345 12,345E3 quilômetros
+pt engineering kilometer 1500000 1,5E6 quilômetros
+pt engineering kilometer 10000000 10E6 quilômetros
+pt engineering kilometer 0.1 100E-3 quilômetros
+pt engineering kilometer 0.01 10E-3 quilômetros
+pt engineering kilometer 0.001 1E-3 quilômetros
+pt engineering kilometer 0.25 250E-3 quilômetros
+pt compact bit 0 0 bit
+pt compact bit 1 1 bit
+pt compact bit 2 2 bits
+pt compact bit 5 5 bits
+pt compact bit 10 10 bits
+pt compact bit 21 21 bits
+pt compact bit 1000 1 mil bits
+pt compact bit 10000 10 mil bits
+pt compact bit 1000000 1 mi bits
+pt compact bit 1500000 1,5 mi bits
+pt compact bit 10000000 10 mi bits
+pt compact bit 0.1 0,1 bit
+pt compact bit 0.01 0,01 bit
+pt compact bit 0.001 0,001 bit
+pt compact bit 0.25 0,25 bit
+pt compact day 0 0 dia
+pt compact day 1 1 dia
+pt compact day 2 2 dias
+pt compact day 5 5 dias
+pt compact day 10 10 dias
+pt compact day 21 21 dias
+pt compact day 1000 1 mil dias
+pt compact day 10000 10 mil dias
+pt compact day 1000000 1 mi dias
+pt compact day 1500000 1,5 mi dias
+pt compact day 10000000 10 mi dias
+pt compact day 0.1 0,1 dia
+pt compact day 0.01 0,01 dia
+pt compact day 0.001 0,001 dia
+pt compact day 0.25 0,25 dia
+pt compact kilometer 0 0 quilômetro
+pt compact kilometer 1 1 quilômetro
+pt compact kilometer 2 2 quilômetros
+pt compact kilometer 5 5 quilômetros
+pt compact kilometer 10 10 quilômetros
+pt compact kilometer 21 21 quilômetros
+pt compact kilometer 1000 1 mil quilômetros
+pt compact kilometer 10000 10 mil quilômetros
+pt compact kilometer 1000000 1 mi quilômetros
+pt compact kilometer 1500000 1,5 mi quilômetros
+pt compact kilometer 10000000 10 mi quilômetros
+pt compact kilometer 0.1 0,1 quilômetro
+pt compact kilometer 0.01 0,01 quilômetro
+pt compact kilometer 0.001 0,001 quilômetro
+pt compact kilometer 0.25 0,25 quilômetro
+en scientific 1 1E0 US dollar one
+en scientific 1000 1E3 US dollars other
+en scientific 1000000 1E6 US dollars other
+en scientific 0.1 1E-1 US dollars other
+en engineering 1 1E0 US dollar one
+en engineering 1000 1E3 US dollars other
+en engineering 1000000 1E6 US dollars other
+en engineering 0.1 100E-3 US dollars other
+fr scientific 1 1E0 dollar des États-Unis one
+fr scientific 1000 1E3 dollars des États-Unis other
+fr scientific 1000000 1E6 dollars des États-Unis many
+fr scientific 0.1 1E-1 dollars des États-Unis many
+fr engineering 1 1E0 dollar des États-Unis one
+fr engineering 1000 1E3 dollars des États-Unis other
+fr engineering 1000000 1E6 dollars des États-Unis many
+fr engineering 0.1 100E-3 dollars des États-Unis many
+pl scientific 1 1E0 dolar amerykański one
+pl scientific 1000 1E3 dolarów amerykańskich many
+pl scientific 1000000 1E6 dolarów amerykańskich many
+pl scientific 0.1 1E-1 dolara amerykańskiego other
+pl engineering 1 1E0 dolar amerykański one
+pl engineering 1000 1E3 dolarów amerykańskich many
+pl engineering 1000000 1E6 dolarów amerykańskich many
+pl engineering 0.1 100E-3 dolara amerykańskiego other
+frstandardone,one,one,one,other,other,many,many,many
+frcompactone,one,one,one,other,many,many,many,many
+frscientificone,many,one,one,other,many,many,many,many
+frengineeringone,many,one,one,other,many,many,many,many
+esstandardother,other,one,other,other,other,many,many,many
+escompactother,other,one,other,other,many,many,many,many
+esscientificother,many,one,other,other,many,many,many,many
+esengineeringother,many,one,other,other,many,many,many,many
+itstandardother,other,one,other,other,other,many,many,many
+itcompactother,other,one,other,other,many,many,many,many
+itscientificother,many,one,other,other,many,many,many,many
+itengineeringother,many,one,other,other,many,many,many,many
+ptstandardone,one,one,one,other,other,many,many,many
+ptcompactone,one,one,one,other,many,many,many,many
+ptscientificone,many,one,one,other,many,many,many,many
+ptengineeringone,many,one,one,other,many,many,many,many
+enstandardother,other,one,other,other,other,other,other,other
+encompactother,other,one,other,other,other,other,other,other
+enscientificother,other,one,other,other,other,other,other,other
+enengineeringother,other,one,other,other,other,other,other,other
+plstandardmany,other,one,other,many,many,many,many,many
+plcompactmany,other,one,other,many,many,many,many,many
+plscientificmany,other,one,other,many,many,many,many,many
+plengineeringmany,other,one,other,many,many,many,many,many
+{"locale":"fr","type":"cardinal","notation":"standard","minimumIntegerDigits":1,"minimumFractionDigits":0,"maximumFractionDigits":3,"pluralCategories":["one","many","other"],"roundingIncrement":1,"roundingMode":"halfExpand","roundingPriority":"auto","trailingZeroDisplay":"auto"}
+{"locale":"fr","type":"cardinal","notation":"scientific","minimumIntegerDigits":1,"minimumFractionDigits":0,"maximumFractionDigits":3,"pluralCategories":["one","many","other"],"roundingIncrement":1,"roundingMode":"halfExpand","roundingPriority":"auto","trailingZeroDisplay":"auto"}

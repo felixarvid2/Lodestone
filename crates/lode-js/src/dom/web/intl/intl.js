@@ -372,8 +372,11 @@
     class PluralRules{
         constructor(l=undefined,o={__proto__:null}){
             const where=pick(l),type=choice(o.type,/^(ordinal|cardinal)$/,"cardinal");
-            const s={__proto__:null,locale:where.tag,type,tag:where.tag};
-            const finish=digitOptions(s,o,0,3,false);
+            const notation=choice(o.notation,/^(standard|scientific|engineering|compact)$/,"standard"),compact=notation==="compact";
+            const width=choice(o.compactDisplay,/^(short|long)$/,"short");
+            const s={__proto__:null,locale:where.tag,type,notation,tag:where.tag};
+            if(compact)s.compactDisplay=width;
+            const finish=digitOptions(s,o,0,compact?0:3,compact);
             s.pluralCategories=categories(s);
             finish();
             s.handle=openNumber(where.tag,s);
@@ -393,7 +396,7 @@
         }
     }
     function categories(s){
-        const out=[],p=s.type==="ordinal"?"o.":"p.",names=["few","many","one","two","zero"];
+        const out=[],p=s.type==="ordinal"?"o.":"p.",names=["zero","one","two","few","many"];
         for(let i=0;i<5;i++)if(data(s.tag,p+names[i])!==undefined)push(out,names[i]);
         push(out,"other");
         return out;
