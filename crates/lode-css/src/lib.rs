@@ -7385,9 +7385,8 @@ impl Stylesheet {
         *origin == Origin::Author
             && scopes.is_empty()
             && (of_tree || names_nothing)
-            && rules
-                .iter()
-                .all(|r| !r.starting && r.selectors.iter().all(plain))
+            // The first styles of what comes later are all that `@starting-style` is for.
+            && rules.iter().all(|r| r.selectors.iter().all(plain))
     }
 
     /// Whether the sheet's source may use a container query length unit (`cqw` ...).

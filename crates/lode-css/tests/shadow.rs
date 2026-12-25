@@ -430,7 +430,8 @@ fn sheets_of_trees_that_come_and_go_restyle_their_trees() {
         "@property --m { syntax: '<length>'; inherits: true; initial-value: 5px } \
          @counter-style c { system: cyclic; symbols: x } p { list-style-type: c; left: var(--m) }",
         "@position-try --t { left: anchor(right); width: 7px } \
-         .a { position: absolute; position-try-fallbacks: --t }",
+         .a { position: absolute; position-try-fallbacks: --t; transition: left 1s } \
+         @starting-style { .a { left: 3px } }",
     ];
     let pool: Vec<Stylesheet> = css
         .iter()

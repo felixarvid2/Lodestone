@@ -5585,6 +5585,34 @@ mod tests {
         assert_eq!(tr.running(), 0);
     }
 
+    /// A sheet that comes with an element is there for its first style, and restyles the others
+    /// without starting anything for them.
+    #[test]
+    fn a_new_sheet_has_starting_styles_for_what_comes_with_it() {
+        let ua = crate::user_agent_stylesheet();
+        let sheet = crate::parse_stylesheet(
+            ".a { transition: opacity 1s } @starting-style { .a { opacity: 0 } }",
+            crate::Origin::Author,
+        );
+        let (mut doc, els) = divs(3);
+        let new = els[2];
+        let parent = doc.node(new).parent().unwrap();
+        doc.detach(new);
+        let mut styles = crate::compute_styles(&doc, &[ua]);
+        let mut tr = Transitions::new();
+        tr.after_style(&doc, &mut styles, None);
+        doc.enable_mutation_log();
+        doc.append_child(parent, new).unwrap();
+        let batch = doc.take_mutations();
+        let roots = crate::roots_from_mutations(&doc, &batch).unwrap();
+        tr.note_mutations(&batch);
+        let vp = crate::Viewport::default();
+        crate::restyle(&doc, &[ua, &sheet], vp, &mut styles, &roots).unwrap();
+        tr.after_style(&doc, &mut styles, None);
+        assert_eq!(tr.running(), 1);
+        assert!(tr.records.contains_key(&(new, None)));
+    }
+
     /// After an overflowed mutation log every element counts as inserted, but only one that
     /// really had no rendered style starts from its starting style.
     #[test]

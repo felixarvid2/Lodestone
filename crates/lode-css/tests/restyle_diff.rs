@@ -2263,6 +2263,10 @@ fn sheets_that_come_and_go_restyle_what_they_can_change() {
         ("#i1:has(.a) *, .a:has(.b) { bottom: 5px }", true),
         ("@counter-style z { system: cyclic; symbols: x }", false),
         (
+            "@starting-style { .a { opacity: 0 } } .b, li { transition: opacity 1s }",
+            true,
+        ),
+        (
             "@property --x { syntax: '<length>'; inherits: true; initial-value: 1px }",
             false,
         ),
