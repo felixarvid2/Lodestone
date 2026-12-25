@@ -85,6 +85,7 @@ fn u255(v: u16) -> Vec<u8> {
 
 /// One directory entry as written: flags byte (tag index and transform version), the tag when
 /// arbitrary, origLength, and the transformed length when the table is transformed.
+#[derive(Clone)]
 struct Ent {
     tag: [u8; 4],
     version: u8,
@@ -406,8 +407,9 @@ fn transform_hmtx(t: &Tables, loca_long: bool) -> (Vec<u8>, u8) {
     (out, flags)
 }
 
-/// A WOFF2 file for an sfnt with the glyf/loca transform and, when `hmtx`, the hmtx transform.
-fn woff2_transformed(sfnt: &[u8], hmtx: bool, force_overlap: &[usize]) -> (Vec<u8>, u8) {
+/// The directory entries and stream for an sfnt with the glyf/loca transform and, when `hmtx`,
+/// the hmtx transform.
+fn sfnt_entries(sfnt: &[u8], hmtx: bool, force_overlap: &[usize]) -> (Vec<Ent>, Vec<u8>, u8) {
     let t = parse_sfnt(sfnt);
     let long = bei16(table(&t, b"head"), 50) != 0;
     let mut hmtx_flags = 0;
@@ -429,7 +431,116 @@ fn woff2_transformed(sfnt: &[u8], hmtx: bool, force_overlap: &[usize]) -> (Vec<u
         ents.push(e);
         stream.extend(bytes);
     }
-    (woff2_from(&sfnt[..4], &ents, &stream), hmtx_flags)
+    (ents, stream, hmtx_flags)
+}
+
+/// A WOFF2 file for an sfnt with the glyf/loca transform and, when `hmtx`, the hmtx transform.
+fn woff2_transformed(sfnt: &[u8], hmtx: bool, force_overlap: &[usize]) -> (Vec<u8>, u8) {
+    let (ents, stream, flags) = sfnt_entries(sfnt, hmtx, force_overlap);
+    (woff2_from(&sfnt[..4], &ents, &stream), flags)
+}
+
+/// A WOFF2 collection from directory entries and permissions.
+fn build_woff2_collection(
+    ents: &[Ent],
+    stream: &[u8],
+    version: u32,
+    fonts: &[([u8; 4], Vec<u32>)],
+) -> Vec<u8> {
+    let mut dir = Vec::new();
+    for e in ents {
+        let idx = KNOWN_TAGS.iter().position(|t| **t == e.tag);
+        dir.push(idx.map_or(63, |i| i as u8) | e.version << 6);
+        if idx.is_none() {
+            dir.extend_from_slice(&e.tag);
+        }
+        dir.extend(base128(e.orig));
+        if let Some(t) = e.transform_len {
+            dir.extend(base128(t));
+        }
+    }
+    dir.extend_from_slice(&version.to_be_bytes());
+    dir.extend(u255(fonts.len() as u16));
+    for (flavor, indices) in fonts {
+        // WOFF2 §5.2 CollectionFontEntry: numTables (255UInt16), flavor, index[] (255UInt16).
+        dir.extend(u255(indices.len() as u16));
+        dir.extend_from_slice(flavor);
+        for &i in indices {
+            dir.extend(u255(i as u16));
+        }
+    }
+    let comp = brotli_store(stream);
+    let mut out = Vec::new();
+    out.extend_from_slice(b"wOF2");
+    out.extend_from_slice(b"ttcf");
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&(ents.len() as u16).to_be_bytes());
+    out.extend_from_slice(&[0; 2]);
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&(comp.len() as u32).to_be_bytes());
+    out.extend_from_slice(&[0, 1, 0, 0]);
+    out.extend_from_slice(&[0; 20]);
+    out.extend(dir);
+    out.extend(comp);
+    out.resize(out.len().div_ceil(4) * 4, 0);
+    let len = out.len() as u32;
+    out[8..12].copy_from_slice(&len.to_be_bytes());
+    out
+}
+
+/// A WOFF2 collection with transforms, sharing the entries of an identical repeated font.
+fn woff2_collection(fonts: &[&[u8]], version: u32, hmtx: bool) -> Vec<u8> {
+    let mut ents: Vec<Ent> = Vec::new();
+    let mut stream: Vec<u8> = Vec::new();
+    let mut built: Vec<(&[u8], [u8; 4], Vec<u32>)> = Vec::new();
+    let mut list: Vec<([u8; 4], Vec<u32>)> = Vec::new();
+    for &src in fonts {
+        if let Some((_, flavor, indices)) = built.iter().find(|(s, _, _)| *s == src) {
+            list.push((*flavor, indices.clone()));
+            continue;
+        }
+        let (f_ents, f_stream, _) = sfnt_entries(src, hmtx, &[]);
+        let base = ents.len() as u32;
+        let indices: Vec<u32> = (0..f_ents.len() as u32).map(|i| base + i).collect();
+        ents.extend(f_ents);
+        stream.extend_from_slice(&f_stream);
+        let flavor: [u8; 4] = src[..4].try_into().unwrap();
+        built.push((src, flavor, indices.clone()));
+        list.push((flavor, indices));
+    }
+    build_woff2_collection(&ents, &stream, version, &list)
+}
+
+/// A WOFF2 collection with every table copied (null transform), sharing an identical font.
+fn woff2_collection_null(fonts: &[&[u8]], version: u32) -> Vec<u8> {
+    let mut ents: Vec<Ent> = Vec::new();
+    let mut stream: Vec<u8> = Vec::new();
+    let mut built: Vec<(&[u8], [u8; 4], Vec<u32>)> = Vec::new();
+    let mut list: Vec<([u8; 4], Vec<u32>)> = Vec::new();
+    for &src in fonts {
+        if let Some((_, flavor, indices)) = built.iter().find(|(s, _, _)| *s == src) {
+            list.push((*flavor, indices.clone()));
+            continue;
+        }
+        let tables = parse_sfnt(src);
+        let base = ents.len() as u32;
+        let mut f_ents = Vec::new();
+        for (tag, data) in &tables {
+            let v = if matches!(tag, b"glyf" | b"loca") {
+                3
+            } else {
+                0
+            };
+            f_ents.push(ent(tag, v, data.len(), None));
+            stream.extend_from_slice(data);
+        }
+        let indices: Vec<u32> = (0..f_ents.len() as u32).map(|i| base + i).collect();
+        ents.extend(f_ents);
+        let flavor: [u8; 4] = src[..4].try_into().unwrap();
+        built.push((src, flavor, indices.clone()));
+        list.push((flavor, indices));
+    }
+    build_woff2_collection(&ents, &stream, version, &list)
 }
 
 fn desc(family: &str) -> WebFaceDesc {
@@ -1077,14 +1188,139 @@ fn directory_integers_are_validated() {
     assert!(decode_woff2(&build(&[63, b'A', b'B', b'C', b'D', 54])).is_ok());
 }
 
+/// Identifies the face selected for `selected` by comparing outlines and shaping with `source`.
+fn assert_selected_is(selected: &WebFont, desc_selected: &WebFaceDesc, source: &[u8]) {
+    let ctx = FontContext::with_bundled_fonts();
+    ctx.add_web_face(desc_selected.clone(), selected).unwrap();
+    ctx.add_web_face(desc("Src"), &WebFont::parse(source.to_vec()).unwrap())
+        .unwrap();
+    let q = FontQuery {
+        family: Family::SansSerif,
+        weight: 400,
+        italic: false,
+    };
+    let a = ctx.select_named(&q, &["Src"]);
+    let b = ctx.select_named(&q, &[desc_selected.family.as_str()]);
+    let n_glyphs = be16(table(&parse_sfnt(source), b"maxp"), 4) as u16;
+    for gid in 0..n_glyphs {
+        assert_eq!(
+            ctx.glyph_outline(a, gid, 64.0),
+            ctx.glyph_outline(b, gid, 64.0),
+            "glyph {gid}"
+        );
+    }
+    let text = "Hamburgefonts 0123 AVATAR fi";
+    let (ra, rb) = (ctx.shape(a, 20.0, text), ctx.shape(b, 20.0, text));
+    assert_eq!(ra.glyphs.len(), rb.glyphs.len());
+    for (x, y) in ra.glyphs.iter().zip(&rb.glyphs) {
+        assert_eq!(
+            (x.glyph_id, x.x_advance, x.x_offset),
+            (y.glyph_id, y.x_advance, y.x_offset)
+        );
+    }
+}
+
+fn desc_weight(family: &str, weight: (u16, u16)) -> WebFaceDesc {
+    WebFaceDesc {
+        weight,
+        ..desc(family)
+    }
+}
+
 #[test]
-fn collections_are_not_supported() {
-    let d = woff2_from(b"ttcf", &[ent(b"head", 0, 54, None)], &[0; 54]);
-    assert_eq!(decode_woff2(&d), Err(WebFontError::UnsupportedFormat));
-    assert_eq!(
-        WebFont::parse(d).unwrap_err(),
-        WebFontError::UnsupportedFormat
+fn woff2_collections_decode_and_select_faces() {
+    // Transformed collection: regular serif, bold sans, and a repeated serif sharing entries.
+    let w = woff2_collection(&[SERIF, SANS_BOLD, SERIF], 0x0001_0000, true);
+    let sfnt = decode_woff2(&w).expect("collection decodes");
+    assert!(sfnt.starts_with(b"ttcf"));
+    assert_eq!(be32(&sfnt, 4), 0x0001_0000);
+    assert_eq!(be32(&sfnt, 8), 3);
+    let font = WebFont::parse(w).expect("collection parses");
+    assert_selected_is(&font, &desc_weight("Picked", (400, 400)), SERIF);
+    assert_selected_is(&font, &desc_weight("Picked", (700, 700)), SANS_BOLD);
+    // The decoded TTC parses the same way.
+    let decoded = WebFont::parse(sfnt).expect("the rebuilt TTC parses");
+    assert_selected_is(&decoded, &desc_weight("Picked", (400, 400)), SERIF);
+    assert_selected_is(&decoded, &desc_weight("Picked", (700, 700)), SANS_BOLD);
+
+    // Version 2.0 collection, and one with copied (null-transform) tables.
+    let v2 = woff2_collection(&[SANS_BOLD, SERIF], 0x0002_0000, false);
+    let font = WebFont::parse(v2).expect("v2 collection parses");
+    assert_selected_is(&font, &desc_weight("Picked", (700, 700)), SANS_BOLD);
+    assert_selected_is(&font, &desc_weight("Picked", (400, 400)), SERIF);
+    let null = woff2_collection_null(&[MONO, SERIF, MONO], 0x0001_0000);
+    let sfnt = decode_woff2(&null).expect("null-transform collection decodes");
+    assert!(sfnt.starts_with(b"ttcf"));
+    assert_eq!(be32(&sfnt, 8), 3);
+    let font = WebFont::parse(null).expect("null-transform collection parses");
+    assert_selected_is(&font, &desc_weight("Picked", (400, 400)), MONO);
+}
+
+#[test]
+fn malformed_woff2_collections_fail_cleanly() {
+    let good = woff2_collection(&[SERIF, SANS_BOLD], 0x0001_0000, true);
+    for cut in [0, 1, 4, 20, 47, 48, good.len() / 2, good.len() - 1] {
+        assert!(decode_woff2(&good[..cut]).is_err(), "cut {cut}");
+    }
+    let head = ent(b"head", 0, 54, None);
+    let stream = vec![0u8; 54];
+    let font = |indices: Vec<u32>| ([0, 1, 0, 0], indices);
+    // Unknown collection version.
+    let d = build_woff2_collection(
+        std::slice::from_ref(&head),
+        &stream,
+        0x0003_0000,
+        &[font(vec![0])],
     );
+    assert_eq!(decode_woff2(&d), Err(WebFontError::UnsupportedFormat));
+    // No faces, and more faces than the cap.
+    let d = build_woff2_collection(std::slice::from_ref(&head), &stream, 0x0001_0000, &[]);
+    assert_eq!(decode_woff2(&d), Err(WebFontError::BadContainer));
+    let many: Vec<_> = (0..=MAX_COLLECTION_FACES).map(|_| font(vec![0])).collect();
+    let d = build_woff2_collection(std::slice::from_ref(&head), &stream, 0x0001_0000, &many);
+    assert_eq!(decode_woff2(&d), Err(WebFontError::BadContainer));
+    // A table index out of range, a duplicate tag, and no tables for a face.
+    let d = build_woff2_collection(
+        std::slice::from_ref(&head),
+        &stream,
+        0x0001_0000,
+        &[font(vec![1])],
+    );
+    assert_eq!(decode_woff2(&d), Err(WebFontError::BadContainer));
+    let two_heads = [head.clone(), ent(b"head", 0, 54, None)];
+    let d = build_woff2_collection(
+        &two_heads,
+        &[0u8; 108],
+        0x0001_0000,
+        &[([0, 1, 0, 0], vec![0, 1])],
+    );
+    assert_eq!(decode_woff2(&d), Err(WebFontError::BadContainer));
+    let d = build_woff2_collection(
+        std::slice::from_ref(&head),
+        &stream,
+        0x0001_0000,
+        &[([0, 1, 0, 0], vec![])],
+    );
+    assert_eq!(decode_woff2(&d), Err(WebFontError::BadContainer));
+    // A transformed glyf without its loca, and a transformed hmtx without maxp/hhea.
+    let no_loca = [ent(b"glyf", 0, 10, Some(vec![0; 5]))];
+    let d = build_woff2_collection(&no_loca, &[0; 5], 0x0001_0000, &[([0, 1, 0, 0], vec![0])]);
+    assert_eq!(decode_woff2(&d), Err(WebFontError::BadContainer));
+    let no_maxp = [ent(b"hmtx", 1, 4, Some(vec![0; 2]))];
+    let d = build_woff2_collection(&no_maxp, &[0; 2], 0x0001_0000, &[([0, 1, 0, 0], vec![0])]);
+    assert_eq!(decode_woff2(&d), Err(WebFontError::BadContainer));
+    // Mutations never panic.
+    let mut state = 0x9e37_79b9u32;
+    for _ in 0..200 {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        let mut d = good.clone();
+        let at = (state as usize) % d.len();
+        d[at] ^= (state >> 8) as u8;
+        let _ = decode_woff2(&d);
+        let _ = WebFont::parse(d);
+    }
 }
 
 #[test]

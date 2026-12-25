@@ -5816,11 +5816,18 @@ task that grows past about 800 changed lines.
   in `lodestone/tests/visibility_canvas.rs` (gradient, body propagation, hostile insets/tiny
   tiles/layer cap) and `lodestone/tests/background_images.rs` (`url()` PNG layers); roadmap and
   `features.toml` updated.
-- [ ] `@font-face` font collections (`.ttc`/`.otc` and collections inside WOFF2)
+- [x] `@font-face` font collections (`.ttc`/`.otc` and collections inside WOFF2)
   Load a TrueType/OpenType collection as a web font face by selecting a usable face from it per
   the existing family/weight/style rules, under the existing font size and face caps, with
   malformed-collection robustness tests and a documented note of any collection features not
   supported (named instances, variations).
+  Done: `lode_text::WebFont::parse` accepts `.ttc`/`.otc` (versions 1.0 and 2.0, up to 256 faces)
+  and WOFF2 `ttcf` collections (`woff2::decode_woff2` rebuilds a TTC with shared table data and
+  per-face directories, 64 tables per face); registration selects among usable members by
+  internal family name, then the rule's weight (midpoint of a range, or 400 when auto), style and
+  width per CSS Fonts 4 §5.2, first member on ties; malformed-collection tests in `web_tests.rs`
+  and `woff2_tests.rs`; WOFF 1.0 collections, named-instance selection and selecting a member by
+  variation axes are documented as unsupported; caps in `SECURITY_MODEL.md`.
 
 ## CSS, forms and layout, part 35
 
