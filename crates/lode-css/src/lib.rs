@@ -4625,6 +4625,11 @@ pub struct ComputedStyle {
     /// The static position of an absolutely positioned box depends on it (CSS Position 3
     /// §3.5.1: inline-level boxes stay on the line, block-level ones start a new one).
     pub inline_origin: bool,
+    /// Whether the element generates a replaced box (HTML `img`, form controls, `canvas`,
+    /// `video` or `iframe`, or an outermost SVG `svg`). A `display: inline` replaced box is an
+    /// atomic inline-level box, not a non-atomic inline (CSS Display 3 §2.2). Set by the
+    /// cascade from the element; not inherited and not a CSS property.
+    pub replaced: bool,
     /// `clear`: `none`, `left`, `right` or `both` (not inherited). It only matters for
     /// block-level boxes laid out in a block's flow (see `lode_layout::block`).
     pub clear: Clear,
@@ -5185,6 +5190,7 @@ impl Default for ComputedStyle {
             position: Position::Static,
             float: Float::None,
             inline_origin: false,
+            replaced: false,
             clear: Clear::None,
             z_index: None,
             inset: Edges::all(LengthPercentageAuto::Auto),
@@ -5439,34 +5445,30 @@ impl ComputedStyle {
         self.has_containment(Contain::LAYOUT) || self.has_containment(Contain::PAINT)
     }
 
-    /// Whether `contain` has `kind` and applies to the box. It requires a principal box and
-    /// excludes non-atomic inlines, internal ruby boxes and internal table boxes other than
-    /// cells; size containment excludes tables and cells too (CSS Containment 2 §3).
-    pub fn has_containment(&self, kind: Contain) -> bool {
+    /// Whether `kind` containment applies to this box's principal box (CSS Containment 2 §3):
+    /// no box is generated for `display: none` or `contents`; non-atomic inlines, internal
+    /// ruby boxes and internal table boxes other than cells are excluded, and size containment
+    /// excludes tables and cells as well. An atomic inline replaced box is not a non-atomic
+    /// inline and keeps containment.
+    fn containment_applies(&self, kind: Contain) -> bool {
         let size = kind == Contain::SIZE || kind == Contain::INLINE_SIZE;
-        self.contain.has(kind)
-            && !(size
-                && matches!(
-                    self.display,
-                    Display::Table | Display::InlineTable | Display::TableCell
-                ))
-            && !matches!(
-                self.display,
-                Display::None
-                    | Display::Contents
-                    | Display::Inline
-                    | Display::Ruby
-                    | Display::RubyBase
-                    | Display::RubyBaseContainer
-                    | Display::RubyText
-                    | Display::RubyTextContainer
-                    | Display::TableColumn
-                    | Display::TableColumnGroup
-                    | Display::TableHeaderGroup
-                    | Display::TableFooterGroup
-                    | Display::TableRowGroup
-                    | Display::TableRow
-            )
+        match self.display {
+            Display::None | Display::Contents => false,
+            Display::Inline => self.replaced,
+            Display::Ruby
+            | Display::RubyBase
+            | Display::RubyBaseContainer
+            | Display::RubyText
+            | Display::RubyTextContainer => false,
+            d if size && (d.is_table() || d == Display::TableCell) => false,
+            d if d.is_table_internal() => d == Display::TableCell,
+            _ => true,
+        }
+    }
+
+    /// Whether `contain` has `kind` and applies to the box (CSS Containment 2 §3).
+    pub fn has_containment(&self, kind: Contain) -> bool {
+        self.contain.has(kind) && self.containment_applies(kind)
     }
 
     /// Paint containment (CSS Containment 2 §3.5): clips the contents to the overflow clip
@@ -5485,10 +5487,17 @@ impl ComputedStyle {
     }
 
     /// Width and height of a box have size containment (CSS Containment 2 §3.1), as
-    /// `(inline, block)`.
+    /// `(inline, block)`. Both `contain: size | inline-size` and `container-type: size |
+    /// inline-size` contribute; neither applies to a non-atomic inline box, an internal table
+    /// or ruby box, a table or a table cell (CSS Containment 2 §3).
     pub fn has_size_containment(&self) -> (bool, bool) {
-        let block = self.has_containment(Contain::SIZE);
-        let inline = block || self.has_containment(Contain::INLINE_SIZE);
+        let applies = self.containment_applies(Contain::SIZE);
+        let block =
+            applies && (self.contain.has(Contain::SIZE) || self.container_type.has_full_size());
+        let inline = block
+            || (applies
+                && (self.contain.has(Contain::INLINE_SIZE)
+                    || self.container_type.has_inline_size()));
         (inline, block)
     }
 
