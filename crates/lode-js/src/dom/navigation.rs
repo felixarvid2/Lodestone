@@ -692,14 +692,27 @@ pub(super) fn font_url(s: &Shared, input: &str) -> Option<Url> {
 }
 
 pub(super) fn base_uri(s: &Shared) -> Option<Url> {
+    if s.parsed.is_none() {
+        return super::markup::address::base_uri(s);
+    }
     let navigation = s.navigation.borrow();
     let n = navigation.as_ref()?.borrow();
     let d = s.doc().ok()?;
-    Some((n.base)(&d, &n.url))
+    // Script sees the blob URL as its document base. Keep the creator URL
+    // for the host's resource loads and policy checks.
+    let fallback = if n.shown().scheme() == "blob" {
+        n.shown()
+    } else {
+        &n.url
+    };
+    Some((n.base)(&d, fallback))
 }
 
 /// `document.URL`: what script reads for [`document_url`].
 pub(super) fn shown_url(s: &Shared) -> Option<Url> {
+    if let Some(address) = s.address.get() {
+        return Some(address.shown.clone());
+    }
     Some(s.navigation.borrow().as_ref()?.borrow().shown().clone())
 }
 

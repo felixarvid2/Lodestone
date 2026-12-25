@@ -1131,6 +1131,34 @@ fn entry_creation_ignores_reparented_classes_and_brands_are_distinct() {
 }
 
 #[test]
+fn inert_document_addresses_give_no_fetch_or_navigation_host() {
+    big_stack(|| {
+        let (mut v, mock) = page("<base href='/active/'><body>");
+        run(
+            &mut v,
+            r#"
+            const p=new DOMParser();
+            const doc=p.parseFromString('<base href="other/"><img src="pic"><a href="link">x</a><form action="post"></form>',"text/html");
+            for(const d of [doc,doc.cloneNode(true)]){
+                console.log(d.location,d.defaultView,d.baseURI,d.querySelector("a").href);
+                d.location="/forbidden";
+                d.querySelector("a").click();
+                d.querySelector("form").submit();
+                d.querySelector("img").src="new-pic";
+                d.querySelector("base").href="javascript:alert(1)";
+                console.log(d.baseURI);
+            }
+        "#,
+        );
+        pump(&mut v);
+        let resolved = "null null https://a.test/dir/other/ https://a.test/dir/other/link";
+        assert_eq!(messages(&mut v), [resolved, PAGE, resolved, PAGE]);
+        assert_eq!(url(&v), PAGE);
+        assert!(mock.calls().is_empty());
+    });
+}
+
+#[test]
 fn inert_images_do_not_resolve_against_the_active_pages_base() {
     big_stack(|| {
         let (mut v, mock) = page("<base href='/active/'><body>");

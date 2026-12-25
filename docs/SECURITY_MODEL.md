@@ -3290,7 +3290,10 @@ on the documents that scripts can create and modify.
   (`MAX_SERIALIZED_BYTES`, the cap of text data) as it writes, including character escapes: sites
   read the markup of their whole page. Size violations throw `QuotaExceededError`.
   Dynamic HTML is not sanitized. Handler attributes on the active page remain subject to its CSP.
-- `DOMParser` accepts only `text/html`. Up to 256 live parsed documents per realm
+- `DOMParser` parses HTML and inert XML. Parsed and cloned documents retain
+  their displayed URL and base URL as data only. They acquire no navigation,
+  storage or fetch host. Local base resolution and the computed base copied
+  into a shallow clone use the 16 KiB URL limit. Up to 256 live parsed documents per realm
   (`MAX_PARSED_DOCUMENTS`) share the page's prototypes; from the 17th on
   (`MAX_LARGE_PARSED_DOCUMENTS`) all of them together hold at most `MAX_DOC_NODES` nodes. Each has a separate node arena and
   wrapper map, with no script execution, layout or resource loader. An insertion adopts

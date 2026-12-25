@@ -453,6 +453,63 @@ fn discarded_blank_frames_leave_room_in_the_same_script_but_live_frames_still_co
 }
 
 #[test]
+fn borrowed_parse_from_string_uses_the_parsers_document_url() {
+    big_stack(|| {
+        let mock = page(
+            r#"<iframe src="https://a.test/child"></iframe><script>
+        onload=()=>{
+            const Child=frames[0].DOMParser;
+            const a=new DOMParser(),b=new Child();
+            history.replaceState(null,"","/moved");
+            console.log(Child.prototype.parseFromString.call(a,"<p>","text/html").URL,
+                DOMParser.prototype.parseFromString.call(b,"<r/>","text/xml").baseURI);
+        }</script>"#,
+        );
+        mock.respond("https://a.test/child", 200, &[HTML], b"<body>");
+        assert_eq!(
+            lines(mock, 1).1,
+            ["https://a.test/moved https://a.test/child"]
+        );
+    });
+}
+
+#[test]
+fn cloned_document_addresses_are_snapshots_without_a_navigation_host() {
+    big_stack(|| {
+        let mock = page(
+            r#"<iframe></iframe><script>
+        onload=()=>{
+            const frame=document.querySelector("iframe"), d=frame.contentDocument;
+            const base=d.createElement("base");
+            base.setAttribute("href","sub/");d.head.appendChild(base);
+            const deep=d.cloneNode(true), shallow=d.cloneNode(false);
+            base.setAttribute("href","source/");frame.remove();
+            console.log(deep.URL,deep.baseURI,shallow.baseURI,shallow.cloneNode(true).baseURI);
+            const b=shallow.createElement("base");b.setAttribute("href","new/");
+            shallow.appendChild(b);
+            deep.querySelector("base").setAttribute("href","data:,ignore");
+            console.log(deep.baseURI,shallow.baseURI,deep.location,shallow.defaultView);
+            const p=new DOMParser();
+            const html=p.parseFromString('<base href="other/"><a href="x">','text/html');
+            const xml=p.parseFromString('<root><base href="other/"/></root>','text/xml');
+            history.replaceState(null,"","/moved");
+            console.log(html.URL,html.documentURI,html.baseURI,html.querySelector("a").href);
+            console.log(xml.baseURI,html.cloneNode(false).URL,html.location,xml.defaultView);
+        }</script>"#,
+        );
+        assert_eq!(
+            lines(mock, 4).1,
+            [
+                "about:blank https://a.test/sub/ https://a.test/sub/ https://a.test/sub/",
+                "https://a.test/page https://a.test/new/ null null",
+                "https://a.test/page https://a.test/page https://a.test/other/ https://a.test/other/x",
+                "https://a.test/page https://a.test/page null null",
+            ]
+        );
+    });
+}
+
+#[test]
 fn a_frame_without_a_source_can_be_filled_at_once() {
     big_stack(|| {
         let mock = page(

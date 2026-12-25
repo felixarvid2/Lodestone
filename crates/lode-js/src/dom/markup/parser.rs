@@ -12,11 +12,18 @@ use lode_dom::Document;
 
 use crate::dom::{
     MAX_DOC_NODES, MAX_LARGE_PARSED_DOCUMENTS, MAX_PARSED_DOCUMENTS, MAX_TREE_DEPTH, Shared,
-    events, illegal, method, type_error, wrap,
+    events, illegal, method, navigation, type_error, wrap,
 };
 
 #[derive(Trace, Finalize, JsData)]
-struct Parser;
+struct Parser {
+    // The parser's realm supplies the URL, even when the method is borrowed
+    // from another same-origin frame. Never pin a document or its host.
+    #[unsafe_ignore_trace]
+    owner: std::rc::Weak<Shared>,
+    #[unsafe_ignore_trace]
+    initial: Option<url::Url>,
+}
 
 fn construct(target: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let target = target
@@ -26,11 +33,17 @@ fn construct(target: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsV
         .get(js_string!("prototype"), ctx)?
         .as_object()
         .ok_or_else(|| type_error("DOMParser: bad prototype"))?;
-    Ok(JsObject::from_proto_and_data(proto, Parser).into())
+    let page = events::shared_of(ctx)?;
+    let parser = Parser {
+        owner: Rc::downgrade(&page),
+        initial: navigation::shown_url(&page),
+    };
+    Ok(JsObject::from_proto_and_data(proto, parser).into())
 }
 
 fn parse(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    if !this.as_object().is_some_and(|o| o.is::<Parser>()) {
+    let object = this.as_object().ok_or_else(illegal)?;
+    if !object.is::<Parser>() {
         return Err(illegal());
     }
     let [input, mime, ..] = args else {
@@ -39,10 +52,20 @@ fn parse(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     let page = events::shared_of(ctx)?;
     let input = super::markup(&page, input, false, Some("DOMParser parseFromString"), ctx)?;
     let mime = mime.to_string(ctx)?.to_std_string_escaped();
-    if mime != "text/html" {
-        return super::xml::parse(ctx, &input, &mime);
-    }
-    html_document(ctx, &input, false)
+    let address = {
+        let parser = object.downcast_ref::<Parser>().ok_or_else(illegal)?;
+        let shown = parser
+            .owner
+            .upgrade()
+            .and_then(|owner| navigation::shown_url(&owner));
+        super::address::Address::parsed(shown.or_else(|| parser.initial.clone()))
+    };
+    let document = if mime == "text/html" {
+        html_document(ctx, &input, false)?
+    } else {
+        super::xml::parse(ctx, &input, &mime)?
+    };
+    address.attach(document)
 }
 
 /// `parseDoc(input, unsafe)`: the private HTML document parser of `markup/xml.js`. With

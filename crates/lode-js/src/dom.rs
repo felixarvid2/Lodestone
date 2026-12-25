@@ -381,8 +381,10 @@ pub(crate) struct Shared {
     /// The page lease for geometry and computed style (see [`cssom`]); unset until the host
     /// attaches a slot.
     layout: RefCell<Option<cssom::LayoutSlot>>,
-    /// Listeners, dispatch state and handler policy (see `events.rs`).
+    /// Only browsing contexts have navigation. An inert document can retain
+    /// display addresses without retaining its source or any host handles.
     navigation: RefCell<Option<Rc<RefCell<navigation::Navigation>>>>,
+    address: std::cell::OnceCell<Box<markup::address::Address>>,
     storage: RefCell<Option<Rc<dyn storage::StorageHost>>>,
     /// The other windows (see [`windows`]); no host until one is attached.
     windows: RefCell<windows::Windows>,
@@ -426,6 +428,7 @@ impl Shared {
             parsed: active.then(RefCell::default),
             layout: RefCell::new(None),
             navigation: RefCell::new(None),
+            address: Default::default(),
             storage: RefCell::new(None),
             windows: RefCell::default(),
             frame: std::cell::Cell::new(None),
