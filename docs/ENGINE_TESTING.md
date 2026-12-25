@@ -165,7 +165,9 @@ that a script-set colour swatch returns to its default when the user clicks Rese
 
 Run `cargo test -p lodestone --test integration script_navigation::` for Location and History, same-document
 events, scroll restoration, bounded state cloning, form submission and CSP redirects. These
-tests use `MockFetcher`, including for deferred loads.
+tests use `MockFetcher`, including for deferred loads. `tests/form_submission.rs` and
+`tests/form_frames.rs` cover `dirname` submission entries (from `dir` attributes and computed
+`direction`) in GET and every POST encoding, in page and frame documents.
 
 Run `cargo test -p lodestone --test integration script_sources::` for classic script loading. A mock fetcher
 and a gated worker check parser order, `DOMContentLoaded`, `load`, cancellation, insertion,

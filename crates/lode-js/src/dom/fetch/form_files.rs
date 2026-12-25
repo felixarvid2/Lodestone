@@ -140,7 +140,9 @@ pub(in crate::dom) fn collect(
             return Ok(Vec::new());
         };
         let Ok(entries) =
-            forms::entry_list_with_files(&doc, form, submitter, MAX_REQUEST_BODY_BYTES)
+            forms::entry_list_with_files(&doc, form, submitter, MAX_REQUEST_BODY_BYTES, &|n| {
+                forms::html_direction(&doc, n)
+            })
         else {
             return Ok(Vec::new());
         };
