@@ -778,6 +778,12 @@ pub(super) static XHR: super::lazy::Binding = super::lazy::Binding {
     ],
 };
 
+/// The Cache API, in secure contexts.
+pub(super) static CACHES: super::lazy::Binding = super::lazy::Binding {
+    source: include_str!("fetch/cache.js"),
+    hooks: &[],
+};
+
 fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
     let headers = interfaces::define(ctx, "Headers", None, header_members)?.proto;
     let response = interfaces::define(ctx, "Response", None, response_members)?.proto;
@@ -812,7 +818,7 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
     )?;
     // Capture only trusted operations now. The private network constructor
     // and transport are never looked up on the global after attachment.
-    use super::lazy::{self, HIDDEN, METHOD};
+    use super::lazy::{self, HIDDEN, METHOD, READ_ONLY};
     let streams = ctx
         .get_data::<super::web::Streams>()
         .map(|s| s.0.clone())
@@ -856,6 +862,18 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
         .ok_or_else(illegal)?
         .call(&JsValue::undefined(), &[ensure.clone().into()], ctx)?;
     ctx.register_global_property(js_string!("__lodeSubmitData"), submit, Attribute::empty())?;
+    if super::web::secure(ctx) {
+        lazy.defer_with(
+            ctx,
+            &CACHES,
+            &[
+                (&global, "Cache", HIDDEN),
+                (&global, "CacheStorage", HIDDEN),
+                (&global, "caches", READ_ONLY),
+            ],
+            Some(ensure.clone().into()),
+        )?;
+    }
     lazy.defer_with(
         ctx,
         &XHR,

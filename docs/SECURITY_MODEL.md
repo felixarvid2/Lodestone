@@ -3497,6 +3497,11 @@ these facts:
   `normalize` and again in `start`, before transport, whatever binding built it.
   Script File and Blob parts use this path. ArrayBuffer and view inputs are copied
   from their native byte ranges. Native multipart form navigation uses the same encoder.
+  **Cache API** (`caches`, secure contexts only, `fetch/cache.js`). A document or worker has caches of
+  its own that end with it and never reach a disk or another document: nothing in them can follow a
+  reader. Per context: 32 MiB with headers and URLs, 4096 entries and 256 names, past which a
+  `QuotaExceededError` says so. `add()` fetches through the same host as `fetch()`, and a response
+  comes out as it went in, with its type and filtered headers: an opaque one stays opaque.
   `XMLHttpRequest` uses the same Fetch host, cancellation, guards and filtered headers.
   A `document` response is parsed into an inert document: nothing in it runs or loads. An
   overridden MIME type changes only how the page's own copy is decoded.
