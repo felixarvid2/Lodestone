@@ -84,7 +84,15 @@ fn predefined_styles_in_markers() {
     );
     // Unknown names are decimal.
     assert_eq!(markers("", "no-such-style", 1), ["[1. ]"]);
-    assert_eq!(markers("", "ethiopic-numeric", 1), ["[1. ]"]);
+    // Predefined `ethiopic-numeric` (CSS Counter Styles 3 §7.2), suffix "/ ".
+    assert_eq!(
+        markers("", "ethiopic-numeric", 4),
+        ["[፩/ ]", "[፪/ ]", "[፫/ ]", "[፬/ ]"]
+    );
+    assert_eq!(
+        &markers("", "ethiopic-numeric", 12)[8..],
+        ["[፱/ ]", "[፲/ ]", "[፲፩/ ]", "[፲፪/ ]"]
+    );
     // Strings are the marker as is.
     assert_eq!(markers("", "'→ '", 2), ["[→ ]", "[→ ]"]);
     // The shorthand takes the same values.
@@ -177,6 +185,20 @@ fn counter_functions_use_counter_styles() {
         &items(2),
     );
     assert_eq!(t, ["[α) ]", "x", "[β) ]", "x"], "{t:?}");
+    // Predefined `ethiopic-numeric` (CSS Counter Styles 3 §7.2) in `counter()`, `counters()`
+    // and `::marker` content; `counter()` has no suffix.
+    assert_eq!(
+        texts(
+            "p{counter-reset:c 100}p::before{display:block;content:counter(c,ethiopic-numeric)}",
+            "<p>x</p>"
+        ),
+        ["፻", "x"]
+    );
+    let t = texts(
+        "ol{margin:0;padding:0}li::marker{content:counters(list-item,'.',ethiopic-numeric) ') '}",
+        &items(12),
+    );
+    assert_eq!(&t[t.len() - 2..], ["[፲፪) ]", "x"]);
 }
 
 #[test]

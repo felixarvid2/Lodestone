@@ -5746,10 +5746,16 @@ task that grows past about 800 changed lines.
   `cjk-ideographic`); author rules can `extends` them. Tests in `lode-css/src/counter_style.rs`,
   `lode-css/tests/counter_style.rs` (WPT-derived cases and exact agreement with the spec's
   additive rules over −9999..9999) and `lodestone/tests/counter_style.rs`.
-- [ ] `ethiopic-numeric` predefined counter style (CSS Counter Styles 3 §7)
+- [x] `ethiopic-numeric` predefined counter style (CSS Counter Styles 3 §7)
   Define the `ethiopic-numeric` style with the spec's grouping (1, 10, 100, 10000) and
   representation rules, usable in `list-style-type`, `counter()`, `counters()` and `::marker`;
   tests for values across each group and negative values, and bounded work.
+  Done: `System::EthiopicNumeric` implements the §7.2 algorithm (two-digit groups from the least
+  significant digit, dropping the digits of zero groups and of a 1 in the most significant or an
+  odd-indexed group, ፻ after odd non-zero groups and ፼ after even groups except group 0), range
+  1 infinite, suffix `"/ "` and the `decimal` fallback for zero and negatives; author rules can
+  `extends` it. Tests in `lode-css/src/counter_style.rs`, `lode-css/tests/counter_style.rs` and
+  `lodestone/tests/counter_style.rs`.
 - [ ] Promote `column-span: all` from nested blocks and floats (CSS Multi-column 1 §3.1)
   A block-level `column-span: all` element nested inside an in-flow block child of a multicol
   container (or inside a float) is promoted to split the column set instead of staying inside a

@@ -1284,11 +1284,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `korean-hanja`, `simp-chinese`, `trad-chinese`, `cjk-ideographic`). They use groups of four
   digits, digit and group markers, the drop-ones and zero rules (and Korean spaces between
   groups) over the range ±(10^16 − 1), with `cjk-decimal` outside; an author rule can `extends`
-  one of them. Used by `list-style-type`
+  one of them. The predefined `ethiopic-numeric` style of §7.2 is its own algorithm: two-digit
+  groups from the least significant digit, dropping the digits of zero groups and of a 1 in the
+  most significant or an odd-indexed group, ፻ after odd non-zero groups and ፼ after even groups
+  except group 0; range 1 infinite, suffix `"/ "`, and zero and negatives use the `decimal`
+  fallback; an author rule can `extends` it too. Used by `list-style-type`
   (and the shorthand, with strings), `counter()` / `counters()` and `::marker`; a marker is
-  `prefix` + representation + `suffix` of the named style (suffix `" "` for the bullets, `、` for
-  the Japanese and CJK branch/stem styles and the §7.1 Japanese and Chinese styles, `, ` for the
-  Korean styles). An unknown name is `decimal`. Not supported: `ethiopic-numeric` (§7.2), the
+  `prefix` + representation + `suffix` of the named style (suffix `" "` for the bullets, `"/ "` for
+  `ethiopic-numeric`, `、` for the Japanese and CJK branch/stem styles and the §7.1 Japanese and
+  Chinese styles, `, ` for the Korean styles). An unknown name is `decimal`. Not supported: the
   additional styles such as `lower-hexadecimal` (unknown names, so decimal), `symbols()`, image
   symbols, speech.
   Deviations: implementing the optional extended range of §7.1.2 means values above 9999 use

@@ -80,7 +80,7 @@ fn descriptor(key: &str, v: &[Token]) -> Option<String> {
             System::Alphabetic => "alphabetic".into(),
             System::Symbolic => "symbolic".into(),
             System::Additive => "additive".into(),
-            System::Complex(_) => return None,
+            System::Complex(_) | System::EthiopicNumeric => return None,
         }),
         ("symbols", _) => {
             parse_symbols(v)?;
