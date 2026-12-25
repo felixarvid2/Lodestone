@@ -280,8 +280,8 @@ pub(crate) fn build_snaps(
                         x: Vec::new(),
                         y: Vec::new(),
                         region: inset_region(&s.scroll_padding, w, h),
-                        max_x: finite_nonneg(layout.document_width - w),
-                        max_y: finite_nonneg(layout.document_height - h),
+                        max_x: lode_layout::scroll_range(layout.document_width, w),
+                        max_y: lode_layout::scroll_range(layout.document_height, h),
                         rtl: s.direction == Direction::Rtl,
                         vertical: s.writing_mode.is_vertical(),
                     },
@@ -1175,7 +1175,7 @@ impl Page {
     }
 
     pub(crate) fn max_scroll_x(&self) -> f32 {
-        finite_nonneg(self.layout.document_width - self.layout.viewport.width)
+        lode_layout::scroll_range(self.layout.document_width, self.layout.viewport.width)
     }
 
     /// Refresh containers, sticky state and snap positions, then clamp surviving offsets.
@@ -1233,8 +1233,8 @@ impl Page {
         if !self.transitions.has_scroll_timelines() {
             return false;
         }
-        let max_x = (self.layout.document_width - viewport.width).max(0.0);
-        let max_y = (self.layout.document_height - viewport.height).max(0.0);
+        let max_x = lode_layout::scroll_range(self.layout.document_width, viewport.width);
+        let max_y = lode_layout::scroll_range(self.layout.document_height, viewport.height);
         let mut timelines = Vec::with_capacity(self.scrollers.len() + 1);
         timelines.push(lode_css::ScrollTimelineState {
             node: None,
@@ -1618,7 +1618,10 @@ impl View {
         let after = (0.0, self.scroll_y);
         if before != after {
             let snapped = page.snaps.snap(None, before, after, true);
-            let max = finite_nonneg(page.layout.document_height - self.viewport.css_size().height);
+            let max = lode_layout::scroll_range(
+                page.layout.document_height,
+                self.viewport.css_size().height,
+            );
             let to = clamp_offset(snapped.1, max);
             if to != self.scroll_y {
                 self.scroll_y = to;
@@ -1636,7 +1639,8 @@ impl View {
         let Some(page) = self.page.as_ref() else {
             return y;
         };
-        let max = finite_nonneg(page.layout.document_height - self.viewport.css_size().height);
+        let max =
+            lode_layout::scroll_range(page.layout.document_height, self.viewport.css_size().height);
         let y = clamp_offset(y, max);
         clamp_offset(page.snaps.snap_nearest(None, (0.0, y)).1, max)
     }
@@ -1647,7 +1651,8 @@ impl View {
         let Some(page) = self.page.as_ref() else {
             return false;
         };
-        let max = finite_nonneg(page.layout.document_height - self.viewport.css_size().height);
+        let max =
+            lode_layout::scroll_range(page.layout.document_height, self.viewport.css_size().height);
         let after = (0.0, clamp_offset(self.scroll_y, max));
         let to = clamp_offset(page.snaps.snap_nearest(None, after).1, max);
         if to != self.scroll_y {

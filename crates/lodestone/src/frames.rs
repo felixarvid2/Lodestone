@@ -4995,7 +4995,7 @@ impl FrameDoc {
     }
 
     fn max_scroll(&self) -> f32 {
-        (self.layout.document_height - self.size.height).max(0.0)
+        lode_layout::scroll_range(self.layout.document_height, self.size.height)
     }
 
     /// See [`lode_layout::viewport_user_scrolls`] and [`scrolls`].
@@ -5007,7 +5007,7 @@ impl FrameDoc {
     }
 
     fn max_scroll_x(&self) -> f32 {
-        (self.layout.document_width - self.size.width).max(0.0)
+        lode_layout::scroll_range(self.layout.document_width, self.size.width)
     }
 
     /// Whether this document or one of its frames has running transitions or queued

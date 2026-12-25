@@ -6039,7 +6039,8 @@ impl FlushEnv {
 
     /// [`View::clamp_scroll`].
     fn clamp_scroll(&mut self, page: &Page) {
-        let max = (page.layout.document_height - self.viewport.css_size().height).max(0.0);
+        let max =
+            lode_layout::scroll_range(page.layout.document_height, self.viewport.css_size().height);
         self.scroll_y = self.scroll_y.clamp(0.0, max);
     }
 }
@@ -6764,8 +6765,8 @@ fn container_sizes(
         s.snapped_states((view.scroll_x, view.scroll_y), offsets)
     });
     let root_el = doc.document_element();
-    let max_x = (layout.document_width - layout.viewport.width).max(0.0);
-    let max_y = (layout.document_height - layout.viewport.height).max(0.0);
+    let max_x = lode_layout::scroll_range(layout.document_width, layout.viewport.width);
+    let max_y = lode_layout::scroll_range(layout.document_height, layout.viewport.height);
     for n in doc.descendants(doc.root()) {
         let Some(st) = styles.get(n) else {
             continue;

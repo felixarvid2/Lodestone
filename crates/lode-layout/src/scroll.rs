@@ -121,7 +121,7 @@ impl ScrollContainer {
     /// Overflow under [`MIN_OVERFLOW`] is rounding, not overflow.
     pub fn max_x(&self) -> f32 {
         if self.scrolls_x {
-            overflow(self.area.x + self.area.width - (self.port.x + self.port.width))
+            scroll_range(self.area.x - self.port.x + self.area.width, self.port.width)
         } else {
             0.0
         }
@@ -130,7 +130,10 @@ impl ScrollContainer {
     /// The largest vertical scroll offset.
     pub fn max_y(&self) -> f32 {
         if self.scrolls_y {
-            overflow(self.area.y + self.area.height - (self.port.y + self.port.height))
+            scroll_range(
+                self.area.y - self.port.y + self.area.height,
+                self.port.height,
+            )
         } else {
             0.0
         }
@@ -151,9 +154,16 @@ impl ScrollContainer {
 /// counted it would take a wheel step to scroll by it and show a bar for it.
 pub const MIN_OVERFLOW: f32 = 1.0 / 64.0;
 
-fn overflow(by: f32) -> f32 {
-    let by = finite(by);
-    if by < MIN_OVERFLOW { 0.0 } else { by }
+/// How far content of the length `content` scrolls in a view of the length `port`. Script reads
+/// both as whole numbers (`scrollHeight`, `clientHeight`), and pages take the end for reached
+/// when the offset and the view add up to the content, so the range is the difference of those.
+pub fn scroll_range(content: f32, port: f32) -> f32 {
+    let whole = |v: f32| (finite(v) + 0.5).floor();
+    if finite(content - port) < MIN_OVERFLOW {
+        0.0
+    } else {
+        (whole(content) - whole(port)).max(0.0)
+    }
 }
 
 fn scrolls(o: Overflow) -> bool {
@@ -769,7 +779,7 @@ mod tests {
             true,
             true,
         );
-        assert_eq!(c.max_y(), 0.5);
+        assert_eq!(c.max_y(), 1.0);
     }
 
     #[test]

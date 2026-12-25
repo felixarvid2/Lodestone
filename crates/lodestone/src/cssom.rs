@@ -2397,8 +2397,12 @@ impl ScrollState {
     /// Takes back what is scrolled past the end in another `layout`.
     fn clamp(&mut self, layout: &LayoutTree) {
         let (width, height) = (layout.viewport.width, layout.viewport.height);
-        self.x = self.x.min((layout.document_width - width).max(0.));
-        self.y = self.y.min((layout.document_height - height).max(0.));
+        self.x = self
+            .x
+            .min(lode_layout::scroll_range(layout.document_width, width));
+        self.y = self
+            .y
+            .min(lode_layout::scroll_range(layout.document_height, height));
         if !self.offsets.is_empty() {
             let containers = lode_layout::scroll_containers(layout).into_iter();
             let old = std::mem::take(&mut self.offsets);
@@ -2543,10 +2547,13 @@ impl LayoutHost for ParseHost {
                 scroll.offsets.insert(id, c.clamp((tx, ty)));
             }
         } else {
-            scroll.x = x.clamp(0., (layout.document_width - layout.viewport.width).max(0.));
+            scroll.x = x.clamp(
+                0.,
+                lode_layout::scroll_range(layout.document_width, layout.viewport.width),
+            );
             scroll.y = y.clamp(
                 0.,
-                (layout.document_height - layout.viewport.height).max(0.),
+                lode_layout::scroll_range(layout.document_height, layout.viewport.height),
             );
         }
         Ok(())
