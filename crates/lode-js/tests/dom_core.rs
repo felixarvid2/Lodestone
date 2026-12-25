@@ -985,6 +985,8 @@ fn creation() {
             "var t = document.createTextNode('hi'); t instanceof Text && t.nodeType === 3 && t.textContent === 'hi' && t.nodeName === '#text'",
             "document.createTextNode(5).textContent === '5' && document.createTextNode(null).textContent === 'null'",
             "document.createTextNode('').textContent === ''",
+            // The DOM forbids only what would end a name in markup.
+            r#"['a"b', 'a=', 'a<b', '\u0301a', '_a', ':a'].every(n => document.createElement(n).localName === n)"#,
             "var cm = document.createComment('note'); cm instanceof Comment && cm.nodeType === 8 && cm.textContent === 'note'",
             // Two calls, two nodes; a node is its own wrapper.
             "document.createElement('p') !== document.createElement('p') && p === p",
@@ -1002,10 +1004,7 @@ fn creation() {
             "'a>'",
             "'<a>'",
             "'a/b'",
-            "'a\"b'",
             "'a\\u0000'",
-            "'a='",
-            "'\\u0301a'",
             "'a\\n'",
         ] {
             dom_error(
