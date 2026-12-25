@@ -15,13 +15,24 @@
 //! for the rebuilt `sfnt`, [`MAX_WOFF_TABLES`] tables, [`MAX_WOFF2_GLYPHS`] glyphs and
 //! [`MAX_WOFF2_GLYPH_POINTS`] points in one glyph. Every violation is an error.
 //!
-//! Deliberate deviations: font collections (`ttcf` flavor) are not supported, the metadata and
-//! private blocks are not read (only their offsets are checked), and `totalSfntSize` is only
-//! informational (the rebuilt size is what the cap applies to).
+//! Font collections (`ttcf` flavor): the Collection Directory names each face's flavor and the
+//! directory entries of its tables; the rebuilt output is a TTC whose fonts share the rebuilt
+//! table data (each face keeps its own `head` for its checksum adjustment). Table data is bounded
+//! by [`MAX_WEB_FONT_BYTES`], the output by [`MAX_WEB_COLLECTION_BYTES`], a collection by
+//! [`MAX_COLLECTION_FACES`] faces and [`MAX_WOFF_TABLES`] tables per face (at most
+//! [`MAX_WOFF_TABLES`] × [`MAX_COLLECTION_FACES`] directory entries).
+//!
+//! Deliberate deviations: the metadata and private blocks are not read (only their offsets are
+//! checked), `totalSfntSize` is only informational (the rebuilt size is what the cap applies to),
+//! and collection versions other than 1.0 and 2.0 are refused.
 
+use std::collections::HashMap;
 use std::io::Read;
 
-use crate::web::{MAX_WEB_FONT_BYTES, MAX_WOFF_TABLES, WebFontError};
+use crate::web::{
+    MAX_COLLECTION_FACES, MAX_WEB_COLLECTION_BYTES, MAX_WEB_FONT_BYTES, MAX_WOFF_TABLES,
+    WebFontError,
+};
 
 /// Most glyphs a transformed `glyf` may declare (the `numGlyphs` field is 16 bits).
 pub const MAX_WOFF2_GLYPHS: usize = 65535;
@@ -121,9 +132,7 @@ pub fn decode_woff2(d: &[u8]) -> Result<Vec<u8>, WebFontError> {
         return Err(BAD);
     }
     let flavor = r.u32()?;
-    if flavor == u32::from_be_bytes(*b"ttcf") {
-        return Err(WebFontError::UnsupportedFormat);
-    }
+    let collection = flavor == u32::from_be_bytes(*b"ttcf");
     let length = r.u32()? as usize;
     let num_tables = usize::from(r.u16()?);
     let reserved = r.u16()?;
@@ -135,7 +144,12 @@ pub fn decode_woff2(d: &[u8]) -> Result<Vec<u8>, WebFontError> {
     let _meta_orig = r.u32()?;
     let priv_off = r.u32()? as usize;
     let priv_len = r.u32()? as usize;
-    if length != d.len() || reserved != 0 || num_tables == 0 || num_tables > MAX_WOFF_TABLES {
+    let max_tables = if collection {
+        MAX_WOFF_TABLES * MAX_COLLECTION_FACES
+    } else {
+        MAX_WOFF_TABLES
+    };
+    if length != d.len() || reserved != 0 || num_tables == 0 || num_tables > max_tables {
         return Err(BAD);
     }
 
@@ -174,6 +188,47 @@ pub fn decode_woff2(d: &[u8]) -> Result<Vec<u8>, WebFontError> {
             len,
         });
     }
+    let mut collection_version = 0u32;
+    let mut fonts: Option<Vec<CollFont>> = None;
+    if collection {
+        collection_version = r.u32()?;
+        if collection_version != 0x0001_0000 && collection_version != 0x0002_0000 {
+            return Err(WebFontError::UnsupportedFormat);
+        }
+        let count = usize::from(r.u255()?);
+        if count == 0 || count > MAX_COLLECTION_FACES {
+            return Err(BAD);
+        }
+        let mut list = Vec::with_capacity(count);
+        for _ in 0..count {
+            // WOFF2 §5.2 CollectionFontEntry: numTables, flavor, index[numTables].
+            let nt = usize::from(r.u255()?);
+            if nt == 0 || nt > MAX_WOFF_TABLES {
+                return Err(BAD);
+            }
+            let font_flavor = r.u32()?;
+            if matches!(&font_flavor.to_be_bytes(), b"ttcf" | b"wOFF" | b"wOF2") {
+                return Err(BAD);
+            }
+            let mut indices: Vec<usize> = Vec::with_capacity(nt);
+            for _ in 0..nt {
+                let index = usize::from(r.u255()?);
+                if index >= entries.len()
+                    || indices
+                        .iter()
+                        .any(|&j| entries[j].tag == entries[index].tag)
+                {
+                    return Err(BAD);
+                }
+                indices.push(index);
+            }
+            list.push(CollFont {
+                flavor: font_flavor,
+                indices,
+            });
+        }
+        fonts = Some(list);
+    }
     let compressed = r.take(comp_len)?;
     if comp_len == 0 {
         return Err(BAD);
@@ -200,6 +255,9 @@ pub fn decode_woff2(d: &[u8]) -> Result<Vec<u8>, WebFontError> {
     for e in &entries {
         slices.push(&stream[at..at + e.len]);
         at += e.len;
+    }
+    if let Some(fonts) = fonts {
+        return decode_collection(collection_version, &entries, &slices, &fonts);
     }
     let find = |tag: &[u8; 4]| entries.iter().position(|e| &e.tag == tag);
 
@@ -625,6 +683,242 @@ fn write_sfnt(flavor: u32, mut tables: Vec<([u8; 4], Vec<u8>)>) -> Res<Vec<u8>> 
     if let Some(at) = head_at {
         let adjust = 0xB1B0_AFBAu32.wrapping_sub(checksum(&out));
         out[at + 8..at + 12].copy_from_slice(&adjust.to_be_bytes());
+    }
+    Ok(out)
+}
+
+/// One face of a WOFF2 collection: its sfnt flavor and the directory entries it uses.
+struct CollFont {
+    flavor: u32,
+    indices: Vec<usize>,
+}
+
+/// Rebuilt table data slots shared by the fonts of a collection.
+struct Slots {
+    data: Vec<Vec<u8>>,
+    bytes: usize,
+}
+
+impl Slots {
+    fn add(&mut self, data: Vec<u8>) -> Res<usize> {
+        self.bytes = self
+            .bytes
+            .checked_add(data.len())
+            .ok_or(WebFontError::TooLarge)?;
+        if self.bytes > MAX_WEB_FONT_BYTES {
+            return Err(WebFontError::TooLarge);
+        }
+        self.data.push(data);
+        Ok(self.data.len() - 1)
+    }
+}
+
+struct RebuiltSlot {
+    x_min: Vec<i16>,
+    glyf: usize,
+    loca: usize,
+}
+
+fn checked_slice<'a>(i: usize, entries: &[Entry], slices: &'a [&'a [u8]]) -> Res<&'a [u8]> {
+    if entries[i].transformed || slices[i].len() != entries[i].orig {
+        return Err(BAD);
+    }
+    Ok(slices[i])
+}
+
+/// Rebuilds a WOFF2 collection into a TTC (WOFF2 §5.2, §5.3).
+fn decode_collection(
+    version: u32,
+    entries: &[Entry],
+    slices: &[&[u8]],
+    fonts: &[CollFont],
+) -> Res<Vec<u8>> {
+    let mut slots = Slots {
+        data: Vec::new(),
+        bytes: 0,
+    };
+    let mut copied: Vec<Option<usize>> = vec![None; entries.len()];
+    let mut rebuilt: HashMap<usize, RebuiltSlot> = HashMap::new();
+    let mut font_tables: Vec<Vec<([u8; 4], usize)>> = Vec::with_capacity(fonts.len());
+    let mut head_slots: Vec<Option<usize>> = Vec::with_capacity(fonts.len());
+    for font in fonts {
+        let find = |tag: &[u8; 4]| {
+            font.indices
+                .iter()
+                .copied()
+                .find(|&i| &entries[i].tag == tag)
+        };
+        let gi = find(b"glyf");
+        let li = find(b"loca");
+        let glyf_xform = gi.is_some_and(|i| entries[i].transformed);
+        let loca_xform = li.is_some_and(|i| entries[i].transformed);
+        if glyf_xform != loca_xform {
+            return Err(BAD);
+        }
+        let rebuilt_glyf = if glyf_xform {
+            let gi = gi.ok_or(BAD)?;
+            let li = li.ok_or(BAD)?;
+            if entries[li].len != 0 {
+                return Err(BAD);
+            }
+            if let std::collections::hash_map::Entry::Vacant(e) = rebuilt.entry(gi) {
+                let r = rebuild_glyf(slices[gi])?;
+                let glyf = slots.add(r.glyf)?;
+                let loca = slots.add(r.loca)?;
+                e.insert(RebuiltSlot {
+                    x_min: r.x_min,
+                    glyf,
+                    loca,
+                });
+            }
+            Some(gi)
+        } else {
+            None
+        };
+        let mut tables = Vec::with_capacity(font.indices.len());
+        let mut head = None;
+        for &i in &font.indices {
+            let e = &entries[i];
+            let slot = if !e.transformed {
+                if &e.tag == b"head" {
+                    if slices[i].len() != e.orig || slices[i].len() < 12 {
+                        return Err(BAD);
+                    }
+                    let mut data = slices[i].to_vec();
+                    data[8..12].fill(0);
+                    let s = slots.add(data)?;
+                    head = Some(s);
+                    s
+                } else if let Some(s) = copied[i] {
+                    s
+                } else {
+                    if slices[i].len() != e.orig {
+                        return Err(BAD);
+                    }
+                    let s = slots.add(slices[i].to_vec())?;
+                    copied[i] = Some(s);
+                    s
+                }
+            } else if &e.tag == b"glyf" {
+                let gi = rebuilt_glyf.ok_or(BAD)?;
+                rebuilt.get(&gi).ok_or(BAD)?.glyf
+            } else if &e.tag == b"loca" {
+                let gi = rebuilt_glyf.ok_or(BAD)?;
+                rebuilt.get(&gi).ok_or(BAD)?.loca
+            } else {
+                let maxp = find(b"maxp").ok_or(BAD)?;
+                let hhea = find(b"hhea").ok_or(BAD)?;
+                let maxp_data = checked_slice(maxp, entries, slices)?;
+                let hhea_data = checked_slice(hhea, entries, slices)?;
+                let data = {
+                    let x_min = match rebuilt_glyf {
+                        Some(gi) => Some(rebuilt.get(&gi).ok_or(BAD)?.x_min.as_slice()),
+                        None => None,
+                    };
+                    rebuild_hmtx(slices[i], maxp_data, hhea_data, x_min)?
+                };
+                slots.add(data)?
+            };
+            tables.push((e.tag, slot));
+        }
+        tables.sort_by_key(|t| t.0);
+        font_tables.push(tables);
+        head_slots.push(head);
+    }
+    write_ttc(version, fonts, &font_tables, &head_slots, &mut slots)
+}
+
+/// Writes the reconstructed TTC: header, per-font offset tables and directories, then the shared
+/// table data on 4-byte boundaries. Every face keeps its own `head` copy so its checksum
+/// adjustment can be computed independently.
+fn write_ttc(
+    version: u32,
+    fonts: &[CollFont],
+    font_tables: &[Vec<([u8; 4], usize)>],
+    head_slots: &[Option<usize>],
+    slots: &mut Slots,
+) -> Res<Vec<u8>> {
+    let n_fonts = fonts.len();
+    let header_len = 12 + 4 * n_fonts + if version == 0x0002_0000 { 12 } else { 0 };
+    let mut dir_offsets = Vec::with_capacity(n_fonts);
+    let mut at = header_len;
+    for tables in font_tables {
+        dir_offsets.push(u32::try_from(at).map_err(|_| BAD)?);
+        at = at
+            .checked_add(12 + 16 * tables.len())
+            .ok_or(WebFontError::TooLarge)?;
+    }
+    let mut data_offsets = Vec::with_capacity(slots.data.len());
+    for data in &slots.data {
+        at = at.checked_add(3).ok_or(WebFontError::TooLarge)? & !3;
+        data_offsets.push(u32::try_from(at).map_err(|_| BAD)?);
+        at = at.checked_add(data.len()).ok_or(WebFontError::TooLarge)?;
+        if at > MAX_WEB_COLLECTION_BYTES {
+            return Err(WebFontError::TooLarge);
+        }
+    }
+    let output_len = at.div_ceil(4) * 4;
+    if output_len > MAX_WEB_COLLECTION_BYTES {
+        return Err(WebFontError::TooLarge);
+    }
+    let mut dirs: Vec<Vec<u8>> = Vec::with_capacity(n_fonts);
+    for (fi, tables) in font_tables.iter().enumerate() {
+        let n = tables.len();
+        let mut entry_selector = 0u16;
+        while (1usize << (entry_selector + 1)) <= n {
+            entry_selector += 1;
+        }
+        let search_range = (1u16 << entry_selector) * 16;
+        let range_shift = n as u16 * 16 - search_range;
+        let mut dir = Vec::with_capacity(12 + 16 * n);
+        dir.extend_from_slice(&fonts[fi].flavor.to_be_bytes());
+        dir.extend_from_slice(&(n as u16).to_be_bytes());
+        dir.extend_from_slice(&search_range.to_be_bytes());
+        dir.extend_from_slice(&entry_selector.to_be_bytes());
+        dir.extend_from_slice(&range_shift.to_be_bytes());
+        for (tag, slot) in tables {
+            let data = &slots.data[*slot];
+            dir.extend_from_slice(tag);
+            dir.extend_from_slice(&checksum(data).to_be_bytes());
+            dir.extend_from_slice(&data_offsets[*slot].to_be_bytes());
+            dir.extend_from_slice(&u32::try_from(data.len()).map_err(|_| BAD)?.to_be_bytes());
+        }
+        dirs.push(dir);
+    }
+    for fi in 0..n_fonts {
+        let Some(head) = head_slots[fi] else {
+            continue;
+        };
+        let mut sum = checksum(&dirs[fi]);
+        for &(_, slot) in &font_tables[fi] {
+            sum = sum.wrapping_add(checksum(&slots.data[slot]));
+        }
+        let adjust = 0xB1B0_AFBAu32.wrapping_sub(sum);
+        slots.data[head][8..12].copy_from_slice(&adjust.to_be_bytes());
+    }
+    let mut out = Vec::with_capacity(output_len);
+    out.extend_from_slice(b"ttcf");
+    out.extend_from_slice(&version.to_be_bytes());
+    out.extend_from_slice(&(n_fonts as u32).to_be_bytes());
+    for o in &dir_offsets {
+        out.extend_from_slice(&o.to_be_bytes());
+    }
+    if version == 0x0002_0000 {
+        out.extend_from_slice(&[0u8; 12]);
+    }
+    for dir in &dirs {
+        out.extend_from_slice(dir);
+    }
+    for (i, data) in slots.data.iter().enumerate() {
+        let target = data_offsets[i] as usize;
+        if out.len() < target {
+            out.resize(target, 0);
+        }
+        out.extend_from_slice(data);
+    }
+    out.resize(output_len, 0);
+    if out.len() > MAX_WEB_COLLECTION_BYTES {
+        return Err(WebFontError::TooLarge);
     }
     Ok(out)
 }
