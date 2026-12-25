@@ -365,3 +365,22 @@ fn memory_faces_match_and_fall_back_without_platform_discovery() {
     let c = FontContext::with_font_data(files);
     assert!(c.is_bundled(c.select_named(&q(400, false), &["DejaVu Serif"])));
 }
+
+#[test]
+fn a_fallback_face_of_bold_text_is_emboldened() {
+    // Only the supplied face has the letter, and only in a regular weight.
+    let c = FontContext::with_font_data(vec![
+        include_bytes!("../fonts/NotoSans-Regular.ttf").to_vec(),
+    ]);
+    let shape = |font: FontId| {
+        let run = c.shape(font, 40.0, "a\u{526}");
+        assert_eq!(run.glyphs[0].font, font);
+        let g = run.glyphs.last().unwrap();
+        assert!(g.font != font && !c.is_bundled(g.font));
+        format!("{:?}", c.glyph_outline(g.font, g.glyph_id, 40.0).unwrap())
+    };
+    let (regular, bold) = (shape(LIBERATION_SANS), shape(LIBERATION_SANS_BOLD));
+    assert!(regular != bold);
+    // The face is loaded by now: the same again.
+    assert!(shape(LIBERATION_SANS) == regular && shape(LIBERATION_SANS_BOLD) == bold);
+}
