@@ -3137,11 +3137,6 @@ pub(crate) fn is_float(child: &BoxNode) -> bool {
         )
 }
 
-/// A block-level in-flow child with `column-span: all` (a float is not a spanner).
-fn is_spanner(child: &BoxNode) -> bool {
-    child.style.column_span == lode_css::ColumnSpan::All && child.style.float == Float::None
-}
-
 /// The used content width of the floating block `child` in a containing block `cbw` wide
 /// (CSS 2.1 §10.3.5): the declared width or shrink-to-fit `min(max(min-content,
 /// available), max-content)`, clamped by `min-width` / `max-width`. Auto horizontal margins
@@ -3904,7 +3899,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let mut one = g.clone();
         one.h.width = columns.width;
         if let BoxContent::Blocks(boxes) = &b.content
-            && boxes.iter().any(is_spanner)
+            && boxes.iter().any(crate::multicol::is_spanner)
         {
             self.flow_multicol_spans(b, boxes, (g, &one), (columns, gap), st);
             return;
@@ -3955,19 +3950,22 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         st: &mut Flowed<'b>,
     ) {
         let spanners: Vec<usize> = (0..boxes.len())
-            .filter(|&i| is_spanner(&boxes[i]))
+            .filter(|&i| crate::multicol::is_spanner(&boxes[i]))
             .take(crate::multicol::MAX_SPANNERS)
             .collect();
         let mut start = 0;
         for end in spanners.iter().copied().chain([boxes.len()]) {
             if start < end {
                 let outer_top = st.content_y.take();
+                let seg_start = st.cursor;
                 let mark = st.children.len();
                 self.flow_blocks_range(b, boxes, start..end, one, st);
+                // An empty segment (only floats) takes no content line, but its floats still
+                // make a column of their own.
                 let seg_top = st.content_y.take();
                 st.content_y = outer_top.or(seg_top);
                 let children = st.children.split_off(mark);
-                if let Some(top) = seg_top
+                if let Some(top) = seg_top.or_else(|| (!children.is_empty()).then_some(seg_start))
                     && !children.is_empty()
                 {
                     let out = crate::multicol::layout_columns(

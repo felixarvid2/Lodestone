@@ -5756,11 +5756,21 @@ task that grows past about 800 changed lines.
   1 infinite, suffix `"/ "` and the `decimal` fallback for zero and negatives; author rules can
   `extends` it. Tests in `lode-css/src/counter_style.rs`, `lode-css/tests/counter_style.rs` and
   `lodestone/tests/counter_style.rs`.
-- [ ] Promote `column-span: all` from nested blocks and floats (CSS Multi-column 1 §3.1)
+- [x] Promote `column-span: all` from nested blocks and floats (CSS Multi-column 1 §3.1)
   A block-level `column-span: all` element nested inside an in-flow block child of a multicol
   container (or inside a float) is promoted to split the column set instead of staying inside a
   column, keeping the existing spanner cap and balancing rules; layout tests for direct, nested
   and float cases and for the cap.
+  Done: `lode_layout::multicol::promote_spanners` walks the box tree iteratively before layout
+  and hoists `column-span: all` blocks from in-flow block wrappers and floats to direct children
+  of their multicol container, splitting each ancestor into fragments around them (cut edges
+  lose margin, border, padding and rounded corners like column slices; out-of-flow children keep
+  their boundary; a side with no content keeps an empty fragment only for a visible start/end
+  edge). Promotion uses the same `MAX_SPANNERS` 64 cap across direct and nested spanners and
+  descends at most 64 wrapper levels; flex, grid, table, replaced, out-of-flow and inner
+  multicol boxes are boundaries. Tests in
+  `lode-layout/src/tests/multicol.rs` (nested, deep, float, float-only segment columns, cap,
+  slice edges) and `lodestone/tests/multicol.rs` (nested and float pixels).
 - [ ] `text-decoration` in vertical writing modes
   Paint and lay out `text-decoration-line`, `text-decoration-style`, `-thickness` and
   `-skip-ink` on vertical lines (vertical columns), with the decoration running along the inline
