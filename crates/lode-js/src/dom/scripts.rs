@@ -385,14 +385,14 @@ macro_rules! hyperlink {
                 let Some(raw) = get(this, $tag, "href")? else {
                     return Ok(JsString::from("").into());
                 };
-                let href = navigation::font_url(&s, &raw)
-                    .or_else(|| url::Url::parse(&raw).ok())
-                    .map_or(raw, Into::into);
+                let href = super::web::hyperlink(&raw, navigation::base_uri(&s), s.charset.get())
+                    .unwrap_or(raw);
                 Ok(JsString::from(href).into())
             },
             |this, args, ctx| {
                 let (id, s) = resource(this, $tag)?;
-                node::set_named_attribute(&s, id, "href", &arg_string(args, 0, ctx)?)?;
+                let value = args.first().cloned().unwrap_or_default().to_string(ctx)?;
+                node::set_named_attribute(&s, id, "href", &value.to_std_string_lossy())?;
                 Ok(JsValue::undefined())
             },
         );

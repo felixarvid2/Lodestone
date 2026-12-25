@@ -1106,6 +1106,11 @@ stream and gives each branch independent bytes. Service workers remain unsupport
 `XMLHttpRequest` supports asynchronous requests with every response type (text, JSON,
 `arraybuffer`, `blob`, `document`), `responseXML` and `overrideMimeType()` through the same Fetch
 host. The text uses the charset of the final MIME type.
+`open()` rejects malformed method tokens and unparseable URLs with a `SyntaxError`
+DOMException and rejects CONNECT, TRACE and TRACK with `SecurityError`. Argument
+conversions and validation precede replacement of the current request. The optional
+username and password undergo Web IDL conversion but do not supply credentials.
+The host still enforces the same method, URL and header restrictions as Fetch.
 It dispatches `readystatechange` and `ProgressEvent` for `loadstart`, `progress`, `load`,
 `error`, `timeout`, `abort` and `loadend`. Once the final response passed its checks the
 host reports the filtered head (`HEADERS_RECEIVED`, status and headers readable) and then
@@ -1194,9 +1199,12 @@ the base host until a new authority is given. Only an initial file drive letter
 is protected from parent segments, and its vertical bar becomes a colon.
 The string API preserves ASCII domain labels beginning with `xn--` even when
 they would fail a Unicode round trip. Non-ASCII names retain IDNA validation.
-These rules also apply to URL inputs for `URLPattern`. No binding here starts a
-load. Fetch and navigation still parse and authorize the serialized input
-independently.
+These rules also apply to URL inputs for `URLPattern` and the `href` getters of
+HTML anchors and areas. Reading a link leaves the content attribute alone. In
+links, HTTP, HTTPS, FTP and file queries use the document's output encoding.
+Unencodable characters become percent-escaped numeric references. Fragments and
+the URL constructor always use UTF-8. No binding here starts a load. Fetch and
+navigation still parse and authorize the serialized input independently.
 `URLSearchParams` preserves duplicates in sequences and sorts stably by UTF-16 name.
 Record keys that coincide after USVString conversion share the first position and
 use the last value. Iterators check their receiver at creation, follow mutations

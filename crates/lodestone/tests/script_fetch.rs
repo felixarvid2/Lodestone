@@ -257,6 +257,45 @@ fn request_guards_and_referrer_policy_apply_before_transport() {
 }
 
 #[test]
+fn xhr_open_distinguishes_syntax_and_forbidden_methods_without_resetting_state() {
+    big_stack(|| {
+        let (mut v, mock) = setup("<!doctype html>");
+        let result = run(
+            &mut v,
+            r#"
+            const x = new XMLHttpRequest(), log = [];
+            x.onreadystatechange = () => log.push(x.readyState);
+            x.open("GET", "/kept");
+            function thrown(run) {
+                try { run(); return "accepted" }
+                catch(e) { return e instanceof DOMException ? e.name + ":" + e.code : e.name }
+            }
+            for (const [method, url] of [
+                ["GET", "http://["], ["POST", "//host:65536"], ["", "/"],
+                ["G ET", "/"], ["GET\n", "/"], ["é", "/"], ["Ā", "/"],
+                ["TRaCe", "/"], ["TRACK", "/"], ["Connect", "http://["]
+            ]) log.push(thrown(() => x.open(method, url)));
+            log.push(thrown(() => x.open("GET", {toString(){throw new RangeError()}})));
+            log.push(thrown(() => new Request("http://[", {}, true)));
+            log.push(thrown(() => x.open("GET", "file:///local")));
+            log.push(thrown(() => x.open("GET", "/sync", false)));
+            x.setRequestHeader("X-Kept", "yes");
+            console.log(log.join(" "), x.readyState);
+            "#,
+        );
+        assert_eq!(
+            result,
+            [concat!(
+                "1 SyntaxError:12 SyntaxError:12 SyntaxError:12 SyntaxError:12 ",
+                "SyntaxError:12 SyntaxError:12 TypeError SecurityError:18 SecurityError:18 ",
+                "SecurityError:18 RangeError TypeError TypeError NotSupportedError:9 1"
+            )]
+        );
+        assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
 fn invalid_options_and_blocked_urls_never_reach_the_fetcher() {
     big_stack(|| {
         let (mut v, mock) = setup("<!doctype html>");

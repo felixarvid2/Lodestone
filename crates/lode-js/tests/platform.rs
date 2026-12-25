@@ -1110,6 +1110,30 @@ fn audio_creation_and_error_delivery_keep_the_original_dom_operations() {
 }
 
 #[test]
+fn links_serialize_like_urls_without_writing_back_on_read() {
+    check(
+        r###"
+        for(const tag of ["a","area"]){
+            const link=d.createElement(tag);
+            link.setAttribute("href","file://host///a/../b");
+            ok(link.href==="file://host///b"&&link.pathname==="///b","empty segments");
+            ok(link.getAttribute("href")==="file://host///a/../b","raw href");
+            link.pathname="//dir/x";
+            ok(link.href==="file://host//dir/x","setter");
+            link.href="https://XN--/foo";
+            ok(link.href==="https://xn--/foo"&&link.hostname==="xn--","ASCII domain");
+            link.href="non-special:opaque  ?x";
+            ok(link.href==="non-special:opaque %20?x","opaque space");
+            link.setAttribute("HREF","http://example.test/a\ud800b");
+            ok(link.href==="http://example.test/a%EF%BF%BDb","surrogate");
+            link.href="http://[";
+            ok(link.href==="http://["&&link.protocol===":","failure");
+        }
+    "###,
+    );
+}
+
+#[test]
 fn link_components_keep_temporary_urls_and_text_off_page_prototypes() {
     check(
         r###"

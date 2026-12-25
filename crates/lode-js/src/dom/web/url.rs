@@ -1,12 +1,12 @@
 //! URL Standard §§ 6.1 and 6.2. The URL and its one live searchParams
-//! object share a record. No URL here is resolved against a local file,
-//! the document or a network client.
+//! object share a record. HTML hyperlinks supply their own document base.
+//! Neither parsing nor serialization initiates navigation.
 use std::cell::RefCell;
 
 use boa_engine::{
     Context, JsData, JsObject, JsResult, JsString, JsValue, NativeFunction, Script, Source,
     js_string,
-    object::{ConstructorBuilder, builtins::JsArray},
+    object::{ConstructorBuilder, FunctionObjectBuilder, builtins::JsArray},
     property::Attribute,
 };
 use boa_gc::{Finalize, Trace};
@@ -14,9 +14,10 @@ use record::Record;
 use url::{form_urlencoded, quirks};
 
 use super::limit;
-use crate::dom::{accessor, getter, illegal, method, navigation::MAX_URL_BYTES, type_error};
+use crate::dom::{Native, illegal, method, navigation::MAX_URL_BYTES, observer, type_error};
 
 mod record;
+pub(in crate::dom) use record::hyperlink;
 
 const MAX_PAIRS: usize = 2048;
 type Pairs = Vec<(String, String)>;
@@ -417,13 +418,36 @@ fn pair_at(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
     })
 }
 
+/// Web IDL gives accessor functions their own names and arities.
+fn attribute(b: &mut ConstructorBuilder<'_>, name: &str, read: Native, write: Option<Native>) {
+    let get = FunctionObjectBuilder::new(b.context().realm(), NativeFunction::from_fn_ptr(read))
+        .name(JsString::from(format!("get {name}")))
+        .length(0)
+        .build();
+    let set = write.map(|f| {
+        FunctionObjectBuilder::new(b.context().realm(), observer::native(f))
+            .name(JsString::from(format!("set {name}")))
+            .length(1)
+            .build()
+    });
+    b.accessor(
+        JsString::from(name),
+        Some(get),
+        set,
+        Attribute::CONFIGURABLE | Attribute::ENUMERABLE,
+    );
+}
+
 pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     let attr = Attribute::WRITABLE | Attribute::CONFIGURABLE;
     let mut b = ConstructorBuilder::new(ctx, NativeFunction::from_fn_ptr(construct_params));
     b.name("URLSearchParams").length(0);
-    getter(&mut b, "size", |t, _, _| {
-        with_params(t, |p| Ok(p.pairs.len().into()))
-    });
+    attribute(
+        &mut b,
+        "size",
+        |t, _, _| with_params(t, |p| Ok(p.pairs.len().into())),
+        None,
+    );
     method(&mut b, "toString", 0, |t, _, _| {
         with_params(t, |p| Ok(text(serialize(&p.pairs)?)))
     });
@@ -444,15 +468,15 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     b.name("URL").length(1);
     macro_rules! parts {
         ($($name:literal),*) => {
-            $(accessor(&mut b, $name, |t, _, _| get(t, $name), |t, a, c| set(t, $name, a, c));)*
+            $(attribute(&mut b, $name, |t, _, _| get(t, $name), Some(|t, a, c| set(t, $name, a, c)));)*
         }
     }
     parts!(
         "href", "protocol", "username", "password", "host", "hostname", "port", "pathname",
         "search", "hash"
     );
-    getter(&mut b, "origin", |t, _, _| get(t, "origin"));
-    getter(&mut b, "searchParams", |t, _, _| params_of(t));
+    attribute(&mut b, "origin", |t, _, _| get(t, "origin"), None);
+    attribute(&mut b, "searchParams", |t, _, _| params_of(t), None);
     method(&mut b, "toString", 0, |t, _, _| get(t, "href"));
     method(&mut b, "toJSON", 0, |t, _, _| get(t, "href"));
     b.static_method(
