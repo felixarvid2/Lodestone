@@ -1,6 +1,6 @@
 //! URL Standard §§ 6.1 and 6.2. The URL and its one live searchParams
-//! object share a record. No URL here is resolved against a local file,
-//! the document or a network client.
+//! object share a record. HTML hyperlinks supply their own document base.
+//! Neither parsing nor serialization initiates navigation.
 use std::cell::RefCell;
 
 use boa_engine::{
@@ -17,6 +17,7 @@ use super::limit;
 use crate::dom::{Native, illegal, method, navigation::MAX_URL_BYTES, observer, type_error};
 
 mod record;
+pub(in crate::dom) use record::hyperlink;
 
 const MAX_PAIRS: usize = 2048;
 type Pairs = Vec<(String, String)>;

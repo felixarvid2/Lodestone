@@ -58,6 +58,7 @@ mod compression;
 mod encoding;
 mod pattern;
 mod url;
+pub(super) use url::hyperlink;
 
 use base64::{
     Engine as _, alphabet,

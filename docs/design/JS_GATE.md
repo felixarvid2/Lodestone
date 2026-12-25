@@ -1191,9 +1191,12 @@ the base host until a new authority is given. Only an initial file drive letter
 is protected from parent segments, and its vertical bar becomes a colon.
 The string API preserves ASCII domain labels beginning with `xn--` even when
 they would fail a Unicode round trip. Non-ASCII names retain IDNA validation.
-These rules also apply to URL inputs for `URLPattern`. No binding here starts a
-load. Fetch and navigation still parse and authorize the serialized input
-independently.
+These rules also apply to URL inputs for `URLPattern` and the `href` getters of
+HTML anchors and areas. Reading a link leaves the content attribute alone. In
+links, HTTP, HTTPS, FTP and file queries use the document's output encoding.
+Unencodable characters become percent-escaped numeric references. Fragments and
+the URL constructor always use UTF-8. No binding here starts a load. Fetch and
+navigation still parse and authorize the serialized input independently.
 `URLSearchParams` preserves duplicates in sequences and sorts stably by UTF-16 name.
 Record keys that coincide after USVString conversion share the first position and
 use the last value. Iterators check their receiver at creation, follow mutations

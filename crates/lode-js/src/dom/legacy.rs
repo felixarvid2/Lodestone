@@ -252,7 +252,12 @@ pub(super) fn html_members(b: &mut ConstructorBuilder<'_>, name: &str) {
                 Ok(JsString::from(url).into())
             },
             |t, args, ctx| {
-                let value = arg_string(args, 0, ctx)?;
+                let value = args
+                    .first()
+                    .cloned()
+                    .unwrap_or_default()
+                    .to_string(ctx)?
+                    .to_std_string_lossy();
                 let (id, s) = html(t, "base")?;
                 node::set_named_attribute(&s, id, "href", &value)?;
                 Ok(JsValue::undefined())
