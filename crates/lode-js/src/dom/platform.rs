@@ -118,6 +118,7 @@ pub(super) fn install(
     ctx: &mut Context,
     lazy: &lazy::Lazy,
     p: &Protos,
+    view: JsObject,
 ) -> JsResult<(JsValue, JsObject)> {
     factory(
         ctx,
@@ -152,7 +153,10 @@ pub(super) fn install(
         .get(boa_engine::js_string!("CSS"), ctx)?
         .as_object()
         .ok_or_else(illegal)?;
-    let captured = nodes.clone();
+    // Ranges use the view binding's private list factory and raw fragments.
+    // Installing Range alone does not install CSSOM View.
+    let captured =
+        boa_engine::object::builtins::JsArray::from_iter([nodes.clone(), view.into()], ctx);
     let ranges = lazy.defer_with(
         ctx,
         &RANGES,
@@ -171,7 +175,7 @@ pub(super) fn install(
             (&global, "HighlightRegistry", lazy::HIDDEN),
             (&css, "highlights", lazy::READ_ONLY | lazy::ENUMERABLE),
         ],
-        Some(captured),
+        Some(captured.into()),
     )?;
     super::elements::install(ctx, lazy, p)?;
     super::image::install(ctx, lazy, p)?;

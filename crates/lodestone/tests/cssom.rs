@@ -786,6 +786,32 @@ fn visible_overflow_is_measured_but_does_not_scroll() {
 }
 
 #[test]
+fn dom_rect_lists_are_indexed_snapshots_for_ranges_and_elements() {
+    big_stack(|| {
+        let (mut v, _) = load("<p>visible</p>");
+        let result = one(
+            &mut v,
+            r#"
+          const p=document.querySelector('p'),r=document.createRange();
+          r.selectNodeContents(p);
+          const lists=[p.getClientRects(),r.getClientRects()];
+          const List=DOMRectList, original=p.getClientRects;
+          Element.prototype.getClientRects=()=>{throw Error("public getter")};
+          window.DOMRectList=function(){throw Error("page constructor")};
+          r.selectNode(p);
+          lists.push(original.call(p),r.getClientRects());
+          p.remove();
+          console.log(lists.every(list=>list instanceof List && !Array.isArray(list)
+            && list.length===1 && list[0] instanceof DOMRect
+            && list.item(0)===list[0] && list.item(1)===null
+            && Array.from(list)[0]===list[0] && Object.keys(list).join()==="0"))
+        "#,
+        );
+        assert_eq!(result, "true");
+    });
+}
+
+#[test]
 fn range_rects_use_laid_out_glyphs_and_selection_is_unpainted() {
     big_stack(|| {
         let (mut v, _) =

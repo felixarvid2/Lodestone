@@ -1005,10 +1005,10 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     let lazy = lazy::Lazy::extend_with_dom(ctx, matrix, rule_style)?;
     reflection::install(ctx, &lazy, &protos)?;
     media::install(ctx, &lazy)?;
-    geometry::install(ctx, &lazy, &protos.element)?;
+    let view = geometry::install(ctx, &lazy, &protos.element)?;
     forms::install(ctx, &lazy, &protos)?;
     tables::install(ctx, &lazy, &protos)?;
-    let (nodes, ranges) = platform::install(ctx, &lazy, &protos)?;
+    let (nodes, ranges) = platform::install(ctx, &lazy, &protos, view)?;
     reporting::install(ctx, &lazy)?;
     touch::install(ctx, &lazy)?;
     web::install_context(ctx)?;
