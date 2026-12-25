@@ -3704,3 +3704,31 @@ fn caches_have_room_for_so_much_and_are_not_for_insecure_pages() {
         assert_eq!(wait(&mut v, 1), ["undefined undefined false"]);
     })
 }
+
+#[test]
+fn performance_entries_answer_through_accessors_of_their_interfaces() {
+    big_stack(|| {
+        let (mut v, m) = setup("<body>");
+        m.respond("https://a.test/one", 200, &[], b"one");
+        check_caches(
+            &mut v,
+            r"
+            const get=(C,k,o)=>Object.getOwnPropertyDescriptor(C.prototype,k).get.call(o);
+            await (await fetch('/one')).text();
+            const [r]=performance.getEntriesByName(a+'one'),[n]=performance.getEntriesByType('navigation');
+            const mark=performance.mark('m',{startTime:5,detail:{x:1}}),own=new PerformanceMark('o',{startTime:7});
+            is('own',[r,n,mark,own].map(e=>Object.getOwnPropertyNames(e).length),[0,0,0,0]);
+            is('entry',[get(PerformanceEntry,'name',r),get(PerformanceEntry,'entryType',r)],[a+'one','resource']);
+            is('times',[get(PerformanceEntry,'startTime',mark),get(PerformanceEntry,'startTime',own)],[5,7]);
+            is('detail',get(PerformanceMark,'detail',mark),{x:1});
+            is('type',[get(PerformanceResourceTiming,'initiatorType',r),get(PerformanceNavigationTiming,'type',n)],['fetch','navigate']);
+            is('duration',n.duration,n.loadEventEnd);
+            is('json',Object.keys(mark.toJSON()),['name','entryType','startTime','duration','detail']);
+            is('json 2',n.toJSON().domInteractive,n.domInteractive);
+            await fails('brand','TypeError',(async()=>get(PerformanceEntry,'name',{}))());
+            // What a page puts in their place is not asked.
+            Object.defineProperty(PerformanceEntry.prototype,'entryType',{get(){bad.push('asked');return 'x'}});
+            is('marks',performance.getEntriesByType('mark').length,1);",
+        );
+    })
+}
