@@ -2072,10 +2072,13 @@ impl ScriptHost {
         };
         let mut nodes = el.js().blocking_wheel_nodes()?;
         nodes.retain(|&n| n == doc.root() || doc.is_inclusive_ancestor(doc.root(), n));
-        nodes.extend(
-            doc.descendants(doc.root())
-                .filter(|&n| has_attr(doc, n, &["onwheel"])),
-        );
+        let name = ["onwheel"];
+        if doc.may_have_handlers(&name) {
+            nodes.extend(
+                doc.descendants(doc.root())
+                    .filter(|&n| has_attr(doc, n, &name)),
+            );
+        }
         let all = |n: &lode_dom::NodeId| {
             doc.element(*n).is_none()
                 || Some(*n) == doc.document_element()
@@ -2118,7 +2121,9 @@ impl ScriptHost {
         attrs: &[&str],
     ) -> bool {
         self.running().is_some_and(|el| {
-            listener(el.js()) || doc.descendants(doc.root()).any(|n| has_attr(doc, n, attrs))
+            listener(el.js())
+                || (doc.may_have_handlers(attrs)
+                    && doc.descendants(doc.root()).any(|n| has_attr(doc, n, attrs)))
         })
     }
 
