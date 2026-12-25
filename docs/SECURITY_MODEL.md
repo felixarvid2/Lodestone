@@ -10,7 +10,10 @@ Last updated: 2026-12-22
   lock, mandatory seccomp and optional Landlock. Cross-origin network subframes are blocked
   by default. With `--remote-frames --allow-network`, a compromised unsandboxed renderer
   can request frames at permitted origins. Each has a separate renderer and network services, and
-  cookies only when it is of the page's site (D25).
+  cookies only when it is of the page's site (D25). One that goes on to another origin gets new ones there,
+  if the CSP of its owner lets a redirect lead to that origin (D27). Such a frame sends the
+  tab elsewhere only from the page's own origin or after a press or key that the parent sent into it, and
+  from a sandbox by its flags (D28).
   The broker limits the tree to eight slots and 48 starts, supplies the outer origin
   chain and refuses delegation through sandboxed slots. Messages between a frame and its parent are
   at most 1 MiB each, 256 and 4 MiB per exchange. The receiving renderer checks the graph of each
@@ -1145,9 +1148,9 @@ documents is not consulted, by design).
   `same-origin` credentials mode, no `no-cors` image or sheet is origin-clean), and
   `X-Frame-Options: SAMEORIGIN` refuses a frame such a document embeds. Unchanged on purpose: CSP
   `'self'`, mixed content and the referrer still use the document URL (the policy's self-origin, as
-  browsers do for sandboxed documents); a script in an opaque document has no network client at all
-  (no `fetch()`, XHR, external scripts or modules: stricter than browsers, which would send
-  `Origin: null`); and an opaque document's canvas treats every non-`data:` image as tainted, even a
+  browsers do for sandboxed documents); the scripts of such a frame load
+  classic scripts and modules and use `fetch()` and XHR as `Origin: null` when the page in the tab has a
+  real origin (D29), but no WebSocket, worker or `blob:` script; and an opaque document's canvas treats every non-`data:` image as tainted, even a
   CORS-approved one (stricter). Credentials
   mode `omit` (and `same-origin` towards another origin) sends and stores no cookies, on top of the cookie
   jar's own third-party policy. The CORS origin and credentials checks cap each value at
@@ -1647,8 +1650,10 @@ started, plus the pool-refusal deadline (10 s) if the full worker queue held it 
 The frame's script services use the frame's own origin: the response URL's for `http(s)`, the
 owner's origin value (never one recomputed from a URL) for `srcdoc`, `about:blank` and `blob:`, a fresh
 opaque origin for `data:` and for a `sandbox` without `allow-same-origin`. A `srcdoc` frame of a
-page loaded with `load_html` (opaque) is therefore opaque too. An opaque origin gets no
-`fetch()`, no external classic scripts and no modules. Scripts, `fetch()` and modules follow the
+page loaded with `load_html` (opaque) is therefore opaque too, and neither the page nor
+any opaque frame in it gets `fetch()`, external classic scripts or modules. An opaque frame of a page
+from the web gets them as a stranger: every server, its own included, sees `Origin: null`, or no
+`Origin` for a classic script, and must answer `*` or `null` for what a script may read (D29). Scripts, `fetch()` and modules follow the
 frame's own CSP (header and `<meta>`, or the parent's for `srcdoc`, `about:blank` and `blob:`), and the
 embedder's `ResourcePolicy`. The parent's policy is the one in force when the frame is created
 (`csp::InForce`): its policy when it was built, plus every `<meta>` policy seen among the
@@ -1698,9 +1703,10 @@ site sends and stores no cookies, even towards its own site. The navigations a f
 for (`location`, `link.click()`, `form.submit()`, `requestSubmit()`; the last one counts) are
 carried out by the view at the next pump, under the rules of the frame's links and forms and
 through every check of a frame navigation, as without user activation: the view only from a
-sandboxed frame with plain `allow-top-navigation` or from an unsandboxed frame that is same-origin
-with the page (a cross-origin frame's script cannot navigate the view this way), never a new view,
-and no download. `location` set to a `javascript:` URL throws, and a frame has no history to go back in.
+sandboxed frame with plain `allow-top-navigation`, or from an unsandboxed frame that is same-origin
+with the page or that the user has used (D28: put the focus in it with a press or Tab, and pressed or
+typed there; a key that lands there because a script took the focus does not count), never a new view,
+and no download. `top.location` and `parent.location` can be set under the same rules. `location` set to a `javascript:` URL throws, and a frame has no history to go back in.
 Frame scripts never run inside a page script: a frame built during a forced layout runs its
 scripts at the next `View::pump`. A script a frame inserts later (from a timer, a listener or a
 promise job) is prepared after that run or event in the frame, with the page's checks (CSP and
@@ -2022,7 +2028,7 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
   shared by both): the frame itself and its descendants, a same-origin ancestor or a
   same-origin frame by name (a sandboxed frame only itself and its descendants), the view only with
   `allow-top-navigation` (or `-by-user-activation` for a click or key; a script's submission has
-  no activation: plain `allow-top-navigation`, or for an unsandboxed frame the page's origin),
+  no activation: plain `allow-top-navigation`, or for an unsandboxed frame the page's origin or earlier use, D28),
   and `_blank` only with `allow-popups` and `allow-popups-to-escape-sandbox`, where
   it navigates the view under the `_top` rule (no new view). Anything else does nothing. A frame
   fires no `invalid` events (an invalid form just does not submit), and a `submit` while the
@@ -3401,7 +3407,8 @@ these facts:
   request has a 10 second deadline. `View::stop` and page destruction cancel pending
   work. The host tracks at most 1000 script elements created by script. Integrity
   metadata is capped at 16 KiB and 64 tokens.
-- **Script Fetch.** Available to HTTP(S) documents with a transport. Opaque pages have no client.
+- **Script Fetch.** Available to HTTP(S) documents with a transport. Opaque pages have no client; an opaque
+  frame of a page from the web has one that sends `Origin: null` (D29).
   Only HTTP(S) URLs without embedded credentials are accepted. Each hop is constrained by URL
   policy, `connect-src` with `default-src` fallback and the embedder's resource policy.
   Removing a CSP meta element cannot revoke restrictions already seen by a script.

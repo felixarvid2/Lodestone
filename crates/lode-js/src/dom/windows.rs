@@ -27,6 +27,7 @@ use boa_engine::{
 use lode_dom::NodeId;
 use url::{Position, Url};
 
+use super::navigation::Other;
 use super::{
     Builder, Shared, events, getter,
     navigation::state::{HistoryState, MAX_DATA_BYTES},
@@ -227,8 +228,12 @@ fn navigator(id: WindowId) -> NativeFunction {
         let url = args
             .first()
             .ok_or_else(|| super::type_error("a URL is required"))?;
-        let iframe = host_of(&s).and_then(|h| h.frame_of(id));
-        super::navigation::navigate_frame(&s, iframe, url, ctx)
+        let other = host_of(&s).and_then(|h| match h.frame_of(id) {
+            Some(iframe) => Some(Other::Frame(iframe)),
+            None if id == h.top() => Some(Other::Top),
+            None => (h.parent_of(h.own()) == Some(id)).then_some(Other::Parent),
+        });
+        super::navigation::navigate_other(&s, other, url, ctx)
     })
 }
 

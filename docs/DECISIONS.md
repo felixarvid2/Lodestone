@@ -490,6 +490,10 @@ engine, and it would run unsandboxed pages inside the browser people use every d
 
 **Revisit** when the engine has a renderer sandbox (D12) or the owner wants the setting of D14.
 
+**Update, 2026-12-25.** The sandboxed renderer of D12 exists, so 0.1.0-alpha.2 runs JavaScript in it by
+default and has an address bar, tabs and a profile of its own. It stays a separate download: the
+owner decided on 2026-12-21 that the setting of D14 is not part of M6.
+
 **Consequences.** People can try the engine without touching Ferrite. The release notes must
 say what it is: a test host with no sandbox and no JavaScript, one process, HTTP/1.1, no
 address bar. A new Lodestone in the alpha is a change of the pinned commit in Ferrite.
@@ -672,3 +676,68 @@ more parser that reads what a compromised renderer wrote.
 **Consequences.** A page may hold up to eight renderers beside its own. The reader of a message checks
 every index and field, so a compromised frame can send only what a script there could have sent. Ports
 (`MessageChannel`) to a frame of another origin remain a gap.
+
+## D27: A frame of another origin may go on to a third, in a new process
+
+Date: 2026-12-24
+
+**Context.** In the sandbox a frame of another origin was held to its first origin, and to its first
+address when the page around it had any CSP. A card payment that the buyer's bank must confirm, and
+a login that goes by way of another host, stopped there with an empty frame.
+
+**Decision.** The frame may go on by redirect, link, script, refresh and form. Each origin gets a
+renderer and services of its own, and the old ones end first. The parent process decides and writes
+who led there. The owner's renderer is asked whether its CSP allows the new origin, and labels messages
+with it from then on. Within its origin a frame goes where it likes, whatever CSP the owner has.
+
+**Alternatives.** Telling the owner the whole address, to compare the paths of its `frame-src` too: the
+address can hold a secret of the bank or the shop. A redirect of an allowed server already escapes
+those paths in CSP, so only the origin is compared. Keeping the old renderer and unlocking its
+origin: a page of one origin could then read what is left of another.
+
+**Consequences.** A payment can go from the shop's frame to a bank and back to the shop. `frame-src` with
+a path holds for the address the owner gives, not for where the frame goes later within that origin.
+A page back at the owner's origin is still in another process, so the two reach each other by messages only.
+The owner may also send its frame there with a form, a link or a script, as a shop opens the bank's
+question about a card, and by a redirect of its own server.
+
+## D28: A frame may send the tab elsewhere after the user has used it
+
+Date: 2026-12-24
+
+**Context.** A payment or login in a frame ends with the whole tab at the shop's receipt, by a link or
+form with the target `_top` or by `top.location`. In the sandbox a frame in its own process could not
+do that at all, and `top.location` and `parent.location` did nothing in any mode.
+
+**Decision.** A frame without a sandbox may do it from the origin of the page in the tab, or once the
+user has gone into it with a press or Tab and pressed or typed there. In a sandbox its flags decide.
+In the process sandbox the parent process decides, from the input that it sent itself.
+
+**Alternatives.** Only within five seconds of a click: the bank's page often waits longer for its
+server. Always, as the standard has it for a frame without a sandbox: an advertisement could then take
+the reader away unasked, which other browsers stop too.
+
+**Consequences.** A frame that the user has clicked in can take the tab to any address that a link in
+it could. The address bar shows where. A key that lands in a frame because a script in it took the
+focus does not count.
+
+## D29: A sandboxed frame uses the network as a stranger
+
+Date: 2026-12-25
+
+**Context.** The scripts of a frame with `sandbox` but without `allow-same-origin` had no network at
+all. Widgets, players and advertisements that a page keeps apart this way stayed empty.
+
+**Decision.** Such a frame of a page from the web loads scripts and modules and uses `fetch()` and XHR.
+Its origin is `null` to every server, the one it came from included. In the process sandbox all its
+subresources go through the service for other origins, which has no cookies, never through the one that
+speaks for the page.
+
+**Alternatives.** The page's own service with a mark on each request: a mistake there would give the
+frame the user's cookies, and the sandbox is there to prevent just that. Text that the embedder loads
+with `load_html` stays without a network, and so do opaque frames in it.
+
+**Consequences.** What the frame may read is what a server gives to anyone (`*` or `null`). In the
+process sandbox its images and style sheets come without cookies too, also those with `SameSite=None`.
+Because that service checks addresses, a sandboxed frame of a site that a public name gives a local
+address loads nothing there. WebSockets, workers and `blob:` scripts stay refused in such a frame.

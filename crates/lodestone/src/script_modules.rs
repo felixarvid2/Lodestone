@@ -36,7 +36,7 @@ use crate::{
     net::{POOL_RETRY_DELAY, Place, ScriptNet, SubmitError, WakeHub, WorkerPool},
     referrer,
     script_fetch::valid_url,
-    script_loader::{Outcome, Request, TIMEOUT},
+    script_loader::{Outcome, Request, TIMEOUT, has_network, speaks_at},
 };
 
 /// Modules fetched per page (inline module scripts are not counted); later ones fail.
@@ -219,7 +219,7 @@ impl Modules {
         let max_bytes = net.limits.source_bytes;
         let wait_left = net.limits.fetch_wait;
         let partition = crate::script_loader::code_partition(net.top_level.as_ref(), &origin);
-        let net = (!origin.is_opaque())
+        let net = has_network(net, &origin)
             .then(|| net.fetcher.clone())
             .flatten()
             .map(|fetcher| {
@@ -278,7 +278,7 @@ impl Modules {
         if self
             .net
             .as_ref()
-            .is_some_and(|net| !net.origin.same_origin(&Origin::of(document)))
+            .is_some_and(|net| !speaks_at(&net.origin, document))
         {
             return None;
         }
@@ -349,7 +349,7 @@ impl Modules {
             if self
                 .net
                 .as_ref()
-                .is_some_and(|net| net.origin.same_origin(&Origin::of(document)))
+                .is_some_and(|net| speaks_at(&net.origin, document))
             {
                 self.enqueue(&request.key, &options, Vec::new());
             }
@@ -384,7 +384,7 @@ impl Modules {
         Some((done, (!failed).then(|| self.sources(keys))))
     }
 
-    /// Whether module scripts can be fetched on this page (a transport and a tuple origin).
+    /// Whether module scripts can be fetched on this page (a transport, and an origin that may use it).
     pub(crate) fn has_network(&self) -> bool {
         self.net.is_some()
     }

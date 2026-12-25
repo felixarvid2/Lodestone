@@ -132,6 +132,15 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-25: gate 1, Ferrite Lodestone 0.1.0-alpha.2 is published, with scripts on in the sandbox and a
+  profile of its own. A new user can start it, and it and an installed Ferrite do not notice each other
+  ([the record](M6_VERIFICATION.md#gate-1-delivery)). It takes another release, from the tested commit.
+- 2026-12-24, late night: gate 2, a frame of another origin may go on to a third, as a card payment does
+  by way of the buyer's bank, and back to the shop's own origin (D27). A CSP around it no longer holds
+  it to one address. The page may send its frame to another origin with a form, a script, a link or a
+  redirect of its own server. A frame may send the tab on, as to the shop's receipt, from the origin
+  of the page or after the user has used it (D28). Hidden frames of other origins run, as silent logins
+  need, and a frame of a full page no longer stays empty for its size.
 - 2026-12-24, evening: gate 2, `javascript:` links run in the document that holds them (D22), as the
   owner decided. Steam's (022) cart takes a game, so 40 of the 50 tasks are done in development runs:
   the number gate 2 asks for, but not a counted run.

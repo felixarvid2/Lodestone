@@ -681,6 +681,10 @@ pub(crate) struct ScriptNet {
     /// The URL of the top-level page, for a frame's requests: cookies are sent and stored only
     /// for a request same-site with it. `None` for the page itself, whose document URL it is.
     pub(crate) top_level: Option<Url>,
+    /// Whether a document with an opaque origin may use the network too: a frame of a page from the
+    /// web, as a `sandbox` without `allow-same-origin` gives it. To every server it is a stranger with
+    /// `Origin: null`. The text that the embedder gives a view as a page, and what is in it, may not.
+    pub(crate) strangers: bool,
     /// The engine's script bounds, which a frame's scripts share with the page's.
     pub(crate) limits: crate::ScriptLimits,
 }
@@ -744,6 +748,7 @@ impl NetState {
             fetcher: self.fetcher.clone(),
             policy: self.policy.clone(),
             top_level: None,
+            strangers: false,
             limits: crate::ScriptLimits::default(),
         }
     }

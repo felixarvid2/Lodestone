@@ -55,6 +55,12 @@ enum Action {
         /// `window.open()`: a name no frame has is a new view, not this one.
         open: bool,
     },
+    /// A script of a frame sent an ancestor elsewhere: `_top` or `_parent`.
+    Above {
+        url: Url,
+        target: &'static str,
+        referrer: Box<NavReferrer>,
+    },
 }
 
 /// What a script of a frame document asks the view for.
@@ -239,7 +245,10 @@ impl ScriptNavigation {
                     request => request,
                 };
                 let action = match request {
-                    Request::Frame { .. } | Request::LinkScript(_) => return,
+                    // The page is its own top.
+                    Request::Frame { .. } | Request::Above { .. } | Request::LinkScript(_) => {
+                        return;
+                    }
                     Request::Load { url, replace } => {
                         let mut entry = HistoryEntry::new(url, Source::Url);
                         entry.referrer = Some(Box::new(NavReferrer {
@@ -340,6 +349,14 @@ impl ScriptNavigation {
                         }));
                         Action::Load { entry, replace }
                     }
+                    Request::Above { top, url } => Action::Above {
+                        url,
+                        target: if top { "_top" } else { "_parent" },
+                        referrer: Box::new(NavReferrer {
+                            source: from.clone(),
+                            policy,
+                        }),
+                    },
                     Request::Traverse(0) => Action::Traverse(0),
                     Request::Traverse(_) | Request::Frame { .. } => return,
                     Request::LinkScript(node) => {
@@ -391,6 +408,16 @@ impl ScriptNavigation {
                 url: entry.url,
                 target: None,
                 referrer: entry.referrer,
+                open: false,
+            },
+            Action::Above {
+                url,
+                target,
+                referrer,
+            } => FrameAction::Go {
+                url,
+                target: Some(target.into()),
+                referrer: Some(referrer),
                 open: false,
             },
             // A frame downloads nothing.
@@ -667,6 +694,7 @@ impl View {
             return;
         };
         match action {
+            Action::Above { .. } => {}
             Action::Load { entry, replace } => {
                 let target = if replace {
                     NavTarget::Replace(entry)
