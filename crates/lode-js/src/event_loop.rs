@@ -71,7 +71,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Instant;
 
 use boa_engine::builtins::promise::{OperationType, Promise};
@@ -200,6 +200,8 @@ pub(crate) struct Microtasks {
     deadline: Cell<Option<Instant>>,
     stop: Cell<Option<Stop>>,
     dropped_other: Cell<usize>,
+    /// How many checkpoints have ended.
+    ended: Cell<u64>,
     /// The location of the job whose error is the checkpoint's (see [`Self::take_error`]).
     error: RefCell<Option<JobError>>,
 }
@@ -222,6 +224,7 @@ impl Microtasks {
             deadline: Cell::new(None),
             stop: Cell::new(None),
             dropped_other: Cell::new(0),
+            ended: Cell::new(0),
             error: RefCell::new(None),
         }
     }
@@ -243,6 +246,11 @@ impl Microtasks {
         self.deadline.set(deadline);
     }
 
+    /// Ends a checkpoint.
+    pub(crate) fn end(&self) {
+        self.ended.set(self.ended.get() + 1);
+    }
+
     pub(crate) fn deadline(&self) -> Option<Instant> {
         self.deadline.get()
     }
@@ -259,6 +267,11 @@ impl Microtasks {
 
 /// The deadline of the running task, for a binding that waits.
 struct Clock(Rc<Microtasks>);
+
+/// A number that changes at the end of each microtask checkpoint, for what lasts until then.
+pub(crate) fn turn(ctx: &Context) -> u64 {
+    ctx.get_data::<Clock>().map_or(0, |c| c.0.ended.get())
+}
 
 /// Moves the deadline of the running task, after `ctx` waited `time` for the host.
 pub(crate) fn extend_deadline(ctx: &mut Context, time: std::time::Duration) {
@@ -805,6 +818,36 @@ pub(crate) fn scheduled(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsR
     clear_timer(args, ctx)
 }
 
+/// Runs a function of a binding as a task of its own, after so many milliseconds. False in a
+/// context without an event loop. No clamp for nested timers or hidden pages, and no cap: a
+/// binding queues one at a time.
+pub(crate) fn later(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let Ok(st) = state(ctx) else {
+        return Ok(false.into());
+    };
+    let callback = args.first().and_then(JsValue::as_callable);
+    let callback = callback.ok_or_else(|| range_error("no task"))?;
+    let delay = args.get(1).and_then(JsValue::as_number).unwrap_or(0.) as u64;
+    let id = st.next_id.get();
+    let next = id.checked_add(1).filter(|n| *n <= i32::MAX as u32);
+    st.next_id
+        .set(next.ok_or_else(|| range_error("timer ids exhausted"))?);
+    let mut timer = Timer {
+        priority: Some(1),
+        location: crate::origin::stack_location(ctx),
+        callback,
+        args: Vec::new(),
+        due: st.now.get().saturating_add(delay),
+        interval: None,
+        nesting: st.nesting.get(),
+        scheduled: false,
+        seq: st.new_seq(),
+    };
+    st.schedule_timer(id, &mut timer);
+    st.timers.borrow_mut().insert(id, timer);
+    Ok(true.into())
+}
+
 fn clear_timer(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let st = state(ctx)?;
     let Some(v) = args.first() else {
@@ -1043,7 +1086,7 @@ fn install(ctx: &mut Context, state: Rc<LoopState>) -> JsResult<()> {
         .ok_or_else(|| JsNativeError::typ().with_message("user timing"))?
         .call(&JsValue::undefined(), &[performance, phase.into()], ctx)?;
     ctx.insert_data(DetachedMark(detached_mark));
-    // `f(...a)` is a bytecode call: the callback runs inside the budgeted evaluation of the
+    // `f()` is a bytecode call: the callback runs inside the budgeted evaluation of the
     // script that calls the trampoline, not on Boa's synchronous native path.
     let maker = Script::parse(
         Source::from_bytes(include_str!("trampoline.js").as_bytes()),
@@ -1055,7 +1098,11 @@ fn install(ctx: &mut Context, state: Rc<LoopState>) -> JsResult<()> {
     let maker = maker
         .as_callable()
         .ok_or_else(|| JsNativeError::typ().with_message("trampoline maker"))?;
-    let trampoline = maker.call(&JsValue::undefined(), &[take.into()], ctx)?;
+    let reflect = ctx.global_object().get(js_string!("Reflect"), ctx)?;
+    let reflect = reflect.as_object();
+    let apply = reflect.ok_or_else(|| JsNativeError::typ().with_message("Reflect"))?;
+    let apply = apply.get(js_string!("apply"), ctx)?;
+    let trampoline = maker.call(&JsValue::undefined(), &[take.into(), apply], ctx)?;
     ctx.register_global_property(
         js_string!(TRAMPOLINE),
         trampoline,
@@ -1087,6 +1134,22 @@ pub struct Loop<'c> {
     tasks: VecDeque<Task>,
     /// Messages of unhandled rejections the host has not taken yet.
     unhandled: Vec<String>,
+    alive: Rc<()>,
+}
+
+/// Whether a loop is still there. Its realm can stay for as long as something of the agent has
+/// an object of it.
+#[derive(Clone, Debug)]
+pub(crate) struct Alive(Weak<()>);
+
+impl Alive {
+    pub(crate) fn of(ctx: &Context) -> Option<Self> {
+        ctx.get_data::<Self>().map(|a| (*a).clone())
+    }
+
+    pub(crate) fn get(&self) -> bool {
+        self.0.strong_count() > 0
+    }
 }
 
 impl std::fmt::Debug for Loop<'_> {
@@ -1147,6 +1210,7 @@ impl EventLoop {
                 micro: el.micro,
                 tasks: el.tasks,
                 unhandled: el.unhandled,
+                alive: el.alive,
             })
         })?
     }
@@ -1180,12 +1244,15 @@ impl<'c> Loop<'c> {
         install(&mut js.ctx, state.clone()).expect("defining the timer globals on a fresh realm");
         js.ctx.insert_data(CurrentLocation(state.location.clone()));
         js.ctx.insert_data(Clock(micro.clone()));
+        let alive = Rc::new(());
+        js.ctx.insert_data(Alive(Rc::downgrade(&alive)));
         Self {
             js,
             state,
             micro,
             tasks: VecDeque::new(),
             unhandled: Vec::new(),
+            alive,
         }
     }
 

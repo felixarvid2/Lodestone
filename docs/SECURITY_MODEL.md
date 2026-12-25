@@ -2855,7 +2855,11 @@ entries count towards the bytes. Records are kept natively in key order. A trans
 none of them when it begins: it holds only its own changes, which may reach twice the area's cap
 (plus 64 KiB) before a request fails, and a commit applies them only if the result fits and no
 other commit changed the database since. After such a commit every read or write of the older
-transaction fails with `AbortError`. Each database allows 16 object stores with 16 indexes per
+transaction fails with `AbortError`. Each request is answered in a task of its own, and a transaction
+takes requests from its creation, or an event of its, until the microtasks after that are done. A
+transaction that writes waits for those of other documents on the same database, and they for it. A
+document that is gone holds nobody up, and one whose transaction does not end does so for ten seconds;
+the commit's own check decides then. Each database allows 16 object stores with 16 indexes per
 store. Names and key paths allow 256 UTF-16 units. Key-path lists allow 16 paths, keys allow 8192
 string or binary bytes, 256 components, arrays of length 32 and depth 8. Multi-entry indexes
 allow 128 values per record. A record whose index keys are over a limit is refused by a unique

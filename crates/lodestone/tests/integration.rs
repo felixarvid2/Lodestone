@@ -239,6 +239,8 @@ mod images;
 mod incremental_relayout;
 #[path = "incremental_restyle.rs"]
 mod incremental_restyle;
+#[path = "indexed_tasks.rs"]
+mod indexed_tasks;
 #[path = "individual_transforms.rs"]
 mod individual_transforms;
 #[path = "inline_look.rs"]
