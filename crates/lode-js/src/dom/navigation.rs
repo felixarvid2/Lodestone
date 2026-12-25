@@ -228,13 +228,18 @@ impl Navigation {
         (self.schedule)(&doc, &self.url, req);
         Ok(JsValue::undefined())
     }
+    /// Whether `url` differs from that of the document at most in the fragment.
+    fn same_document(&self, url: &Url) -> bool {
+        url[..url::Position::AfterQuery] == self.url[..url::Position::AfterQuery]
+    }
     /// Navigates the page as `location` does. A page that goes on before it has loaded, without
     /// the user having asked for it, replaces its history entry (HTML, "Location-object
     /// navigate"): Back would only lead to a page that leaves again.
     fn go(&mut self, s: &Shared, url: Url, replace: bool, ctx: &Context) -> JsResult<JsValue> {
         let replace = replace || !(self.loaded || super::permissions::activation(ctx).0);
-        let same = url[..url::Position::AfterQuery] == self.url[..url::Position::AfterQuery];
-        if self.fragments_now && same && (url.fragment().is_some() || self.url.fragment().is_some())
+        if self.fragments_now
+            && self.same_document(&url)
+            && (url.fragment().is_some() || self.url.fragment().is_some())
         {
             return self.go_to_fragment(s, url, replace);
         }
@@ -341,9 +346,21 @@ fn text(shared: &Shared, v: &JsValue, ctx: &mut Context) -> JsResult<String> {
 
 fn resolve(shared: &Shared, n: &Navigation, input: &str) -> JsResult<Url> {
     let doc = shared.doc()?;
-    (n.base)(&doc, &n.url)
-        .join(input)
-        .map_err(|_| shared.exc("SyntaxError", "invalid URL"))
+    join(&doc, &(n.base)(&doc, &n.url), input)
+        .ok_or_else(|| shared.exc("SyntaxError", "invalid URL"))
+}
+
+/// A reference of the document `doc`: its query is in the encoding of that.
+fn join(doc: &lode_dom::Document, base: &Url, input: &str) -> Option<Url> {
+    let charset = doc.charset();
+    if input.is_ascii() || !super::encodes(charset) {
+        return base.join(input).ok();
+    }
+    Url::options()
+        .base_url(Some(base))
+        .encoding_override(Some(&|text: &str| super::encode_text(text, charset).into()))
+        .parse(input)
+        .ok()
 }
 
 fn check_url(shared: &Shared, url: &Url) -> JsResult<()> {
@@ -475,6 +492,21 @@ pub(super) fn follow(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
     };
     if blank && !activated {
         return Ok(false.into());
+    }
+    // A link of this document to a place in it: there at once, as with `location.hash`.
+    if let Some(id) = node
+        && matches!(name.as_str(), "" | "_self")
+        && url.fragment().is_some()
+        && !super::read(&shared, id, |d| {
+            d.element(id).is_some_and(|e| e.attr("download").is_some())
+        })?
+    {
+        let handle = nav(&shared)?;
+        let mut n = handle.borrow_mut();
+        if n.fragments_now && n.same_document(&url) {
+            n.go_to_fragment(&shared, url, false)?;
+            return Ok(true.into());
+        }
     }
     nav(&shared)?.borrow_mut().request(
         &shared,
@@ -736,8 +768,7 @@ pub(super) fn request_url(s: &Shared, input: &str) -> JsResult<Url> {
 }
 
 pub(super) fn font_url(s: &Shared, input: &str) -> Option<Url> {
-    let navigation = s.navigation.borrow();
-    resolve(s, &navigation.as_ref()?.borrow(), input).ok()
+    base_uri(s)?.join(input).ok()
 }
 
 pub(super) fn base_uri(s: &Shared) -> Option<Url> {

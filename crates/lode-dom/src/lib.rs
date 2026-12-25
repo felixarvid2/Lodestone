@@ -29,6 +29,7 @@ pub mod numeric;
 mod observations;
 pub mod positions;
 mod shadow;
+mod stamps;
 mod style_sheets;
 pub use name_filter::NameFilter;
 pub use node_map::{NodeHasher, NodeHashing, NodeMap, NodeSet};
@@ -36,6 +37,7 @@ pub use observations::Observation;
 pub use shadow::{
     FlatChildren, FlatDescendants, MAX_SHADOW_SHEET_BYTES, MAX_SHADOW_SHEETS, ShadowInit,
 };
+pub use stamps::Epoch;
 pub use style_sheets::{
     MAX_STYLE_RULE_BYTES, MAX_STYLE_RULE_TOTAL_BYTES, MAX_STYLE_RULES, StyleRulesError,
 };
@@ -677,7 +679,10 @@ pub struct Document {
     edit_range: Option<positions::PositionHandle>,
     highlights: Vec<(std::sync::Arc<str>, positions::HighlightRange)>,
     design_mode: bool,
+    /// The name of the encoding it was read in; `None` is UTF-8.
+    charset: Option<&'static str>,
     tree_revision: u64,
+    stamps: stamps::Stamps,
     canvas_epochs: NodeMap<u32>,
     layers: Vec<(NodeId, Layer)>,
     invoker_targets: HashMap<(NodeId, InvokerTarget), NodeId>,
@@ -773,7 +778,9 @@ impl Document {
             edit_range: None,
             highlights: vec![],
             design_mode: false,
+            charset: None,
             tree_revision: 0,
+            stamps: Default::default(),
             canvas_epochs: NodeMap::default(),
             layers: vec![],
             invoker_targets: HashMap::new(),
@@ -1260,8 +1267,8 @@ impl Document {
     /// Call it at a point where no pass is walking the tree, with no id of a freed node still
     /// needed: ids that the caller holds across the call and must keep go in `keep`. A call
     /// while mutation records are unread frees nothing (they may name detached nodes).
-    /// Cost: the candidate list and, when a node on it is detached, the freed nodes, the kept
-    /// ones and their ancestors.
+    /// Cost: the candidate list and, when a node on it is detached, the nodes of those components,
+    /// or the kept nodes and their ancestors if they are fewer.
     pub fn collect_keeping(&mut self, keep: &[NodeId]) -> usize {
         if self.candidates.is_empty() || self.has_pending_mutations() || self.has_observations() {
             return 0;
@@ -1275,37 +1282,20 @@ impl Document {
         if self.candidates.is_empty() {
             return 0;
         }
-        let mut kept_roots: NodeSet = NodeSet::default();
-        // The nodes whose root is known.
-        let mut seen_nodes = vec![false; self.nodes.len()];
-        let held = self
-            .pins
-            .keys()
-            .copied()
-            .chain(keep.iter().copied())
+        let mut candidates = std::mem::take(&mut self.candidates);
+        candidates.sort_unstable();
+        candidates.dedup();
+        let others: NodeSet = (keep.iter().copied())
             .chain(self.positions.held())
             .chain(
                 [self.hover, self.active, self.focus, self.target]
                     .into_iter()
                     .flatten(),
-            );
-        for h in held {
-            if self.get(h).is_none() {
-                continue;
-            }
-            let mut top = h;
-            while !std::mem::replace(&mut seen_nodes[top.index()], true) {
-                match self.nodes[top.index()].parent {
-                    Some(p) => top = p,
-                    None => {
-                        kept_roots.insert(top);
-                    }
-                }
-            }
-        }
-        let mut candidates = std::mem::take(&mut self.candidates);
-        candidates.sort_unstable();
-        candidates.dedup();
+            )
+            .collect();
+        let kept_roots = self
+            .held_among(&candidates, &others)
+            .unwrap_or_else(|| self.held_roots(&others));
         let mut freed = Vec::new();
         for c in candidates {
             let Some(n) = self.get(c) else { continue };
@@ -1322,6 +1312,46 @@ impl Document {
         self.live -= freed.len();
         self.form.forget(&freed);
         freed.len()
+    }
+
+    /// Those of the detached `roots` with a node that is pinned or in `others` below them. `None`
+    /// when they have more nodes than there are such nodes: a page can hold on to a few detached
+    /// elements and have a wrapper for each of a large document.
+    fn held_among(&self, roots: &[NodeId], others: &NodeSet) -> Option<NodeSet> {
+        let mut left = self.pins.len() + others.len();
+        let mut kept = NodeSet::default();
+        for &root in roots {
+            for n in self.descendants(root) {
+                left = left.checked_sub(1)?;
+                if self.pins.contains_key(&n) || others.contains(&n) {
+                    kept.insert(root);
+                    break;
+                }
+            }
+        }
+        Some(kept)
+    }
+
+    /// The roots of the trees with a node that is pinned or in `others`.
+    fn held_roots(&self, others: &NodeSet) -> NodeSet {
+        let mut kept = NodeSet::default();
+        // The nodes whose root is known.
+        let mut seen = vec![false; self.nodes.len()];
+        for &h in self.pins.keys().chain(others) {
+            if self.get(h).is_none() {
+                continue;
+            }
+            let mut top = h;
+            while !std::mem::replace(&mut seen[top.index()], true) {
+                match self.nodes[top.index()].parent {
+                    Some(p) => top = p,
+                    None => {
+                        kept.insert(top);
+                    }
+                }
+            }
+        }
+        kept
     }
 
     /// Frees `root` and its descendants, and adds them to `freed`.
@@ -1469,6 +1499,7 @@ impl Document {
         }
         self.forget_style_sheets(&m);
         self.shadow_change(&m);
+        self.note_change(&m);
         self.react(&m, old);
         self.observe_change(&m, old, previous, next);
         self.log_only(m);
@@ -1950,6 +1981,7 @@ impl Document {
         } else {
             let index = u32::try_from(self.nodes.len()).expect("too many DOM nodes");
             self.nodes.push(Self::raw(data, 0));
+            self.stamps.grow();
             NodeId {
                 index,
                 generation: 0,
@@ -2352,6 +2384,7 @@ impl Document {
         } else {
             // While a parser builds the tree.
             self.tree_revision = self.tree_revision.wrapping_add(1);
+            self.note_children(parent, &[child]);
         }
         for t in targets {
             self.log_state_chain(t);
@@ -3238,6 +3271,39 @@ mod tests {
         assert_eq!(d.collect(), 2);
         assert!(d.get(inner).is_none());
         assert!(!d.pin(inner), "a stale id cannot be pinned");
+    }
+
+    /// The two ways to find what is held give the same.
+    #[test]
+    fn held_components_are_found_from_either_side() {
+        let mut d = Document::new();
+        let mut roots = Vec::new();
+        for i in 0..12 {
+            let root = d.create_element("div", vec![]);
+            let inner = d.create_element("p", vec![]);
+            let text = d.create_text("x");
+            d.append_child(root, inner).unwrap();
+            d.append_child(inner, text).unwrap();
+            if i % 4 < 2 {
+                assert!(d.pin(if i % 4 == 0 { root } else { text }));
+            }
+            roots.push(root);
+        }
+        let main = d.create_element("html", vec![]);
+        d.append_child(d.root(), main).unwrap();
+        for _ in 0..40 {
+            let e = d.create_element("b", vec![]);
+            d.append_child(main, e).unwrap();
+            d.pin(e);
+        }
+        let others: NodeSet = [roots[2]].into_iter().collect();
+        let among = d.held_among(&roots, &others).expect("few enough");
+        let mut all = d.held_roots(&others);
+        all.remove(&d.root());
+        assert_eq!(among, all);
+        assert_eq!(among.len(), 7);
+        assert_eq!(d.collect_keeping(&[roots[2]]), 15);
+        assert_eq!(d.collect(), 3);
     }
 
     #[test]

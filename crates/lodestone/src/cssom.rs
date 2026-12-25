@@ -1287,7 +1287,7 @@ type GeometryKey = (u64, u64, u64, [u32; 2]);
 
 /// The page and the rendering environment of a script run, in the layout slot of the context.
 pub(crate) struct PageHost {
-    page: Page,
+    page: Box<Page>,
     env: FlushEnv,
     /// The scrolled and sticky tree, with the counters it was made at.
     tree: Option<(GeometryKey, LayoutTree)>,
@@ -2042,6 +2042,10 @@ pub(crate) struct ParseHost {
     /// Whether `cache` was made with the `style` attributes, which the policy can forbid.
     inline_styles: bool,
     cache: Option<(StyledDocument, LayoutTree, Boxes)>,
+    /// The layout in `cache` is older than its styles.
+    layout_waits: bool,
+    /// The scroll offsets may be past the end of what is there now.
+    unclamped: bool,
     /// Where the styles go in the end, for the page that is built then.
     left: Rc<RefCell<Option<ParseStyles>>>,
 }
@@ -2117,11 +2121,33 @@ impl ParseHost {
             dirty: crate::dirty::DirtySet::default(),
             inline_styles: true,
             cache: None,
+            layout_waits: false,
+            unclamped: false,
         }
     }
 
     /// Brings the cached styles and layout up to date with `doc`.
     fn refresh(&mut self, doc: &mut Document) -> Result<(), LayoutError> {
+        self.refresh_styles(doc, true)?;
+        if self.layout_waits
+            && let Some((styles, layout, boxes)) = &mut self.cache
+        {
+            // Not for styles that depend on it: those never leave it waiting.
+            *layout = lay_out(doc, styles, &self.fonts, self.viewport, &self.blocks);
+            *boxes = Boxes::default();
+            self.layout_waits = false;
+        }
+        if std::mem::take(&mut self.unclamped)
+            && let Some((_, layout, _)) = &self.cache
+        {
+            self.scroll.borrow_mut().clamp(layout);
+        }
+        Ok(())
+    }
+
+    /// Brings the cached styles up to date with `doc`, and the layout with `with_layout`.
+    /// Without, the layout may be left to wait.
+    fn refresh_styles(&mut self, doc: &mut Document, with_layout: bool) -> Result<(), LayoutError> {
         // The parser builds the tree without a mutation log; turning it on here lets the next
         // query know whether anything changed since (a changed tree is logged, the log is
         // capped). The log is emptied again when the page is built.
@@ -2174,10 +2200,24 @@ impl ParseHost {
                 &sheets,
                 (&self.fonts, self.viewport, &self.environment, &self.blocks),
                 &mut self.dirty,
-                (styles, layout),
+                (styles, layout, self.layout_waits),
+                with_layout,
             )
         });
-        let (styles, layout) = updated.unwrap_or_else(|| {
+        let (styles, layout, waits) = updated.unwrap_or_else(|| {
+            if !with_layout && !lode_css::needs_container_pass(doc, &sheets) {
+                let styles = lode_css::compute_styles_again(
+                    doc,
+                    &sheets,
+                    self.viewport.style_viewport(),
+                    &lode_css::ContainerSizes::new(),
+                    &crate::fonts::FontUnits::new(&self.fonts),
+                    &lode_css::Overrides::default(),
+                    &self.environment,
+                    &StyledDocument::new(0),
+                );
+                return (styles, no_layout(self.viewport), true);
+            }
             let (styles, layout, _, _) = crate::style_and_layout(
                 doc,
                 &sheets,
@@ -2189,8 +2229,10 @@ impl ParseHost {
                 (&self.blocks, &lode_layout::ImageMap::new()),
                 crate::ScrollView::none(),
             );
-            (styles, layout)
+            (styles, layout, false)
         });
+        self.layout_waits = waits;
+        self.unclamped = true;
         self.dirty.clear();
         self.inline_styles = inline_styles;
         self.faces = author
@@ -2212,6 +2254,15 @@ impl ParseHost {
         f: impl FnOnce(&Snapshot<'_>) -> R,
     ) -> Result<R, LayoutError> {
         self.refresh(doc)?;
+        self.snapshot(doc, f)
+    }
+
+    /// `f` of the styles and the layout as they are.
+    fn snapshot<R>(
+        &self,
+        doc: &Document,
+        f: impl FnOnce(&Snapshot<'_>) -> R,
+    ) -> Result<R, LayoutError> {
         let (styles, layout, boxes) = self.cache.as_ref().ok_or_else(gone)?;
         let scroll = self.scroll.borrow();
         let tree = (!scroll.offsets.is_empty())
@@ -2260,7 +2311,8 @@ fn restyle(
 
 /// The styles and layout of `doc`, given those from before the changes in `dirty`: what a
 /// rendering update of a page does (see `flush_page_once`), without transitions, images and web
-/// fonts, which there are none of yet. `None` when everything has to be made again.
+/// fonts, which there are none of yet. `None` when everything has to be made again. The flags:
+/// whether the layout is older than its styles, and whether it has to be up to date.
 fn update(
     doc: &Document,
     sheets: &[&lode_css::Stylesheet],
@@ -2271,8 +2323,9 @@ fn update(
         &lode_layout::LayoutCache,
     ),
     dirty: &mut crate::dirty::DirtySet,
-    (mut styles, mut layout): (StyledDocument, LayoutTree),
-) -> Option<(StyledDocument, LayoutTree)> {
+    (mut styles, mut layout, waits): (StyledDocument, LayoutTree, bool),
+    with_layout: bool,
+) -> Option<(StyledDocument, LayoutTree, bool)> {
     let outcome = restyle(
         doc,
         sheets,
@@ -2280,25 +2333,49 @@ fn update(
         dirty,
         &mut styles,
     )?;
-    let kept = !dirty.needs_layout()
+    let kept = !waits
+        && !dirty.needs_layout()
         && (outcome.kind == lode_css::ChangeKind::None
             || (outcome.kind < lode_css::ChangeKind::Layout
                 && lode_layout::repaint_styles(&mut layout, doc, &styles, &outcome.painted)
                     .is_some()));
+    if !kept && !with_layout && styles.container_sizes().is_none() {
+        return Some((styles, layout, true));
+    }
     if !kept {
-        (layout, _) = lode_layout::layout_with_images(
-            doc,
-            &styles,
-            fonts,
-            viewport.css_size(),
-            Some(blocks),
-            &lode_layout::ImageMap::new(),
-        );
+        layout = lay_out(doc, &styles, fonts, viewport, blocks);
         if !crate::container_sizes_hold(doc, &styles, &layout, crate::ScrollView::none()) {
             return None;
         }
     }
-    Some((styles, layout))
+    Some((styles, layout, false))
+}
+
+/// The layout of a document that is still being parsed: without images.
+fn lay_out(
+    doc: &Document,
+    styles: &StyledDocument,
+    fonts: &FontContext,
+    viewport: ViewConfig,
+    blocks: &lode_layout::LayoutCache,
+) -> LayoutTree {
+    let images = lode_layout::ImageMap::new();
+    let size = viewport.css_size();
+    lode_layout::layout_with_images(doc, styles, fonts, size, Some(blocks), &images).0
+}
+
+/// What stands for the layout of a document that has not been laid out.
+fn no_layout(viewport: ViewConfig) -> LayoutTree {
+    let size = viewport.css_size();
+    LayoutTree {
+        root: None,
+        viewport: size,
+        document_height: size.height,
+        document_width: size.width,
+        canvas_background: lode_css::Color::TRANSPARENT,
+        scroll_offsets: NodeMap::default(),
+        tree_order: lode_layout::TreeOrder::default(),
+    }
 }
 
 /// During parsing this is transferred to the real page at commit. Afterwards
@@ -2316,6 +2393,23 @@ impl ScrollState {
     pub(crate) fn moved(&self) -> bool {
         self.x != 0.0 || self.y != 0.0 || !self.offsets.is_empty() || self.smooth.active()
     }
+
+    /// Takes back what is scrolled past the end in another `layout`.
+    fn clamp(&mut self, layout: &LayoutTree) {
+        let (width, height) = (layout.viewport.width, layout.viewport.height);
+        self.x = self
+            .x
+            .min(lode_layout::scroll_range(layout.document_width, width));
+        self.y = self
+            .y
+            .min(lode_layout::scroll_range(layout.document_height, height));
+        if !self.offsets.is_empty() {
+            let containers = lode_layout::scroll_containers(layout).into_iter();
+            let old = std::mem::take(&mut self.offsets);
+            let kept = containers.filter_map(|c| Some((c.node, c.clamp(*old.get(&c.node)?))));
+            self.offsets = kept.filter(|(_, off)| *off != (0.0, 0.0)).collect();
+        }
+    }
 }
 
 impl LayoutHost for ParseHost {
@@ -2323,7 +2417,7 @@ impl LayoutHost for ParseHost {
         &mut self,
         doc: &mut Document,
     ) -> Result<Vec<lode_css::FontFaceRule>, LayoutError> {
-        self.refresh(doc)?;
+        self.refresh_styles(doc, false)?;
         Ok(self.faces.clone())
     }
     fn hits(&mut self, doc: &mut Document, x: f32, y: f32) -> Result<Vec<NodeId>, LayoutError> {
@@ -2453,10 +2547,13 @@ impl LayoutHost for ParseHost {
                 scroll.offsets.insert(id, c.clamp((tx, ty)));
             }
         } else {
-            scroll.x = x.clamp(0., (layout.document_width - layout.viewport.width).max(0.));
+            scroll.x = x.clamp(
+                0.,
+                lode_layout::scroll_range(layout.document_width, layout.viewport.width),
+            );
             scroll.y = y.clamp(
                 0.,
-                (layout.document_height - layout.viewport.height).max(0.),
+                lode_layout::scroll_range(layout.document_height, layout.viewport.height),
             );
         }
         Ok(())
@@ -2473,7 +2570,15 @@ impl LayoutHost for ParseHost {
         pseudo: Pseudo,
         property: &str,
     ) -> Result<Option<String>, LayoutError> {
-        self.with_snapshot(doc, |s| s.computed_value(node, pseudo, property))
+        self.refresh_styles(doc, false)?;
+        let known = self.snapshot(doc, |s| {
+            (!s.needs_layout(node, pseudo, property))
+                .then(|| s.computed_value(node, pseudo, property))
+        })?;
+        match known {
+            Some(value) => Ok(value),
+            None => self.with_snapshot(doc, |s| s.computed_value(node, pseudo, property)),
+        }
     }
 }
 

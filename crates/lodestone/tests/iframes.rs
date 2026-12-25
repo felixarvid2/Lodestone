@@ -464,7 +464,8 @@ fn failed_or_unusable_responses_leave_the_frame_empty() {
         &[],
         "<style>body{background:#00f}iframe{display:block;border:0;width:30px;height:30px}</style>\
          <iframe src=/ok></iframe><iframe src=/missing></iframe><iframe src=/image></iframe>\
-         <iframe src=/deny></iframe><iframe src=/same></iframe>",
+         <iframe src=/deny></iframe><iframe src=/same></iframe><iframe src=/gone></iframe>
+         <iframe src=/no></iframe>",
     );
     respond_html(
         &mock,
@@ -476,7 +477,21 @@ fn failed_or_unusable_responses_leave_the_frame_empty() {
         "https://a.test/missing",
         404,
         &[("Content-Type", "text/html")],
-        b"<body style='margin:0;background:red'>",
+        b"",
+    );
+    // The page of the server for an error, with the checks of any other.
+    let red = b"<body style='margin:0;background:red'>";
+    mock.respond(
+        "https://a.test/gone",
+        410,
+        &[("Content-Type", "text/html")],
+        red,
+    );
+    mock.respond(
+        "https://a.test/no",
+        403,
+        &[("Content-Type", "text/html"), ("X-Frame-Options", "DENY")],
+        red,
     );
     mock.respond(
         "https://a.test/image",
@@ -505,6 +520,8 @@ fn failed_or_unusable_responses_leave_the_frame_empty() {
     }
     // Same origin: SAMEORIGIN allows it.
     assert_px(&f, 5, 125, RED);
+    assert_px(&f, 5, 155, RED);
+    assert_px(&f, 5, 185, BLUE);
 }
 
 #[test]

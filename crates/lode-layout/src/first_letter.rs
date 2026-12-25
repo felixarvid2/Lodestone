@@ -117,7 +117,10 @@ fn search(
                 }
                 match search(doc, styles, el, &b.style, &mut b.content, &mut b.abs) {
                     Outcome::Empty => {}
-                    done => return done,
+                    done => {
+                        b.written();
+                        return done;
+                    }
                 }
             }
             Outcome::Empty
@@ -240,6 +243,8 @@ fn in_items(
                 extra: None,
                 abs: Vec::new(),
                 inline_relative: None,
+                whole: Default::default(),
+                mark: Default::default(),
                 first_line: None,
             };
             let mut rest_items = std::mem::take(items);

@@ -64,6 +64,7 @@ mod animations;
 mod base_url;
 mod boundary;
 mod boxes;
+mod charset;
 mod context;
 mod crossorigin;
 mod csp;
@@ -2097,7 +2098,7 @@ pub struct View {
     next_script_position: Option<(Url, lode_js::dom::navigation::Position)>,
     /// Source of `HistoryEntry::doc` numbers.
     next_document: u64,
-    page: Option<Page>,
+    page: Option<Box<Page>>,
     scroll_y: f32,
     events: VecDeque<ViewEvent>,
     load_mode: LoadMode,
@@ -2710,7 +2711,9 @@ impl View {
 
     /// Delivers queued messages and iframe `load` events to their windows' contexts (see the
     /// `windows` module), at most [`windows::MAX_DELIVERED_PER_PUMP`] and for at most the frame
-    /// script budget per pump (at least one). Returns whether work is left.
+    /// script budget per pump (at least one). A message that a listener sends is delivered in the
+    /// same pump: a page that divides its work with them runs one after the other. Returns whether
+    /// work is left.
     fn deliver_windows(&mut self) -> bool {
         use lode_js::dom::{HostEvent, HostTarget};
         let Some((page, window)) = self
@@ -2722,13 +2725,20 @@ impl View {
         };
         window.set_url(&page.url);
         let own = window.id();
-        let work = self.windows.borrow_mut().take_work();
+        let mut room = windows::MAX_DELIVERED_PER_PUMP;
+        let mut work: VecDeque<_> = self.windows.borrow_mut().take_work(room).into();
         // Counted from here: the page's and the frames' scripts ran before in this pump.
         let deadline = Instant::now() + frame_script::FRAME_PUMP_BUDGET;
         let mut held = Vec::new();
-        let mut work = work.into_iter();
         let mut delivered = false;
-        for item in work.by_ref() {
+        loop {
+            if work.is_empty() {
+                work = self.windows.borrow_mut().take_work(room).into();
+            }
+            let Some(item) = work.pop_front() else {
+                break;
+            };
+            room = room.saturating_sub(1);
             if delivered && Instant::now() >= deadline {
                 held.push(item);
                 break;
@@ -4061,7 +4071,7 @@ impl View {
 
     fn invalidate_frame(&mut self) {
         // The first paint waits for the stylesheets pending at the build: nothing to show yet.
-        if self.page.as_ref().is_some_and(Page::unpainted) {
+        if self.page.as_ref().is_some_and(|p| p.unpainted()) {
             return;
         }
         self.frame_wanted = true;
@@ -5051,7 +5061,7 @@ impl View {
             html_errors = 0;
         }
         let started = std::mem::take(&mut page.started_at_build);
-        self.page = Some(page);
+        self.page = Some(Box::new(page));
         self.pointer.reset();
         self.touches = Default::default();
         self.sel_input.reset();
@@ -5401,6 +5411,7 @@ impl View {
         };
         let script_events = script.as_ref().map(|h| h.take_events()).unwrap_or_default();
         let mut document = parsed.document;
+        document.set_charset(encoding.name());
         details::ensure_exclusivity(&mut document);
         let mut csp = csp::document_csp(&document, header_csp);
         if let Some(host) = &script {
@@ -6041,7 +6052,8 @@ impl FlushEnv {
 
     /// [`View::clamp_scroll`].
     fn clamp_scroll(&mut self, page: &Page) {
-        let max = (page.layout.document_height - self.viewport.css_size().height).max(0.0);
+        let max =
+            lode_layout::scroll_range(page.layout.document_height, self.viewport.css_size().height);
         self.scroll_y = self.scroll_y.clamp(0.0, max);
     }
 }
@@ -6166,7 +6178,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
         return;
     }
     page.layout_waits = false;
-    page.boxes = boxes::Boxes::default();
+    let boxes_before = std::mem::take(&mut page.boxes);
     page.layout_cache.forget_nodes(&page.dirty.take_text());
     let mut blocked = Vec::new();
     let sheets_dirty = page.dirty.sheets_dirty();
@@ -6418,6 +6430,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
             let repaint = o.kind != lode_css::ChangeKind::None;
             if !repaint && !shown && !redraw {
                 // The styles came out as they were: nothing to lay out or paint.
+                page.boxes = boxes_before.repainted();
                 page.place_new_scroll_animations(env);
                 return;
             }
@@ -6432,13 +6445,21 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                 Some(Vec::new())
             };
             if let Some(restyled) = restyled {
+                page.boxes = boxes_before.repainted();
                 env.counters.paint_only_updates += 1;
-                boxes.extend(restyled);
-                page.boxes_changed(boxes);
-                if scroll::moves_scrolled(&o.painted, &page.document, &page.styles, &page.scrollers)
-                {
+                // A field that is to be revealed, and what is found, are looked for again.
+                let more = page.reveal.is_some() || page.find.is_some();
+                if !scroll::refresh_moved(
+                    &page.layout,
+                    &restyled,
+                    &mut page.scrollers,
+                    &mut page.offsets,
+                    (&page.snaps, &page.author, more),
+                ) {
                     page.refresh_scroll(env.scroll_y);
                 }
+                boxes.extend(restyled);
+                page.boxes_changed(boxes);
                 let mut moved = false;
                 for (node, which, old) in &o.painted {
                     let new = match which {
@@ -6757,8 +6778,8 @@ fn container_sizes(
         s.snapped_states((view.scroll_x, view.scroll_y), offsets)
     });
     let root_el = doc.document_element();
-    let max_x = (layout.document_width - layout.viewport.width).max(0.0);
-    let max_y = (layout.document_height - layout.viewport.height).max(0.0);
+    let max_x = lode_layout::scroll_range(layout.document_width, layout.viewport.width);
+    let max_y = lode_layout::scroll_range(layout.document_height, layout.viewport.height);
     for n in doc.descendants(doc.root()) {
         let Some(st) = styles.get(n) else {
             continue;
@@ -6871,7 +6892,7 @@ fn container_sizes_hold(
 /// sizes of the pass before and lays out again. The loop stops as soon as the sizes stop
 /// changing; when they still change after the last pass (queries that resize their own
 /// containers' ancestors can oscillate) the final pass wins: its styles and layout are used as
-/// they are. A document without `@container` rules or `cq` units (see
+/// they are. A further pass restyles only what the new sizes change, if the styles allow it. A document without `@container` rules or `cq` units (see
 /// [`lode_css::needs_container_pass`]) always takes exactly one pass.
 pub const MAX_STYLE_LAYOUT_PASSES: usize = 4;
 
@@ -6956,6 +6977,8 @@ fn style_and_layout_animated(
     };
     let mut pass = 0;
     let mut previous = lode_css::StyledDocument::new(0);
+    // The styles for `sizes`, when they came from those of the pass before.
+    let mut kept = None;
     // Decides the transitions of `styles` (see `transitions::settle`); whether any animated
     // value changed.
     let settle = |anim: &mut Anim<'_>,
@@ -7007,18 +7030,20 @@ fn style_and_layout_animated(
             Anim::Live { old, .. } if pass == 1 => &**old,
             _ => &previous,
         };
-        let mut styles = lode_css::compute_styles_again(
-            document,
-            sheets,
-            viewport,
-            &sizes,
-            &units,
-            overrides,
-            &environment,
-            before,
-        );
+        let mut styles = kept.take().unwrap_or_else(|| {
+            lode_css::compute_styles_again(
+                document,
+                sheets,
+                viewport,
+                &sizes,
+                &units,
+                overrides,
+                &environment,
+                before,
+            )
+        });
         if let Anim::Live { old, .. } = &anim {
-            styles.share_equal(old);
+            styles.share_equal(old, document);
         }
         let last = !queries || pass >= MAX_STYLE_LAYOUT_PASSES;
         if last {
@@ -7036,7 +7061,37 @@ fn style_and_layout_animated(
             return (styles, layout, style_time, layout_time);
         }
         let mut next = container_sizes(document, &styles, &layout, view);
-        if next == sizes {
+        let mut holds = next == sizes;
+        if !holds {
+            // Only what asks for the sizes that changed.
+            let t = Instant::now();
+            let overrides = match &anim {
+                Anim::Fixed(o) => *o,
+                Anim::Live { transitions, .. } => transitions.overrides(),
+            };
+            let changed = lode_css::restyle_for_container_sizes(
+                document,
+                sheets,
+                viewport,
+                &mut styles,
+                next.clone(),
+                &units,
+                overrides,
+                &environment,
+            );
+            style_time += t.elapsed();
+            if let Some(outcome) = changed {
+                styles.forget_changes();
+                sizes = next.clone();
+                // A layout of the same styles is the same.
+                holds = outcome.kind == lode_css::ChangeKind::None;
+                if !holds {
+                    kept = Some(styles);
+                    continue;
+                }
+            }
+        }
+        if holds {
             if !settle(&mut anim, &mut styles, &sizes) {
                 return (styles, layout, style_time, layout_time);
             }

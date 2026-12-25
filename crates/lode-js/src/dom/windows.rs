@@ -6,16 +6,10 @@
 //! document's global object (see [`names`]): `contentWindow`, `contentDocument`, `parent`, `top`
 //! and `frameElement` give the real objects.
 //!
-//! A window of another origin is a *stub*, as every other window is for a context without an
-//! agent: a frozen object with a `null` prototype that holds only the host's id of that window
-//! and has only the members a cross-origin window has in a browser that script can use here:
-//! `postMessage`, `parent`, `top`, `self`, `window`, `frames`, `length`, `closed` and a
-//! `location`. The location of a window of this document's own origin can be read (strings, no
-//! object of the other context); every other throws `SecurityError`. Setting it navigates the
-//! frame of an `iframe` of this document, and no other window. Anything else reads as `undefined`
-//! (a browser throws `SecurityError`), except the `document` of a frame that has loaded nothing
-//! and runs no scripts (see [`blank`]). Stubs are cached per id, so
-//! `event.source === iframe.contentWindow` holds.
+//! A window of another origin is a *stub* (see [`stub`]), as every other window is for a context
+//! without an agent: it holds only the host's id of that window and has only the members that HTML
+//! gives a cross-origin window. Stubs are cached per id, so `event.source === iframe.contentWindow`
+//! holds.
 //!
 //! `postMessage` copies the message as plain data (the history-state copy: no functions, DOM
 //! nodes or accessors, with a separate port transfer list) and hands it with the parsed `targetOrigin` to the
@@ -25,18 +19,17 @@
 
 pub(super) mod blank;
 pub(crate) mod names;
+mod stub;
 
-use std::{collections::HashMap, ops::Range, rc::Rc};
+use std::{collections::HashMap, rc::Rc};
 
 use boa_engine::{
     Context, JsObject, JsResult, JsString, JsValue, NativeFunction, js_string,
-    object::{IntegrityLevel, ObjectInitializer},
-    property::{Attribute, PropertyDescriptor},
+    object::IntegrityLevel, property::PropertyDescriptor,
 };
 use lode_dom::NodeId;
-use url::{Position, Url};
+use url::Url;
 
-use super::navigation::Other;
 use super::{
     Builder, Shared, events, getter,
     navigation::state::{HistoryState, MAX_DATA_BYTES},
@@ -178,6 +171,10 @@ pub trait WindowsHost {
     fn top(&self) -> WindowId;
     /// How many frames `id` has (`window.length`).
     fn length_of(&self, id: WindowId) -> usize;
+    /// The windows of the frames that `id` has, in tree order, with the `name` of each `iframe`.
+    fn children_of(&self, _id: WindowId) -> Vec<(WindowId, String)> {
+        Vec::new()
+    }
     /// Whether `id` is gone (its frame was removed, or the document its frame was in).
     fn closed(&self, id: WindowId) -> bool;
     /// The window of the frame that the `iframe` element `iframe` of this document shows.
@@ -248,7 +245,7 @@ fn stub_of(s: &Shared, id: WindowId, ctx: &mut Context) -> JsResult<JsObject> {
     if let Some(stub) = s.windows.borrow().stubs.get(&id) {
         return Ok(stub.clone());
     }
-    let stub = stub(id, ctx)?;
+    let stub = stub::window(id, ctx)?;
     let Some(host) = host_of(s) else {
         return Ok(stub);
     };
@@ -261,181 +258,6 @@ fn stub_of(s: &Shared, id: WindowId, ctx: &mut Context) -> JsResult<JsObject> {
         windows.stubs.insert(id, stub.clone());
     }
     Ok(stub)
-}
-
-fn stub_getter(
-    ctx: &mut Context,
-    id: WindowId,
-    f: fn(&Shared, WindowId, &mut Context) -> JsResult<JsValue>,
-) -> boa_engine::object::builtins::JsFunction {
-    NativeFunction::from_copy_closure(move |_, _, ctx| {
-        let s = events::shared_of(ctx)?;
-        f(&s, id, ctx)
-    })
-    .to_js_function(ctx.realm())
-}
-
-/// `f(url)` navigates the window `id`.
-fn navigator(id: WindowId) -> NativeFunction {
-    NativeFunction::from_copy_closure(move |_, args, ctx| {
-        let s = events::shared_of(ctx)?;
-        let url = args
-            .first()
-            .ok_or_else(|| super::type_error("a URL is required"))?;
-        let other = host_of(&s).and_then(|h| match h.frame_of(id) {
-            Some(iframe) => Some(Other::Frame(iframe)),
-            None if id == h.top() => Some(Other::Top),
-            None => (h.parent_of(h.own()) == Some(id)).then_some(Other::Parent),
-        });
-        super::navigation::navigate_other(&s, other, url, ctx)
-    })
-}
-
-/// The parts of a window's URL that its `location` has besides `href`.
-const URL_PARTS: [(&str, Range<Position>); 8] = [
-    ("protocol", Position::BeforeScheme..Position::BeforeUsername),
-    ("host", Position::BeforeHost..Position::AfterPort),
-    ("hostname", Position::BeforeHost..Position::AfterHost),
-    ("port", Position::BeforePort..Position::AfterPort),
-    ("pathname", Position::BeforePath..Position::AfterPath),
-    ("search", Position::AfterPath..Position::AfterQuery),
-    ("hash", Position::AfterQuery..Position::AfterFragment),
-    ("origin", Position::BeforeScheme..Position::BeforeScheme),
-];
-
-/// The `location` of the window `id`: a same-origin one can be read, every one can be set.
-fn location_stub(id: WindowId, ctx: &mut Context) -> JsResult<JsObject> {
-    let url = move |ctx: &mut Context| -> JsResult<Url> {
-        let s = events::shared_of(ctx)?;
-        host_of(&s)
-            .and_then(|h| h.url_of(id))
-            .ok_or_else(|| s.exc("SecurityError", "the location of a cross-origin window"))
-    };
-    let read = move || {
-        NativeFunction::from_copy_closure(move |_, _, ctx| {
-            Ok(JsString::from(url(ctx)?.as_str()).into())
-        })
-    };
-    let href = read().to_js_function(ctx.realm());
-    let set = navigator(id).to_js_function(ctx.realm());
-    let parts: Vec<_> = (0..URL_PARTS.len())
-        .map(|i| {
-            let part = NativeFunction::from_copy_closure(move |_, _, ctx| {
-                let url = url(ctx)?;
-                let (name, range) = &URL_PARTS[i];
-                Ok(match *name {
-                    "origin" => JsString::from(url.origin().ascii_serialization()),
-                    // The scheme with its colon, without the slashes after it.
-                    "protocol" => JsString::from(format!("{}:", url.scheme())),
-                    // An empty query or fragment has no `?` or `#` here.
-                    "search" | "hash" if url[range.clone()].len() == 1 => JsString::default(),
-                    _ => JsString::from(&url[range.clone()]),
-                }
-                .into())
-            });
-            (URL_PARTS[i].0, part.to_js_function(ctx.realm()))
-        })
-        .collect();
-    let mut init = ObjectInitializer::new(ctx);
-    init.function(navigator(id), js_string!("replace"), 1);
-    init.function(navigator(id), js_string!("assign"), 1);
-    init.function(read(), js_string!("toString"), 0);
-    init.accessor(
-        js_string!("href"),
-        Some(href),
-        Some(set),
-        Attribute::ENUMERABLE,
-    );
-    for (name, part) in parts {
-        init.accessor(
-            JsString::from(name),
-            Some(part),
-            None,
-            Attribute::ENUMERABLE,
-        );
-    }
-    let object = init.build();
-    object.set_prototype_of(None, ctx)?;
-    object.set_integrity_level(IntegrityLevel::Frozen, ctx)?;
-    Ok(object)
-}
-
-/// The stub for the window `id`.
-fn stub(id: WindowId, ctx: &mut Context) -> JsResult<JsObject> {
-    let post = NativeFunction::from_copy_closure(move |_, args, ctx| post_message(id, args, ctx));
-    let parent = stub_getter(ctx, id, |s, id, ctx| {
-        let Some(host) = host_of(s) else {
-            return Ok(JsValue::null());
-        };
-        match host.parent_of(id) {
-            Some(parent) => window_value(s, parent, ctx),
-            None => window_value(s, id, ctx),
-        }
-    });
-    let top = stub_getter(ctx, id, |s, id, ctx| {
-        let Some(host) = host_of(s) else {
-            return Ok(JsValue::null());
-        };
-        if host.closed(id) {
-            return Ok(JsValue::null());
-        }
-        window_value(s, host.top(), ctx)
-    });
-    let this = stub_getter(ctx, id, window_value);
-    let length = stub_getter(ctx, id, |s, id, _| {
-        Ok(host_of(s).map_or(0, |h| h.length_of(id)).into())
-    });
-    let closed = stub_getter(ctx, id, |s, id, _| {
-        let Some(host) = host_of(s) else {
-            return Ok(true.into());
-        };
-        // The host hears of a frame that was taken out only after the script.
-        let taken_out = match host.frame_of(id) {
-            Some(iframe) => !connected(s, iframe)?,
-            None => false,
-        };
-        Ok((taken_out || host.closed(id)).into())
-    });
-    let document = stub_getter(ctx, id, |s, id, ctx| {
-        let iframe = host_of(s).and_then(|h| h.frame_of(id));
-        let document = match iframe {
-            Some(iframe) => blank::document(s, iframe, ctx)?,
-            None => JsValue::null(),
-        };
-        Ok(if document.is_null() {
-            JsValue::undefined()
-        } else {
-            document
-        })
-    });
-    let location = location_stub(id, ctx)?;
-    let set_location = navigator(id).to_js_function(ctx.realm());
-    let get_location = NativeFunction::from_copy_closure_with_captures(
-        |_, _, l, _| Ok(l.clone().into()),
-        location,
-    )
-    .to_js_function(ctx.realm());
-    let flags = Attribute::ENUMERABLE;
-    let mut init = ObjectInitializer::new(ctx);
-    init.accessor(
-        js_string!("location"),
-        Some(get_location),
-        Some(set_location),
-        flags,
-    );
-    init.function(post, js_string!("postMessage"), 1);
-    init.accessor(js_string!("parent"), Some(parent), None, flags)
-        .accessor(js_string!("top"), Some(top), None, flags)
-        .accessor(js_string!("self"), Some(this.clone()), None, flags)
-        .accessor(js_string!("window"), Some(this.clone()), None, flags)
-        .accessor(js_string!("frames"), Some(this), None, flags)
-        .accessor(js_string!("length"), Some(length), None, flags)
-        .accessor(js_string!("closed"), Some(closed), None, flags)
-        .accessor(js_string!("document"), Some(document), None, flags);
-    let object = init.build();
-    object.set_prototype_of(None, ctx)?;
-    object.set_integrity_level(IntegrityLevel::Frozen, ctx)?;
-    Ok(object)
 }
 
 /// `postMessage(message, targetOrigin)` or `postMessage(message, { targetOrigin })` to `target`.

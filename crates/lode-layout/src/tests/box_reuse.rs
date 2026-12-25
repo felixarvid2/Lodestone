@@ -1,6 +1,6 @@
-//! Kept boxes of blocks with inline elements (`crate::box_reuse`): reused when nothing they
-//! were generated from changed, generated again when something did. Builds with debug
-//! assertions also compare every reused box with the box generated again.
+//! Kept boxes (`crate::box_reuse`): reused when nothing they were generated from changed,
+//! generated again when something did. Builds with debug assertions also compare every reused box
+//! with the box generated again.
 
 use lode_css::{Color, ComputedStyle, Display, PseudoElement};
 use lode_dom::NodeId;
@@ -28,8 +28,7 @@ fn background() -> ComputedStyle {
 /// A body of two paragraphs `text <em><b>b</b></em> <code><i>code</i></code> text <u><span>
 /// </span></u>`, where `code` and the empty `span` have a background (an inline box of their own)
 /// and `em`, `b`, `i` and `u` have none: (body, the paragraphs, the `em`, `b`, `code` and `u` of
-/// the first). `em`, `code` and `u` have no text children, so what they generate is checked
-/// through their own styles only.
+/// the first).
 fn two_paragraphs(d: &mut Doc) -> (NodeId, [NodeId; 2], [NodeId; 4]) {
     let (_, body) = d.html_body();
     let mut ps = [body; 2];
@@ -62,12 +61,11 @@ fn blocks_with_inline_elements_are_kept_whole() {
     assert_eq!(reused(&d, &cache), 0);
     // The body and both paragraphs.
     assert_eq!(reused(&d, &cache), 3);
-    // Text edits inside the inline elements keep the nodes: the boxes do not hold text.
+    // A text edit: only the second paragraph.
     let t = d.doc.children(b).next().unwrap();
     assert!(d.doc.set_text(t, "bold words that wrap at this width"));
-    assert_eq!(reused(&d, &cache), 3);
-    // A new style for the `b` that changes nothing it generates: its text item is derived
-    // from the old allocation, so the first paragraph is generated again.
+    assert_eq!(reused(&d, &cache), 1);
+    // A new style for the `b`.
     d.styles.set(b, inline());
     assert_eq!(reused(&d, &cache), 1);
     assert_eq!(reused(&d, &cache), 3);
@@ -141,15 +139,13 @@ fn an_inline_element_that_generates_something_else_is_not_reused() {
         reused(&d, &cache);
         assert_eq!(reused(&d, &cache), 3, "{what}");
         edit(&mut d, first);
-        // Only the second paragraph: the body fails on its way to the first one.
+        // Only the second paragraph: the body and the first one are generated again.
         assert_eq!(reused(&d, &cache), 1, "{what}");
     }
 }
 
 /// An empty inline element with its own font size gets an inline box (it still sets up a strut);
-/// with a child it has none. The child is new, so the check of the element's children already
-/// fails; an empty element whose font size changes without a new allocation cannot happen.
-/// Moving the child out again brings the inline box back, with the same styles throughout.
+/// with a child it has none. Moving the child out again brings the inline box back, with the same styles throughout.
 #[test]
 fn an_empty_inline_element_with_its_own_font_size_keeps_its_box_only_while_empty() {
     let mut d = Doc::new();
@@ -173,9 +169,8 @@ fn an_empty_inline_element_with_its_own_font_size_keeps_its_box_only_while_empty
     assert_eq!(reused(&d, &cache), 3);
 }
 
-/// A kept block whose inline elements are nested deeper than box generation goes once the
-/// block is moved down is not reused: the walk stops at [`crate::box_gen::MAX_DEPTH`] as box
-/// generation does.
+/// A block whose inline elements are nested deeper than box generation goes
+/// ([`crate::box_gen::MAX_DEPTH`]) once it is moved down is not reused.
 #[test]
 fn inline_elements_moved_too_deep_are_cut_off_as_box_generation_cuts_them() {
     std::thread::Builder::new()
@@ -203,22 +198,6 @@ fn inline_elements_moved_too_deep_are_cut_off_as_box_generation_cuts_them() {
         .unwrap()
         .join()
         .unwrap();
-}
-
-/// Many empty inline elements cost checks: a block of more of them than one box generation may
-/// check is generated again (and still laid out right).
-#[test]
-fn the_inline_elements_of_a_block_count_against_the_check_budget() {
-    let mut d = Doc::new();
-    let (_, body) = d.html_body();
-    let p = d.el(body, "p", block());
-    for _ in 0..crate::box_reuse::MAX_CHECKS {
-        d.el(p, "span", inline());
-    }
-    d.text(p, "x");
-    let cache = LayoutCache::with_block_reuse();
-    reused(&d, &cache);
-    assert_eq!(reused(&d, &cache), 0);
 }
 
 /// A body of two paragraphs `a<br>b <em>c<br>d</em>` and `<br>` (a paragraph of a line break
@@ -250,19 +229,19 @@ fn blocks_with_line_breaks_are_kept_whole() {
     d.styles.set(em, background());
     assert_eq!(reused(&d, &cache), 1);
     assert_eq!(reused(&d, &cache), 3);
-    // A `<br>` replaced by a new `<br>` node generates the same line break.
+    // A `<br>` replaced by a new `<br>` node.
     let fresh = d.doc.create_element("br", vec![]);
     d.doc.insert_before(p, fresh, Some(br)).unwrap();
     d.styles.set(fresh, inline());
     d.doc.detach(br);
-    assert_eq!(reused(&d, &cache), 3);
-    // A `<br>`'s other properties are not part of its line break: its style is not read.
+    assert_eq!(reused(&d, &cache), 1);
+    // Another property of a `<br>`.
     d.styles
         .set(inner, with(|s| s.color = Color::rgb(200, 0, 0)));
-    assert_eq!(reused(&d, &cache), 3);
+    assert_eq!(reused(&d, &cache), 1);
     // Children of a `<br>` (possible through the DOM) generate nothing.
     d.text(inner, "never shown");
-    assert_eq!(reused(&d, &cache), 3);
+    assert_eq!(reused(&d, &cache), 1);
 }
 
 /// A `<br>` with `clear` next to a float: the line after it goes below the float, so a paragraph
@@ -300,9 +279,10 @@ fn a_line_break_with_another_clear_is_generated_again() {
     }
 }
 
-/// A `<br>` is a line break whatever its `display`, `float` and `position`.
+/// A `<br>` is a line break whatever its `display`, `float` and `position`: the paragraph with it
+/// is generated again, the other is not.
 #[test]
-fn a_line_break_with_another_kind_of_box_is_reused() {
+fn a_line_break_with_another_kind_of_box_is_a_line_break() {
     let mut d = Doc::new();
     let (_, _, [br, ..]) = paragraphs_with_line_breaks(&mut d);
     let cache = LayoutCache::with_block_reuse();
@@ -315,7 +295,7 @@ fn a_line_break_with_another_kind_of_box_is_reused() {
     ];
     for change in changes {
         d.styles.set(br, with(change));
-        assert_eq!(reused(&d, &cache), 3);
+        assert_eq!(reused(&d, &cache), 1);
     }
 }
 
@@ -373,7 +353,7 @@ fn a_line_break_that_generates_something_else_is_not_reused() {
         reused(&d, &cache);
         assert_eq!(reused(&d, &cache), 3, "{what}");
         edit(&mut d, p, brs);
-        // Only the second paragraph: the body fails on its way to the first one.
+        // Only the second paragraph: the body and the first one are generated again.
         assert_eq!(reused(&d, &cache), 1, "{what}");
     }
 }
@@ -394,11 +374,10 @@ fn a_line_break_moved_to_the_next_paragraph_is_not_reused_in_either() {
     let _ = body;
 }
 
-/// A `<br>` with a counter property changes the counters that content after the block reads: the
-/// block is generated again (and the counter applied), here with `counter-increment`, read by a
-/// `::before` after the block.
+/// A `<br>` with a counter property, of a counter that ends with the paragraph. The `::before` of
+/// a later paragraph has one of the same name of its own.
 #[test]
-fn a_line_break_with_a_counter_is_not_reused() {
+fn a_line_break_with_a_counter_is_reused() {
     let mut d = Doc::new();
     let (body, _, [br, ..]) = paragraphs_with_line_breaks(&mut d);
     let after = d.el(body, "p", block());
@@ -411,8 +390,8 @@ fn a_line_break_with_a_counter_is_not_reused() {
     d.styles.set_pseudo(after, PseudoElement::Before, s);
     let cache = LayoutCache::with_block_reuse();
     reused(&d, &cache);
-    // The two paragraphs with line breaks (the third has a `::before`).
-    assert_eq!(reused(&d, &cache), 2);
+    // The body and the paragraphs.
+    assert_eq!(reused(&d, &cache), 4);
     d.styles.set(
         br,
         with(|s| {
@@ -423,30 +402,8 @@ fn a_line_break_with_a_counter_is_not_reused() {
             .into();
         }),
     );
-    assert_eq!(reused(&d, &cache), 1);
-    assert_eq!(reused(&d, &cache), 1);
-}
-
-/// Line breaks cost checks: blocks of more of them than one box generation may check are
-/// generated again (and still laid out right). A block holds at most
-/// [`crate::box_reuse::MAX_ITEMS`] items, so the line breaks are spread over many blocks.
-#[test]
-fn the_line_breaks_of_blocks_count_against_the_check_budget() {
-    let mut d = Doc::new();
-    let (_, body) = d.html_body();
-    let per_block = crate::box_reuse::MAX_ITEMS - 1;
-    let blocks = crate::box_reuse::MAX_CHECKS / per_block + 8;
-    for _ in 0..blocks {
-        let p = d.el(body, "p", block());
-        d.text(p, "x");
-        for _ in 0..per_block - 1 {
-            d.el(p, "br", inline());
-        }
-    }
-    let cache = LayoutCache::with_block_reuse();
-    reused(&d, &cache);
-    let r = reused(&d, &cache);
-    assert!(r < 1 + blocks as u64, "{r} of {} boxes reused", 1 + blocks);
+    assert_eq!(reused(&d, &cache), 2);
+    assert_eq!(reused(&d, &cache), 4);
 }
 
 /// An empty inline element with an inline box (an `Open` and a `Close` item) replaced by two
@@ -498,19 +455,19 @@ fn inline_blocks_are_kept_with_their_block() {
     let [p, ib, i, div] = a_paragraph_with_an_inline_block(&mut d);
     let cache = LayoutCache::with_block_reuse();
     assert_eq!(reused(&d, &cache), 0);
-    // The body, both paragraphs, the inline-block, its anonymous block and its `div`.
-    assert_eq!(reused(&d, &cache), 6);
-    // Text edits keep the nodes; the inline-block's sizes are measured again.
+    // The body, both paragraphs, the inline-block and its `div`.
+    assert_eq!(reused(&d, &cache), 5);
+    // A text edit in the inline-block, whose sizes are measured again.
     let t = d.doc.children(div).next().unwrap();
     assert!(d.doc.set_text(t, "a longer text in the inline-block"));
-    assert_eq!(reused(&d, &cache), 6);
+    assert_eq!(reused(&d, &cache), 1);
     let t = d.doc.children(i).next().unwrap();
     assert!(d.doc.set_text(t, "x"));
-    assert_eq!(reused(&d, &cache), 6);
-    // A new style for the inline-block itself.
+    assert_eq!(reused(&d, &cache), 2);
+    // A new style for the inline-block itself: its `div` is reused.
     d.styles.set(ib, with(|s| s.display = Display::InlineBlock));
-    assert_eq!(reused(&d, &cache), 1);
-    assert_eq!(reused(&d, &cache), 6);
+    assert_eq!(reused(&d, &cache), 2);
+    assert_eq!(reused(&d, &cache), 5);
     let _ = p;
 }
 
@@ -519,42 +476,66 @@ fn inline_blocks_are_kept_with_their_block() {
 #[test]
 fn an_inline_block_with_a_changed_descendant_is_not_reused() {
     type Edit = fn(&mut Doc, [NodeId; 4]);
-    let edits: [(&str, Edit); 7] = [
-        ("a new style for a descendant block", |d, [.., div]| {
-            d.styles.set(div, block());
-        }),
-        ("a new style for a descendant inline", |d, [_, _, i, _]| {
-            d.styles.set(i, inline());
-        }),
-        ("an element added to a descendant", |d, [.., div]| {
-            let b = d.el(div, "b", inline());
-            d.text(b, "f");
-        }),
-        ("a descendant moved out", |d, [p, _, i, _]| {
-            d.doc.detach(i);
-            d.doc.append_child(p, i).unwrap();
-        }),
-        ("a descendant removed", |d, [.., div]| d.doc.detach(div)),
-        ("display: inline", |d, [_, ib, ..]| {
-            d.styles.set(ib, inline());
-        }),
-        ("opacity around the inline-block", |d, [p, ib, ..]| {
-            let em = d.doc.create_element("em", vec![]);
-            d.doc.insert_before(p, em, Some(ib)).unwrap();
-            d.styles.set(em, with(|s| s.opacity = 0.5));
-            d.doc.detach(ib);
-            d.doc.append_child(em, ib).unwrap();
-        }),
+    let edits: [(&str, Edit, u64); 7] = [
+        (
+            "a new style for a descendant block",
+            |d, [.., div]| {
+                d.styles.set(div, block());
+            },
+            1,
+        ),
+        (
+            "a new style for a descendant inline",
+            |d, [_, _, i, _]| {
+                d.styles.set(i, inline());
+            },
+            2,
+        ),
+        (
+            "an element added to a descendant",
+            |d, [.., div]| {
+                let b = d.el(div, "b", inline());
+                d.text(b, "f");
+            },
+            1,
+        ),
+        (
+            "a descendant moved out",
+            |d, [p, _, i, _]| {
+                d.doc.detach(i);
+                d.doc.append_child(p, i).unwrap();
+            },
+            2,
+        ),
+        ("a descendant removed", |d, [.., div]| d.doc.detach(div), 1),
+        (
+            "display: inline",
+            |d, [_, ib, ..]| {
+                d.styles.set(ib, inline());
+            },
+            1,
+        ),
+        (
+            "opacity around the inline-block",
+            |d, [p, ib, ..]| {
+                let em = d.doc.create_element("em", vec![]);
+                d.doc.insert_before(p, em, Some(ib)).unwrap();
+                d.styles.set(em, with(|s| s.opacity = 0.5));
+                d.doc.detach(ib);
+                d.doc.append_child(em, ib).unwrap();
+            },
+            1,
+        ),
     ];
-    for (what, edit) in edits {
+    for (what, edit, after) in edits {
         let mut d = Doc::new();
         let nodes = a_paragraph_with_an_inline_block(&mut d);
         let cache = LayoutCache::with_block_reuse();
         reused(&d, &cache);
-        assert_eq!(reused(&d, &cache), 6, "{what}");
+        assert_eq!(reused(&d, &cache), 5, "{what}");
         edit(&mut d, nodes);
-        // Only the second paragraph: the body fails on its way to the first one.
-        assert_eq!(reused(&d, &cache), 1, "{what}");
+        // The second paragraph, and the `div` when nothing changed in or around it.
+        assert_eq!(reused(&d, &cache), after, "{what}");
     }
 }
 
@@ -583,16 +564,16 @@ fn containers_with_anonymous_blocks_are_kept_whole() {
     let [div, em, ..] = a_container_with_anonymous_blocks(&mut d);
     let cache = LayoutCache::with_block_reuse();
     assert_eq!(reused(&d, &cache), 0);
-    // The body, the `div`, its two anonymous blocks and two paragraphs, and the last paragraph.
-    assert_eq!(reused(&d, &cache), 7);
-    // Text edits keep the nodes.
+    // The body, the `div`, its two paragraphs and the last one.
+    assert_eq!(reused(&d, &cache), 5);
+    // A text edit: the paragraphs.
     let t = d.doc.children(em).next().unwrap();
     assert!(d.doc.set_text(t, "more words"));
-    assert_eq!(reused(&d, &cache), 7);
+    assert_eq!(reused(&d, &cache), 3);
     // A new style for the `div`: its paragraphs and the last one are reused on their own.
     d.styles.set(div, block());
     assert_eq!(reused(&d, &cache), 3);
-    assert_eq!(reused(&d, &cache), 7);
+    assert_eq!(reused(&d, &cache), 5);
 }
 
 /// Edits that change the anonymous blocks of the `div` (or whether it has any): the `div` is
@@ -610,14 +591,13 @@ fn changed_anonymous_blocks_are_not_reused() {
             },
             2,
         ),
-        // The paragraph's own box is still taken (block-in-inline).
         (
             "a block moved into an inline",
             |d, [_, em, p, _]| {
                 d.doc.detach(p);
                 d.doc.append_child(em, p).unwrap();
             },
-            3,
+            2,
         ),
         (
             "an inline moved from one run to the other",
@@ -633,7 +613,7 @@ fn changed_anonymous_blocks_are_not_reused() {
                 d.doc.detach(p);
                 d.doc.append_child(div, p).unwrap();
             },
-            3,
+            2,
         ),
         (
             "a run made blank",
@@ -675,7 +655,7 @@ fn changed_anonymous_blocks_are_not_reused() {
         let nodes = a_container_with_anonymous_blocks(&mut d);
         let cache = LayoutCache::with_block_reuse();
         reused(&d, &cache);
-        assert_eq!(reused(&d, &cache), 7, "{what}");
+        assert_eq!(reused(&d, &cache), 5, "{what}");
         edit(&mut d, nodes);
         assert_eq!(reused(&d, &cache), after, "{what}");
     }
@@ -723,7 +703,7 @@ fn blocks_with_generated_strings_are_kept_whole() {
     assert_eq!(reused(&d, &cache), 3);
     let t = d.doc.children(em).next().unwrap();
     assert!(d.doc.set_text(t, "more words"));
-    assert_eq!(reused(&d, &cache), 3);
+    assert_eq!(reused(&d, &cache), 1);
     // An empty string generates nothing.
     d.styles
         .set_pseudo(em, PseudoElement::After, generated(vec![string("")]));
@@ -779,7 +759,7 @@ fn changed_generated_content_is_not_reused() {
         reused(&d, &cache);
         assert_eq!(reused(&d, &cache), 3, "{what}");
         edit(&mut d, nodes);
-        // Only the second paragraph: the body fails on its way to the first one.
+        // Only the second paragraph: the body and the first one are generated again.
         assert_eq!(reused(&d, &cache), 1, "{what}");
     }
 }
@@ -810,9 +790,7 @@ fn block_text(d: &Doc, el: NodeId) -> String {
 
 /// A body that resets `n`, a paragraph that increments it, a paragraph with an `em` whose
 /// `::before` shows `counter(n)` and a paragraph with an `::after` of `attr(title)`: (the body,
-/// the paragraphs). A kept body fails its check at the first paragraph (counter properties below
-/// the root of a kept box) unless it fails before (its children are checked last to first),
-/// and the paragraphs not on the way are taken on their own.
+/// the paragraphs).
 fn paragraphs_with_counters_and_attributes(d: &mut Doc) -> (NodeId, [NodeId; 3]) {
     let (_, body) = d.html_body();
     d.styles.set(
@@ -850,20 +828,18 @@ fn paragraphs_with_counters_and_attributes(d: &mut Doc) -> (NodeId, [NodeId; 3])
     (body, [first, p, q])
 }
 
-/// Generated content that reads counters or attributes is kept, and its text is computed again
-/// when its box is taken: a counter that changes before the block, or an attribute of the
-/// element, changes the text of the reused box as it changes a fresh one.
+/// A block that shows a counter is reused where it finds the same number, and generated again
+/// where it finds another; one that shows an attribute is generated again when that changes.
 #[test]
-fn generated_counters_and_attributes_are_kept_and_computed_anew() {
+fn generated_counters_and_attributes_are_kept_while_they_are_the_same() {
     let mut d = Doc::new();
     let (_, [first, p, q]) = paragraphs_with_counters_and_attributes(&mut d);
     let cache = LayoutCache::with_block_reuse();
     assert_eq!(reused(&d, &cache), 0);
-    // The second and third paragraphs.
-    assert_eq!(reused(&d, &cache), 2);
+    // The body and the paragraphs.
+    assert_eq!(reused(&d, &cache), 4);
     assert_eq!(block_text(&d, p), "(1) a");
-    // The counter changes before the paragraph that shows it: the paragraph is reused with its
-    // new number.
+    // The counter changes before the paragraph that shows it: only the third is reused.
     d.styles.set(
         first,
         ComputedStyle {
@@ -871,20 +847,18 @@ fn generated_counters_and_attributes_are_kept_and_computed_anew() {
             ..block()
         },
     );
-    assert_eq!(reused(&d, &cache), 2);
+    assert_eq!(reused(&d, &cache), 1);
     assert_eq!(block_text(&d, p), "(3) a");
-    // The first paragraph removed: the paragraphs are reused on their own (the body's children
-    // changed), then the body whole, the counter text computed in its walk.
+    // The first paragraph removed: the number changes again.
     d.doc.detach(first);
-    assert_eq!(reused(&d, &cache), 2);
+    assert_eq!(reused(&d, &cache), 1);
     assert_eq!(block_text(&d, p), "(0) a");
     assert_eq!(reused(&d, &cache), 3);
-    // A new attribute value: the paragraph is reused with the new text.
+    // A new attribute value.
     assert!(d.doc.set_attribute(q, "title", "two"));
-    assert_eq!(reused(&d, &cache), 3);
+    assert_eq!(reused(&d, &cache), 1);
     assert_eq!(block_text(&d, q), "btwo");
-    // No attribute: the `::after` generates nothing, and the kept item is not used (the
-    // body fails on its way to the paragraph).
+    // No attribute: the `::after` generates nothing.
     assert!(d.doc.remove_attribute(q, "title"));
     assert_eq!(reused(&d, &cache), 1);
     assert_eq!(reused(&d, &cache), 3);
@@ -894,25 +868,22 @@ fn generated_counters_and_attributes_are_kept_and_computed_anew() {
     assert_eq!(block_text(&d, q), "bthree");
 }
 
-/// Generated content that would instantiate a counter (none of its name is in scope) or reads an
-/// image is generated again: instantiating depends on the counter frames, which the check does
-/// not enter.
+/// Generated content that instantiates a counter, as none of its name is in scope, is reused while
+/// that is so.
 #[test]
-fn generated_counters_out_of_scope_are_not_reused() {
+fn generated_counters_out_of_scope_are_reused_while_they_are() {
     let mut d = Doc::new();
     let (body, [_, p, _]) = paragraphs_with_counters_and_attributes(&mut d);
     let cache = LayoutCache::with_block_reuse();
     reused(&d, &cache);
-    assert_eq!(reused(&d, &cache), 2);
-    // `m` is in scope nowhere: the body fails at the second paragraph, the first and third are
-    // taken on their own.
+    assert_eq!(reused(&d, &cache), 4);
+    // `m` is in scope nowhere. The first and third paragraphs are reused, then all.
     let em = d.doc.children(p).next().unwrap();
     d.styles
         .set_pseudo(em, PseudoElement::Before, generated(vec![counter("m")]));
     assert_eq!(reused(&d, &cache), 2);
-    assert_eq!(reused(&d, &cache), 2);
-    // Now it is: reset by the body (whose new style has it generated again; the paragraphs are
-    // taken on their own).
+    assert_eq!(reused(&d, &cache), 4);
+    // Now it is, reset by the body: the paragraph that shows it is generated again too.
     d.styles.set(
         body,
         ComputedStyle {
@@ -930,7 +901,7 @@ fn generated_counters_out_of_scope_are_not_reused() {
             ..block()
         },
     );
-    assert_eq!(reused(&d, &cache), 3);
+    assert_eq!(reused(&d, &cache), 2);
     assert_eq!(block_text(&d, p), "7a");
 }
 
@@ -958,24 +929,23 @@ fn paragraphs_with_quotes(d: &mut Doc) -> (NodeId, NodeId, [NodeId; 3], NodeId) 
     (body, section, [a, b, c], q)
 }
 
-/// Quotes change the quote depth for what follows, so their text is computed only in the walk of
-/// a kept root's own inline content (in tree order): a block with quotes is kept on its own, and
-/// its container is generated again. Its quotes are those of its place now.
+/// A block with quotes is reused where the quote depth is the same, and leaves the depth it left
+/// before. Where it is another, the block is generated again with the quotes of its place.
 #[test]
-fn generated_quotes_are_kept_on_their_own_and_computed_anew() {
+fn generated_quotes_are_kept_at_the_same_depth() {
     let mut d = Doc::new();
     let (_, section, [a, b, c], _) = paragraphs_with_quotes(&mut d);
     let cache = LayoutCache::with_block_reuse();
     assert_eq!(reused(&d, &cache), 0);
-    // The three paragraphs, not the section.
-    assert_eq!(reused(&d, &cache), 3);
+    // The body, the section and the three paragraphs.
+    assert_eq!(reused(&d, &cache), 5);
     assert_eq!(block_text(&d, a), "\u{201c}a\u{201d}");
     // A paragraph moved after the one that leaves a quote open: its quotes are nested now.
     d.doc.detach(a);
     d.doc.append_child(section, a).unwrap();
-    assert_eq!(reused(&d, &cache), 3);
+    assert_eq!(reused(&d, &cache), 2);
     assert_eq!(block_text(&d, a), "\u{2018}a\u{2019}");
-    // An open quote inserted in front: every paragraph after it is reused with deeper quotes.
+    // An open quote inserted in front: every paragraph after it has deeper quotes.
     let first = d.doc.create_element("p", vec![]);
     d.doc.insert_before(section, first, Some(b)).unwrap();
     d.styles.set(first, block());
@@ -985,9 +955,9 @@ fn generated_quotes_are_kept_on_their_own_and_computed_anew() {
         PseudoElement::Before,
         generated(vec![lode_css::ContentItem::OpenQuote]),
     );
-    assert_eq!(reused(&d, &cache), 3);
+    assert_eq!(reused(&d, &cache), 0);
     assert_eq!(block_text(&d, c), "\u{2018}d");
-    assert_eq!(reused(&d, &cache), 4);
+    assert_eq!(reused(&d, &cache), 6);
 }
 
 /// A `::before` with `counter-increment: <name>` and `content: counter(<name>) ". "`, the usual
@@ -1027,21 +997,21 @@ fn numbered_headings(d: &mut Doc) -> (NodeId, Vec<NodeId>, Vec<NodeId>) {
     (body, hs, ps)
 }
 
-/// Counter properties of a `::before` or `::after` are applied again when its box is taken, at
-/// its place: headings numbered by their `::before` are reused and renumbered. A box with such a
-/// pseudo-element is kept as a root only.
+/// What the counter properties of a `::before` did to the counters is done again when the box with
+/// it is reused: headings numbered by their `::before` count on, and those that get another number
+/// are generated again.
 #[test]
-fn pseudo_element_counter_properties_are_applied_anew() {
+fn reused_boxes_count_on() {
     let mut d = Doc::new();
     let (body, hs, _) = numbered_headings(&mut d);
     let cache = LayoutCache::with_block_reuse();
     assert_eq!(reused(&d, &cache), 0);
-    // The headings and paragraphs, each on its own (the body is not kept whole).
-    assert_eq!(reused(&d, &cache), 6);
+    // The body, the headings and the paragraphs.
+    assert_eq!(reused(&d, &cache), 7);
     assert_eq!(block_text(&d, hs[2]), "3. c");
-    // The first heading removed: the others are reused and renumbered.
+    // The first heading removed: the others are renumbered.
     d.doc.detach(hs[0]);
-    assert_eq!(reused(&d, &cache), 5);
+    assert_eq!(reused(&d, &cache), 3);
     assert_eq!(block_text(&d, hs[1]), "1. b!");
     assert_eq!(block_text(&d, hs[2]), "2. c");
     // A heading inserted in front.
@@ -1050,9 +1020,9 @@ fn pseudo_element_counter_properties_are_applied_anew() {
     d.styles.set(h, block());
     d.text(h, "new");
     d.styles.set_pseudo(h, PseudoElement::Before, numbered("h"));
-    assert_eq!(reused(&d, &cache), 5);
+    assert_eq!(reused(&d, &cache), 3);
     assert_eq!(block_text(&d, hs[2]), "3. c");
-    assert_eq!(reused(&d, &cache), 6);
+    assert_eq!(reused(&d, &cache), 7);
     // `counter-set` and a larger step on the new heading: the later ones follow it.
     d.styles.set_pseudo(
         h,
@@ -1062,34 +1032,30 @@ fn pseudo_element_counter_properties_are_applied_anew() {
             ..numbered("h")
         },
     );
-    assert_eq!(reused(&d, &cache), 5);
+    assert_eq!(reused(&d, &cache), 3);
     assert_eq!(block_text(&d, h), "10. new");
     assert_eq!(block_text(&d, hs[2]), "12. c");
-    assert_eq!(reused(&d, &cache), 6);
+    assert_eq!(reused(&d, &cache), 7);
 }
 
-/// A check that applied a pseudo-element's counter properties and then fails puts the counters
-/// back: the heading is generated again, which applies them again, and the next heading keeps
-/// its number. Removing the restore makes this fail.
+/// A heading that is generated again counts once, and the next heading, which is reused, keeps its
+/// number.
 #[test]
-fn a_failed_check_puts_the_counters_back() {
+fn a_box_that_is_generated_again_counts_once() {
     let mut d = Doc::new();
     let (_, hs, _) = numbered_headings(&mut d);
     let cache = LayoutCache::with_block_reuse();
     reused(&d, &cache);
-    assert_eq!(reused(&d, &cache), 6);
-    // The `em` of the second heading gets a new style allocation: its check fails after its
-    // `::before` incremented `h`.
+    assert_eq!(reused(&d, &cache), 7);
     let em = d.doc.children(hs[1]).nth(1).unwrap();
     d.styles.set(em, inline());
     assert_eq!(reused(&d, &cache), 5);
     assert_eq!(block_text(&d, hs[2]), "3. c");
-    assert_eq!(reused(&d, &cache), 6);
+    assert_eq!(reused(&d, &cache), 7);
 }
 
-/// A `counter-reset` of the root's own pseudo-element is applied in the frame of the root's
-/// children. A nested inline reset ends with its own element. Counters
-/// read after a change outside the root's own content (an `inline-block`), are refused.
+/// A counter that a pseudo-element resets is one of the box around it, and nothing that the box
+/// found. A nested inline reset ends with its own element.
 #[test]
 fn pseudo_element_counter_resets_end_with_their_element() {
     let mut d = Doc::new();
@@ -1110,17 +1076,16 @@ fn pseudo_element_counter_resets_end_with_their_element() {
     );
     let cache = LayoutCache::with_block_reuse();
     reused(&d, &cache);
-    assert_eq!(reused(&d, &cache), 6);
+    assert_eq!(reused(&d, &cache), 7);
     assert_eq!(block_text(&d, ps[1]), "6. text 6");
-    // `m` is out of scope after the paragraph: a later read instantiates it anew (refused, the
-    // last paragraph is generated again on every pass).
+    // `m` is out of scope after the paragraph: a later read instantiates it anew.
     d.styles.set_pseudo(
         ps[2],
         PseudoElement::After,
         generated(vec![string(" "), counter("m")]),
     );
     assert_eq!(reused(&d, &cache), 5);
-    assert_eq!(reused(&d, &cache), 5);
+    assert_eq!(reused(&d, &cache), 7);
     assert_eq!(block_text(&d, ps[2]), "text 0");
     // A reset on an inline element's `::before` ends at the inline element.
     let em = d.doc.children(hs[1]).nth(1).unwrap();
@@ -1132,23 +1097,22 @@ fn pseudo_element_counter_resets_end_with_their_element() {
             ..generated(vec![counter("k")])
         },
     );
-    assert_eq!(reused(&d, &cache), 4); // New text item.
-    assert_eq!(block_text(&d, hs[1]), "2. b1!");
     assert_eq!(reused(&d, &cache), 5);
-    // An `inline-block` in the first heading reads `h` after the heading's `::before` changed
-    // it: refused (inline-blocks are checked after the walk of the heading's content).
+    assert_eq!(block_text(&d, hs[1]), "2. b1!");
+    assert_eq!(reused(&d, &cache), 7);
+    // An `inline-block` in the first heading reads `h` after the heading's `::before` changed it.
     let ib = d.el(hs[0], "span", with(|s| s.display = Display::InlineBlock));
     d.text(ib, "x");
     d.styles
         .set_pseudo(ib, PseudoElement::Before, generated(vec![counter("h")]));
-    assert_eq!(reused(&d, &cache), 4);
-    assert_eq!(reused(&d, &cache), 4);
+    assert_eq!(reused(&d, &cache), 5);
+    assert_eq!(reused(&d, &cache), 8);
 }
 
-/// A check that computes quotes and then fails puts the quote depth back: the block is generated
-/// again, which computes them again, and the blocks after it get the quotes of their place.
+/// A block with quotes that is generated again leaves the quote depth of its place, and the block
+/// after it is reused.
 #[test]
-fn a_failed_check_puts_the_quote_depth_back() {
+fn a_box_that_is_generated_again_quotes_once() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();
     let open = || generated(vec![lode_css::ContentItem::OpenQuote]);
@@ -1165,20 +1129,17 @@ fn a_failed_check_puts_the_quote_depth_back() {
     d.styles.set_pseudo(p2, PseudoElement::After, close());
     let cache = LayoutCache::with_block_reuse();
     reused(&d, &cache);
-    assert_eq!(reused(&d, &cache), 2);
-    // The `em`'s new style allocation fails the first paragraph's check after its open quote
-    // was computed.
+    assert_eq!(reused(&d, &cache), 3);
     d.styles.set(em, inline());
     assert_eq!(reused(&d, &cache), 1);
     assert_eq!(block_text(&d, p2), "\u{201c}d\u{201d}");
-    assert_eq!(reused(&d, &cache), 2);
+    assert_eq!(reused(&d, &cache), 3);
 }
 
-/// A run of inline content between a container's blocks that is only generated text computed
-/// again is kept when its new text is not blank; with blank text (a blank run gets no anonymous
-/// block), or text where the kept box has no anonymous block, the container is generated again.
+/// A run of inline content between a container's blocks that is only generated text: when that is
+/// blank there is no anonymous block. The blocks are reused either way.
 #[test]
-fn a_run_of_computed_generated_text_alone_is_kept_unless_blank() {
+fn a_run_of_computed_generated_text_alone_may_be_blank() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();
     let section = d.el(body, "section", block());
@@ -1195,25 +1156,23 @@ fn a_run_of_computed_generated_text_alone_is_kept_unless_blank() {
     d.text(q, "b");
     let cache = LayoutCache::with_block_reuse();
     reused(&d, &cache);
-    // The body whole: itself, the section, the paragraphs and the anonymous block of the run.
+    // The body, the section and the paragraphs.
     let all = reused(&d, &cache);
-    assert_eq!(all, 5);
+    assert_eq!(all, 4);
     assert!(d.doc.set_attribute(span, "title", "z"));
-    assert_eq!(reused(&d, &cache), all);
-    // White space only: no anonymous block now. The paragraphs are taken on their own.
+    assert_eq!(reused(&d, &cache), 2);
+    // White space only: no anonymous block now.
     assert!(d.doc.set_attribute(span, "title", " "));
     assert_eq!(reused(&d, &cache), 2);
-    // A blank run between blocks that holds an inline element is generated again.
-    assert_eq!(reused(&d, &cache), 2);
+    assert_eq!(reused(&d, &cache), all);
     assert!(d.doc.set_attribute(span, "title", "y"));
     assert_eq!(reused(&d, &cache), 2);
     assert_eq!(reused(&d, &cache), all);
 }
 
-/// A kept container whose blocks read counters or attributes is kept whole; one whose block
-/// shows quotes is not, and the block is taken on its own.
+/// A container whose blocks read counters or attributes, or show quotes, is kept whole.
 #[test]
-fn containers_with_generated_counters_are_kept_whole_and_with_quotes_are_not() {
+fn containers_with_generated_counters_and_quotes_are_kept_whole() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();
     d.styles.set(
@@ -1244,18 +1203,17 @@ fn containers_with_generated_counters_are_kept_whole_and_with_quotes_are_not() {
     // The body and the section with its two paragraphs.
     assert_eq!(reused(&d, &cache), 4);
     assert!(d.doc.set_attribute(p, "title", "changed"));
-    assert_eq!(reused(&d, &cache), 4);
+    assert_eq!(reused(&d, &cache), 1);
     assert_eq!(block_text(&d, p), "4 achanged");
-    // A quote in the second paragraph: the section is generated again and both paragraphs are
-    // taken on their own once the second is kept with its quote.
+    // A quote in the second paragraph.
     d.styles.set_pseudo(
         other,
         PseudoElement::Before,
         generated(vec![lode_css::ContentItem::OpenQuote]),
     );
     assert_eq!(reused(&d, &cache), 1);
-    assert_eq!(reused(&d, &cache), 2);
-    assert_eq!(reused(&d, &cache), 2);
+    assert_eq!(reused(&d, &cache), 4);
+    assert_eq!(reused(&d, &cache), 4);
 }
 
 /// A body of a paragraph `a <img> b <em><img></em>` and a second paragraph: (the paragraph, the
@@ -1273,61 +1231,76 @@ fn a_paragraph_with_images(d: &mut Doc) -> [NodeId; 3] {
     [p, img, inner]
 }
 
-/// Images are generated again in place of the kept ones (their boxes read the image map and
-/// `alt`), and the block around them is reused.
+/// Images are boxes of their own in the block.
 #[test]
 fn blocks_with_images_are_kept_whole() {
     let mut d = Doc::new();
     let [_, img, inner] = a_paragraph_with_images(&mut d);
     let cache = LayoutCache::with_block_reuse();
     assert_eq!(reused(&d, &cache), 0);
-    // The body and both paragraphs (the images are generated again).
-    assert_eq!(reused(&d, &cache), 3);
-    // A new style for an image: generated again anyway.
+    // The body, both paragraphs and the images.
+    assert_eq!(reused(&d, &cache), 5);
+    // A new style for an image: the other and the second paragraph are reused.
     d.styles.set(img, with(|s| s.opacity = 0.5));
-    assert_eq!(reused(&d, &cache), 3);
+    assert_eq!(reused(&d, &cache), 2);
     d.styles.set(inner, inline());
-    assert_eq!(reused(&d, &cache), 3);
+    assert_eq!(reused(&d, &cache), 2);
 }
 
 /// Edits around the images that change what the first paragraph generates.
 #[test]
 fn changed_images_are_not_reused() {
     type Edit = fn(&mut Doc, [NodeId; 3]);
-    let edits: [(&str, Edit); 5] = [
-        ("an image removed", |d, [_, img, _]| d.doc.detach(img)),
-        ("an image added", |d, [p, ..]| {
-            d.el(p, "img", inline());
-        }),
-        ("an image moved", |d, [p, img, inner]| {
-            d.doc.detach(inner);
-            d.doc.insert_before(p, inner, Some(img)).unwrap();
-        }),
-        ("display: block", |d, [_, img, _]| {
-            d.styles.set(img, with(|s| s.display = Display::Block));
-        }),
-        ("a counter property", |d, [_, img, _]| {
-            d.styles.set(
-                img,
-                with(|s| {
-                    s.counter_increment = vec![lode_css::CounterOp {
-                        name: "n".into(),
-                        value: 1,
-                    }]
-                    .into();
-                }),
-            );
-        }),
+    let edits: [(&str, Edit, u64); 5] = [
+        ("an image removed", |d, [_, img, _]| d.doc.detach(img), 2),
+        (
+            "an image added",
+            |d, [p, ..]| {
+                d.el(p, "img", inline());
+            },
+            3,
+        ),
+        (
+            "an image moved",
+            |d, [p, img, inner]| {
+                d.doc.detach(inner);
+                d.doc.insert_before(p, inner, Some(img)).unwrap();
+            },
+            2,
+        ),
+        (
+            "display: block",
+            |d, [_, img, _]| {
+                d.styles.set(img, with(|s| s.display = Display::Block));
+            },
+            2,
+        ),
+        (
+            "a counter property",
+            |d, [_, img, _]| {
+                d.styles.set(
+                    img,
+                    with(|s| {
+                        s.counter_increment = vec![lode_css::CounterOp {
+                            name: "n".into(),
+                            value: 1,
+                        }]
+                        .into();
+                    }),
+                );
+            },
+            2,
+        ),
     ];
-    for (what, edit) in edits {
+    for (what, edit, after) in edits {
         let mut d = Doc::new();
         let nodes = a_paragraph_with_images(&mut d);
         let cache = LayoutCache::with_block_reuse();
         reused(&d, &cache);
-        assert_eq!(reused(&d, &cache), 3, "{what}");
+        assert_eq!(reused(&d, &cache), 5, "{what}");
         edit(&mut d, nodes);
-        // Only the second paragraph: the body fails on its way to the first one.
-        assert_eq!(reused(&d, &cache), 1, "{what}");
+        // The second paragraph and the images that stay in place.
+        assert_eq!(reused(&d, &cache), after, "{what}");
     }
 }
 
@@ -1388,8 +1361,8 @@ fn list_items_are_kept_and_get_their_markers_anew() {
     let (ol, items, ul, inside) = two_lists(&mut d);
     let cache = LayoutCache::with_block_reuse();
     assert_eq!(reused(&d, &cache), 0);
-    // Both lists, including every item.
-    assert_eq!(reused(&d, &cache), 7);
+    // The body and both lists with every item.
+    assert_eq!(reused(&d, &cache), 8);
     // An item removed: the others are reused and renumbered.
     d.doc.detach(items[0]);
     assert_eq!(reused(&d, &cache), 5);
@@ -1405,8 +1378,9 @@ fn list_items_are_kept_and_get_their_markers_anew() {
     d.text(li, "new");
     assert_eq!(reused(&d, &cache), 5);
     assert_eq!(marker_text(&d, items[2]), "3. ");
-    assert_eq!(reused(&d, &cache), 7);
-    // An inside marker is the start of the item's first line, put back on the reused box.
+    assert_eq!(reused(&d, &cache), 8);
+    // An inside marker is the start of the item's first line: with a new item in the list, the
+    // others are generated again.
     assert!(marker_text(&d, inside[0]).starts_with('\u{2022}'));
     let li = d.doc.create_element("li", vec![]);
     d.doc.append_child(ul, li).unwrap();
@@ -1418,8 +1392,8 @@ fn list_items_are_kept_and_get_their_markers_anew() {
         }),
     );
     d.text(li, "last");
-    assert_eq!(reused(&d, &cache), 6);
-    assert_eq!(reused(&d, &cache), 8);
+    assert_eq!(reused(&d, &cache), 4);
+    assert_eq!(reused(&d, &cache), 9);
 }
 
 /// Edits that change a list item's marker or box: the item is generated again, or reused with
@@ -1476,7 +1450,7 @@ fn changed_list_items_are_not_reused() {
                 s.color = Color::rgb(200, 0, 0);
                 d.styles.set_pseudo(inside[0], PseudoElement::Marker, s);
             },
-            7,
+            4,
         ),
         (
             "an item that is no longer a list item",
@@ -1488,7 +1462,7 @@ fn changed_list_items_are_not_reused() {
             |d, _, inside| {
                 d.el(inside[0], "div", block());
             },
-            5,
+            4,
         ),
     ];
     for (what, edit, after) in edits {
@@ -1496,7 +1470,7 @@ fn changed_list_items_are_not_reused() {
         let (_, items, _, inside) = two_lists(&mut d);
         let cache = LayoutCache::with_block_reuse();
         reused(&d, &cache);
-        assert_eq!(reused(&d, &cache), 7, "{what}");
+        assert_eq!(reused(&d, &cache), 8, "{what}");
         edit(&mut d, &items, &inside);
         assert_eq!(reused(&d, &cache), after, "{what}");
     }
@@ -1519,10 +1493,9 @@ fn anonymous_texts(d: &Doc, el: NodeId) -> Vec<String> {
 }
 
 /// A container's own `::before` and `::after` (the start of its first run of inline content and
-/// the end of its last, each an anonymous block here) are kept with the container: their text is
-/// computed again when it is taken (a counter changed before it, an attribute), and a
-/// pseudo-element that generates text where the kept box has no anonymous block for it, or none
-/// where it has one, fails the check.
+/// the end of its last, each an anonymous block here) are kept with the container. When what they
+/// show changes (a counter before it, an attribute), it is generated again, and what is in it is
+/// not.
 #[test]
 fn containers_with_their_own_generated_content_are_kept_whole() {
     let mut d = Doc::new();
@@ -1563,13 +1536,11 @@ fn containers_with_their_own_generated_content_are_kept_whole() {
     let t = d.text(last, "last");
     let cache = LayoutCache::with_block_reuse();
     assert_eq!(reused(&d, &cache), 0);
-    // The body fails at the first paragraph (counter properties below its root), which is
-    // generated again; the section whole (itself, two anonymous blocks and two paragraphs) and
-    // the last paragraph are taken on their own.
+    // The body, the first paragraph, the section with its two and the last paragraph.
     let all = reused(&d, &cache);
     assert_eq!(all, 6);
     assert_eq!(anonymous_texts(&d, section), ["Part 1", "end"]);
-    // The counter changes before the section: its `::before` is computed again.
+    // The counter changes before the section: its paragraphs and the last one are reused.
     d.styles.set(
         first,
         ComputedStyle {
@@ -1577,28 +1548,26 @@ fn containers_with_their_own_generated_content_are_kept_whole() {
             ..block()
         },
     );
-    assert_eq!(reused(&d, &cache), all);
+    assert_eq!(reused(&d, &cache), 3);
     assert_eq!(anonymous_texts(&d, section), ["Part 4", "end"]);
     assert!(d.doc.set_text(t, "last again"));
-    assert_eq!(reused(&d, &cache), all);
+    assert_eq!(reused(&d, &cache), 4);
     // A new attribute value for its `::after`.
     assert!(d.doc.set_attribute(section, "title", "fin"));
-    assert_eq!(reused(&d, &cache), all);
+    assert_eq!(reused(&d, &cache), 4);
     assert_eq!(anonymous_texts(&d, section), ["Part 4", "fin"]);
-    // No attribute: the `::after` generates nothing, so the kept box has an anonymous block too
-    // many. The section is generated again, and the body fails there, before it reaches the
-    // first paragraph: the section's paragraphs and the body's are taken on their own. Then the
-    // section is kept without it.
+    // No attribute: the `::after` generates nothing.
     assert!(d.doc.remove_attribute(section, "title"));
     assert_eq!(reused(&d, &cache), all - 2);
     assert_eq!(anonymous_texts(&d, section), ["Part 4"]);
-    assert_eq!(reused(&d, &cache), all - 1);
-    // The attribute again: the kept box has no anonymous block for it.
+    assert_eq!(reused(&d, &cache), 6);
+    // The attribute again.
     assert!(d.doc.set_attribute(section, "title", "back"));
     assert_eq!(reused(&d, &cache), all - 2);
     assert_eq!(anonymous_texts(&d, section), ["Part 4", "back"]);
     assert_eq!(reused(&d, &cache), all);
-    // The same for the `::before`, which a counter style makes empty.
+    // The same for the `::before`. A new `lang` is one for everything below it, so that nothing is
+    // reused.
     d.styles.set_pseudo(
         section,
         PseudoElement::Before,
@@ -1606,16 +1575,16 @@ fn containers_with_their_own_generated_content_are_kept_whole() {
     );
     reused(&d, &cache);
     assert_eq!(anonymous_texts(&d, section), ["back"]);
-    assert_eq!(reused(&d, &cache), all - 1);
+    assert_eq!(reused(&d, &cache), 6);
     assert!(d.doc.set_attribute(section, "lang", "Intro"));
-    assert_eq!(reused(&d, &cache), all - 2);
+    assert_eq!(reused(&d, &cache), 0);
     assert_eq!(anonymous_texts(&d, section), ["Intro", "back"]);
     assert_eq!(reused(&d, &cache), all);
     // Blank text: the run of the `::before` is blank now, which gets no anonymous block.
     assert!(d.doc.set_attribute(section, "lang", " "));
-    assert_eq!(reused(&d, &cache), all - 2);
+    assert_eq!(reused(&d, &cache), 0);
     assert_eq!(anonymous_texts(&d, section), ["back"]);
-    assert_eq!(reused(&d, &cache), all - 1);
+    assert_eq!(reused(&d, &cache), 6);
 }
 
 #[test]
@@ -1642,16 +1611,15 @@ fn boxed_generated_content_and_nested_counter_scopes_survive_reuse() {
     let cache = LayoutCache::with_block_reuse();
     reused(&d, &cache);
     assert_eq!(block_text(&d, p), "123X321");
-    assert_eq!(reused(&d, &cache), 1);
-    // Failing after a nested reset must restore every frame before regeneration.
+    assert_eq!(reused(&d, &cache), 2);
     d.text(b, "Y");
     assert_eq!(reused(&d, &cache), 0);
     assert_eq!(block_text(&d, p), "123XY321");
-    assert_eq!(reused(&d, &cache), 1);
+    assert_eq!(reused(&d, &cache), 2);
 }
 
 #[test]
-fn generated_block_edges_keep_the_container_and_recompute_content() {
+fn generated_block_edges_leave_what_is_between_them() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();
     let section = d.el(body, "section", block());
@@ -1666,9 +1634,9 @@ fn generated_block_edges_keep_the_container_and_recompute_content() {
     d.doc.set_attribute(section, "title", "old");
     assert_eq!(reused(&d, &cache), 0);
     d.doc.set_attribute(section, "title", "new");
-    assert_eq!(reused(&d, &cache), 4);
+    assert_eq!(reused(&d, &cache), 1);
     d.doc.set_attribute(section, "title", "");
-    assert_eq!(reused(&d, &cache), 4);
+    assert_eq!(reused(&d, &cache), 1);
     let b = d.el(section, "p", block());
     d.text(b, "late");
     assert_eq!(reused(&d, &cache), 1);

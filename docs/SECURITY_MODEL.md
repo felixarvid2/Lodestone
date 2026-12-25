@@ -653,20 +653,20 @@ In place or being built:
     inline fragments from the pass budgets. In both paths
     a hit charges the stored block work like a text block hit. Unused entries are evicted after
     each pass, like the text blocks.
-  - With the block cache, the box tree of the last pass is not dropped: up to 8192
-    (`box_reuse::MAX_BOXES`) boxes are kept by element, counting every box of a kept subtree:
-    plain text block boxes of at most 16 (`box_reuse::MAX_ITEMS`) text items each, and plain
-    containers whose boxes are all such blocks or containers (a subtree of more than 8192 boxes
-    is not kept whole). Two 4-byte slot indexes per node slot of the document are rebuilt after
-    every pass. The boxes share their styles with the page and refer to text nodes by id (no
-    text is kept). Box generation uses a kept box only where it would generate an equal one,
-    checking every element of the subtree in one iterative walk: same node generation and style
-    allocation, the same element and text children in order (text between blocks still
-    collapsible white space), no generated content, `::first-letter` or `::first-line`, not a
-    replaced element or form control, no counter change below the root and a nesting depth
-    under `MAX_DEPTH`; anything else is generated as before. A kept container that fails the
-    check puts its other child boxes back, to be checked again when taken; a box generation
-    checks at most 32 768 (`box_reuse::MAX_CHECKS`) boxes, then uses no more kept boxes.
+  - With the block cache, the box tree of the last pass is not dropped, when it has at most
+    131 072 (`box_reuse::MAX_BOXES`) boxes of elements. The boxes share their styles with the page
+    and refer to text nodes by id (no text is kept). Box generation takes the kept box of an
+    element with everything in it where it would generate an equal one: at the same nesting depth,
+    of the same style allocation, when nothing at or below the element changed since (the document
+    stamps what changes, with 4 bytes per node slot), and when the counters and quotes it used have
+    the values they had. A box notes at most 8 counters; one that uses more is generated again, and
+    so is one of what a `<use>` shows. At most 1024 (`box_reuse::MAX_IDS`) names of SVG elements
+    are looked up again per pass; a page with more keeps no boxes. So the work of a pass is at most
+    that of generating all boxes, and a look at each box that is opened.
+    A taken box also has the hashes under which its layouts are kept (`subtree::Mark`; keyed with
+    random numbers), so what is in it is not walked. The kept layouts and styles that two passes
+    did not use are dropped when their number has grown by a quarter (at least 64 and 256), or is
+    at its limit.
 - `file:` access (**Implemented**):
   - Off by default (`EngineConfig::allow_file_urls`). The shell enables it because it is a local
     test host.
@@ -1540,10 +1540,13 @@ The policy is refreshed (including `<meta>` policies parsed since) before every 
 async and module scripts included. Trusted values are brand-checked through a frozen record
 the lazy binding hands to Rust at install; page code cannot forge or reach it.
 
-Deviations: Boa's compilation hook sees strings, not the arguments (no HostGetCodeForEval), so
-`eval(trustedScript)` returns the object unevaluated, and compilation (and a script-inserted
-script) is trusted when its source equals trusted data made in this context: a string equal to
-code a policy already approved passes. `document.write` and `writeln` are HTML sinks
+`eval(trustedScript)` compiles the data of the value (HostGetCodeForEval) after the
+`'unsafe-eval'` check and the size limits, which it cannot lift; that compilation alone is
+trusted. Any other object is returned unevaluated.
+
+Deviations: the engine's compilation hook sees strings, not the arguments of `Function`, so its
+compilation (and a script-inserted script) is trusted when its source equals trusted data made in
+this context: a string equal to code a policy already approved passes. `document.write` and `writeln` are HTML sinks
 ("Document write"), and `innerText` of a script element is the script sink its `textContent` is.
 Writes to attached attributes through `Attr.value`, `Node.nodeValue` and
 `Node.textContent` use the same sink check as `setAttribute` before updating the DOM.
@@ -1634,11 +1637,14 @@ in every browser: such a frame can run code of the page. What script holds of a 
 looked up at each access (`lode_js::dom::windows::names`): once the frame shows another origin, a
 reference taken before gives the stub below; objects taken out of the old document reach that
 document only, which has no layout and no window any more. Another window of another origin
-(`parent`, `top`, `iframe.contentWindow`, `event.source`) is a frozen stub with a `null`
-prototype, made in the caller's own realm, that holds only the host's window id and has
-`postMessage`, `parent`, `top`, `self`, `window`, `frames`, `length`, `closed` and `location`; anything else
-reads as `undefined`, and `contentDocument` and `frameElement` are `null`. The exception is a frame that
-has loaded nothing and runs no scripts (`sandbox="allow-same-origin"`, decision D31): its `document` is an
+(`parent`, `top`, `iframe.contentWindow`, `event.source`) is a stub with a `null` prototype, made in
+the caller's own realm, that holds only the host's window id (`lode_js::dom::windows::stub`). It has the
+members HTML gives a cross-origin window: `window`, `self`, `frames`, `location`, `close`, `closed`,
+`focus`, `blur`, `length`, `top`, `opener` (`null`), `parent`, `postMessage`, and the windows of its frames
+by index and by the `name` of the `iframe`, which any page can read in a browser too. `close`, `focus` and
+`blur` do nothing. Its location can be set and has `replace`. Everything else, reads and writes alike,
+throws `SecurityError`; only a window that is closed, blank or of the caller's own origin says
+`undefined`. `contentDocument` and `frameElement` are `null`. The exception is a frame that has loaded nothing and runs no scripts (`sandbox="allow-same-origin"`, decision D31): its `document` is an
 inert one in the caller's own context, and what the page writes there reaches the frame as text, loaded like
 a `srcdoc` under the page's CSP and origin (64 documents a frame, 64 frames a page).
 `postMessage` copies the message as plain data (no functions or DOM nodes; an accessor is read once;
@@ -1654,7 +1660,7 @@ next. Messages to a window that is gone (its frame removed) or has no document, 
 queued messages and iframe `load` events per view (more are dropped), 64 delivered per pump and
 the 16 ms frame budget (at least one). The `<iframe>` element gets a `load` event when its
 document has loaded (once, after the frame document's own `load`). The frame waits for
-its scripts, sheets, images and fonts to settle. The rendering update discovers links and
+its scripts, sheets, images and fonts to settle, and for the `load` events of the frames in it. The rendering update discovers links and
 images inserted by scripts, imports, background images and newly used fonts under the
 current base URL and policy. A sheet arrival or script change can leave every queue empty
 until that update, so the pump checks again after it. A newly ready load gets a turn before
@@ -2283,7 +2289,7 @@ slot only while that frame's own scripts run (a guard empties it, also on a pani
 sheets it holds only that frame's cache, base URL and origin, and reads the document the query
 passes in, which is the frame context's own. No handle reaches the sheets of a document of another
 origin: its window is a stub (`parent.document`, `top.document`, `frameElement`, `contentDocument` and
-`contentWindow.document` give nothing), and a `NodeId` is looked up only in the document of the
+`contentWindow.document` give nothing or throw), and a `NodeId` is looked up only in the document of the
 wrapper it came from. A sheet that is opaque to its own document is so to every other.
 
 The same host answers the other layout queries of a frame script (geometry, computed style, hit
@@ -2864,7 +2870,11 @@ entries count towards the bytes. Records are kept natively in key order. A trans
 none of them when it begins: it holds only its own changes, which may reach twice the area's cap
 (plus 64 KiB) before a request fails, and a commit applies them only if the result fits and no
 other commit changed the database since. After such a commit every read or write of the older
-transaction fails with `AbortError`. Each database allows 16 object stores with 16 indexes per
+transaction fails with `AbortError`. Each request is answered in a task of its own, and a transaction
+takes requests from its creation, or an event of its, until the microtasks after that are done. A
+transaction that writes waits for those of other documents on the same database, and they for it. A
+document that is gone holds nobody up, and one whose transaction does not end does so for ten seconds;
+the commit's own check decides then. Each database allows 16 object stores with 16 indexes per
 store. Names and key paths allow 256 UTF-16 units. Key-path lists allow 16 paths, keys allow 8192
 string or binary bytes, 256 components, arrays of length 32 and depth 8. Multi-entry indexes
 allow 128 values per record. A record whose index keys are over a limit is refused by a unique

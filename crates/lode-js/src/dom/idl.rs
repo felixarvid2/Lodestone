@@ -86,6 +86,16 @@ fn rows(name: &str) -> &'static [Row] {
             Row("text", "text", Str),
             Row("vLink", "vlink", Str),
         ],
+        "HTMLTemplateElement" => &[
+            Row(
+                "shadowRootMode",
+                "shadowrootmode",
+                Enum(&["open", "closed"], "", ""),
+            ),
+            Row("shadowRootDelegatesFocus", "shadowrootdelegatesfocus", Bool),
+            Row("shadowRootClonable", "shadowrootclonable", Bool),
+            Row("shadowRootSerializable", "shadowrootserializable", Bool),
+        ],
         "HTMLBRElement" => &[Row("clear", "clear", Str)],
         "HTMLDirectoryElement" | "HTMLDListElement" | "HTMLMenuElement" => {
             &[Row("compact", "compact", Bool)]

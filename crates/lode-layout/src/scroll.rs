@@ -26,7 +26,8 @@ use lode_css::{ComputedStyle, Overflow, ScrollbarGutter, ScrollbarWidth};
 use lode_dom::{NodeId, NodeMap, NodeSet};
 
 use crate::coords::{shift_children, shift_own_content};
-use crate::edits::{Edits, Slot, inside};
+use crate::edits::{BoxPath, Edits, Slot, inside};
+use crate::marks;
 use crate::text_system::{finite, non_negative};
 use crate::transform::{BoxTransform, placed_transform};
 use crate::{LayoutBox, LayoutTree, Point, Rect, content_origin, placed};
@@ -121,7 +122,7 @@ impl ScrollContainer {
     /// Overflow under [`MIN_OVERFLOW`] is rounding, not overflow.
     pub fn max_x(&self) -> f32 {
         if self.scrolls_x {
-            overflow(self.area.x + self.area.width - (self.port.x + self.port.width))
+            scroll_range(self.area.x - self.port.x + self.area.width, self.port.width)
         } else {
             0.0
         }
@@ -130,7 +131,10 @@ impl ScrollContainer {
     /// The largest vertical scroll offset.
     pub fn max_y(&self) -> f32 {
         if self.scrolls_y {
-            overflow(self.area.y + self.area.height - (self.port.y + self.port.height))
+            scroll_range(
+                self.area.y - self.port.y + self.area.height,
+                self.port.height,
+            )
         } else {
             0.0
         }
@@ -151,9 +155,16 @@ impl ScrollContainer {
 /// counted it would take a wheel step to scroll by it and show a bar for it.
 pub const MIN_OVERFLOW: f32 = 1.0 / 64.0;
 
-fn overflow(by: f32) -> f32 {
-    let by = finite(by);
-    if by < MIN_OVERFLOW { 0.0 } else { by }
+/// How far content of the length `content` scrolls in a view of the length `port`. Script reads
+/// both as whole numbers (`scrollHeight`, `clientHeight`), and pages take the end for reached
+/// when the offset and the view add up to the content, so the range is the difference of those.
+pub fn scroll_range(content: f32, port: f32) -> f32 {
+    let whole = |v: f32| (finite(v) + 0.5).floor();
+    if finite(content - port) < MIN_OVERFLOW {
+        0.0
+    } else {
+        (whole(content) - whole(port)).max(0.0)
+    }
 }
 
 fn scrolls(o: Overflow) -> bool {
@@ -555,19 +566,49 @@ fn frames_where(
 /// must be the unscrolled layout.
 pub fn scroll_containers(tree: &LayoutTree) -> Vec<ScrollContainer> {
     let mut out = Vec::new();
-    let mut stack: Vec<(&LayoutBox, Point)> =
-        tree.root.iter().map(|b| (b, Point::default())).collect();
+    let mut stack: Vec<(&LayoutBox, Point)> = (marks::root(tree, marks::SCROLLS)
+        .map(|b| (b, Point::default())))
+    .into_iter()
+    .collect();
     while let Some((b, frame)) = stack.pop() {
         out.extend(container_of(b, frame));
         let own = content_origin(b, frame);
-        stack.extend(
-            b.lines
-                .iter()
-                .flat_map(|l| l.atomics.iter().map(|a| (&a.layout, own))),
-        );
-        stack.extend(b.children.iter().rev().map(|c| (c, own)));
+        stack.extend(marks::atomics(b, marks::SCROLLS).map(|c| (c, own)));
+        stack.extend(marks::children(b, marks::SCROLLS).rev().map(|c| (c, own)));
     }
     out
+}
+
+/// The [`scroll_containers`] that another transform of the boxes at `paths` can give another area.
+pub fn scroll_containers_around(tree: &LayoutTree, paths: &[&BoxPath]) -> Vec<ScrollContainer> {
+    let mut out: Vec<ScrollContainer> = Vec::new();
+    for path in paths {
+        let mut way: Vec<_> = path.framed(tree).collect();
+        // It has the place of its own area, and holds the fixed boxes in it as before.
+        way.pop();
+        while let Some((b, frame)) = way.pop() {
+            if b.node.is_some_and(|n| out.iter().all(|c| c.node != n)) {
+                out.extend(container_of(b, frame));
+            }
+            if keeps_overflow(b) {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Whether nothing around `b` scrolls to what is in it.
+fn keeps_overflow(b: &LayoutBox) -> bool {
+    let s = &b.style;
+    s.has_paint_containment() || (s.overflow_x.clips() && s.overflow_y.clips())
+}
+
+/// Whether the box at `path` is one that [`content_extent`] of the root box comes to.
+pub(crate) fn reaches_document(tree: &LayoutTree, path: &BoxPath) -> bool {
+    let way: Vec<_> = path.boxes(tree).collect();
+    // The root and the box itself have no part in it.
+    !way.iter().skip(1).rev().skip(1).any(|b| keeps_overflow(b))
 }
 
 /// The scrollable overflow area of `b` if it is a scroll container, in the coordinates of the
@@ -737,7 +778,7 @@ mod tests {
             true,
             true,
         );
-        assert_eq!(c.max_y(), 0.5);
+        assert_eq!(c.max_y(), 1.0);
     }
 
     #[test]

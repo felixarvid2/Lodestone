@@ -6,9 +6,13 @@
 // from the primordials record `P`, define on shared objects only through
 // `share`, use descriptors without prototype and index own elements instead
 // of iterating.
-(function(P,share,store,handler){
+(function(P,share,store,handler,later){
     "use strict";
-    const def=P.defineProperty, str=P.String, clone=v=>store("clone",v), queue=P.queueMicrotask??(async f=>{await 0;f()}),
+    const def=P.defineProperty, str=P.String, clone=v=>store("clone",v),
+        // Each step is a task of its own. Only a context without an event loop has none.
+        microtask=P.queueMicrotask??(async f=>{await 0;f()}), queue=(f,ms=0)=>{if(!later(f,ms))microtask(f)},
+        // Ends with the microtasks of the task that runs.
+        turn=()=>store("turn"),
         E=P.DOMException, EventCtor=P.Event, Target=P.EventTarget, Type=P.TypeError,
         state=new P.WeakMap(), ranges=new P.WeakMap();
     const dispatch=P.dispatchEvent, wget=P.weakMapGet, wset=P.weakMapSet, own=P.hasOwn,
@@ -263,8 +267,12 @@
     function makeRequest(kind,source,tx){
         return make(kind,{__proto__:null,source,tx,pending:true,error:null},new Target());
     }
+    // A transaction takes requests from when it is made, or an event of its is sent, until the
+    // microtasks that follow are done.
+    function activate(tx){txOf(tx).turn=turn()}
     function finish(req,result,error=null){
         const s=reqOf(req);
+        if(s.tx)activate(s.tx);
         s.result=result;s.error=error;s.pending=false;
         return event(req,error?"error":"success",!!error);
     }
@@ -306,7 +314,7 @@
     }
     function check(tx,write=false){
         const s=txOf(tx);
-        if(s.done||s.aborted||s.committing)fail("TransactionInactiveError");
+        if(s.done||s.aborted||s.committing||s.turn!==turn())fail("TransactionInactiveError");
         if(write&&s.mode==="readonly")fail("ReadOnlyError");
         return s;
     }
@@ -380,8 +388,11 @@
         // As with abort, the open request still exposes this transaction
         // inside its final event, but no longer accepts schema mutations.
         event(tx,"complete");
-        if(t.open){reqOf(t.open).tx=null;finish(t.open,t.db)}
-        completed(t);
+        if(!t.open)return completed(t);
+        queue(()=>{
+            reqOf(t.open).tx=null;finish(t.open,t.db);
+            completed(t);
+        });
     }
     // `begun` is `[transaction, version, schema]` from the native store.
     function snapshot(t,begun){
@@ -422,7 +433,7 @@
         // Handle identity follows the visible definitions, not the schema
         // loaded later for record operations. Neither cache nor wrappers are
         // part of the structured clone sent to the native storage host.
-        return make(IDBTransaction,{__proto__:null,db,scope,mode,open,view:dbOf(db).schema,
+        return make(IDBTransaction,{__proto__:null,db,scope,mode,open,turn:turn(),view:dbOf(db).schema,
             handles:new P.WeakMap(),pending:list(),head:0,count:0,error:null},new Target());
     }
     class IDBTransaction extends Target{
@@ -444,7 +455,11 @@
             // Request errors and the abort event still run in the pump.
             if(t.original)restoreSchema(t,dbOf(t.db));
         }
-        commit(){mayFinish(this).committing=true}
+        commit(){
+            const t=mayFinish(this);
+            if(t.turn!==turn())fail("InvalidStateError");
+            t.committing=true;
+        }
     }
     attributes(IDBTransaction,txOf,["complete","abort","error"]);
     function storeInfo(handle){return handle.source?storeOf(handle.source).info:handle.info}
@@ -784,10 +799,14 @@
             if(!stores.length)fail("InvalidAccessError");
             if(db.closed||db.upgrade)fail("InvalidStateError");
             const tx=transaction(this,stores,mode);
-            schedule(()=>{
+            let waited=0;
+            schedule(function start(){
                 try{
-                    const begun=store("begin",db.name);
+                    // Another document may be writing. One that goes on and on does not hold
+                    // this up for ever: a commit checks for changes in any case.
+                    const begun=store("begin",db.name,false,mode!=="readonly",waited>=10000);
                     if(!begun)fail("InvalidStateError");
+                    if(begun===true){waited+=2;queue(start,2);return}
                     snapshot(txOf(tx),begun);
                     pump(tx);
                 }catch(e){abort(tx,e)}
@@ -805,7 +824,7 @@
             if(!P.isSafeInteger(version)||version<1)throw new Type("Version");
         }
         const req=makeRequest(IDBOpenDBRequest,null,null),r=reqOf(req);
-        let notified=false;
+        let notified=false,waited=0;
         function attempt(){
             try{
                 // Read a fresh revision on resumption. Never keep a snapshot
@@ -837,7 +856,9 @@
                     dispatch(req,versionEvent("success",deleted));next();return;
                 }
                 if(connections.length>=256)quota();
-                const begun=v===oldVersion?null:store("begin",name,true);
+                const begun=v===oldVersion?null:store("begin",name,true,true,waited>=10000);
+                // Another document upgrades it, or writes: look at it again after that.
+                if(begun===true){waited+=2;queue(attempt,2);return}
                 const current=begun?begun[2]:schema;
                 const db=make(IDBDatabase,{__proto__:null,name,version:v,schema:current,active:0,closed:false},new Target());
                 if(v===oldVersion){push(connections,db);finish(req,db);next();return}
@@ -848,7 +869,7 @@
                 saveSchema(txOf(tx),oldVersion);
                 dbOf(db).upgrade=tx;
                 push(connections,db);
-                r.pending=false;r.result=db;r.tx=tx;
+                r.pending=false;r.result=db;r.tx=tx;activate(tx);
                 dispatch(req,versionEvent("upgradeneeded",oldVersion,v));
                 queue(()=>pump(tx));return;
             }catch(e){finish(req,undefined,e);next()}

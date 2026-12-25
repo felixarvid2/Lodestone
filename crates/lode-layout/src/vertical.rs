@@ -568,6 +568,8 @@ fn transpose(b: &BoxNode, mode: WritingMode, root: Option<RootBasis>) -> Option<
         },
         abs: Vec::new(),
         inline_relative: None,
+        whole: Default::default(),
+        mark: Default::default(),
         first_line: None,
     })
 }
@@ -592,6 +594,8 @@ fn clone_physical(b: &BoxNode, mark: bool) -> Option<BoxNode> {
         }
     };
     Some(BoxNode {
+        whole: Default::default(),
+        mark: Default::default(),
         kind: b.kind,
         node: b.node,
         order: b.order,
@@ -957,6 +961,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             extra: None,
             abs: Vec::new(),
             inline_relative: None,
+            whole: Default::default(),
+            mark: Default::default(),
             first_line: None,
         };
         let mut laid = *self.layout_block(&synthetic, cb, y, incoming, Flow::Root);
@@ -1067,6 +1073,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             extra: None,
             abs: Vec::new(),
             inline_relative: None,
+            whole: Default::default(),
+            mark: Default::default(),
             first_line: None,
         };
         let logical_cb = ContainingBlock {

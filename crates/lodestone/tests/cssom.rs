@@ -1748,6 +1748,65 @@ fn a_script_that_asks_for_layout_leaves_the_paint_to_the_update() {
     });
 }
 
+/// The scroll state of a container that an update gives or takes, and the sizes of nested ones,
+/// which take a pass each.
+#[test]
+fn an_update_reaches_what_asks_for_scroll_states_and_nested_sizes() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>#s{container-type:scroll-state;overflow-y:auto;height:100px}
+             #m{color:red}@container scroll-state(scrollable: bottom){#m{color:lime}}
+             .c{container-type:inline-size}#o{width:300px}
+             @container (min-width:250px){#i{width:80px}}
+             @container (max-width:100px){#t{color:lime}}#t{transition:color 9s}</style>
+             <div id=s><p id=m>x</p><div id=g></div></div>
+             <div id=o class=c><div id=i class=c><b id=t>x</b></div></div>",
+        );
+        let of = "console.log([m, t].map(e => getComputedStyle(e).color).join())";
+        // The first styles start no transition, however many passes they took.
+        assert_eq!(one(&mut v, of), "rgb(255, 0, 0),rgb(0, 255, 0)");
+        let grow = format!("g.style.height = '500px'; {of}");
+        assert_eq!(one(&mut v, &grow), "rgb(0, 255, 0),rgb(0, 255, 0)");
+        let shrink = format!("g.style.height = '5px'; {of}");
+        assert_eq!(one(&mut v, &shrink), "rgb(255, 0, 0),rgb(0, 255, 0)");
+    });
+}
+
+/// A question about the styles leaves the layout for the first that needs it.
+#[test]
+fn styles_and_sizes_asked_in_turns_while_it_parses() {
+    big_stack(|| {
+        let (_v, m) = load(
+            "<style>#a{width:50%;color:red}#a.b{width:25%;color:blue;display:flow-root}
+             #c{height:auto}</style>
+             <div style='width:400px'><div id=a><p id=c style='margin:0;height:10px'></p></div></div>
+             <script>
+             const out = [], a = document.getElementById('a'), c = document.getElementById('c');
+             const s = getComputedStyle(a);
+             out.push(s.color, a.offsetWidth, s.width);
+             a.className = 'b';
+             out.push(s.color, s.display, s.width, a.offsetWidth);
+             c.style.height = '30px';
+             out.push(s.display, a.offsetHeight);
+             a.style.color = 'lime';
+             out.push(s.color, a.offsetHeight);
+             a.append(document.createElement('hr'));
+             out.push(getComputedStyle(a.lastChild).display, a.lastChild.offsetTop > 29);
+             c.style.height = '20px';
+             out.push(s.color); a.className = ''; out.push(s.display, s.width, c.offsetHeight);
+             console.log(out.join())
+             </script>",
+        );
+        assert_eq!(
+            m,
+            [
+                "rgb(255, 0, 0),200,200px,rgb(0, 0, 255),flow-root,100px,100,flow-root,30,\
+              rgb(0, 255, 0),30,block,true,rgb(0, 255, 0),block,200px,20"
+            ]
+        );
+    });
+}
+
 #[test]
 fn a_small_page_can_measure_often_while_it_parses() {
     big_stack(|| {
@@ -2516,6 +2575,42 @@ fn contain_has_all_its_kinds() {
 
 /// The scroll size of a 100 x 60 px box with 10 / 12 / 14 / 16 px of padding, with `overflow`
 /// `visible` and with `auto`. The numbers are Chromium's.
+/// The answers of Chromium, while the page parses and after that.
+#[test]
+fn a_moving_box_changes_how_far_what_holds_it_scrolls_and_no_more() {
+    big_stack(|| {
+        const GO: &str = "var g=i=>document.getElementById(i);\
+            var go=(i,x)=>{g(i).style.transform=`translateX(${x}px)`;\
+            var r=document.documentElement;\
+            console.log([g('o').scrollWidth,g('o').scrollLeft,g('h').scrollWidth,\
+            r.scrollWidth-r.clientWidth,g(i).getBoundingClientRect().left].join())};\
+            go('t',500);go('t',300);go('u',700);go('u',30);go('t',400);g('o').scrollLeft=999;\
+            go('t',90);go('d',5000);go('d',5);g('o').scrollLeft=0;g('t').style.transform='none'";
+        let page = format!(
+            "<!DOCTYPE html><style>body{{margin:0}}#o,#h{{height:50px}}\
+             #o{{width:100px;overflow:auto}}#h{{width:80px;overflow:hidden}}\
+             #t,#u,#d{{height:9px;transform:translateX(1px)}}\
+             #t{{width:50px}}#u{{width:40px}}#d{{width:30px}}</style>\
+             <div id=o><p style=margin:0><b id=t style=display:block></b></p>\
+             <div id=h><div id=u></div></div></div><div id=d></div><script>{GO}</script>"
+        );
+        let (mut v, parsing) = load(&page);
+        let expected = [
+            "550,0,80,0,500",
+            "350,0,80,0,300",
+            "350,0,740,0,700",
+            "350,0,80,0,30",
+            "450,0,80,0,400",
+            "140,40,80,0,50",
+            "140,40,80,4630,5000",
+            "140,40,80,0,5",
+        ];
+        assert_eq!(parsing, expected);
+        v.render();
+        assert_eq!(run(&mut v, GO), expected);
+    });
+}
+
 #[test]
 fn a_box_scrolls_to_what_its_content_shows_and_past_its_own_flow_by_its_padding() {
     big_stack(|| {

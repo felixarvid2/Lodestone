@@ -1,6 +1,7 @@
 //! A forward index loop over a live list should walk each edge at most
 //! twice: once for length, once for the items. Keep one position and a
-//! count, never an array of matches or an extra pin.
+//! count, never an extra pin. The matches are kept only for a loop that
+//! goes backwards, until the tree changes.
 use super::{Document, NodeId, Rc, Shared, Source};
 use std::cell::RefCell;
 use std::rc::Weak;
@@ -14,7 +15,14 @@ struct Position {
     revision: u64,
     length: Option<usize>,
     last: Option<(usize, NodeId)>,
+    /// How often an item before the last one was asked for.
+    back: u8,
+    /// All of them, after some of those.
+    all: Option<Vec<NodeId>>,
 }
+
+/// So many steps back are walked from the start.
+const WALKS_BACK: u8 = 3;
 
 impl Cursor {
     fn with<T>(
@@ -39,6 +47,8 @@ impl Cursor {
             revision,
             length: None,
             last: None,
+            back: 0,
+            all: None,
         }))
     }
 
@@ -79,13 +89,24 @@ impl Cursor {
             if p.length.is_some_and(|len| i >= len) {
                 return None;
             }
+            if let Some(all) = &p.all {
+                return all.get(i).copied();
+            }
             // The root wrapper pins its component. Removing a member or
             // changing a filter attribute advances the document revision,
             // even if the host never enabled mutation logging.
             let (start, after) = match p.last {
                 Some((j, id)) if j == i => return Some(id),
                 Some((j, id)) if j < i => (j + 1, Some(id)),
-                _ => (0, None),
+                Some(_) if p.back == WALKS_BACK => {
+                    let all = p.all.insert(src.iter(shared, d, root, None).collect());
+                    return all.get(i).copied();
+                }
+                Some(_) => {
+                    p.back += 1;
+                    (0, None)
+                }
+                None => (0, None),
             };
             let id = src.iter(shared, d, root, after).nth(i - start)?;
             p.last = Some((i, id));

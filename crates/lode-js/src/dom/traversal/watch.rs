@@ -44,7 +44,7 @@ pub(in crate::dom) struct AttrNode {
     pub serial: u64,
     pub name: Rc<str>,
     element: NodeId,
-    start: usize,
+    pub start: usize,
     handle: Value,
 }
 
@@ -276,19 +276,12 @@ pub(super) fn detached(
     root: NodeId,
     name: &str,
     proto: &JsObject,
-    source: Option<&AttrNode>,
+    (value, namespace, start): (String, Option<Rc<str>>, usize),
 ) -> JsResult<JsValue> {
-    let (value, namespace, start) = match source {
-        Some(attr) => {
-            if name.len() > crate::dom::MAX_ATTR_NAME_BYTES {
-                return Err(owner.exc("QuotaExceededError", "Attribute name too long"));
-            }
-            let value = attr.value()?;
-            crate::dom::node::check_attribute_size(&value)?;
-            (value, attr.namespace.clone(), attr.start)
-        }
-        None => (String::new(), None, 0),
-    };
+    if name.len() > crate::dom::MAX_ATTR_NAME_BYTES {
+        return Err(owner.exc("QuotaExceededError", "Attribute name too long"));
+    }
+    crate::dom::node::check_attribute_size(&value)?;
     let next = &owner.protos.attributes.next_serial;
     let serial = next.get();
     next.set(serial.wrapping_add(1));

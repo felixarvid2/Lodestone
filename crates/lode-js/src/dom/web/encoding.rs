@@ -87,6 +87,21 @@ fn encode_into(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
         .into())
 }
 
+/// Whether text of a document in `charset` goes out in another encoding than UTF-8.
+pub fn encodes(charset: &str) -> bool {
+    Encoding::for_label(charset.as_bytes())
+        .is_some_and(|e| e.output_encoding() != encoding_rs::UTF_8)
+}
+
+/// The bytes of `text` in the encoding `charset`; a character that it does not have becomes a
+/// decimal reference.
+pub fn encode_text(text: &str, charset: &str) -> Vec<u8> {
+    match Encoding::for_label(charset.as_bytes()) {
+        Some(e) => e.encode(text).0.into_owned(),
+        None => text.as_bytes().to_vec(),
+    }
+}
+
 fn option(value: Option<&JsValue>, name: &str, ctx: &mut Context) -> JsResult<bool> {
     let Some(o) = value.filter(|v| !v.is_null_or_undefined()) else {
         return Ok(false);

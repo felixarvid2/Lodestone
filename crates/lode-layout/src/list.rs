@@ -22,7 +22,9 @@
 //!   as generated inline text of the item (see `box_gen::insert_inside_marker`), so it takes part
 //!   in line breaking, `text-align` and `text-indent`, and hits the list item.
 
-use lode_css::{Color, ComputedStyle, CounterStyles, Display, ListStyleType, StyledDocument};
+use lode_css::{
+    Color, ComputedStyle, CounterStyles, Direction, Display, ListStyleType, StyledDocument,
+};
 
 use crate::counters::ListInfo;
 use lode_dom::{Document, NodeData, NodeId};
@@ -82,14 +84,21 @@ pub(crate) enum MarkerSpec {
 /// The marker of a list item with ordinal `n`; `None` for `list-style-type: none`.
 pub(crate) fn marker_spec(
     styles: &CounterStyles,
-    ty: &ListStyleType,
+    of: &ComputedStyle,
     n: i32,
 ) -> Option<MarkerSpec> {
+    let ty = &of.list_style_type;
     Some(match ty {
         ListStyleType::None => return None,
         ListStyleType::Disc => MarkerSpec::Bullet(BulletShape::Disc),
         ListStyleType::Circle => MarkerSpec::Bullet(BulletShape::Circle),
         ListStyleType::Square => MarkerSpec::Bullet(BulletShape::Square),
+        // Points at where the content will be.
+        ty if of.direction == Direction::Rtl
+            && ty.counter_style_name() == Some("disclosure-closed") =>
+        {
+            MarkerSpec::Text("\u{25C2} ".to_owned())
+        }
         _ => MarkerSpec::Text(format_ordinal(styles, ty, n)),
     })
 }
@@ -295,7 +304,11 @@ mod tests {
     }
 
     fn marker_spec(ty: ListStyleType, n: i32) -> Option<MarkerSpec> {
-        super::marker_spec(&CounterStyles::default(), &ty, n)
+        let style = ComputedStyle {
+            list_style_type: ty,
+            ..ComputedStyle::default()
+        };
+        super::marker_spec(&CounterStyles::default(), &style, n)
     }
 
     /// The `list-item` counter of one `ol` as a sequence of its items' ordinals.

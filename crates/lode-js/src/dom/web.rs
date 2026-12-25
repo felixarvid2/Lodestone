@@ -56,6 +56,7 @@ pub(super) fn install_context(ctx: &mut Context) -> JsResult<()> {
 }
 mod compression;
 mod encoding;
+pub use encoding::{encode_text, encodes};
 mod pattern;
 mod url;
 pub(super) use url::hyperlink;

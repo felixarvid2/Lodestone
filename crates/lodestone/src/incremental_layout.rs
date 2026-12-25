@@ -369,7 +369,8 @@ fn lists_in_reused_containers_follow_renumbering_edits() {
         v.mutate(|d| {
             let p = *d.elements_by_tag("p").last().unwrap();
             let t = d.children(p)[0];
-            assert!(d.set_text(t, if step % 2 == 0 { "last again" } else { "last" }));
+            // Another text each time: the page of an earlier step is kept as a whole.
+            assert!(d.set_text(t, &format!("last {step}")));
         });
         v.pump(Instant::now());
         verify(&v, step);
@@ -1099,11 +1100,11 @@ fn blocks_with_inline_elements_are_reused_whole() {
         });
         v.pump(Instant::now());
         verify(&v, step);
-        // Boxes hold no text: the body with its section and three paragraphs.
-        assert_eq!(reused(&v) - before, 5);
+        // The section and its paragraphs.
+        assert_eq!(reused(&v) - before, 3);
     }
-    // A new style for the `em`: the first paragraph is generated again, the section is split
-    // and the second paragraph and `#far` are reused on their own.
+    // A new style for the `em`: the first paragraph and what is around it are generated again, the
+    // second paragraph and `#far` are reused.
     let before = reused(&v);
     v.mutate(|d| {
         let em = d.elements_by_tag("em")[0];
@@ -4090,5 +4091,184 @@ fn questions_during_the_parse_get_and_leave_what_a_full_layout_gives() {
                 panic!("after {n} parts: {e}");
             }
         }
+    }
+}
+
+/// Boxes that are made of more than their own part of the document (`lode_layout` box reuse), each
+/// in a section that no edit touches: what they are made of changes elsewhere, and they follow.
+#[test]
+fn kept_boxes_follow_what_they_are_made_of_elsewhere() {
+    let mut v = loaded(
+        "<style>.multi{columns:2} .all{column-span:all} .up{text-transform:uppercase} \
+         .fl::first-letter{font-size:2em} .alt ruby{ruby-position:alternate} \
+         .in{list-style-position:inside} .ro:read-only{color:red} \
+         .count{counter-increment:n} .n::before{content:counters(n,'.')} \
+         .scope{counter-reset:n}</style>\
+         <main><svg width=0 height=0><defs><g id=a><rect width=5 height=5 /></g>\
+         <g id=b><circle r=9 /></g></defs></svg></main>\
+         <section><p>icon <svg width=20 height=20><use href=#a /></svg></p><p>x</p></section>\
+         <fieldset><legend><input value=l></legend><div><p><input value=v><select><option>o\
+         </select></p></div></fieldset>\
+         <article><div><p class=up>i\u{307}stanbul</p><p>y</p></div></article>\
+         <div class=multi><div><h2>wide</h2><p>narrow</p></div></div>\
+         <div class=fl><div><p>letter</p></div></div>\
+         <div class=alt><ruby>a<rt>1</rt></ruby> <ruby>b<rt>2</rt></ruby></div>\
+         <ul class=in><li><div>item</div></li><li>two</li></ul>\
+         <div class=scope><div><p class=n>1</p><p class=n>2</p></div></div>\
+         <aside><p>late</p></aside><p>end</p>",
+    );
+    fn tagged<'a>(
+        d: &'a lode_dom::Document,
+        tag: &'a str,
+    ) -> impl Iterator<Item = lode_dom::NodeId> + 'a {
+        let all = d.descendants(d.root());
+        all.filter(move |&n| d.element(n).is_some_and(|e| &*e.name == tag))
+    }
+    fn nth(d: &lode_dom::Document, tag: &str, n: usize) -> lode_dom::NodeId {
+        tagged(d, tag).nth(n).unwrap()
+    }
+    fn last(d: &lode_dom::Document) -> lode_dom::NodeId {
+        tagged(d, "p").last().unwrap()
+    }
+    fn first(d: &lode_dom::Document, tag: &str) -> lode_dom::NodeId {
+        nth(d, tag, 0)
+    }
+    fn by_class(d: &lode_dom::Document, class: &str) -> lode_dom::NodeId {
+        let all = d.descendants(d.root());
+        let mut all = all.filter(|&n| d.element(n).is_some_and(|e| e.attr("class") == Some(class)));
+        all.next().unwrap()
+    }
+    let edits: Vec<fn(&mut lode_dom::Document)> = vec![
+        // What an icon shows: its element gets another name, comes back, and goes.
+        |d| {
+            let g = first(d, "g");
+            d.set_attribute(g, "id", "c");
+        },
+        |d| {
+            let g = nth(d, "g", 1);
+            d.set_attribute(g, "id", "a");
+        },
+        |d| {
+            let g = first(d, "g");
+            d.set_attribute(g, "id", "a");
+        },
+        |d| {
+            let g = first(d, "g");
+            d.detach(g);
+        },
+        |d| {
+            let main = first(d, "main");
+            d.detach(main);
+        },
+        // Controls that a fieldset disables, and the first legend, which it does not.
+        |d| {
+            let f = first(d, "fieldset");
+            d.set_attribute(f, "disabled", "");
+        },
+        |d| {
+            let (f, l) = (first(d, "fieldset"), first(d, "legend"));
+            let other = d.create_element("legend", vec![]);
+            d.insert_before(f, other, Some(l)).unwrap();
+        },
+        |d| {
+            let (f, l) = (first(d, "fieldset"), first(d, "article"));
+            let inside = d.children(f).collect::<Vec<_>>();
+            for c in inside {
+                d.append_child(l, c).unwrap();
+            }
+        },
+        // The language of what is in capitals.
+        |d| {
+            let a = first(d, "article");
+            d.set_attribute(a, "lang", "tr");
+        },
+        |d| {
+            let a = first(d, "article");
+            d.remove_attribute(a, "lang");
+        },
+        // An element across the columns moves out of them and back.
+        |d| {
+            let h = first(d, "h2");
+            d.set_attribute(h, "class", "all");
+        },
+        |d| {
+            let (h, a) = (first(d, "h2"), first(d, "aside"));
+            d.append_child(a, h).unwrap();
+        },
+        |d| {
+            let (h, m) = (first(d, "h2"), by_class(d, "multi"));
+            let to = d.children(m).next().unwrap();
+            d.append_child(to, h).unwrap();
+        },
+        // Whose first letter it is.
+        |d| {
+            let fl = by_class(d, "fl");
+            let p = d.create_element("p", vec![]);
+            let t = d.create_text("before");
+            d.append_child(p, t).unwrap();
+            let first = d.children(fl).next().unwrap();
+            d.insert_before(fl, p, Some(first)).unwrap();
+        },
+        |d| {
+            let fl = by_class(d, "fl");
+            let first = d.children(fl).next().unwrap();
+            d.detach(first);
+        },
+        |d| {
+            let fl = by_class(d, "fl");
+            d.set_attribute(fl, "class", "none");
+        },
+        // Nested ruby.
+        |d| {
+            let (a, b) = (nth(d, "ruby", 0), nth(d, "ruby", 1));
+            d.append_child(a, b).unwrap();
+        },
+        |d| {
+            let (a, b) = (first(d, "aside"), nth(d, "ruby", 1));
+            d.append_child(a, b).unwrap();
+        },
+        // Markers in the first line.
+        |d| {
+            let ul = first(d, "ul");
+            d.set_attribute(ul, "class", "out");
+        },
+        |d| {
+            let ul = first(d, "ul");
+            d.set_attribute(ul, "class", "in");
+        },
+        |d| {
+            let ul = first(d, "ul");
+            let last = d.children(ul).nth(1).unwrap();
+            d.detach(last);
+        },
+        // Counters: one more around, another value, none.
+        |d| {
+            let (s, a) = (by_class(d, "scope"), first(d, "aside"));
+            d.set_attribute(a, "class", "scope");
+            d.append_child(a, s).unwrap();
+        },
+        |d| {
+            let a = first(d, "aside");
+            let p = d.children(a).next().unwrap();
+            d.set_attribute(p, "class", "count");
+        },
+        |d| {
+            let a = first(d, "aside");
+            d.remove_attribute(a, "class");
+        },
+    ];
+    for (step, edit) in edits.into_iter().enumerate() {
+        v.mutate(|d| edit(d.doc));
+        v.pump(Instant::now());
+        verify(&v, step);
+        // And once more with the boxes of this pass, but for the last paragraph.
+        v.mutate(|d| {
+            let d = &mut *d.doc;
+            let p = last(d);
+            let t = d.children(p).next().unwrap();
+            assert!(d.set_text(t, if step % 2 == 0 { "end again" } else { "end" }));
+        });
+        v.pump(Instant::now());
+        verify(&v, step);
     }
 }

@@ -2528,7 +2528,9 @@ fn entries(
                     }
                     InputType::Hidden => {
                         if name.eq_ignore_ascii_case("_charset_") {
-                            push(&mut out, name, Some("UTF-8"), None)?;
+                            let own = doc.element(form).and_then(|e| e.attr("accept-charset"));
+                            let charset = own.map_or_else(|| doc.charset(), |_| "UTF-8");
+                            push(&mut out, name, Some(charset), None)?;
                         } else {
                             push(&mut out, name, Some(&input_value(d, ty)), None)?;
                         }

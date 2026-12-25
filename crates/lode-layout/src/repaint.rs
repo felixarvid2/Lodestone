@@ -116,12 +116,32 @@ pub fn repaint_styles(
         }
         wanted.insert(key, change);
     }
+    // The boxes that the last call found are where they were, as long as the layout is this one.
+    let known = tree.tree_order.found.of(tree, &wanted);
+    if cfg!(debug_assertions)
+        && let Some(known) = &known
+    {
+        let mut all = crate::box_paths(tree, |b| wanted.contains_key(&BoxOf::of(b)));
+        all.retain(|p| !known.iter().any(|(_, k)| k == p));
+        assert!(all.is_empty(), "a box that was not there");
+    }
     // First check everything, and change nothing.
     let mut pictures: Vec<NodeId> = Vec::new();
     let inline = wanted.values().any(|c| c.inline);
     let mut edits: Edits<Edit> = Edits::new();
     let mut stack: Vec<(&LayoutBox, u32)> = Vec::new();
-    if let Some(root) = &tree.root {
+    let walked = known.is_none();
+    for (of, path) in known.into_iter().flatten() {
+        let b = path.find(tree)?;
+        let change = wanted.get_mut(&of)?;
+        if !change.fits(b) {
+            return None;
+        }
+        change.seen = true;
+        let at = edits.enter_path(&path);
+        edits.to(at, Edit::Style(of));
+    }
+    if let Some(root) = tree.root.as_ref().filter(|_| walked) {
         stack.push((root, edits.enter(0, Slot::Root)));
     }
     while let Some((b, at)) = stack.pop() {
@@ -161,7 +181,11 @@ pub fn repaint_styles(
         return None;
     }
     let mut paths = Vec::new();
-    for (mut path, edit) in edits.paths().into_iter().zip(edits.edits()) {
+    let all = edits.paths();
+    if walked {
+        tree.tree_order.found = FoundBoxes::new(&wanted, all.iter().zip(edits.edits()));
+    }
+    for (mut path, edit) in all.into_iter().zip(edits.edits()) {
         path.own = match edit {
             Edit::Style(of) => {
                 let change = wanted.get(of);
@@ -194,17 +218,77 @@ pub fn repaint_styles(
         });
     }
     // What a transform moves is where it is shown for scrolling too.
-    if (wanted.values()).any(|c| c.old.has_transform() || c.new.has_transform()) {
+    let moves = |path: &BoxPath| {
+        let last = path.boxes(tree).last();
+        last.is_some_and(|b| b.style.has_transform()) && crate::scroll::reaches_document(tree, path)
+    };
+    if paths.iter().any(moves) {
         (tree.document_width, tree.document_height) =
             crate::document_size(tree.root.as_ref(), tree.viewport);
     }
     Some(paths)
 }
 
-/// The tree-order keys of the elements of a layout, made when they are first asked for. They
-/// hold as long as the layout does.
+/// Where the boxes are that the last [`repaint_styles`] of a layout looked for: an animation asks
+/// for the same ones in every frame. They hold as long as the layout does; a copy of it, in which
+/// boxes can be left out, has none.
+#[derive(Default)]
+struct FoundBoxes(Vec<(BoxOf, BoxPath)>);
+
+impl FoundBoxes {
+    /// More than that are looked for in one walk.
+    const MOST: usize = 64;
+
+    fn new<'a>(
+        wanted: &HashMap<BoxOf, Change<'_>>,
+        found: impl Iterator<Item = (&'a BoxPath, &'a Edit)>,
+    ) -> FoundBoxes {
+        if wanted.values().any(|c| c.inline || !c.seen) {
+            return FoundBoxes::default();
+        }
+        let of = |(path, edit): (&BoxPath, &Edit)| match edit {
+            Edit::Style(of) => Some((*of, path.clone())),
+            Edit::Inline { .. } => None,
+        };
+        let found: Vec<_> = found.take(Self::MOST + 1).filter_map(of).collect();
+        FoundBoxes(match found.len() > Self::MOST {
+            true => Vec::new(),
+            false => found,
+        })
+    }
+
+    /// The boxes of `wanted` in `tree`; `None` if they have to be looked for.
+    fn of(
+        &self,
+        tree: &LayoutTree,
+        wanted: &HashMap<BoxOf, Change<'_>>,
+    ) -> Option<Vec<(BoxOf, BoxPath)>> {
+        let known = |of| self.0.iter().any(|(k, _)| k == of);
+        if wanted.len() > Self::MOST || !wanted.iter().all(|(of, c)| !c.inline && known(of)) {
+            return None;
+        }
+        let found = self.0.iter().filter(|(of, _)| wanted.contains_key(of));
+        let there = |(of, path): &(BoxOf, BoxPath)| {
+            path.find(tree).filter(|b| BoxOf::of(b) == *of)?;
+            Some((*of, path.clone()))
+        };
+        found.map(there).collect()
+    }
+}
+
+impl Clone for FoundBoxes {
+    fn clone(&self) -> FoundBoxes {
+        FoundBoxes::default()
+    }
+}
+
+/// The tree-order keys of the elements of a layout, made when they are first asked for, and the
+/// boxes that were looked for last. They hold as long as the layout does.
 #[derive(Clone, Default)]
-pub struct TreeOrder(OnceLock<Arc<Vec<[u32; 3]>>>);
+pub struct TreeOrder {
+    keys: OnceLock<Arc<Vec<[u32; 3]>>>,
+    found: FoundBoxes,
+}
 
 impl TreeOrder {
     fn keys(&self, doc: &Document, styles: &lode_css::StyledDocument) -> Arc<Vec<[u32; 3]>> {
@@ -212,7 +296,7 @@ impl TreeOrder {
             let keys = |r| crate::box_gen::tree_order_keys(doc, styles, r);
             Arc::new(doc.document_element().map_or(Vec::new(), keys))
         };
-        self.0.get_or_init(make).clone()
+        self.keys.get_or_init(make).clone()
     }
 }
 
