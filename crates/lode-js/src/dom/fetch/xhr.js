@@ -10,7 +10,7 @@
     const EventCtor=P.Event,Exception=P.DOMException,Invalid=P.TypeError;
     const define=P.defineProperty,str=P.String,parse=P.parse;
     const isSafe=P.isSafeInteger,exec=P.regexpExec;
-    const {Request,Controller,readXHR,progress,timer,clear,now,min,append,header,each,
+    const {Request,openRequest,Controller,readXHR,progress,timer,clear,now,min,append,header,each,
         cancel,signal,requestHeaders,requestMethod,responseHeaders,responseStatus,
         responseStatusText,responseUrl}=K;
     function bytes(value){
@@ -18,6 +18,10 @@
         const text=str(value);
         if(exec(/[^\x00-\xff]/,text))throw new Invalid("Expected a byte string");
         return text;
+    }
+    function scalar(value){
+        if(typeof value==="symbol")throw new Invalid("Expected a string");
+        return P.wellFormed(str(value));
     }
     function state(xhr) {
         const s=get(slots,xhr);
@@ -221,14 +225,21 @@
             set(slots,this,{__proto__:null,ready:0,active:null,request:null,type:"",timeout:0,credentials:false,
                 text:"",bytes:null,value:null,mime:null,incoming:null,upload:null});
         }
-        open(method,url,async=true) {
+        open(method,url,async=true,username=null,password=null) {
             if (arguments.length<2) throw new Invalid("Expected method and URL");
             const s=state(this);
             method=bytes(method);
-            if(typeof url==="symbol")throw new Invalid("Expected a URL");
-            url=str(url);
+            url=scalar(url);
+            // Web IDL conversions run in order even though the host never
+            // accepts credentials supplied in a URL.
+            if(username!==null)scalar(username);
+            if(password!==null)scalar(password);
+            if(!method.length||exec(/[^!#$%&'*+.^_\x60|~0-9A-Za-z-]/,method))
+                throw new Exception("Invalid method","SyntaxError");
+            if(exec(/^(connect|trace|track)$/i,method))
+                throw new Exception("Forbidden method","SecurityError");
             if (!async) throw new Exception("Synchronous XHR is disabled","NotSupportedError");
-            const req=new Request(url,{__proto__:null,method});
+            const req=openRequest(url,method);
             stop(s);
             reset(s);
             s.request=req;
