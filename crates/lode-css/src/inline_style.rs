@@ -388,12 +388,12 @@ impl InlineStyle {
         if !priority.is_empty() && !priority.eq_ignore_ascii_case("important") {
             return false;
         }
-        let mut text = String::new();
+        let mut text = String::with_capacity(name.len() + value.len() + 1);
         write_name(&mut text, name);
         text.push(':');
         // What the value leaves open is closed, so that no declaration after it becomes part of it.
         text.push_str(value);
-        let mut ends = Vec::new();
+        let mut ends = Vec::with_capacity(16);
         let (tokens, chars) = tokenizer::tokenize_with_ends(&text, |n| ends.push(n));
         if parser::find_semicolon(&tokens, 0) != tokens.len() {
             return false;

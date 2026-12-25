@@ -24,12 +24,40 @@ pub(super) fn numeric(v: f64) -> String {
     format!("{a}e{:+03}", b.parse::<i32>().unwrap_or(0))
 }
 
+/// Writes the name `v`, most of which need no escape.
+fn push_ident(out: &mut String, v: &str) {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_');
+    if v.starts_with(|c: char| c.is_ascii_alphabetic()) && v.bytes().all(plain) {
+        out.push_str(v);
+    } else {
+        out.push_str(&ident(v));
+    }
+}
+
+fn push_number(out: &mut String, v: f64) {
+    use std::fmt::Write;
+    // Most are whole, and those are shorter to write as such. The rest is as `numeric` has it.
+    let whole = v as i32;
+    let _ = match f64::from(whole) == v {
+        true => write!(out, "{whole}"),
+        false => out.write_str(&numeric(v)),
+    };
+}
+
+/// `v` in lower case.
+fn lower(v: &str) -> std::borrow::Cow<'_, str> {
+    match v.bytes().any(|b| b.is_ascii_uppercase()) {
+        true => v.to_ascii_lowercase().into(),
+        false => v.into(),
+    }
+}
+
 pub(super) fn token_text(out: &mut String, t: &Token, units: bool) {
     use Token::*;
     match t {
-        Ident(v) => out.push_str(&ident(v)),
+        Ident(v) => push_ident(out, v),
         Function(v) => {
-            out.push_str(&ident(v));
+            push_ident(out, v);
             out.push('(');
         }
         String(v) => out.push_str(&string(v)),
@@ -38,17 +66,16 @@ pub(super) fn token_text(out: &mut String, t: &Token, units: bool) {
             out.push_str(&string(v));
             out.push(')');
         }
-        Number { value, .. } => out.push_str(&numeric(*value)),
+        Number { value, .. } => push_number(out, *value),
         Percentage(v) => {
-            out.push_str(&numeric(*v));
+            push_number(out, *v);
             out.push('%');
         }
         Dimension { value, unit, .. } => {
-            out.push_str(&numeric(*value));
-            if units {
-                out.push_str(&ident(&unit.to_ascii_lowercase()));
-            } else {
-                out.push_str(&ident(unit));
+            push_number(out, *value);
+            match units {
+                true => push_ident(out, &lower(unit)),
+                false => push_ident(out, unit),
             }
         }
         Delim(c) => out.push(*c),
@@ -266,7 +293,7 @@ pub(super) fn value(
     // The functions and brackets around the token; the names in some of them are the author's.
     let mut around: Vec<(&'static str, bool, bool)> = Vec::new();
     // Where each part between spaces outside functions starts, and each comma.
-    let mut parts = vec![0];
+    let mut parts = Vec::new();
     let mut space = false;
     let mut prev = &Token::Comma;
     let mut i = 0;
@@ -301,7 +328,7 @@ pub(super) fn value(
         }
         match t {
             Ident(v) if !v.starts_with("--") && (!inner_names || one && wide(v)) => {
-                out.push_str(&ident(&v.to_ascii_lowercase()))
+                push_ident(&mut out, &lower(v))
             }
             String(v) if families && around.is_empty() => out.push_str(&family(v)),
             Number { value: 0.0, .. } if around.is_empty() && zero => out.push_str("0px"),
@@ -317,7 +344,7 @@ pub(super) fn value(
                         f.as_str(),
                         "counter" | "counters" | "anchor" | "anchor-size"
                     );
-                out.push_str(&ident(&f));
+                push_ident(&mut out, &f);
                 out.push('(');
                 around.push((unit_in(&f), names, math));
             }
@@ -339,9 +366,15 @@ pub(super) fn value(
             return None;
         }
     }
-    let list: Vec<&str> = parts
+    if !has_parts(property) {
+        return Some(out);
+    }
+    let end = out.len();
+    let ends = parts.iter().chain([&end]);
+    let list: Vec<&str> = [0]
         .iter()
-        .zip(parts[1..].iter().chain([&out.len()]))
+        .chain(&parts)
+        .zip(ends)
         .map(|(&from, &to)| out[from..to].trim_end())
         .collect();
     Some(whole(property, &list).unwrap_or(out))
@@ -352,6 +385,37 @@ fn is_length(part: &str) -> bool {
     part.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '+' | '.'))
         || matches!(part, "thin" | "medium" | "thick")
         || part.split_once('(').is_some_and(|(f, _)| is_math(f))
+}
+
+/// Whether [`whole`] looks at the parts of a value of `property`.
+fn has_parts(property: &str) -> bool {
+    let first = property
+        .split_once('-')
+        .map_or(property, |(first, _)| first);
+    matches!(
+        first,
+        "flex"
+            | "opacity"
+            | "fill"
+            | "stroke"
+            | "stop"
+            | "flood"
+            | "background"
+            | "object"
+            | "outline"
+            | "border"
+            | "box"
+            | "text"
+            | "margin"
+            | "padding"
+            | "inset"
+            | "scroll"
+            | "gap"
+            | "overflow"
+            | "overscroll"
+            | "place"
+            | "scale"
+    )
 }
 
 /// The text of a value of these parts where that is not the parts as they are.
