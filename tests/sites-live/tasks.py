@@ -33,6 +33,9 @@ FIELDS = ["id", "category", "url", "task_result", "failed_step", "seconds", "ans
           "longest_ms", "renderer_ends", "address", "title", "first_view", "usable", "reason"]
 # How long a step waits for what it names, and the longest one answer may take.
 PATIENCE = 30
+# What a person takes to find a control that has come: a page is often drawn before its scripts
+# listen, and a press at that moment is lost in every browser.
+FIND = 1
 # How long a question about cookies may take to come.
 MAYBE = 6
 ANSWER = 60
@@ -206,8 +209,9 @@ class Task:
     """The steps of one site. What they name are regular expressions, without regard to case:
     for controls over their line in `read_page` (`[7] link "Name" ...`)."""
 
-    def __init__(self, browser, patience=PATIENCE):
+    def __init__(self, browser, patience=PATIENCE, find=FIND):
         self.browser = browser
+        self.find = find
         self.patience = patience
         self.before = None
         self.name = ""
@@ -236,6 +240,8 @@ class Task:
     def press(self, pattern):
         """Presses the first control that fits. A page that redraws can take it away between
         the reading and the press, and then it is looked up again."""
+        self.until(lambda a, t, x, c: self.pick(c, pattern), f"no control {pattern}")
+        self.browser.call("wait", seconds=self.find)
         for last in (False, False, True):
             # A number holds until the page is read again.
             self.before, (number, line) = self.until(

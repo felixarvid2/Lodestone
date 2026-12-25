@@ -99,8 +99,11 @@
 022: click link ".*" -> https://store\.steampowered\.com/app/
 022: address /app/
 022: maybe combobox "20\d\d"
-022: also type combobox "20\d\d" <- 1990
-022: also key Enter
+022: also key 1
+022: also key 9
+022: also key 9
+022: also key 0
+022: also click option "1990"
 022: also click button "View Page"
 022: also moved
 022: click button "Add to Cart"
