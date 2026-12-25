@@ -475,8 +475,8 @@ impl HistoryState {
 // Between processes a copy is the JSON text of its graph: `{"root": value, "nodes": [node…]}`.
 // `null`, booleans, finite numbers and strings are themselves, other values are arrays with a
 // tag. The text comes from another renderer, so `from_remote` takes only graphs that a page could
-// have made: indices within the nodes, and for each kind the fields that the codec writes. Ports
-// and Blobs do not cross.
+// have made: indices within the nodes and the ports that came along, and for each kind the fields
+// that the codec writes. Blobs do not cross.
 impl HistoryState {
     /// The longest text of one copy, in bytes.
     pub(in crate::dom) const MAX_REMOTE: usize = 1 << 20;
@@ -499,7 +499,7 @@ impl HistoryState {
                 Value::Undefined => json!(["undefined"]),
                 Value::BigInt(digits) => json!(["bigint", digits]),
                 Value::Ref(index) => json!(["ref", index]),
-                Value::Port(_) => return None,
+                Value::Port(index) => json!(["port", index]),
             })
         }
         if self.0.charge > Self::MAX_REMOTE {
@@ -536,9 +536,10 @@ impl HistoryState {
         (text.len() <= Self::MAX_REMOTE).then_some(text)
     }
 
-    pub(in crate::dom) fn from_remote(s: &str) -> Option<Self> {
+    /// The copy that `s` holds, of a message that transfers `ports` ports.
+    pub(in crate::dom) fn from_remote(s: &str, ports: usize) -> Option<Self> {
         use serde_json::Value as Json;
-        fn decode(v: Json, count: usize) -> Option<Value> {
+        fn decode(v: Json, (count, ports): (usize, usize)) -> Option<Value> {
             Some(match v {
                 Json::Null => Value::Null,
                 Json::Bool(b) => Value::Bool(b),
@@ -572,6 +573,10 @@ impl HistoryState {
                             let index = usize::try_from(index.as_u64()?).ok()?;
                             Value::Ref(Some(index).filter(|i| *i < count)?)
                         }
+                        ("port", Some(index)) => {
+                            let index = usize::try_from(index.as_u64()?).ok()?;
+                            Value::Port(Some(index).filter(|i| *i < ports)?)
+                        }
                         _ => return None,
                     }
                 }
@@ -589,11 +594,11 @@ impl HistoryState {
             return None;
         };
         let given = list(graph.remove("nodes"))?;
-        let count = given.len();
+        let count = (given.len(), ports);
         let root = decode(graph.remove("root")?, count)?;
         // Holes of arrays cost the sender what elements do, and no less here.
         let mut slots = MAX_ITEMS;
-        let mut nodes = Vec::with_capacity(count);
+        let mut nodes = Vec::with_capacity(given.len());
         for node in given {
             let Json::Object(mut node) = node else {
                 return None;
@@ -652,7 +657,10 @@ impl Node {
             ("Map", fields) => fields.len().is_multiple_of(2),
             ("Set", _) | ("Date", [Value::Number(_)]) => true,
             ("RegExp", [source, flags]) => text(source) && text(flags),
-            ("Box", [v]) => !matches!(v, Value::Ref(_) | Value::Undefined | Value::Null),
+            ("Box", [v]) => !matches!(
+                v,
+                Value::Ref(_) | Value::Port(_) | Value::Undefined | Value::Null
+            ),
             ("Exception", [message, name]) => text(message) && text(name),
             ("View", [kind, data, offset, length]) => {
                 count(kind) && buffer(data) && count(offset) && count(length)
@@ -682,15 +690,20 @@ mod tests {
             r#"{"root":["ref",1],"nodes":[{"bytes":"AAAA"},{"kind":"View","fields":[0,["ref",0],0,3]}]}"#,
             r#"{"root":["bigint","-ff"]}"#,
         ] {
-            let copy = HistoryState::from_remote(good).expect(good);
+            let copy = HistoryState::from_remote(good, 0).expect(good);
             let text = copy.to_remote().expect(good);
-            assert!(HistoryState::from_remote(&text).is_some(), "{good}");
+            assert!(HistoryState::from_remote(&text, 0).is_some(), "{good}");
         }
+        let port = r#"{"root":["port",1]}"#;
+        let copy = HistoryState::from_remote(port, 2).unwrap();
+        assert!(HistoryState::from_remote(&copy.to_remote().unwrap(), 2).is_some());
+        assert!(HistoryState::from_remote(port, 1).is_none());
         for bad in [
             "",
             "1",
             r#"{"root":["ref",0]}"#,
-            r#"{"root":["port",0],"nodes":[{}]}"#,
+            r#"{"root":["port",1],"nodes":[{}]}"#,
+            r#"{"root":1,"nodes":[{"kind":"Box","fields":[["port",0]]}]}"#,
             r#"{"root":["bigint","xyz"]}"#,
             r#"{"root":["bigint","-"]}"#,
             r#"{"root":["number","1"]}"#,
@@ -705,9 +718,9 @@ mod tests {
             r#"{"root":1,"nodes":[{"kind":"Error","fields":[8,"a",false,1,1,"b"]}]}"#,
             r#"{"root":1,"nodes":[{"kind":"Date","fields":[1],"length":1}]}"#,
         ] {
-            assert!(HistoryState::from_remote(bad).is_none(), "{bad}");
+            assert!(HistoryState::from_remote(bad, 1).is_none(), "{bad}");
         }
         let long = format!(r#"{{"root":"{}"}}"#, "a".repeat(HistoryState::MAX_REMOTE));
-        assert!(HistoryState::from_remote(&long).is_none());
+        assert!(HistoryState::from_remote(&long, 0).is_none());
     }
 }

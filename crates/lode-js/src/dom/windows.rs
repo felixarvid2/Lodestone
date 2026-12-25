@@ -623,17 +623,15 @@ impl crate::JsContext {
 }
 
 impl Message {
-    /// Plain data only. Transferable capabilities stay inside the View.
+    /// The data as text for another process. The host carries the ports and the route.
     pub fn to_remote(&self) -> Option<String> {
-        if self.route().is_some() || !self.ports().is_empty() {
-            return None;
-        }
         self.0.to_remote()
     }
-    pub fn from_remote(text: &str) -> Option<Self> {
+    /// The message that `text` holds, with the ports that the host has made for it.
+    pub fn from_remote(text: &str, ports: Vec<u64>) -> Option<Self> {
         Some(Self::with_ports(
-            HistoryState::from_remote(text)?,
-            Vec::new(),
+            HistoryState::from_remote(text, ports.len())?,
+            ports,
         ))
     }
 }
