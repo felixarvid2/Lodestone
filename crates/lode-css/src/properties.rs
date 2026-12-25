@@ -3470,7 +3470,7 @@ fn oblique_angle(tok: &Token) -> Option<f32> {
 /// shorthand accepts) sets `font-variant-caps`; `font-stretch` keywords select the preferred width. System font keywords (`caption`, `menu`, ...) are
 /// not font sizes, so they make the declaration invalid. Longhands not set explicitly reset
 /// to their initial values.
-fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
+pub(crate) fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
     let mut style = None;
     let mut weight = None;
     let (mut variant, mut stretch) = (false, None);

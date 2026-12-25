@@ -1044,7 +1044,8 @@ Interactive validation runs before the submit event.
 
 `localStorage` and `sessionStorage` implement `length`, `key`, `getItem`, `setItem`,
 `removeItem` and `clear`, including named reads, writes, deletion and enumeration.
-Names on the prototype remain accessible through `getItem`. Storage events remain open.
+Names on the prototype remain accessible through `getItem`. A `storage` event
+tells the other documents of the view that share the storage of a change.
 String keys and values preserve UTF-16 code units. An optional `StorageBackend` provides
 local persistence. Private storage and session storage stay in memory.
 `document.cookie` reads and writes through the transport's `CookieJar`. The host checks
@@ -1435,9 +1436,12 @@ a complete, filtered Fetch response. Incremental network transport remains unsup
 as replaced content. Changing either dimension resets the bitmap, drawing state, current
 path and origin-clean flag, even when setting the same dimension. `getContext("2d")`
 supports transforms, save/restore, rectangles, paths, clipping, dashed strokes, solid CSS
-colours, linear and radial gradients and global alpha. Curved arcs are tessellated. Only
-`source-over` compositing is supported. Text uses `lode-text` outlines, a px size and
-bundled families. `drawImage` accepts loaded page images and canvas bitmaps. Pixel reads
+colours, linear and radial gradients and global alpha. Curved arcs are tessellated.
+Every `globalCompositeOperation` is supported; a shadow is composited together with what casts
+it. Scaled images are smoothed (`imageSmoothingEnabled`, bilinear, halved first when they get
+much smaller; the three qualities are the same). Text uses `lode-text` outlines in
+the fonts of the document, web fonts included (using one loads it). `font` is parsed as the CSS
+shorthand; relative sizes refer to the initial 10px, not to the style of the element. `drawImage` accepts loaded page images and canvas bitmaps. Pixel reads
 and writes use unpremultiplied RGBA. `toDataURL` encodes PNG.
 
 The drawing state is in `canvas.js`. Paths and clips are native (`dom/canvas/path.rs`), and a
@@ -1992,7 +1996,8 @@ finish before dispatch. Fetch policy, CORS, forbidden headers and transport stay
 ### What does not exist
 
 Synchronous cross-frame access (`contentDocument`, another window's
-`document` or globals: windows communicate by message passing), `MessageEvent` as an interface
+`document` or globals: windows communicate by message passing; only a blank frame has a document its
+page can fill, decision D31), `MessageEvent` as an interface
 (a `message` event is an `Event` with its members), indexed `window[0]`, `setAttributeNode`,
 string timer handlers (they throw), a full developer console, and any process or sandbox boundary. `features.toml`
 lists JavaScript as "partial" (classic scripts behind an engine flag, off by default).

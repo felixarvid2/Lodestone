@@ -21,6 +21,7 @@ pub use animation::{
 mod bidi;
 mod border_image;
 mod calc;
+mod canvas_font;
 mod cascade;
 mod change;
 mod clip_path;
@@ -8053,6 +8054,8 @@ impl Default for Viewport {
         }
     }
 }
+
+pub use canvas_font::{CanvasFont, canvas_font};
 
 /// Canvas uses the same colour grammar as CSS declarations.
 pub fn canvas_color(text: &str) -> Option<Color> {

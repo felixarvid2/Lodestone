@@ -681,6 +681,8 @@ pub(super) fn document_members(b: &mut Builder<'_>) {
         let page = shared.parsed.is_some() && read(&shared, id, |doc| doc.root() == id)?;
         Ok(if page {
             ctx.global_object().into()
+        } else if let Some(iframe) = shared.frame.get() {
+            super::windows::content_window(&*super::events::shared_of(ctx)?, iframe, ctx)?
         } else {
             JsValue::null()
         })

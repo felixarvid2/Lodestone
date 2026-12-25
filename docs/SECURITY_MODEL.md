@@ -1621,7 +1621,11 @@ shared between two contexts, and no context has a handle on another's document. 
 (`parent`, `top`, `iframe.contentWindow`, `event.source`) is a frozen stub with a `null`
 prototype, made in the caller's own realm, that holds only the host's window id and has
 `postMessage`, `parent`, `top`, `self`, `window`, `frames`, `length`, `closed` and `location`; anything else
-reads as `undefined`, for a same-origin window too (`contentDocument` does not exist).
+reads as `undefined`, for a same-origin window too, and `contentDocument` is `null`. The exception is a
+frame that has loaded nothing (decision D31): its `document` is an inert one in the caller's own
+context, and what the page writes there reaches the frame as text, loaded like a `srcdoc` under the
+page's CSP and origin (64 documents a frame, 64 frames a page). A sandboxed frame without
+`allow-same-origin` has none.
 `postMessage` copies the message as plain data (no functions or DOM nodes; an accessor is read once;
 16 MiB and 262,144 properties, else `DataCloneError` or `QuotaExceededError`), and the host
 (`lodestone::windows`) queues it; `View::pump` delivers it as a `message` event, never inside
@@ -1707,7 +1711,8 @@ storage and databases apart from these, by its origin. They are in memory and en
 (D25), so that no site finds a reader again in the frames of another. It has `document.cookie` only
 when the page and every frame between them are of its site. A frame without a tuple origin, or
 sandboxed without `allow-same-origin`, has neither.
-No `storage` event tells one document of another's changes. A frame's requests (document, sheets, images, fonts, scripts, modules, `fetch()`)
+A change to storage that documents of one view share is told to the others by a `storage` event, queued
+like a message, with the address of the document that made it; views (tabs) do not tell each other. A frame's requests (document, sheets, images, fonts, scripts, modules, `fetch()`)
 carry the top-level page's URL, so the third-party cookie rule applies to them: a frame of another
 site sends and stores no cookies, even towards its own site. The navigations a frame script asks
 for (`location`, `link.click()`, `form.submit()`, `requestSubmit()`; the last one counts) are
@@ -2247,7 +2252,7 @@ slot only while that frame's own scripts run (a guard empties it, also on a pani
 sheets it holds only that frame's cache, base URL and origin, and reads the document the query
 passes in, which is the frame context's own. No handle reaches another document's sheets: other windows
 are stubs (`parent.document`, `top.document`, `frameElement`, `contentDocument` and
-`contentWindow.document` give nothing), and a `NodeId` is looked up only in the caller's
+`contentWindow.document` give nothing of another context), and a `NodeId` is looked up only in the caller's
 document.
 
 The same host answers the other layout queries of a frame script (geometry, computed style, hit

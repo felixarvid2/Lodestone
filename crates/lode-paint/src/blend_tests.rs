@@ -308,6 +308,41 @@ fn isolation_stops_blending_with_what_is_behind() {
 }
 
 #[test]
+fn a_stacking_context_isolates_what_blends_inside_it() {
+    // Leaflet's map tiles: `plus-lighter` inside a layer with nothing but a `z-index`, over a
+    // white page. Blending with the page would make every tile white.
+    let child = blended(lbox(r(10.0, 10.0, 40.0, 40.0), SRC), M::PlusLighter);
+    let over = |parent: LayoutBox| {
+        render(&list_of(vec![
+            lbox(r(0.0, 0.0, 60.0, 60.0), Color::WHITE),
+            parent,
+        ]))
+        .pixel(30, 30)
+    };
+    let positioned = |z: Option<i32>, children| {
+        let mut p = with_children(lbox(r(0.0, 0.0, 60.0, 60.0), Color::TRANSPARENT), children);
+        p.style.position = lode_css::Position::Relative;
+        p.style.z_index = z;
+        p
+    };
+    assert!(close(
+        over(positioned(Some(1), vec![child.clone()])),
+        [100, 200, 150]
+    ));
+    // Also through a box that is no stacking context of its own.
+    let between = positioned(None, vec![child.clone()]);
+    assert!(close(
+        over(positioned(Some(1), vec![between])),
+        [100, 200, 150]
+    ));
+    // `z-index: auto` makes no stacking context, so there the page is the backdrop.
+    assert_eq!(over(positioned(None, vec![child])), WHITE_PX);
+    // Without anything that blends there is no group to pay for.
+    let plain = positioned(Some(1), vec![lbox(r(10.0, 10.0, 40.0, 40.0), SRC)]);
+    assert_eq!(kinds(&list_of(vec![plain])), ["rect"]);
+}
+
+#[test]
 fn an_isolated_group_blends_with_its_own_content() {
     let child = blended(lbox(r(10.0, 10.0, 40.0, 40.0), SRC), M::Multiply);
     let parent = isolated(with_children(

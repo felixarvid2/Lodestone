@@ -186,6 +186,42 @@ fn import(
     Ok(())
 }
 
+/// The markup of the whole document, its doctype too; `None` when it is too large.
+pub(super) fn document_text(doc: &Document) -> Option<String> {
+    serialize::write_tree(doc, doc.root(), false, false, false, &|_| false).ok()
+}
+
+/// Makes `text` the content of the inert document `shared`.
+pub(super) fn replace_document(shared: &Shared, text: &str) -> JsResult<()> {
+    let options = ParserOptions {
+        scripting: false,
+        ..Default::default()
+    };
+    let mut source = lode_html::parse_with_options(text, options);
+    let from = source.root();
+    validate(shared, &source, from, MAX_TREE_DEPTH, MAX_DOC_NODES - 1)?;
+    let mut doc = shared.doc_mut()?;
+    let root = doc.root();
+    while let Some(child) = doc.node(root).first_child() {
+        doc.detach(child);
+    }
+    // A doctype is made anew: nodes that are taken over are the content of elements.
+    let doctype = source.children(from).find_map(|n| match source.data(n) {
+        NodeData::Doctype {
+            name,
+            public_id,
+            system_id,
+        } => Some((n, doc.create_doctype(name, public_id, system_id))),
+        _ => None,
+    });
+    if let Some((old, new)) = doctype {
+        source.detach(old);
+        doc.insert_before(root, new, None)
+            .map_err(|e| tree::dom_error(shared, e))?;
+    }
+    import(shared, &mut doc, root, None, &mut source, from)
+}
+
 #[derive(Clone, Copy)]
 enum Change {
     Inner,

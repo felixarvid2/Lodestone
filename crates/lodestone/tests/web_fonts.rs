@@ -1155,3 +1155,61 @@ fn ch_follows_the_optical_size() {
         56.,
     );
 }
+
+/// The text of a canvas is set in the page's faces: using one there loads it, as text does.
+#[test]
+fn canvas_text_uses_and_loads_the_faces_of_the_page() {
+    let fetcher = Arc::new(MockFetcher::new());
+    let mut css = String::new();
+    for (name, family) in [("mono", "Icons"), ("unused", "Unused")] {
+        let url = format!("http://example.test/{name}");
+        fetcher.respond(&url, 200, &[], MONO);
+        css.push_str(&format!(
+            "@font-face{{font-family:{family};src:url({url})}}"
+        ));
+    }
+    let engine = Engine::new(EngineConfig {
+        scripting: true,
+        ..Default::default()
+    });
+    let mut v = view(&engine, Some(fetcher.clone()), None);
+    let html = format!("<!DOCTYPE html><style>{css}</style><p>x</p>");
+    v.load_html(&html, u("http://example.test/"));
+    assert!(v.evaluate_script(
+        "g=document.createElement('canvas').getContext('2d');\
+         w=(font,text)=>{g.font=font;return g.measureText(text).width};"
+    ));
+    let get = |v: &mut View, script: &str| {
+        v.evaluate_script_string(&format!("String({script})"))
+            .unwrap()
+    };
+    // The family after the one that is not there yet.
+    assert_eq!(
+        get(
+            &mut v,
+            "w('20px Icons, monospace','ii')===w('20px monospace','ii')"
+        ),
+        "true"
+    );
+    assert_eq!(
+        get(
+            &mut v,
+            "w('20px Icons, serif','ii')<w('20px monospace','ii')"
+        ),
+        "true"
+    );
+    for _ in 0..3 {
+        v.pump(std::time::Instant::now());
+    }
+    pump_until(&mut v, |v| v.pending_subresources() == 0);
+    assert_eq!(fetched(&fetcher), ["/mono"]);
+    assert_eq!(
+        get(
+            &mut v,
+            "[w('20px Icons, serif','ii')===2*w('20px Icons, serif','M'),\
+             w('20px Icons','i')>w('20px serif','i'),g.font,\
+             (g.font='no font',g.font='bold  12PX/2 \"A b\",serif',g.font)].join()"
+        ),
+        "true,true,20px serif,bold 12px \"A b\", serif"
+    );
+}
