@@ -602,18 +602,253 @@ fn a_spanner_as_first_or_last_child() {
 }
 
 #[test]
-fn a_spanner_in_a_nested_block_is_not_promoted() {
+fn a_spanner_in_a_nested_block_is_promoted() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();
     let c = container(&mut d, body, |s| s.column_count = Some(2));
     let wrap = d.el(c, "div", block());
     let a = d.el(wrap, "div", sized(50.0));
-    let sp = spanner(&mut d, wrap, 50.0);
+    let sp = spanner(&mut d, wrap, 30.0);
+    let b = d.el(wrap, "div", sized(50.0));
     let t = d.layout();
-    // Limitation: no effect, the nested spanner stays in its column (50 + 50 balanced).
+    // The wrapper is split around the spanner: its first fragment is a column above the
+    // spanner, its second fragment a column below it, and the spanner spans the container.
     assert_eq!(xy(&t, a), (0.0, 0.0));
-    assert_eq!(get(&t, sp).dimensions.border_box().width, 200.0);
-    assert_eq!(xy(&t, sp).0, 220.0);
+    assert_eq!(get(&t, a).dimensions.content.width, 200.0);
+    let s = get(&t, sp).dimensions.border_box();
+    assert_eq!((s.x, s.y, s.width, s.height), (0.0, 50.0, 420.0, 30.0));
+    assert_eq!(xy(&t, b), (0.0, 80.0));
+    assert_eq!(get(&t, b).dimensions.content.width, 200.0);
+    assert_eq!(get(&t, c).dimensions.content.height, 130.0);
+    // Both wrapper fragments keep the element and its width.
+    let wf = frags(&t, wrap);
+    assert_eq!(wf.len(), 2);
+    assert_eq!(
+        wf.iter().map(|r| (r.y, r.width)).collect::<Vec<_>>(),
+        vec![(0.0, 200.0), (80.0, 200.0)]
+    );
+}
+
+#[test]
+fn a_spanner_promoted_through_deep_nesting_splits_every_ancestor() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| s.column_count = Some(2));
+    let outer = d.el(c, "div", block());
+    let inner = d.el(outer, "div", block());
+    let a = d.el(inner, "div", sized(40.0));
+    let sp = spanner(&mut d, inner, 20.0);
+    let b = d.el(inner, "div", sized(60.0));
+    let t = d.layout();
+    assert_eq!(xy(&t, a), (0.0, 0.0));
+    assert_eq!(get(&t, a).dimensions.content.width, 200.0);
+    let s = get(&t, sp).dimensions.border_box();
+    assert_eq!((s.x, s.y, s.width, s.height), (0.0, 40.0, 420.0, 20.0));
+    assert_eq!(xy(&t, b), (0.0, 60.0));
+    assert_eq!(get(&t, b).dimensions.content.width, 200.0);
+    assert_eq!(get(&t, c).dimensions.content.height, 120.0);
+    // Each ancestor is split into two fragments around the spanner.
+    for node in [outer, inner] {
+        let f = frags(&t, node);
+        assert_eq!(f.len(), 2, "{node:?}");
+        assert_eq!(
+            f.iter().map(|r| r.y).collect::<Vec<_>>(),
+            vec![0.0, 60.0],
+            "{node:?}"
+        );
+    }
+}
+
+#[test]
+fn nested_spanners_split_each_segment_and_balance_them() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| s.column_count = Some(2));
+    let wrap = d.el(c, "div", block());
+    let mut before = Vec::new();
+    for _ in 0..4 {
+        before.push(d.el(wrap, "div", sized(50.0)));
+    }
+    let sp = spanner(&mut d, wrap, 10.0);
+    let after = d.el(wrap, "div", sized(40.0));
+    let t = d.layout();
+    // Four 50px blocks balance over the two columns of the first segment (100px tall).
+    for (i, k) in before.iter().enumerate() {
+        assert_eq!(xy(&t, *k), ((i / 2) as f32 * 220.0, (i % 2) as f32 * 50.0));
+    }
+    let s = get(&t, sp).dimensions.border_box();
+    assert_eq!((s.x, s.y, s.width), (0.0, 100.0, 420.0));
+    assert_eq!(xy(&t, after), (0.0, 110.0));
+    assert_eq!(get(&t, c).dimensions.content.height, 150.0);
+}
+
+#[test]
+fn a_spanner_inside_a_float_is_promoted() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| s.column_count = Some(2));
+    let fl = d.el(
+        c,
+        "div",
+        ComputedStyle {
+            float: lode_css::Float::Left,
+            width: LPA::Px(100.0),
+            ..block()
+        },
+    );
+    let a = d.el(fl, "div", sized(50.0));
+    let sp = spanner(&mut d, fl, 30.0);
+    let b = d.el(fl, "div", sized(50.0));
+    let tail = d.el(c, "div", sized(20.0));
+    let t = d.layout();
+    let s = get(&t, sp).dimensions.border_box();
+    assert_eq!((s.x, s.y, s.width, s.height), (0.0, 50.0, 420.0, 30.0));
+    // The float is split around the spanner: its fragment with `a` is in the first segment
+    // and its fragment with `b` starts below the spanner.
+    let f = frags(&t, fl);
+    assert_eq!(
+        f.iter()
+            .map(|r| (r.y, r.width, r.height))
+            .collect::<Vec<_>>(),
+        vec![(0.0, 100.0, 50.0), (80.0, 100.0, 50.0)]
+    );
+    assert_eq!(xy(&t, a), (0.0, 0.0));
+    assert_eq!(xy(&t, b), (0.0, 80.0));
+    // The block after the float is after the spanner too, in the second segment.
+    assert_eq!(xy(&t, tail), (0.0, 80.0));
+    assert_eq!(get(&t, c).dimensions.content.height, 130.0);
+}
+
+#[test]
+fn nested_spanners_share_the_container_cap() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| s.column_count = Some(2));
+    let wrap = d.el(c, "div", block());
+    let first = spanner(&mut d, wrap, 1.0);
+    for _ in 1..crate::multicol::MAX_SPANNERS {
+        spanner(&mut d, wrap, 1.0);
+    }
+    let beyond = spanner(&mut d, wrap, 1.0);
+    let t = d.layout();
+    assert_eq!(get(&t, first).dimensions.border_box().width, 420.0);
+    assert_eq!(
+        xy(&t, beyond).1,
+        crate::multicol::MAX_SPANNERS as f32,
+        "the 65th spanner comes after the 64 promoted ones"
+    );
+    assert_eq!(
+        get(&t, beyond).dimensions.border_box().width,
+        200.0,
+        "the spanner past the cap stays in a column"
+    );
+}
+
+#[test]
+fn nested_spanners_beyond_the_cap_with_direct_spanners_stay_in_place() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| s.column_count = Some(2));
+    let direct = spanner(&mut d, c, 5.0);
+    let wrap = d.el(c, "div", block());
+    let mut nested = Vec::new();
+    for _ in 0..crate::multicol::MAX_SPANNERS {
+        nested.push(spanner(&mut d, wrap, 1.0));
+    }
+    let t = d.layout();
+    assert_eq!(get(&t, direct).dimensions.border_box().width, 420.0);
+    // The first 63 nested spanners are promoted; the last stays in its wrapper in a column.
+    assert_eq!(get(&t, nested[62]).dimensions.border_box().width, 420.0);
+    assert_eq!(get(&t, nested[63]).dimensions.border_box().width, 200.0);
+}
+
+#[test]
+fn a_split_nested_wrapper_slices_its_edges() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| s.column_count = Some(2));
+    let wrap = d.el(
+        c,
+        "div",
+        ComputedStyle {
+            padding: Edges {
+                top: LP::Px(10.0),
+                right: LP::Px(0.0),
+                bottom: LP::Px(20.0),
+                left: LP::Px(0.0),
+            },
+            ..block()
+        },
+    );
+    let a = d.el(wrap, "div", sized(50.0));
+    let sp = spanner(&mut d, wrap, 30.0);
+    let b = d.el(wrap, "div", sized(50.0));
+    let t = d.layout();
+    // The wrapper keeps its top padding above `a` and its bottom padding below `b`; the cut
+    // sides next to the spanner lose their padding.
+    assert_eq!(xy(&t, a), (0.0, 10.0));
+    assert_eq!(xy(&t, sp), (0.0, 60.0));
+    assert_eq!(xy(&t, b), (0.0, 90.0));
+    assert_eq!(
+        frags(&t, wrap)
+            .iter()
+            .map(|r| (r.y, r.height))
+            .collect::<Vec<_>>(),
+        vec![(0.0, 60.0), (90.0, 70.0)]
+    );
+    assert_eq!(get(&t, c).dimensions.content.height, 160.0);
+
+    // Content only after the spanner: the top padding stays above the spanner in an empty
+    // first fragment, and the content fragment below loses its cut top padding.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| s.column_count = Some(2));
+    let wrap = d.el(
+        c,
+        "div",
+        ComputedStyle {
+            padding: Edges {
+                top: LP::Px(10.0),
+                right: LP::Px(0.0),
+                bottom: LP::Px(20.0),
+                left: LP::Px(0.0),
+            },
+            ..block()
+        },
+    );
+    let sp = spanner(&mut d, wrap, 30.0);
+    let b = d.el(wrap, "div", sized(50.0));
+    let t = d.layout();
+    assert_eq!(xy(&t, sp), (0.0, 10.0));
+    assert_eq!(xy(&t, b), (0.0, 40.0));
+    assert_eq!(
+        frags(&t, wrap)
+            .iter()
+            .map(|r| (r.y, r.height))
+            .collect::<Vec<_>>(),
+        vec![(0.0, 10.0), (40.0, 70.0)]
+    );
+    assert_eq!(get(&t, c).dimensions.content.height, 110.0);
+}
+
+#[test]
+fn deeply_nested_spanners_promote_without_panicking() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| s.column_count = Some(2));
+    let mut parent = c;
+    for _ in 0..crate::multicol::MAX_FRAG_DEPTH {
+        parent = d.el(parent, "div", block());
+    }
+    let a = d.el(parent, "div", sized(50.0));
+    let sp = spanner(&mut d, parent, 20.0);
+    let b = d.el(parent, "div", sized(50.0));
+    let t = d.layout();
+    assert_eq!(xy(&t, a), (0.0, 0.0));
+    assert_eq!(xy(&t, sp), (0.0, 50.0));
+    assert_eq!(get(&t, sp).dimensions.border_box().width, 420.0);
+    assert_eq!(xy(&t, b), (0.0, 70.0));
+    assert_eq!(get(&t, c).dimensions.content.height, 120.0);
 }
 
 #[test]

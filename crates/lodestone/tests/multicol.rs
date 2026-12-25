@@ -298,3 +298,48 @@ fn column_span_all_splits_the_columns_end_to_end() {
     assert_eq!(px(&f, 160, 50), RED);
     assert_eq!(px(&f, 10, 70), WHITE);
 }
+
+#[test]
+fn column_span_all_is_promoted_from_a_nested_block() {
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0;background:#fff}\
+         #c{width:300px;columns:2;column-gap:0}\
+         .w div{height:20px}.a{background:#f00}.s{background:#00f;column-span:all}\
+         .b{background:#008000}</style>\
+         <div id=c><div class=w><div class=a></div><div class=s></div>\
+         <div class=b></div></div></div>",
+        400,
+        100,
+    );
+    // First segment: only the first column has the wrapper fragment with `a`.
+    assert_eq!(px(&f, 10, 10), RED);
+    assert_eq!(px(&f, 160, 10), WHITE);
+    // The nested spanner spans the whole container.
+    assert_eq!(px(&f, 10, 30), BLUE);
+    assert_eq!(px(&f, 290, 30), BLUE);
+    // Second segment: the wrapper fragment with `b` in the first column.
+    assert_eq!(px(&f, 10, 50), GREEN);
+    assert_eq!(px(&f, 160, 50), WHITE);
+    assert_eq!(px(&f, 10, 70), WHITE);
+}
+
+#[test]
+fn column_span_all_is_promoted_from_a_float() {
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0;background:#fff}\
+         #c{width:300px;columns:2;column-gap:0}\
+         .w{float:left;width:100px}.w div{height:20px}.a{background:#f00}\
+         .s{background:#00f;column-span:all}.b{background:#008000}</style>\
+         <div id=c><div class=w><div class=a></div><div class=s></div>\
+         <div class=b></div></div></div>",
+        400,
+        100,
+    );
+    assert_eq!(px(&f, 10, 10), RED);
+    assert_eq!(px(&f, 150, 10), WHITE);
+    assert_eq!(px(&f, 10, 30), BLUE);
+    assert_eq!(px(&f, 290, 30), BLUE);
+    assert_eq!(px(&f, 50, 50), GREEN);
+    assert_eq!(px(&f, 200, 50), WHITE);
+    assert_eq!(px(&f, 50, 70), WHITE);
+}
