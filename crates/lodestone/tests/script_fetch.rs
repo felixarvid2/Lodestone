@@ -3263,6 +3263,45 @@ fn local_response_stream_rejects_locked_used_and_invalid_chunks() {
 }
 
 #[test]
+fn cloned_default_streams_preserve_view_types_and_share_no_memory_with_the_source() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        let out = run(
+            &mut v,
+            r#"
+            (async()=>{
+                const buffer=new ArrayBuffer(16);
+                const words=new Uint16Array(buffer,2,2), data=new DataView(buffer,4,8);
+                words[1]=1234;
+                const original={buffer,words,data};
+                original.self=original;
+                const stream=value=>new ReadableStream({start(c){c.enqueue(value);c.close()}});
+                globalThis.structuredClone=()=>{throw Error("unexpected page hook")};
+                const response=new Response(stream(original)), copy=response.clone();
+                const a=(await response.body.getReader().read()).value;
+                const b=(await copy.body.getReader().read()).value;
+                words[1]=0;
+                const log=[a===original,b!==a,b.self===b,b.buffer!==buffer,
+                    b.words instanceof Uint16Array,b.words.buffer===b.buffer,
+                    b.words.byteOffset,b.words.length,b.words[1],b.data instanceof DataView,
+                    b.data.buffer===b.buffer,b.data.byteOffset,b.data.byteLength];
+                const bad=new Response(stream(words)),other=bad.clone();
+                for(const r of [bad,other]){
+                    try{await r.bytes()}catch(e){log.push(e.name,r.bodyUsed)}
+                }
+                console.log(log.join(" "));
+            })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(
+            out,
+            ["true true true true true true 2 2 1234 true true 4 8 TypeError true TypeError true"]
+        );
+        assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
 fn local_response_stream_clones_are_independent_even_for_default_byte_chunks() {
     big_stack(|| {
         let (mut v, _) = setup("");

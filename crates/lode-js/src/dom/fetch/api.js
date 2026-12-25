@@ -379,10 +379,11 @@
         if(!isView(chunk)||viewKind(chunk)!=="Uint8Array")throw new Type("Expected Uint8Array");
         return byteCount(chunk);
     }
-    function cloneChunk(chunk){
-        if(chunkSize(chunk)>16777216)throw new Type("Body stream limit");
-        return new Bytes(chunk);
-    }
+    // Default streams may carry any cloneable value. Only a body reader
+    // (including upload) requires Uint8Array. Use the captured, bounded
+    // structured clone for the second branch, retaining view offsets and
+    // the graph of shared buffers. Byte streams copy in the tee itself.
+    const cloneChunk=P.structuredClone;
     function bodyUsed(s){
         return s.used||!!s.stream&&streamApi().disturbed(s.stream);
     }
