@@ -3769,7 +3769,7 @@ fn paint_backgrounds(
     }
     // A `local` layer of a scroll container is painted in the scrollable area, not under
     // the border (CSS Backgrounds 3 §3.10): its painting area is cut to the padding box.
-    let scroller = b.node.is_some() && lode_layout::scrollable_area(b, frame, (0.0, 0.0)).is_some();
+    let scroller = lode_layout::is_container(b);
     let area_of = |layer_clip: lode_css::BackgroundBox, a: lode_css::BackgroundAttachment| {
         if scroller
             && a == lode_css::BackgroundAttachment::Local

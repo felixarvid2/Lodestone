@@ -163,7 +163,8 @@ fn user_scrolls(o: Overflow) -> bool {
     matches!(o, Overflow::Scroll | Overflow::Auto)
 }
 
-fn is_container(b: &LayoutBox) -> bool {
+/// Whether `b` is a scroll container: [`scrollable_area`] measures what is in it.
+pub fn is_container(b: &LayoutBox) -> bool {
     b.node.is_some() && (scrolls(b.style.overflow_x) || scrolls(b.style.overflow_y))
 }
 
@@ -295,7 +296,9 @@ fn intersect(a: Option<Rect>, b: Rect) -> Rect {
 /// the ancestors are not taken into account.
 pub fn scroll_frames(tree: &LayoutTree) -> NodeMap<ScrollFrame> {
     frames_where(tree, |b, frame| {
-        container_of(b, frame).map(|c| (c.node, placed(b, frame).padding_box()))
+        b.node
+            .filter(|_| is_container(b))
+            .map(|n| (n, placed(b, frame).padding_box()))
     })
 }
 

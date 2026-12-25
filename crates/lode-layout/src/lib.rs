@@ -124,7 +124,7 @@ pub use replaced::{
 };
 pub use scroll::{
     MIN_OVERFLOW, SCROLLBAR_GUTTER, ScrollContainer, ScrollFrame, THIN_SCROLLBAR_GUTTER,
-    apply_scroll, box_frames, container_gutter, container_gutters, overflow_area,
+    apply_scroll, box_frames, container_gutter, container_gutters, is_container, overflow_area,
     scroll_containers, scroll_frames, scrollable_area, scrollbar_gutter, scrollbar_gutters,
 };
 pub use sticky::{

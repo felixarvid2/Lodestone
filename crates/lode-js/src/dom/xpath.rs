@@ -28,6 +28,16 @@ fn following(d: &Document, top: NodeId, mut id: NodeId, skip: bool) -> Option<No
     None
 }
 
+/// Whether `name`, or what is after its last colon, is `wanted` in any case.
+fn is_named(name: &str, wanted: &str) -> bool {
+    let (name, wanted) = (name.as_bytes(), wanted.as_bytes());
+    let Some(before) = name.len().checked_sub(wanted.len()) else {
+        return false;
+    };
+    name[before..].eq_ignore_ascii_case(wanted)
+        && (before == 0 || name[before - 1] == b':' && !wanted.contains(&b':'))
+}
+
 /// `walk(node, axis, kind, name)`: the nodes on `axis` of `node` that have the `nodeType` `kind`
 /// (0 for any but a doctype). With a `name` also the elements only that may have it: in any case
 /// and with any prefix; the caller looks closer. At the end, how many nodes were
@@ -54,11 +64,8 @@ fn walk(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
                 NodeData::Element(e) => {
                     matches!(kind, 0 | 1)
                         && name.as_ref().is_none_or(|name| {
-                            let local = e.name.rsplit(':').next().unwrap_or_default();
-                            let is = local.eq_ignore_ascii_case(name)
-                                || e.name.eq_ignore_ascii_case(name);
-                            plain &= !is
-                                || e.namespace == Namespace::Html && local.len() == e.name.len();
+                            let is = is_named(&e.name, name);
+                            plain &= !is || e.namespace == Namespace::Html && !e.name.contains(':');
                             is
                         })
                 }
@@ -252,4 +259,18 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, p: &Protos, nodes: JsValue
         Some(captured),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn names_in_any_case_and_with_any_prefix() {
+    for name in [
+        "div", "a:div", "a:b:DIV", ":", "a:", "", "é:div", "xdiv", "di",
+    ] {
+        for wanted in ["div", "DIV", "a:div", "b:div", "", ":", "é", "iv"] {
+            let local = name.rsplit(':').next().unwrap();
+            let is = local.eq_ignore_ascii_case(wanted) || name.eq_ignore_ascii_case(wanted);
+            assert_eq!(is_named(name, wanted), is, "{name} {wanted}");
+        }
+    }
 }
