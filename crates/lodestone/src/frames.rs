@@ -43,8 +43,9 @@
 //! first URL or a redirect hop), `X-Frame-Options`, the recursion guard or a cap kept from
 //! loading queues `ViewEvent::ResourceBlocked` with [`Destination::Frame`] and the requested
 //! URL, once per URL and page (`srcdoc` and `about:blank` frames have no URL to report). A
-//! network error, a non-2xx status or a wrong type raises no `ResourceBlocked`. An HTTP(S) `src`
-//! still completes the element's `load` when blocked or failed.
+//! network error, a non-2xx status or a wrong type raises no `ResourceBlocked`. An HTTP(S) load
+//! (the `src`, or a link or form that navigates the frame) still completes the element's `load`
+//! when blocked or failed.
 //!
 //! Limits ([`MAX_FRAME_DEPTH`], [`MAX_FRAMES_PER_PAGE`], [`FETCH_BUDGET`]): a frame nested deeper
 //! than [`MAX_FRAME_DEPTH`], or past the page's frame count, stays empty; a frame whose URL (after
@@ -1780,11 +1781,10 @@ impl FrameSet {
                         {
                             cx.blocked.push(url.clone());
                         }
-                        // Complete an HTTP(S) src without exposing an error reason,
-                        // document or window. Local sources and link/form navigations
-                        // keep their own completion semantics.
-                        if serial == 0
-                            && matches!(&desired, Source::Url(url) if matches!(url.scheme(), "http" | "https"))
+                        // Complete an HTTP(S) load, of the `src` or of a link or form, without
+                        // exposing an error reason, document or window. Local sources keep
+                        // their own completion semantics.
+                        if matches!(&desired, Source::Url(url) if matches!(url.scheme(), "http" | "https"))
                             && let Some((parent, tree)) = owner.window.zip(cx.env.windows.as_ref())
                         {
                             tree.borrow_mut().iframe_settled(parent, node);

@@ -652,3 +652,24 @@ fn a_frame_with_a_script_url_is_blank() {
         assert_eq!(lines(mock, 1).1, ["function false true"]);
     });
 }
+
+#[test]
+fn a_page_submits_a_form_in_its_frame() {
+    big_stack(|| {
+        let html = "<iframe id=f src='https://a.test/f'></iframe><script>
+             let loads = 0;
+             f.onload = () => {
+                 loads++;
+                 if (loads === 1) f.contentDocument.forms[0].submit();
+                 else console.log('load', loads, f.contentDocument?.title);
+             }</script>";
+        let frame = b"<title>F</title><form method=post action=/sent></form>";
+        // The element has its `load` event whether the answer is a document or not.
+        for (status, line) in [(200, "load 2 S"), (404, "load 2 undefined")] {
+            let mock = page(html);
+            mock.respond("https://a.test/f", 200, &[HTML], frame);
+            mock.respond("https://a.test/sent", status, &[HTML], b"<title>S</title>");
+            assert_eq!(lines(mock, 1).1, [line], "{status}");
+        }
+    });
+}
