@@ -114,6 +114,8 @@ posted. The worker releases its reservation after dropping the context, includin
   limits are 16 MiB per message, 262,144 entries and 64 levels, as between windows.
 - 256 `FontFace` objects per worker, 16 MiB a font and 64 MiB together. What a socket sends or
   receives counts as messages do.
+- When a worker is behind and its queue is full, the events of its sockets and event sources wait, and
+  the host stops reading those connections until the worker has caught up.
 - 1024 items of any kind waiting for the page per worker, 128 requests without an answer, 128
   ports with 256 waiting messages, and 1024 UTF-16 units of name.
 

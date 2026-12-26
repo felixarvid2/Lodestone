@@ -2874,7 +2874,8 @@ cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers
   copy goes. A structured clone of a key, to a worker or into IndexedDB, shares the material and
   what may be done with it; script never sees the bytes of a key that is not extractable. The
   copy never leaves the process or reaches a disk: IndexedDB is in memory only.
-  A realm may hold 4096 keys. Secret keys, salts and `info` have at most 4096 bytes. A JWK
+  A realm may hold 4096 keys, and the material of a key counts against the size of a clone.
+  Secret keys, salts and `info` have at most 4096 bytes. A JWK
   `key_ops` array is limited to 64 entries. Each BufferSource is at most 16 MiB. PBKDF2 gives at
   most 512 bytes and runs at most 2000000 iterations summed across output blocks, which is what
   the common advice for passwords needs (600000 with SHA-256, 1300000 with SHA-1) and blocks the
