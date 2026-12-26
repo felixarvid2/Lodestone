@@ -790,3 +790,182 @@ fn property_registrations_summarizes_sheets_and_the_cap() {
     let s = property_registrations([&full, &over], "--p255");
     assert!(s.registered);
 }
+
+// ---- `calc()` in registered `<percentage>`, `<angle>`, `<integer>` and `<length-percentage>` ----
+
+#[test]
+fn calc_in_registered_types() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let p = el(&mut d, body, "p", &[]);
+    let computed = |css: String, name: &str| {
+        let s = parse_stylesheet(&css, Origin::Author);
+        let styled = compute_styles(&d, &[&s]);
+        let style = styled.get(p).cloned().unwrap();
+        (style, styled.custom_property(p, name))
+    };
+
+    // <percentage>: the initial value folds at registration, declared values at
+    // computed-value time; a mixed length-percentage does not match.
+    let rule = reg("--p", "<percentage>", true, "calc(40% + 10%)");
+    let (style, value) = computed(format!("{rule} p {{ width: var(--p) }}"), "--p");
+    assert_eq!(style.width, LengthPercentageAuto::Percent(50.0));
+    assert_eq!(value.as_deref(), Some("50%"));
+    let (style, value) = computed(
+        format!("{rule} p {{ --p: calc(10% + 20%); width: var(--p) }}"),
+        "--p",
+    );
+    assert_eq!(style.width, LengthPercentageAuto::Percent(30.0));
+    assert_eq!(value.as_deref(), Some("30%"));
+    let (style, value) = computed(
+        format!("{rule} p {{ --p: calc(50% + 1px); width: var(--p) }}"),
+        "--p",
+    );
+    assert_eq!(
+        style.width,
+        LengthPercentageAuto::Percent(50.0),
+        "invalid for <percentage>: unset (the inherited initial value)"
+    );
+    assert_eq!(value.as_deref(), Some("50%"));
+    // Mixed percentage math is valid for <length-percentage>.
+    let (style, value) = computed(
+        format!("{rule} p {{ --p: calc(10% + 1px); width: var(--p) }}"),
+        "--p",
+    );
+    assert!(
+        matches!(style.width, LengthPercentageAuto::Percent(50.0)),
+        "still <percentage>"
+    );
+    assert_eq!(value.as_deref(), Some("50%"));
+
+    // <angle>: canonical degrees, initial and declared.
+    let rule = reg("--a", "<angle>", true, "calc(0.5turn)");
+    let (_, value) = computed(format!("{rule} p {{ width: 1px }}"), "--a");
+    assert_eq!(value.as_deref(), Some("180deg"));
+    let (_, value) = computed(
+        format!("{rule} p {{ --a: calc(30deg * 2 + 0.25turn) }}"),
+        "--a",
+    );
+    assert_eq!(value.as_deref(), Some("150deg"));
+    let (_, value) = computed(format!("{rule} p {{ --a: calc(30deg + 1px) }}"), "--a");
+    assert_eq!(value.as_deref(), Some("180deg"), "invalid: unset");
+
+    // <integer>: folded and rounded (ties toward +infinity).
+    let rule = reg("--i", "<integer>", true, "calc(2 * 3 + 1)");
+    let (_, value) = computed(format!("{rule} p {{ width: 1px }}"), "--i");
+    assert_eq!(value.as_deref(), Some("7"));
+    let (_, value) = computed(format!("{rule} p {{ --i: calc(2.5) }}"), "--i");
+    assert_eq!(value.as_deref(), Some("3"));
+    let (_, value) = computed(format!("{rule} p {{ --i: calc(-1.5) }}"), "--i");
+    assert_eq!(value.as_deref(), Some("-1"));
+    let (_, value) = computed(format!("{rule} p {{ --i: calc(1 + 2%) }}"), "--i");
+    assert_eq!(value.as_deref(), Some("7"), "invalid: unset");
+    // A canonical integer is usable in a calc().
+    let rule = reg("--i", "<integer>", true, "3");
+    let (style, _) = computed(
+        format!("{rule} p {{ width: calc(var(--i) * 10px) }}"),
+        "--i",
+    );
+    assert_eq!(style.width, w(30.0));
+
+    // <length-percentage>: percentages and lengths combine in a canonical calc(), and
+    // relative units resolve at computed-value time.
+    let rule = reg("--lp", "<length-percentage>", false, "calc(1in + 50%)");
+    let (_, value) = computed(format!("{rule} p {{ width: 1px }}"), "--lp");
+    assert_eq!(value.as_deref(), Some("calc(50% + 96px)"));
+    let (style, value) = computed(
+        format!("{rule} p {{ font-size: 10px; --lp: calc(50% + 1em); width: var(--lp) }}"),
+        "--lp",
+    );
+    assert_eq!(value.as_deref(), Some("calc(50% + 10px)"));
+    match style.width {
+        LengthPercentageAuto::Calc(c) => assert_eq!(c.resolve(100.0), 60.0),
+        other => panic!("expected a calc, got {other:?}"),
+    }
+    // A relative initial value is not computationally independent; the rule is dropped.
+    let bad = reg("--lp", "<length-percentage>", false, "calc(50% + 1em)");
+    let s = parse_stylesheet(&bad, Origin::Author);
+    assert_eq!(s.property_rule_count(), 0);
+    assert!(!s.diagnostics().is_empty());
+    // An absolute `<length-percentage>` initial value is accepted.
+    let rule = reg("--lp", "<length-percentage>", true, "calc(40% + 20px)");
+    let (style, value) = computed(format!("{rule} p {{ width: var(--lp) }}"), "--lp");
+    assert_eq!(value.as_deref(), Some("calc(40% + 20px)"));
+    match style.width {
+        LengthPercentageAuto::Calc(c) => assert_eq!(c.resolve(100.0), 60.0),
+        other => panic!("expected a calc, got {other:?}"),
+    }
+}
+
+#[test]
+fn calc_in_registered_values_robustness() {
+    // Hostile and deeply nested math values in declared and initial positions.
+    let deep = format!("{}1%{}", "calc(".repeat(100), ")".repeat(100));
+    let long = format!("calc({})", vec!["1%"; 500].join(" + "));
+    let mut css = String::new();
+    for (i, v) in [
+        "calc(",
+        "calc(50% + )",
+        "calc(10% / 0)",
+        "calc(1e400% + 1%)",
+        "min(50%, 100px)",
+        "round(up, 50%, 1px)",
+        deep.as_str(),
+        long.as_str(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        for (j, (syn, init)) in [
+            ("<percentage>", "0%"),
+            ("<angle>", "0deg"),
+            ("<integer>", "0"),
+            ("<length-percentage>", "0%"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            css.push_str(&reg(&format!("--r{i}_{j}"), syn, false, init));
+            css.push_str(&format!(
+                " .x{i}_{j}{{--r{i}_{j}: {v}; width: var(--r{i}_{j}, 1px)}}"
+            ));
+        }
+    }
+    let _ = dp(&css);
+}
+
+#[test]
+fn register_property_accepts_math_functions() {
+    for (syn, init) in [
+        ("<percentage>", "calc(10% + 5%)"),
+        ("<angle>", "calc(0.5turn + 10deg)"),
+        ("<integer>", "calc(2 * 3)"),
+        ("<length-percentage>", "calc(50% + 10px)"),
+        ("<length-percentage>", "min(50%, 100px)"),
+    ] {
+        let r = register_property("--x", syn, true, Some(init))
+            .unwrap_or_else(|e| panic!("{syn} {init}: {e}"));
+        assert_eq!(r.syntax, syn);
+        assert_eq!(
+            parse_stylesheet(&r.source, Origin::Author).property_rule_count(),
+            1,
+            "{syn} {init}"
+        );
+    }
+    for (syn, init) in [
+        ("<percentage>", "calc(10% + 1px)"),
+        ("<percentage>", "calc(1 + 2)"),
+        ("<angle>", "calc(10deg + 1px)"),
+        ("<integer>", "calc(1em / 1px)"),
+        ("<length-percentage>", "calc(50% + 1em)"),
+        ("<length-percentage>", "calc(100% / 0)"),
+    ] {
+        assert_eq!(
+            register_property("--x", syn, true, Some(init)),
+            Err(RegistrationError::InitialValue),
+            "{syn} {init}"
+        );
+    }
+}

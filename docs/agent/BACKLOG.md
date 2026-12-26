@@ -6081,10 +6081,20 @@ that grows past about 800 changed lines.
   `lode-css/tests/property_rule.rs` and `lodestone/tests/register_property.rs` (paint,
   incremental restyle, transitions, duplicate/cap checks, hostile descriptors and descriptor
   getters); roadmap, security model and the `features.toml` note updated.
-- [ ] `calc()` in registered `<percentage>`, `<angle>` and `<integer>` values
+- [x] `calc()` in registered `<percentage>`, `<angle>` and `<integer>` values
   Extend `@property` typed values to accept `calc()` (and percentage-with-calc in
   `<length-percentage>`) for `<percentage>`, `<angle>`, `<integer>` and `<length-percentage>`
   per CSS Properties and Values API 1 §2.1 and CSS Values 4: fold absolute calculations when the
   initial value is registered, resolve relative units at computed-value time into the canonical
   token, and reject non-computationally-independent initial values under the existing caps.
   Tests in `lode-css` and through `lodestone`; update docs and the feature note.
+  Done: `registered.rs` now accepts math functions for `<percentage>` (pure percentage math
+  folded to one percentage via the calc evaluator), `<angle>` (folded to canonical degrees,
+  including unit-ratio expressions resolved at computed-value time), `<integer>` (rounded to
+  the nearest integer, ties toward +infinity, CSS Values 4 §10.12) and `<length-percentage>`
+  calculations that mix lengths and percentages (canonical `calc(<percent>% ± <px>px)` tokens, nonlinear
+  forms serialized through `computed_value::lp`; relative units resolve against the element,
+  initial values must use absolute units only). Existing calc `MAX_DEPTH`/`MAX_TERMS`/`MAX_PARTS`
+  limits bound the work; tests in `registered.rs`, `lode-css/tests/property_rule.rs`,
+  `lodestone/tests/property_rule.rs` and `register_property.rs`; docs, security model and
+  feature note updated.

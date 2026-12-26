@@ -24,9 +24,15 @@
 //! - A declared value is substituted (`var()`) and matched against the syntax when the
 //!   element's custom properties are computed (see `custom.rs`). A match gives the computed
 //!   value, as tokens: lengths in `px` (`em`, `rem`, viewport units and `calc()` are resolved
-//!   against the element), angles in `deg`, colours as `#rrggbbaa` (`currentcolor` stays), a
-//!   list per component. A value that does not match is invalid at computed-value time: it
-//!   behaves as `unset` (inherited for `inherits: true`, the initial value otherwise).
+//!   against the element), percentages and angles folded to a single token (`calc(10% + 20%)`
+//!   is `30%`, angle units become `deg`), integers rounded per CSS Values 4 §10.12, colours
+//!   as `#rrggbbaa` (`currentcolor` stays), a list per component. A `<length-percentage>`
+//!   `calc()` keeps its canonical calculation when it mixes px and percentages
+//!   (`calc(50% + 16px)`), with relative units resolved. A value that does not match is invalid
+//!   at computed-value time: it behaves as `unset` (inherited for `inherits: true`, the
+//!   initial value otherwise). Initial values may use math functions over absolute units only
+//!   (CSS Values 4 §10); `calc()` limits are those of `calc.rs` (`MAX_DEPTH`, `MAX_TERMS`,
+//!   `MAX_PARTS`).
 //!
 //! # Caps (all page input is hostile)
 //!
@@ -45,8 +51,6 @@
 //! # Not supported
 //!
 //! - Syntax components other than those above, including `<transform-list>`.
-//! - `calc()` in `<percentage>`, `<angle>` and `<integer>` values, and `calc()` with a
-//!   percentage in `<length-percentage>`: such a value does not match.
 //! - `ch` / `ex` in a registered property use the parent's font family.
 //! - A registered property in `em` that the element's own `font-size` depends on makes the
 //!   `font-size` invalid, as it should be, but keeps a value of its own (in the parent's `em`).
@@ -54,6 +58,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::calc::{CalcValue, Kind, Lin, SCalc, parse_math};
 use crate::cascade::{Resolved, resolve_calc};
 use crate::custom::{contains_substitution, is_custom_property_name, trim_whitespace};
 use crate::parser::find_semicolon;
@@ -812,6 +817,244 @@ fn length_px(c: &[Token], ctx: Option<&Ctx>) -> Option<f32> {
     }
 }
 
+/// Whether a linear expression is a percentage with no length, size or anchor unit.
+fn pure_percent_lin(l: &Lin) -> bool {
+    l.px == 0.0
+        && l.em == 0.0
+        && l.rem == 0.0
+        && l.vw == 0.0
+        && l.vh == 0.0
+        && l.vmin == 0.0
+        && l.vmax == 0.0
+        && l.ch == 0.0
+        && l.ex == 0.0
+        && l.lh == 0.0
+        && l.cqw == 0.0
+        && l.cqh == 0.0
+        && l.cqmin == 0.0
+        && l.cqmax == 0.0
+        && l.cqi == 0.0
+        && l.cqb == 0.0
+        && l.sz == 0.0
+        && !l.has_anchor()
+}
+
+/// Whether an expression only has percentage (and number) terms.
+fn pure_percentage(c: &SCalc) -> bool {
+    c.anchors.is_empty()
+        && pure_percent_lin(&c.value)
+        && c.lo.iter().all(pure_percent_lin)
+        && c.hi.iter().all(pure_percent_lin)
+        && c.nl
+            .as_ref()
+            .is_none_or(|n| pure_percent_lin(&n.a) && pure_percent_lin(&n.b))
+        && c.hypot
+            .as_ref()
+            .is_none_or(|h| h.args.iter().all(pure_percent_lin))
+        && c.term
+            .as_ref()
+            .is_none_or(|t| t.args.iter().all(pure_percentage))
+}
+
+/// Whether a linear expression uses no relative length unit (only px and percentages).
+fn absolute_lin(l: &Lin) -> bool {
+    l.em == 0.0
+        && l.rem == 0.0
+        && l.vw == 0.0
+        && l.vh == 0.0
+        && l.vmin == 0.0
+        && l.vmax == 0.0
+        && l.ch == 0.0
+        && l.ex == 0.0
+        && l.lh == 0.0
+        && l.cqw == 0.0
+        && l.cqh == 0.0
+        && l.cqmin == 0.0
+        && l.cqmax == 0.0
+        && l.cqi == 0.0
+        && l.cqb == 0.0
+        && l.sz == 0.0
+        && !l.has_anchor()
+}
+
+/// Whether an expression is computationally independent (CSS Properties and Values API 1
+/// §2.1): it uses no relative unit, so it computes without an element.
+fn is_absolute(c: &SCalc) -> bool {
+    c.anchors.is_empty()
+        && absolute_lin(&c.value)
+        && c.lo.iter().all(absolute_lin)
+        && c.hi.iter().all(absolute_lin)
+        && c.nl
+            .as_ref()
+            .is_none_or(|n| absolute_lin(&n.a) && absolute_lin(&n.b))
+        && c.hypot
+            .as_ref()
+            .is_none_or(|h| h.args.iter().all(absolute_lin))
+        && c.term
+            .as_ref()
+            .is_none_or(|t| t.args.iter().all(is_absolute))
+}
+
+/// A canonical math function over a `<percentage>`: its value folded to one percentage token
+/// (CSS Values 4 §10).
+fn percentage_calc(c: &[Token]) -> Option<Vec<Token>> {
+    let CalcValue::Dim(scalc) = parse_math(c)? else {
+        return None;
+    };
+    if !scalc.has_percent() || !pure_percentage(&scalc) {
+        return None;
+    }
+    // The expression has only percentage terms: a 100px basis turns `pct / 100 * basis` back
+    // into the percentage value, evaluating bounds and terms like `round()`.
+    let p = scalc.eval(Some(100.0), 0.0)?;
+    p.is_finite().then(|| vec![Token::Percentage(f64::from(p))])
+}
+
+/// Appends `value` as one term of a canonical `calc()` token stream: the first term carries
+/// its sign in the token, later ones after a `+` or `-` delimiter and whitespace.
+fn push_signed(
+    out: &mut Vec<Token>,
+    first: &mut bool,
+    value: f64,
+    token: impl FnOnce(f64) -> Token,
+) {
+    if value == 0.0 {
+        return;
+    }
+    let negative = value < 0.0;
+    let mag = value.abs();
+    if *first {
+        *first = false;
+        out.push(token(if negative { -mag } else { mag }));
+    } else {
+        out.push(Token::Whitespace);
+        out.push(Token::Delim(if negative { '-' } else { '+' }));
+        out.push(Token::Whitespace);
+        out.push(token(mag));
+    }
+}
+
+/// The canonical tokens of a computed `<length-percentage>` calculation.
+fn calc_lp_tokens(c: &crate::Calc) -> Vec<Token> {
+    if c.is_linear() {
+        let mut out = vec![Token::Function("calc".into())];
+        let mut first = true;
+        push_signed(&mut out, &mut first, f64::from(c.value.percent), |v| {
+            Token::Percentage(v)
+        });
+        push_signed(&mut out, &mut first, f64::from(c.value.px), |v| {
+            Token::Dimension {
+                value: v,
+                is_int: false,
+                unit: "px".into(),
+            }
+        });
+        if first {
+            out.push(Token::Percentage(0.0));
+        }
+        out.push(Token::RParen);
+        return out;
+    }
+    let text = crate::computed_value::lp(crate::LengthPercentage::Calc(Arc::new(c.clone())));
+    tokenize(&text)
+}
+
+/// A `<length-percentage>` math function: a length in px, a percentage, or a canonical
+/// calculation keeping both. Without `ctx` (an initial value) only absolute units are valid.
+fn lp_calc(c: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> {
+    let CalcValue::Dim(scalc) = parse_math(c)? else {
+        return None;
+    };
+    let resolved = match ctx {
+        Some(ctx) => resolve_calc(&scalc, ctx),
+        None => {
+            if !is_absolute(&scalc) {
+                return None;
+            }
+            let zero = Ctx::new(0.0, 0.0, Viewport::default());
+            resolve_calc(&scalc, &zero)
+        }
+    };
+    Some(match resolved {
+        Resolved::Px(p) => px(p),
+        Resolved::Percent(p) => vec![Token::Percentage(f64::from(p))],
+        Resolved::Calc(c) => calc_lp_tokens(&c),
+    })
+}
+
+/// A finite degrees value: NaN becomes 0 and an infinity saturates to the largest finite
+/// angle.
+fn finite_angle(deg: f64) -> Option<f64> {
+    let max = f64::from(f32::MAX);
+    Some(if deg.is_nan() {
+        0.0
+    } else if deg.is_infinite() {
+        if deg > 0.0 { max } else { -max }
+    } else {
+        deg.clamp(-max, max)
+    })
+}
+
+/// An `<angle>` component in degrees: a single unit token or a math function.
+fn angle_deg(c: &[Token], ctx: Option<&Ctx>) -> Option<f64> {
+    if let [t] = c {
+        let Token::Dimension { value, unit, .. } = t else {
+            return None;
+        };
+        if !value.is_finite() {
+            return None;
+        }
+        let deg = match unit.to_ascii_lowercase().as_str() {
+            "deg" => *value,
+            "grad" => *value * 0.9,
+            "rad" => value.to_degrees(),
+            "turn" => *value * 360.0,
+            _ => return None,
+        };
+        return finite_angle(deg);
+    }
+    match parse_math(c)? {
+        CalcValue::Angle(d) => finite_angle(d),
+        CalcValue::Later(scalc, Kind::Angle) => match resolve_calc(&scalc, ctx?) {
+            Resolved::Px(p) => finite_angle(f64::from(p)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// An `<integer>` component: a single integer token or a math function rounded to the
+/// nearest integer, with ties toward +infinity (CSS Values 4 §10.12).
+fn integer_value(c: &[Token], ctx: Option<&Ctx>) -> Option<f64> {
+    if let [t] = c {
+        return match t {
+            Token::Number {
+                value,
+                is_int: true,
+            } if value.is_finite() => Some(*value),
+            _ => None,
+        };
+    }
+    let n = match parse_math(c)? {
+        CalcValue::Number(n) => n,
+        CalcValue::Later(scalc, Kind::Length(0)) => match resolve_calc(&scalc, ctx?) {
+            Resolved::Px(p) => f64::from(p),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let max = f64::from(f32::MAX);
+    let n = if n.is_nan() {
+        0.0
+    } else if n.is_infinite() {
+        if n > 0.0 { max } else { -max }
+    } else {
+        n.clamp(-max, max)
+    };
+    let rounded = (n + 0.5).floor();
+    rounded.is_finite().then_some(rounded)
+}
+
 fn compute_one(ty: &Type, c: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> {
     let single = match c {
         [t] => Some(t),
@@ -819,13 +1062,14 @@ fn compute_one(ty: &Type, c: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> 
     };
     match ty {
         Type::Length => length_px(c, ctx).map(px),
-        Type::Percentage => match single? {
-            t @ Token::Percentage(v) if v.is_finite() => Some(vec![t.clone()]),
-            _ => None,
+        Type::Percentage => match single {
+            Some(t @ Token::Percentage(v)) if v.is_finite() => Some(vec![t.clone()]),
+            _ => percentage_calc(c),
         },
         Type::LengthPercentage => match single {
             Some(t @ Token::Percentage(v)) if v.is_finite() => Some(vec![t.clone()]),
-            _ => length_px(c, ctx).map(px),
+            Some(_) => length_px(c, ctx).map(px),
+            None => lp_calc(c, ctx),
         },
         Type::Number => match single {
             Some(t @ Token::Number { value, .. }) if value.is_finite() => Some(vec![t.clone()]),
@@ -837,10 +1081,12 @@ fn compute_one(ty: &Type, c: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> 
                 }]
             }),
         },
-        Type::Integer => match single? {
-            t @ Token::Number { is_int: true, .. } => Some(vec![t.clone()]),
-            _ => None,
-        },
+        Type::Integer => integer_value(c, ctx).map(|v| {
+            vec![Token::Number {
+                value: v,
+                is_int: true,
+            }]
+        }),
         Type::Color => match parse_single_color(c)? {
             ColorValue::CurrentColor => Some(vec![Token::Ident("currentcolor".into())]),
             ColorValue::Deferred(toks) => Some(toks.to_vec()),
@@ -852,23 +1098,13 @@ fn compute_one(ty: &Type, c: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> 
             .next()
             .map(|t| vec![t]),
         },
-        Type::Angle => match single? {
-            Token::Dimension { value, unit, .. } if value.is_finite() => {
-                let deg = match unit.to_ascii_lowercase().as_str() {
-                    "deg" => *value,
-                    "grad" => *value * 0.9,
-                    "rad" => value.to_degrees(),
-                    "turn" => *value * 360.0,
-                    _ => return None,
-                };
-                Some(vec![Token::Dimension {
-                    value: deg,
-                    is_int: false,
-                    unit: "deg".into(),
-                }])
-            }
-            _ => None,
-        },
+        Type::Angle => angle_deg(c, ctx).map(|deg| {
+            vec![Token::Dimension {
+                value: deg,
+                is_int: false,
+                unit: "deg".into(),
+            }]
+        }),
         Type::CustomIdent => match single? {
             Token::Ident(i)
                 if ![
@@ -1198,5 +1434,222 @@ mod tests {
         assert!(val("auto#", "AUTO, auto").is_some());
         assert_eq!(val("none | auto", "initial"), None);
         assert!(val("*", "anything { goes }").is_some());
+    }
+
+    #[test]
+    fn math_functions_in_typed_values() {
+        let pct = |v: f64| format!("{:?}", vec![Token::Percentage(v)]);
+        let deg = |v: f64| {
+            format!(
+                "{:?}",
+                vec![Token::Dimension {
+                    value: v,
+                    is_int: false,
+                    unit: "deg".into()
+                }]
+            )
+        };
+        let int = |v: f64| {
+            format!(
+                "{:?}",
+                vec![Token::Number {
+                    value: v,
+                    is_int: true
+                }]
+            )
+        };
+        // `<percentage>`: only percentage math, folded to one percentage.
+        assert_eq!(val("<percentage>", "calc(10% + 20%)"), Some(pct(30.0)));
+        assert_eq!(val("<percentage>", "calc(50% * 2)"), Some(pct(100.0)));
+        assert_eq!(val("<percentage>", "calc(100% - 40%)"), Some(pct(60.0)));
+        assert_eq!(val("<percentage>", "min(70%, 30%)"), Some(pct(30.0)));
+        assert_eq!(val("<percentage>", "max(70%, 30%)"), Some(pct(70.0)));
+        assert_eq!(
+            val("<percentage>", "clamp(0%, 120%, 100%)"),
+            Some(pct(100.0))
+        );
+        assert_eq!(val("<percentage>", "round(up, 17%, 10%)"), Some(pct(20.0)));
+        let third = f64::from(100.0_f32 / 3.0);
+        assert_eq!(val("<percentage>", "calc(100% / 3)"), Some(pct(third)));
+        assert_eq!(val("<percentage>", "calc(50% + 1px)"), None);
+        assert_eq!(val("<percentage>", "calc(50% + 1em)"), None);
+        assert_eq!(val("<percentage>", "calc(1 + 2)"), None);
+        assert_eq!(val("<percentage>", "calc(1deg)"), None);
+        assert_eq!(val("<percentage>", "calc(50% / 0)"), None);
+        assert_eq!(val("<percentage>", "calc(infinity * 1%)"), Some(pct(1e7)));
+
+        // `<angle>`: folded to canonical degrees.
+        assert_eq!(val("<angle>", "calc(0.5turn + 90deg)"), Some(deg(270.0)));
+        assert_eq!(val("<angle>", "calc(30deg * 2)"), Some(deg(60.0)));
+        assert_eq!(val("<angle>", "min(30deg, 60deg)"), Some(deg(30.0)));
+        assert_eq!(
+            val("<angle>", "calc(1rad)"),
+            Some(deg(1.0_f64.to_degrees()))
+        );
+        assert_eq!(val("<angle>", "calc(100grad)"), Some(deg(90.0)));
+        // 1em / 1px is 10 here, so the result is 300deg.
+        assert_eq!(val("<angle>", "calc(1em / 1px * 30deg)"), Some(deg(300.0)));
+        assert_eq!(val("<angle>", "calc(30deg + 1px)"), None);
+        assert_eq!(val("<angle>", "calc(1 + 2)"), None);
+        assert_eq!(val("<angle>", "calc(0)"), None);
+
+        // `<integer>`: rounded (ties toward +infinity) per CSS Values 4 §10.12.
+        assert_eq!(val("<integer>", "calc(2 * 3)"), Some(int(6.0)));
+        assert_eq!(val("<integer>", "calc(2.5)"), Some(int(3.0)));
+        assert_eq!(val("<integer>", "calc(-1.5)"), Some(int(-1.0)));
+        assert_eq!(val("<integer>", "calc(1 / 2)"), Some(int(1.0)));
+        assert_eq!(
+            val("<integer>", "calc(1em / 1px)"),
+            Some(int(10.0)),
+            "relative units resolve at computed-value time"
+        );
+        assert_eq!(val("<integer>", "calc(1 + 2%)"), None);
+        assert_eq!(val("<integer>", "calc(1deg)"), None);
+        assert_eq!(val("<integer>", "calc(1px)"), None);
+
+        // `<length-percentage>`: canonical calculations.
+        let text = |syntax: &str, v: &str| {
+            let toks: Vec<Token> = tokenize(v)
+                .into_iter()
+                .filter(|t| *t != Token::Whitespace)
+                .collect();
+            let ctx = Ctx::new(10.0, 16.0, Viewport::default());
+            compute(&syn(syntax).unwrap(), &toks, Some(&ctx))
+                .map(|t| crate::computed_value::tokens_text(&t))
+        };
+        assert_eq!(
+            text("<length-percentage>", "calc(50% + 10px)").as_deref(),
+            Some("calc(50% + 10px)")
+        );
+        assert_eq!(
+            text("<length-percentage>", "calc(50% + 1em)").as_deref(),
+            Some("calc(50% + 10px)"),
+            "em resolves against the element"
+        );
+        assert_eq!(
+            text("<length-percentage>", "calc(1in + 50%)").as_deref(),
+            Some("calc(50% + 96px)")
+        );
+        assert_eq!(
+            text("<length-percentage>", "calc(-10px - 20%)").as_deref(),
+            Some("calc(-20% - 10px)")
+        );
+        assert_eq!(
+            text("<length-percentage>", "calc(10% + 20%)").as_deref(),
+            Some("30%")
+        );
+        assert_eq!(
+            text("<length-percentage>", "calc(1em + 2px)").as_deref(),
+            Some("12px")
+        );
+        assert_eq!(
+            text("<length-percentage>", "calc(50% + 1px + 1%)").as_deref(),
+            Some("calc(51% + 1px)")
+        );
+        assert_eq!(
+            text("<length-percentage>", "min(50%, 100px)").as_deref(),
+            Some("min(50%, 100px)")
+        );
+        assert_eq!(
+            text("<length-percentage>", "calc(50% + 1vw)").as_deref(),
+            Some("calc(50% + 8px)"),
+            "viewport units resolve against the viewport"
+        );
+        // Nonlinear mixed calculations keep their computed form and tokenize back.
+        let mixed = text("<length-percentage>", "round(up, 50%, 3px)").unwrap();
+        assert!(mixed.starts_with("round("), "{mixed}");
+        assert!(
+            compute(
+                &syn("<length-percentage>").unwrap(),
+                &tokenize(&mixed)
+                    .into_iter()
+                    .filter(|t| *t != Token::Whitespace)
+                    .collect::<Vec<_>>(),
+                Some(&Ctx::new(10.0, 16.0, Viewport::default())),
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn initial_values_with_math_functions() {
+        let initial = |syntax: &str, value: &str| {
+            let body = format!("syntax: '{syntax}'; inherits: true; initial-value: {value}");
+            rule("--x", &body).and_then(|(_, r)| {
+                r.initial
+                    .map(|v| crate::computed_value::tokens_text(&v.tokens))
+            })
+        };
+        assert_eq!(
+            initial("<percentage>", "calc(10% + 5%)").as_deref(),
+            Some("15%")
+        );
+        assert_eq!(
+            initial("<percentage>", "max(10%, 20%)").as_deref(),
+            Some("20%")
+        );
+        assert_eq!(initial("<percentage>", "calc(10% + 1px)"), None);
+        assert_eq!(
+            initial("<angle>", "calc(0.5turn + 10deg)").as_deref(),
+            Some("190deg")
+        );
+        assert_eq!(initial("<angle>", "calc(1deg + 1em)"), None);
+        assert_eq!(initial("<integer>", "calc(2 * 3)").as_deref(), Some("6"));
+        assert_eq!(initial("<integer>", "calc(2.5)").as_deref(), Some("3"));
+        assert_eq!(initial("<integer>", "calc(1em / 1px)"), None);
+        assert_eq!(
+            initial("<length-percentage>", "calc(50% + 10px)").as_deref(),
+            Some("calc(50% + 10px)")
+        );
+        assert_eq!(
+            initial("<length-percentage>", "calc(1in + 50%)").as_deref(),
+            Some("calc(50% + 96px)")
+        );
+        assert_eq!(initial("<length-percentage>", "calc(50% + 1em)"), None);
+        assert_eq!(
+            initial("<length-percentage>", "min(50%, 100px)").as_deref(),
+            Some("min(50%, 100px)")
+        );
+        assert_eq!(initial("<length-percentage>", "calc(100% / 0)"), None);
+    }
+
+    #[test]
+    fn math_function_robustness() {
+        let deep = format!("{}1{}", "calc(".repeat(100), ")".repeat(100));
+        let many = format!("calc({})", vec!["1%"; 200].join(" + "));
+        let hostile = [
+            "calc(",
+            "calc()",
+            "calc(,)",
+            "calc(50% + )",
+            "min(",
+            "min(50%,)",
+            "clamp(1%, 2%)",
+            "round(up, 50%, 0%)",
+            "calc(1e400% + 1%)",
+            "calc(-1e400% + 1%)",
+            "calc(infinity * 1%)",
+            "calc(NaN / 0)",
+            "calc(10% / 0%)",
+            "calc(10% % 2%)",
+        ];
+        for v in hostile
+            .iter()
+            .copied()
+            .chain([deep.as_str(), many.as_str()])
+        {
+            for syntax in [
+                "<percentage>",
+                "<angle>",
+                "<integer>",
+                "<length-percentage>",
+            ] {
+                let _ = val(syntax, v);
+                let _ = rule(
+                    "--x",
+                    &format!("syntax: '{syntax}'; inherits: true; initial-value: {v}"),
+                );
+            }
+        }
     }
 }

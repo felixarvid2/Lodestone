@@ -889,7 +889,11 @@ In place or being built:
   invalid. Syntax matching (including literal keyword components, matched ASCII case-insensitively)
   is linear in the value; each typed value is charged one `var()`
   substitution budget unit per token, and resetting non-inheriting properties costs one lookup
-  per such registration per element (at most 256).
+  per such registration per element (at most 256). Math functions in typed values (percentages,
+  angles, integers and length-percentages) use the existing `calc()` limits (`MAX_DEPTH` 16,
+  `MAX_TERMS` 64, `MAX_PARTS` 128), fold to canonical tokens or a canonical `calc()` whose
+  serialization is linear in the parsed expression, and an initial value that depends on a relative
+  unit is rejected as not computationally independent.
   `CSS.registerProperty` (`lode-js` `dom/sheets.rs`) reads the descriptor members once in IDL order,
   caps each string conversion at 2 MiB (`QuotaExceededError`), then validates the name, syntax and
   initial value through the same parser: a name over 256 bytes (`MAX_PROPERTY_NAME_BYTES`), a
