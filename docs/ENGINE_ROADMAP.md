@@ -1478,7 +1478,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `shape-outside`, `shape-margin` and `shape-image-threshold` (CSS Shapes 1 §3, §4, §6.3):
   **Implemented**. On a float, `shape-outside: none | [<basic-shape> || <shape-box>] | <image>`
   accepts `inset()`, `rect()`, `xywh()` (with round), `circle()`, `ellipse()` (including edge
-  offsets), `shape()`, `polygon()` (nonzero or evenodd, at most 1024 vertices), a reference box
+  offsets), `shape()` and `path()` (SVG path data, computing to `shape()` commands; both flattened
+  within the 1024-point budget across all contours, a larger exclusion empty), `polygon()` (nonzero
+  or evenodd, at most 1024 vertices), a reference box
   (`margin-box`, `border-box`, `padding-box`, `content-box`; `margin-box` when not given), and an
   `<image>`: a `url()` or a linear/radial/conic (repeating) gradient. `shape-margin` is a
   non-negative length-percentage of the containing block's width; `shape-image-threshold` is a
@@ -2297,22 +2299,28 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   frame, is left unfiltered.
 - `clip-path` (CSS Masking 1 §5, CSS Shapes 1 §3): **Implemented** for basic shapes (not inherited).
   `none | [<basic-shape> || <geometry-box>]` with `inset(<lp>{1,4} [round <border-radius>]?)`,
-  `circle([<radius>]? [at <position>]?)`, `ellipse([<radius>{2}]? [at <position>]?)` and
-  `polygon([nonzero|evenodd,]? <lp> <lp>#)`; a radius is a length-percentage, `closest-side` or
+  `circle([<radius>]? [at <position>]?)`, `ellipse([<radius>{2}]? [at <position>]?)`,
+  `polygon([nonzero|evenodd,]? <lp> <lp>#)`, `rect(<lp>{1,4} [round <border-radius>]?)` and
+  `xywh(<lp>{2} <length-percentage [0,∞]>{2} [round <border-radius>]?)` (the rectangles lower to
+  insets; `rect()` accepts `auto` as the box edge); a radius is a length-percentage, `closest-side` or
   `farthest-side`; `shape([nonzero|evenodd,]? from <position>, <command>#)` with `move`, `line`,
   `hline`, `vline` (`by` or `to`; axis keywords for `to`), `curve` (`by` or `to` with one or two
   control points separated by `/`, each optionally `from start|origin|end`), `smooth` (optional one
   control point), `arc` (`by` or `to`, `of <rx> [<ry>]`, `cw`/`ccw`, `large`/`small`, `rotate
-  <angle>`) and `close`; a `shape()` is capped at 1024 commands and flattened to at most 65 536
-  points, with coordinates clamped to 1e7 px. `clip-path` transitions interpolate two `shape()`
+  <angle>`) and `close`; `path([nonzero|evenodd,]? <string>)` takes SVG path data with absolute and
+  relative `M`/`L`/`H`/`V`/`C`/`S`/`Q`/`T`/`A`/`Z` commands, implicit repeats and exponents
+  (SVG 2 §9.3); `S`/`T` reflect only a cubic/quadratic predecessor and otherwise use the current
+  point as the control. `path()` becomes the equivalent `shape()` commands in px with the same
+  fill rule, so it computes and serializes as `shape()`. A `shape()` or `path()` is capped at 1024
+  commands and flattened to at most 65 536 points, with coordinates clamped to 1e7 px. `clip-path` transitions interpolate two `shape()`
   values at the same reference box when the fill rule, command kinds, directions, control counts and
   reference kinds, and arc `cw`/`large` flags match; otherwise the change is discrete. `shape-outside`
   shares this flattener. A move starts a separate contour. The 1024-point polygon limit applies
   across all contours of a float exclusion. Larger exclusions are empty. The geometry box (`border-box` by default,
   `padding-box`, `content-box`, `margin-box`)
-  may come before or after the shape and alone clips to that box. `url()`, `path()`, `rect()`, `xywh()` and
-  the SVG boxes `fill-box`, `stroke-box`, `view-box` make the declaration invalid; so does a polygon with
-  more than 1024 points. Percentages resolve against the reference box (the circle radius against
+  may come before or after the shape and alone clips to that box. `url()` is invalid on a CSS box,
+  and a polygon with more than 1024 points is invalid. The SVG boxes `fill-box`, `stroke-box` and
+  `view-box` stand for `content-box`, `border-box` and `border-box`. Percentages resolve against the reference box (the circle radius against
   `sqrt(w^2 + h^2) / sqrt(2)`). A clipped box is a stacking context (not a containing block) and paints
   into one offscreen group, inside its transform group and outside its filter group, cut by an
   anti-aliased mask of the shape; descendants are clipped with it. Hit testing treats the shape as a clip.

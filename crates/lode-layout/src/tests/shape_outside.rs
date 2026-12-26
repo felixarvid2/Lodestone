@@ -6,8 +6,8 @@
 use lode_css::{
     BasicShape, BorderRadius, Color, ComputedStyle, Float, GeometryBox, Gradient,
     GradientDirection, GradientItem, GradientKind, GradientPoint, GradientPosition,
-    LengthPercentage as LP, LengthPercentageAuto as LPA, ShapeOutside, ShapeOutsideImage,
-    ShapeRadius,
+    LengthPercentage as LP, LengthPercentageAuto as LPA, ShapeCommand, ShapeOutside,
+    ShapeOutsideImage, ShapeRadius,
 };
 use std::sync::Arc;
 
@@ -399,6 +399,71 @@ fn a_zero_area_shape_shortens_no_line() {
     );
     let r = line_rects(get(&t, p));
     assert!(approx(r[0].0, 0.0) && approx(r[0].2, 800.0), "{:?}", r[0]);
+}
+
+#[test]
+fn a_path_shape_wraps_like_the_polygon() {
+    // The right-pointing triangle `polygon()` test writes, as the `shape()` commands that
+    // `path()` computes to: (0,0) (100,50) (0,100).
+    use ShapeCommand as C;
+    let shape = BasicShape::Shape {
+        evenodd: false,
+        from: (LP::Px(0.0), LP::Px(0.0)),
+        commands: vec![
+            C::Line {
+                to: true,
+                x: LP::Px(100.0),
+                y: LP::Px(50.0),
+            },
+            C::Line {
+                to: true,
+                x: LP::Px(0.0),
+                y: LP::Px(100.0),
+            },
+        ],
+    };
+    let (t, p) = setup(
+        Float::Left,
+        (100.0, 100.0),
+        Some(shape),
+        GeometryBox::MarginBox,
+        0.0,
+        80,
+    );
+    let r = line_rects(get(&t, p));
+    assert!(approx(r[0].0, 38.4), "line 0: {:?}", r[0]);
+    assert!(approx(r[2].0, 100.0), "line 2: {:?}", r[2]);
+    assert!(approx(r[5].0, 8.0), "line 5: {:?}", r[5]);
+    assert!(approx(r[6].0, 0.0), "line 6: {:?}", r[6]);
+}
+
+#[test]
+fn a_path_shape_over_the_point_budget_shortens_no_line() {
+    // Every command flattens to at least one point, so 1024 lines plus the start point exceed
+    // the 1024-point exclusion budget: the shape is empty and shortens no line.
+    use ShapeCommand as C;
+    let shape = |n: usize| BasicShape::Shape {
+        evenodd: false,
+        from: (LP::Px(0.0), LP::Px(0.0)),
+        commands: vec![
+            C::Line {
+                to: true,
+                x: LP::Px(100.0),
+                y: LP::Px(50.0),
+            };
+            n
+        ],
+    };
+    let (t, p) = setup(
+        Float::Left,
+        (100.0, 100.0),
+        Some(shape(1024)),
+        GeometryBox::MarginBox,
+        0.0,
+        10,
+    );
+    let r = line_rects(get(&t, p));
+    assert!(approx(r[0].0, 0.0), "{:?}", r[0]);
 }
 
 #[test]
