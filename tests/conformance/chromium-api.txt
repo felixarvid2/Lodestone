@@ -1,0 +1,1240 @@
+# Chromium 159.0.8154.112, browser-compat-data 8.1.14. Written by api_gaps.py.
+(CSS_properties) ? | -: size | ?: additiveSymbols appRegion ascentOverride basePalette descentOverride fallback fontDisplay gridColumnGap gridGap gridRowGap inherits initialValue lineGapOverride navigation negative overrideColors pad pageMarginSafety pageOrientation prefix range result sizeAdjust src suffix symbols syntax system types unicodeRange webkitAlignContent webkitAlignItems webkitAlignSelf webkitAnimation webkitAnimationDelay webkitAnimationDirection webkitAnimationDuration webkitAnimationFillMode webkitAnimationIterationCount webkitAnimationName webkitAnimationPlayState webkitAnimationTimingFunction webkitAppRegion webkitAppearance webkitBackfaceVisibility webkitBackgroundClip webkitBackgroundOrigin webkitBackgroundSize webkitBorderAfter webkitBorderAfterColor webkitBorderAfterStyle webkitBorderAfterWidth webkitBorderBefore webkitBorderBeforeColor webkitBorderBeforeStyle webkitBorderBeforeWidth webkitBorderBottomLeftRadius webkitBorderBottomRightRadius webkitBorderEnd webkitBorderEndColor webkitBorderEndStyle webkitBorderEndWidth webkitBorderHorizontalSpacing webkitBorderImage webkitBorderRadius webkitBorderStart webkitBorderStartColor webkitBorderStartStyle webkitBorderStartWidth webkitBorderTopLeftRadius webkitBorderTopRightRadius webkitBorderVerticalSpacing webkitBoxAlign webkitBoxDecorationBreak webkitBoxDirection webkitBoxFlex webkitBoxOrdinalGroup webkitBoxOrient webkitBoxPack webkitBoxReflect webkitBoxShadow webkitBoxSizing webkitClipPath webkitColumnBreakAfter webkitColumnBreakBefore webkitColumnBreakInside webkitColumnCount webkitColumnGap webkitColumnRule webkitColumnRuleColor webkitColumnRuleStyle webkitColumnRuleWidth webkitColumnSpan webkitColumnWidth webkitColumns webkitFilter webkitFlex webkitFlexBasis webkitFlexDirection webkitFlexFlow webkitFlexGrow webkitFlexShrink webkitFlexWrap webkitFontFeatureSettings webkitFontSmoothing webkitHyphenateCharacter webkitJustifyContent webkitLineBreak webkitLineClamp webkitLocale webkitLogicalHeight webkitLogicalWidth webkitMarginAfter webkitMarginBefore webkitMarginEnd webkitMarginStart webkitMask webkitMaskBoxImage webkitMaskBoxImageOutset webkitMaskBoxImageRepeat webkitMaskBoxImageSlice webkitMaskBoxImageSource webkitMaskBoxImageWidth webkitMaskClip webkitMaskComposite webkitMaskImage webkitMaskOrigin webkitMaskPosition webkitMaskPositionX webkitMaskPositionY webkitMaskRepeat webkitMaskSize webkitMaxLogicalHeight webkitMaxLogicalWidth webkitMinLogicalHeight webkitMinLogicalWidth webkitOpacity webkitOrder webkitPaddingAfter webkitPaddingBefore webkitPaddingEnd webkitPaddingStart webkitPerspective webkitPerspectiveOrigin webkitPerspectiveOriginX webkitPerspectiveOriginY webkitPrintColorAdjust webkitRtlOrdering webkitRubyPosition webkitShapeImageThreshold webkitShapeMargin webkitShapeOutside webkitTapHighlightColor webkitTextCombine webkitTextDecorationsInEffect webkitTextEmphasis webkitTextEmphasisColor webkitTextEmphasisPosition webkitTextEmphasisStyle webkitTextFillColor webkitTextOrientation webkitTextSecurity webkitTextSizeAdjust webkitTextStroke webkitTextStrokeColor webkitTextStrokeWidth webkitTransform webkitTransformOrigin webkitTransformOriginX webkitTransformOriginY webkitTransformOriginZ webkitTransformStyle webkitTransition webkitTransitionDelay webkitTransitionDuration webkitTransitionProperty webkitTransitionTimingFunction webkitUserDrag webkitUserModify webkitUserSelect webkitWritingMode wordWrap | C: animationTrigger borderShape caretAnimation caretShape colorRendering columnHeight columnRuleBreak columnRuleInset columnRuleInsetCap columnRuleInsetCapEnd columnRuleInsetCapStart columnRuleInsetEnd columnRuleInsetJunction columnRuleInsetJunctionEnd columnRuleInsetJunctionStart columnRuleInsetStart columnRuleVisibilityItems columnWrap flexLineCount frameSizing initialLetter interactivity interestDelay interestDelayEnd interestDelayStart interpolateSize overlay readingFlow readingOrder rowRule rowRuleBreak rowRuleColor rowRuleInset rowRuleInsetCap rowRuleInsetCapEnd rowRuleInsetCapStart rowRuleInsetEnd rowRuleInsetJunction rowRuleInsetJunctionEnd rowRuleInsetJunctionStart rowRuleInsetStart rowRuleStyle rowRuleVisibilityItems rowRuleWidth rule ruleBreak ruleColor ruleInset ruleInsetCap ruleInsetEnd ruleInsetJunction ruleInsetStart ruleOverlap ruleStyle ruleVisibilityItems ruleWidth scrollAxisLock scrollInitialTarget scrollMarkerGroup scrollTargetGroup speak textFit textSizeAdjust textSpacingTrim timelineTrigger timelineTriggerActivationRange timelineTriggerActivationRangeEnd timelineTriggerActivationRangeStart timelineTriggerActiveRange timelineTriggerActiveRangeEnd timelineTriggerActiveRangeStart timelineTriggerName timelineTriggerSource triggerScope viewTransitionGroup viewTransitionScope windowDrag | CF: baselineSource boxDecorationBreak d fontLanguageOverride fontVariantEmoji forcedColorAdjust overflowClipMargin textJustify | CFS: accentColor alignContent alignItems alignSelf alignmentBaseline all anchorName anchorScope animation animationComposition animationDelay animationDirection animationDuration animationFillMode animationIterationCount animationName animationPlayState animationRange animationRangeEnd animationRangeStart animationTimeline animationTimingFunction appearance aspectRatio backdropFilter backfaceVisibility background backgroundAttachment backgroundBlendMode backgroundClip backgroundColor backgroundImage backgroundOrigin backgroundPosition backgroundPositionX backgroundPositionY backgroundRepeat backgroundSize baselineShift blockSize border borderBlock borderBlockColor borderBlockEnd borderBlockEndColor borderBlockEndStyle borderBlockEndWidth borderBlockStart borderBlockStartColor borderBlockStartStyle borderBlockStartWidth borderBlockStyle borderBlockWidth borderBottom borderBottomColor borderBottomLeftRadius borderBottomRightRadius borderBottomStyle borderBottomWidth borderCollapse borderColor borderEndEndRadius borderEndStartRadius borderImage borderImageOutset borderImageRepeat borderImageSlice borderImageSource borderImageWidth borderInline borderInlineColor borderInlineEnd borderInlineEndColor borderInlineEndStyle borderInlineEndWidth borderInlineStart borderInlineStartColor borderInlineStartStyle borderInlineStartWidth borderInlineStyle borderInlineWidth borderLeft borderLeftColor borderLeftStyle borderLeftWidth borderRadius borderRight borderRightColor borderRightStyle borderRightWidth borderSpacing borderStartEndRadius borderStartStartRadius borderStyle borderTop borderTopColor borderTopLeftRadius borderTopRightRadius borderTopStyle borderTopWidth borderWidth bottom boxShadow boxSizing breakAfter breakBefore breakInside captionSide caretColor clear clip clipPath clipRule color colorInterpolation colorInterpolationFilters colorScheme columnCount columnFill columnGap columnRule columnRuleColor columnRuleStyle columnRuleWidth columnSpan columnWidth columns contain containIntrinsicBlockSize containIntrinsicHeight containIntrinsicInlineSize containIntrinsicSize containIntrinsicWidth container containerName containerType content contentVisibility counterIncrement counterReset counterSet cursor cx cy direction display dominantBaseline emptyCells fieldSizing fill fillOpacity fillRule filter flex flexBasis flexDirection flexFlow flexGrow flexShrink flexWrap float floodColor floodOpacity font fontFamily fontFeatureSettings fontKerning fontOpticalSizing fontPalette fontSize fontSizeAdjust fontStretch fontStyle fontSynthesis fontSynthesisSmallCaps fontSynthesisStyle fontSynthesisWeight fontVariant fontVariantAlternates fontVariantCaps fontVariantEastAsian fontVariantLigatures fontVariantNumeric fontVariantPosition fontVariationSettings fontWeight gap grid gridArea gridAutoColumns gridAutoFlow gridAutoRows gridColumn gridColumnEnd gridColumnStart gridRow gridRowEnd gridRowStart gridTemplate gridTemplateAreas gridTemplateColumns gridTemplateRows height hyphenateCharacter hyphenateLimitChars hyphens imageOrientation imageRendering inlineSize inset insetBlock insetBlockEnd insetBlockStart insetInline insetInlineEnd insetInlineStart isolation justifyContent justifyItems justifySelf left letterSpacing lightingColor lineBreak lineHeight listStyle listStyleImage listStylePosition listStyleType margin marginBlock marginBlockEnd marginBlockStart marginBottom marginInline marginInlineEnd marginInlineStart marginLeft marginRight marginTop marker markerEnd markerMid markerStart mask maskClip maskComposite maskImage maskMode maskOrigin maskPosition maskRepeat maskSize maskType mathDepth mathShift mathStyle maxBlockSize maxHeight maxInlineSize maxWidth minBlockSize minHeight minInlineSize minWidth mixBlendMode objectFit objectPosition offset offsetAnchor offsetDistance offsetPath offsetPosition offsetRotate opacity order outline outlineColor outlineOffset outlineStyle outlineWidth overflow overflowAnchor overflowBlock overflowInline overflowWrap overflowX overflowY overscrollBehavior overscrollBehaviorBlock overscrollBehaviorInline overscrollBehaviorX overscrollBehaviorY padding paddingBlock paddingBlockEnd paddingBlockStart paddingBottom paddingInline paddingInlineEnd paddingInlineStart paddingLeft paddingRight paddingTop page pageBreakAfter pageBreakBefore pageBreakInside paintOrder perspective perspectiveOrigin placeContent placeItems placeSelf pointerEvents position positionAnchor positionArea positionTry positionTryFallbacks positionTryOrder positionVisibility printColorAdjust quotes r resize right rotate rowGap rubyAlign rubyPosition rx ry scale scrollBehavior scrollMargin scrollMarginBlock scrollMarginBlockEnd scrollMarginBlockStart scrollMarginBottom scrollMarginInline scrollMarginInlineEnd scrollMarginInlineStart scrollMarginLeft scrollMarginRight scrollMarginTop scrollPadding scrollPaddingBlock scrollPaddingBlockEnd scrollPaddingBlockStart scrollPaddingBottom scrollPaddingInline scrollPaddingInlineEnd scrollPaddingInlineStart scrollPaddingLeft scrollPaddingRight scrollPaddingTop scrollSnapAlign scrollSnapStop scrollSnapType scrollTimeline scrollTimelineAxis scrollTimelineName scrollbarColor scrollbarGutter scrollbarWidth shapeImageThreshold shapeMargin shapeOutside shapeRendering stopColor stopOpacity stroke strokeDasharray strokeDashoffset strokeLinecap strokeLinejoin strokeMiterlimit strokeOpacity strokeWidth tabSize tableLayout textAlign textAlignLast textAnchor textAutospace textBox textBoxEdge textBoxTrim textCombineUpright textDecoration textDecorationColor textDecorationInset textDecorationLine textDecorationSkipInk textDecorationStyle textDecorationThickness textEmphasis textEmphasisColor textEmphasisPosition textEmphasisStyle textIndent textOrientation textOverflow textRendering textShadow textTransform textUnderlineOffset textUnderlinePosition textWrap textWrapMode textWrapStyle timelineScope top touchAction transform transformBox transformOrigin transformStyle transition transitionBehavior transitionDelay transitionDuration transitionProperty transitionTimingFunction translate unicodeBidi userSelect vectorEffect verticalAlign viewTimeline viewTimelineAxis viewTimelineInset viewTimelineName viewTransitionClass viewTransitionName visibility whiteSpace whiteSpaceCollapse width willChange wordBreak wordSpacing writingMode x y zIndex zoom | CS: bufferedRendering cornerBlockEndShape cornerBlockStartShape cornerBottomLeftShape cornerBottomRightShape cornerBottomShape cornerEndEndShape cornerEndStartShape cornerInlineEndShape cornerInlineStartShape cornerLeftShape cornerRightShape cornerShape cornerStartEndShape cornerStartStartShape cornerTopLeftShape cornerTopRightShape cornerTopShape dynamicRangeLimit marginTrim objectViewBox orphans rubyOverhang widows | S: speakAs
+AbortController CFS | ?: [Symbol.toStringTag] | CFS: abort signal
+AbortSignal CFS | ?: [Symbol.toStringTag] | CFS: aborted onabort reason static:abort static:any static:timeout throwIfAborted
+AbsoluteOrientationSensor C | ?: [Symbol.toStringTag]
+AbstractRange CFS | ?: [Symbol.toStringTag] | CFS: collapsed endOffset startOffset
+Accelerometer C | ?: [Symbol.toStringTag] | C: x y z
+AggregateError CFS | ?: message name
+AnalyserNode CFS | ?: [Symbol.toStringTag] | CFS: fftSize frequencyBinCount getByteFrequencyData getByteTimeDomainData getFloatFrequencyData getFloatTimeDomainData maxDecibels minDecibels smoothingTimeConstant
+Animation CFS | ?: [Symbol.toStringTag] rangeEnd rangeStart | CFS: cancel commitStyles currentTime effect finish finished id oncancel onfinish onremove overallProgress pause pending persist play playState playbackRate ready replaceState reverse startTime timeline updatePlaybackRate
+AnimationEffect CFS | ?: [Symbol.toStringTag] | CFS: getComputedTiming getTiming updateTiming
+AnimationEvent CFS | ?: [Symbol.toStringTag] pseudoTarget | CFS: animation animationName elapsedTime pseudoElement
+AnimationPlaybackEvent CFS | ?: [Symbol.toStringTag] | CFS: currentTime timelineTime
+AnimationTimeline CFS | ?: [Symbol.toStringTag] | CFS: currentTime duration
+AnimationTrigger C | ?: [Symbol.toStringTag] addAnimation getAnimations removeAnimation
+Array CFS | ?: [Symbol.iterator] [Symbol.unscopables] static:[Symbol.species] | CFS: at concat copyWithin entries every fill filter find findIndex findLast findLastIndex flat flatMap forEach includes indexOf join keys lastIndexOf length map pop push reduce reduceRight reverse shift slice some sort splice static:from static:fromAsync static:isArray static:of toLocaleString toReversed toSorted toSpliced toString unshift values with
+ArrayBuffer CFS | ?: [Symbol.toStringTag] static:[Symbol.species] | CFS: byteLength detached maxByteLength resizable resize slice static:isView transfer transferToFixedLength
+AsyncDisposableStack CFS | ?: [Symbol.asyncDispose] [Symbol.toStringTag] | CFS: adopt defer disposeAsync disposed move use
+Atomics CFS | ?: [Symbol.toStringTag] | CFS: add and compareExchange exchange isLockFree load notify or pause store sub wait waitAsync xor
+Attr CFS | ?: [Symbol.toStringTag] | CFS: localName name namespaceURI ownerElement prefix specified value
+Audio ? | ?: [Symbol.toStringTag]
+AudioBuffer CFS | ?: [Symbol.toStringTag] | CFS: copyFromChannel copyToChannel duration getChannelData length numberOfChannels sampleRate
+AudioBufferSourceNode CFS | ?: [Symbol.toStringTag] | CFS: buffer detune loop loopEnd loopStart playbackRate start
+AudioContext CFS | ?: [Symbol.toStringTag] | C: onerror onsinkchange playbackStats setSinkId sinkId | CFS: baseLatency close createMediaElementSource createMediaStreamDestination createMediaStreamSource getOutputTimestamp outputLatency resume suspend
+AudioData CFS | ?: [Symbol.toStringTag] | CFS: allocationSize clone close copyTo duration format numberOfChannels numberOfFrames sampleRate timestamp
+AudioDecoder CFS | ?: [Symbol.toStringTag] | CFS: close configure decode decodeQueueSize flush ondequeue reset state static:isConfigSupported
+AudioDestinationNode CFS | ?: [Symbol.toStringTag] | CFS: maxChannelCount
+AudioEncoder CFS | ?: [Symbol.toStringTag] | CFS: close configure encode encodeQueueSize flush ondequeue reset state static:isConfigSupported
+AudioListener CFS | ?: [Symbol.toStringTag] | CFS: setOrientation setPosition | CS: forwardX forwardY forwardZ positionX positionY positionZ upX upY upZ
+AudioNode CFS | ?: [Symbol.toStringTag] | CFS: channelCount channelCountMode channelInterpretation connect context disconnect numberOfInputs numberOfOutputs
+AudioParam CFS | ?: [Symbol.toStringTag] | CFS: cancelScheduledValues defaultValue exponentialRampToValueAtTime linearRampToValueAtTime maxValue minValue setTargetAtTime setValueAtTime setValueCurveAtTime value | CS: automationRate cancelAndHoldAtTime
+AudioParamMap CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: entries forEach get has keys size values
+AudioPlaybackStats C | ?: [Symbol.toStringTag] | C: averageLatency maximumLatency minimumLatency resetLatency toJSON totalDuration underrunDuration underrunEvents
+AudioProcessingEvent CFS | ?: [Symbol.toStringTag] | CFS: inputBuffer outputBuffer playbackTime
+AudioScheduledSourceNode CFS | ?: [Symbol.toStringTag] | CFS: onended start stop
+AudioSinkInfo C | ?: [Symbol.toStringTag] | C: type
+AudioWorklet CFS | ?: [Symbol.toStringTag]
+AudioWorkletNode CFS | ?: [Symbol.toStringTag] | CFS: onprocessorerror parameters port
+AuthenticatorAssertionResponse CFS | ?: [Symbol.toStringTag] | CFS: authenticatorData signature userHandle
+AuthenticatorAttestationResponse CFS | ?: [Symbol.toStringTag] | CFS: attestationObject getAuthenticatorData getPublicKey getPublicKeyAlgorithm getTransports
+AuthenticatorResponse CFS | ?: [Symbol.toStringTag] | CFS: clientDataJSON
+BackgroundFetchManager C | ?: [Symbol.toStringTag] | C: fetch get getIds
+BackgroundFetchRecord C | ?: [Symbol.toStringTag] | C: request responseReady
+BackgroundFetchRegistration C | ?: [Symbol.toStringTag] | C: abort downloadTotal downloaded failureReason id match matchAll onprogress recordsAvailable result uploadTotal uploaded
+BarProp CFS | ?: [Symbol.toStringTag] | CFS: visible
+BaseAudioContext CFS | ?: [Symbol.toStringTag] | C: renderQuantumSize | CFS: audioWorklet createAnalyser createBiquadFilter createBuffer createBufferSource createChannelMerger createChannelSplitter createConstantSource createConvolver createDelay createDynamicsCompressor createGain createIIRFilter createOscillator createPanner createPeriodicWave createScriptProcessor createStereoPanner createWaveShaper currentTime decodeAudioData destination listener onstatechange sampleRate state
+BatteryManager C | ?: [Symbol.toStringTag] | C: charging chargingTime dischargingTime level onchargingchange onchargingtimechange ondischargingtimechange onlevelchange
+BeforeInstallPromptEvent C | ?: [Symbol.toStringTag] | C: platforms prompt userChoice
+BeforeUnloadEvent CFS | ?: [Symbol.toStringTag] | CFS: returnValue
+BigInt CFS | ?: [Symbol.toStringTag] | CFS: static:asIntN static:asUintN toLocaleString toString valueOf
+BigInt64Array CFS | ?: BYTES_PER_ELEMENT static:BYTES_PER_ELEMENT
+BigUint64Array CFS | ?: BYTES_PER_ELEMENT static:BYTES_PER_ELEMENT
+BiquadFilterNode CFS | ?: [Symbol.toStringTag] | CFS: Q detune frequency gain getFrequencyResponse type
+Blob CFS | ?: [Symbol.toStringTag] | C: textStream | CFS: arrayBuffer bytes size slice stream text type
+BlobEvent CFS | ?: [Symbol.toStringTag] | CFS: data | CS: timecode
+Boolean CFS | CFS: toString valueOf
+BroadcastChannel CFS | ?: [Symbol.toStringTag] | CFS: close name onmessage onmessageerror postMessage
+BrowserCaptureMediaStreamTrack C | ?: [Symbol.toStringTag] | C: cropTo restrictTo
+ByteLengthQueuingStrategy CFS | ?: [Symbol.toStringTag] | CFS: highWaterMark size
+CDATASection CFS | ?: [Symbol.toStringTag]
+CSPViolationReportBody CFS | ?: [Symbol.toStringTag] | CFS: blockedURL columnNumber disposition documentURL effectiveDirective lineNumber originalPolicy referrer sample sourceFile statusCode toJSON
+CSS CFS | ?: Hz Q [Symbol.toStringTag] cap ch cm cqb cqh cqi cqmax cqmin cqw deg dpcm dpi dppx dvb dvh dvi dvmax dvmin dvw em escape ex fr grad highlights ic in kHz lh lvb lvh lvi lvmax lvmin lvw mm ms number paintWorklet pc percent pt px rad rcap rch registerProperty rem rex ric rlh s supports svb svh svi svmax svmin svw turn vb vh vi vmax vmin vw x
+CSSAnimation CFS | ?: [Symbol.toStringTag] | CFS: animationName
+CSSConditionRule CFS | ?: [Symbol.toStringTag] | CFS: conditionText
+CSSContainerRule CFS | ?: [Symbol.toStringTag] | CFS: conditions containerName containerQuery
+CSSCounterStyleRule CFS | ?: [Symbol.toStringTag] | CFS: additiveSymbols fallback name negative pad prefix range speakAs suffix symbols system
+CSSFontFaceRule CFS | ?: [Symbol.toStringTag] | CFS: style
+CSSFontFeatureValuesRule CFS | ?: [Symbol.toStringTag] | C: annotation characterVariant ornaments styleset stylistic swash | CFS: fontFamily
+CSSFontPaletteValuesRule CFS | ?: [Symbol.toStringTag] | CFS: basePalette fontFamily name overrideColors
+CSSFunctionDeclarations CS | ?: [Symbol.toStringTag] | CS: style
+CSSFunctionDescriptors CS | ?: [Symbol.toStringTag] | CS: result
+CSSFunctionRule CS | ?: [Symbol.toStringTag] | CS: getParameters name returnType
+CSSGroupingRule CFS | ?: [Symbol.toStringTag] | CFS: cssRules deleteRule insertRule
+CSSImageValue CFS | ?: [Symbol.toStringTag]
+CSSImportRule CFS | ?: [Symbol.toStringTag] | CFS: href layerName media styleSheet supportsText
+CSSKeyframeRule CFS | ?: [Symbol.toStringTag] | CFS: keyText style
+CSSKeyframesRule CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: appendRule cssRules deleteRule findRule length name
+CSSKeywordValue CFS | ?: [Symbol.toStringTag] | CFS: value
+CSSLayerBlockRule CFS | ?: [Symbol.toStringTag] | CFS: name
+CSSLayerStatementRule CFS | ?: [Symbol.toStringTag] | CFS: nameList
+CSSMarginRule C | ?: [Symbol.toStringTag] | C: name style
+CSSMathClamp CFS | ?: [Symbol.toStringTag] | CFS: lower upper value
+CSSMathInvert CFS | ?: [Symbol.toStringTag] | CFS: value
+CSSMathMax CFS | ?: [Symbol.toStringTag] | CFS: values
+CSSMathMin CFS | ?: [Symbol.toStringTag] | CFS: values
+CSSMathNegate CFS | ?: [Symbol.toStringTag] | CFS: value
+CSSMathProduct CFS | ?: [Symbol.toStringTag] | CFS: values
+CSSMathSum CFS | ?: [Symbol.toStringTag] | CFS: values
+CSSMathValue CFS | ?: [Symbol.toStringTag] | CFS: operator
+CSSMatrixComponent CFS | ?: [Symbol.toStringTag] | CFS: matrix
+CSSMediaRule CFS | ?: [Symbol.toStringTag] | CFS: media
+CSSNamespaceRule CFS | ?: [Symbol.toStringTag] | CFS: namespaceURI prefix
+CSSNestedDeclarations CFS | ?: [Symbol.toStringTag] | CFS: style
+CSSNumericArray CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: entries forEach keys length values
+CSSNumericValue CFS | ?: [Symbol.toStringTag] | CFS: add div equals max min mul static:parse sub to toSum type
+CSSPageRule CFS | ?: [Symbol.toStringTag] | CFS: selectorText style
+CSSPerspective CFS | ?: [Symbol.toStringTag] | CFS: length
+CSSPositionTryDescriptors CFS | ?: [Symbol.toStringTag] | CFS: align-self alignSelf block-size blockSize bottom height inline-size inlineSize inset inset-block inset-block-end inset-block-start inset-inline inset-inline-end inset-inline-start insetBlock insetBlockEnd insetBlockStart insetInline insetInlineEnd insetInlineStart justify-self justifySelf left margin margin-block margin-block-end margin-block-start margin-bottom margin-inline margin-inline-end margin-inline-start margin-left margin-right margin-top marginBlock marginBlockEnd marginBlockStart marginBottom marginInline marginInlineEnd marginInlineStart marginLeft marginRight marginTop max-block-size max-height max-inline-size max-width maxBlockSize maxHeight maxInlineSize maxWidth min-block-size min-height min-inline-size min-width minBlockSize minHeight minInlineSize minWidth place-self placeSelf position-anchor position-area positionAnchor positionArea right top width
+CSSPositionTryRule CFS | ?: [Symbol.toStringTag] | CFS: name style
+CSSPositionValue C | ?: [Symbol.toStringTag] | C: x y
+CSSPropertyRule CFS | ?: [Symbol.toStringTag] | CFS: inherits initialValue name syntax
+CSSPseudoElement C | ?: [Symbol.toStringTag] | C: element parent pseudo type
+CSSRotate CFS | ?: [Symbol.toStringTag] | CFS: angle x y z
+CSSRule CFS | ?: CHARSET_RULE COUNTER_STYLE_RULE FONT_FACE_RULE FONT_FEATURE_VALUES_RULE IMPORT_RULE KEYFRAMES_RULE KEYFRAME_RULE MARGIN_RULE MEDIA_RULE NAMESPACE_RULE PAGE_RULE STYLE_RULE SUPPORTS_RULE [Symbol.toStringTag] static:CHARSET_RULE static:COUNTER_STYLE_RULE static:FONT_FACE_RULE static:FONT_FEATURE_VALUES_RULE static:IMPORT_RULE static:KEYFRAMES_RULE static:KEYFRAME_RULE static:MARGIN_RULE static:MEDIA_RULE static:NAMESPACE_RULE static:PAGE_RULE static:STYLE_RULE static:SUPPORTS_RULE | CFS: cssText parentRule parentStyleSheet type
+CSSRuleList CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: item length
+CSSScale CFS | ?: [Symbol.toStringTag] | CFS: x y z
+CSSScopeRule CFS | ?: [Symbol.toStringTag] | CFS: end start
+CSSSkew CFS | ?: [Symbol.toStringTag] | CFS: ax ay
+CSSSkewX CFS | ?: [Symbol.toStringTag] | CFS: ax
+CSSSkewY CFS | ?: [Symbol.toStringTag] | CFS: ay
+CSSStartingStyleRule CFS | ?: [Symbol.toStringTag]
+CSSStyleDeclaration CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | C: cssFloat | CFS: cssText getPropertyPriority getPropertyValue item length parentRule removeProperty setProperty
+CSSStyleRule CFS | ?: [Symbol.toStringTag] | CFS: cssRules deleteRule insertRule selectorText style styleMap
+CSSStyleSheet CFS | ?: [Symbol.toStringTag] | CFS: addRule cssRules deleteRule insertRule ownerRule removeRule replace replaceSync rules
+CSSStyleValue CFS | ?: [Symbol.toStringTag] | CFS: static:parse static:parseAll toString
+CSSSupportsRule CFS | ?: [Symbol.toStringTag]
+CSSTransformComponent CFS | ?: [Symbol.toStringTag] | CFS: is2D toMatrix toString
+CSSTransformValue CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: entries forEach is2D keys length toMatrix values
+CSSTransition CFS | ?: [Symbol.toStringTag] | CFS: transitionProperty
+CSSTranslate CFS | ?: [Symbol.toStringTag] | CFS: x y z
+CSSUnitValue CFS | ?: [Symbol.toStringTag] | CFS: unit value
+CSSUnparsedValue CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: entries forEach keys length values
+CSSVariableReferenceValue CFS | ?: [Symbol.toStringTag] | CFS: fallback variable
+CSSViewTransitionRule CFS | ?: [Symbol.toStringTag] | CFS: navigation types
+Cache CFS | ?: [Symbol.toStringTag] | CFS: add addAll delete keys match matchAll put
+CacheStorage CFS | ?: [Symbol.toStringTag] | CFS: delete has keys match open
+CanvasCaptureMediaStreamTrack CS | ?: [Symbol.toStringTag] | CS: canvas requestFrame
+CanvasGradient CFS | ?: [Symbol.toStringTag] | CFS: addColorStop
+CanvasPaintEvent C | ?: [Symbol.toStringTag] | C: changedElements
+CanvasPattern CFS | ?: [Symbol.toStringTag] | CFS: setTransform
+CanvasRenderingContext2D CFS | ?: [Symbol.toStringTag] | C: drawElementImage | CF: filter fontKerning fontStretch fontVariantCaps isContextLost lang textRendering | CFS: arc arcTo beginPath bezierCurveTo canvas clearRect clip closePath createConicGradient createImageData createLinearGradient createPattern createRadialGradient direction drawFocusIfNeeded drawImage ellipse fill fillRect fillStyle fillText font getContextAttributes getImageData getLineDash getTransform globalAlpha globalCompositeOperation imageSmoothingEnabled isPointInPath isPointInStroke letterSpacing lineCap lineDashOffset lineJoin lineTo lineWidth measureText miterLimit moveTo putImageData quadraticCurveTo rect reset resetTransform restore rotate roundRect save scale setLineDash setTransform shadowBlur shadowColor shadowOffsetX shadowOffsetY stroke strokeRect strokeStyle strokeText textAlign textBaseline transform translate wordSpacing | CS: imageSmoothingQuality
+CaptureController C | ?: [Symbol.toStringTag] | C: decreaseZoomLevel forwardWheel getSupportedZoomLevels increaseZoomLevel onzoomlevelchange resetZoomLevel setFocusBehavior zoomLevel
+CaretPosition CFS | ?: [Symbol.toStringTag] | CFS: getClientRect offset offsetNode
+ChannelMergerNode CFS | ?: [Symbol.toStringTag]
+ChannelSplitterNode CFS | ?: [Symbol.toStringTag]
+ChapterInformation C | ?: [Symbol.toStringTag] | C: artwork startTime title
+CharacterBoundsUpdateEvent C | ?: [Symbol.toStringTag] | C: rangeEnd rangeStart
+CharacterData CFS | ?: [Symbol.toStringTag] [Symbol.unscopables] | C: afterHTML afterHTMLUnsafe beforeHTML beforeHTMLUnsafe replaceWithHTML replaceWithHTMLUnsafe streamAfterHTML streamAfterHTMLUnsafe streamBeforeHTML streamBeforeHTMLUnsafe streamReplaceWithHTML streamReplaceWithHTMLUnsafe | CFS: after appendData before data deleteData insertData length nextElementSibling previousElementSibling remove replaceData replaceWith substringData
+Clipboard CFS | ?: [Symbol.toStringTag] | C: onclipboardchange | CFS: read readText write writeText
+ClipboardChangeEvent C | ?: [Symbol.toStringTag] | C: changeId types
+ClipboardEvent CFS | ?: [Symbol.toStringTag] | CFS: clipboardData
+ClipboardItem CFS | ?: [Symbol.toStringTag] | CFS: getType static:supports types
+CloseEvent CFS | ?: [Symbol.toStringTag] | CFS: code reason wasClean
+CloseWatcher CFS | ?: [Symbol.toStringTag] | CFS: close destroy oncancel onclose requestClose
+CommandEvent CFS | ?: [Symbol.toStringTag] | CFS: command source
+Comment CFS | ?: [Symbol.toStringTag]
+CompositionEvent CFS | ?: [Symbol.toStringTag] | CFS: data initCompositionEvent
+CompressionStream CFS | ?: [Symbol.toStringTag] | CFS: readable writable
+ConstantSourceNode CFS | ?: [Symbol.toStringTag] | CFS: offset
+ContentVisibilityAutoStateChangeEvent CFS | ?: [Symbol.toStringTag] | CFS: skipped
+ConvolverNode CFS | ?: [Symbol.toStringTag] | CFS: buffer normalize
+CookieChangeEvent CFS | ?: [Symbol.toStringTag] | CFS: changed deleted
+CookieStore CFS | ?: [Symbol.toStringTag] | CFS: delete get getAll onchange set
+CookieStoreManager CF | ?: [Symbol.toStringTag] | CF: getSubscriptions subscribe unsubscribe
+CountQueuingStrategy CFS | ?: [Symbol.toStringTag] | CFS: highWaterMark size
+CrashReportContext C | ?: [Symbol.toStringTag] | C: delete initialize set
+CreateMonitor C | ?: [Symbol.toStringTag] | C: ondownloadprogress
+Credential CFS | ?: [Symbol.toStringTag] | CFS: id type | CS: static:isConditionalMediationAvailable
+CredentialsContainer CFS | ?: [Symbol.toStringTag] | CFS: create get preventSilentAccess store
+CropTarget C | ?: [Symbol.toStringTag] | C: static:fromElement
+Crypto CFS | ?: [Symbol.toStringTag] | CFS: getRandomValues randomUUID subtle
+CryptoKey CFS | ?: [Symbol.toStringTag] | CFS: algorithm extractable type usages
+CustomElementRegistry CFS | ?: [Symbol.toStringTag] | CFS: define get getName initialize upgrade whenDefined
+CustomEvent CFS | ?: [Symbol.toStringTag] | CFS: detail initCustomEvent
+CustomStateSet CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: add clear delete entries forEach has keys size values
+DOMError C | ?: [Symbol.toStringTag] | C: message name
+DOMException CFS | ?: ABORT_ERR DATA_CLONE_ERR DOMSTRING_SIZE_ERR HIERARCHY_REQUEST_ERR INDEX_SIZE_ERR INUSE_ATTRIBUTE_ERR INVALID_ACCESS_ERR INVALID_CHARACTER_ERR INVALID_MODIFICATION_ERR INVALID_NODE_TYPE_ERR INVALID_STATE_ERR NAMESPACE_ERR NETWORK_ERR NOT_FOUND_ERR NOT_SUPPORTED_ERR NO_DATA_ALLOWED_ERR NO_MODIFICATION_ALLOWED_ERR QUOTA_EXCEEDED_ERR SECURITY_ERR SYNTAX_ERR TIMEOUT_ERR TYPE_MISMATCH_ERR URL_MISMATCH_ERR VALIDATION_ERR WRONG_DOCUMENT_ERR [Symbol.toStringTag] static:ABORT_ERR static:DATA_CLONE_ERR static:DOMSTRING_SIZE_ERR static:HIERARCHY_REQUEST_ERR static:INDEX_SIZE_ERR static:INUSE_ATTRIBUTE_ERR static:INVALID_ACCESS_ERR static:INVALID_CHARACTER_ERR static:INVALID_MODIFICATION_ERR static:INVALID_NODE_TYPE_ERR static:INVALID_STATE_ERR static:NAMESPACE_ERR static:NETWORK_ERR static:NOT_FOUND_ERR static:NOT_SUPPORTED_ERR static:NO_DATA_ALLOWED_ERR static:NO_MODIFICATION_ALLOWED_ERR static:QUOTA_EXCEEDED_ERR static:SECURITY_ERR static:SYNTAX_ERR static:TIMEOUT_ERR static:TYPE_MISMATCH_ERR static:URL_MISMATCH_ERR static:VALIDATION_ERR static:WRONG_DOCUMENT_ERR | CFS: code message name
+DOMImplementation CFS | ?: [Symbol.toStringTag] | CFS: createDocument createDocumentType createHTMLDocument hasFeature
+DOMMatrix CFS | ?: [Symbol.toStringTag] | CFS: a b c d e f invertSelf m11 m12 m13 m14 m21 m22 m23 m24 m31 m32 m33 m34 m41 m42 m43 m44 multiplySelf preMultiplySelf rotateAxisAngleSelf rotateFromVectorSelf rotateSelf scale3dSelf scaleSelf setMatrixValue skewXSelf skewYSelf static:fromFloat32Array static:fromFloat64Array static:fromMatrix translateSelf
+DOMMatrixReadOnly CFS | ?: [Symbol.toStringTag] | CFS: a b c d e f flipX flipY inverse is2D isIdentity m11 m12 m13 m14 m21 m22 m23 m24 m31 m32 m33 m34 m41 m42 m43 m44 multiply rotate rotateAxisAngle rotateFromVector scale scale3d scaleNonUniform skewX skewY static:fromFloat32Array static:fromFloat64Array static:fromMatrix toFloat32Array toFloat64Array toJSON toString transformPoint translate
+DOMParser CFS | ?: [Symbol.toStringTag] | CFS: parseFromString
+DOMPoint CFS | ?: [Symbol.toStringTag] | CFS: static:fromPoint w x y z
+DOMPointReadOnly CFS | ?: [Symbol.toStringTag] | CFS: matrixTransform static:fromPoint toJSON w x y z
+DOMQuad CFS | ?: [Symbol.toStringTag] | CFS: getBounds p1 p2 p3 p4 static:fromQuad static:fromRect toJSON
+DOMRect CFS | ?: [Symbol.toStringTag] | CFS: height static:fromRect width x y
+DOMRectList CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: item length
+DOMRectReadOnly CFS | ?: [Symbol.toStringTag] | CFS: bottom height left right static:fromRect toJSON top width x y
+DOMStringList CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: contains item length
+DOMStringMap CFS | ?: [Symbol.toStringTag]
+DOMTokenList CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: add contains entries forEach item keys length remove replace supports toString toggle value values
+DataTransfer CFS | ?: [Symbol.toStringTag] | CFS: clearData dropEffect effectAllowed files getData items setData setDragImage types
+DataTransferItem CFS | ?: [Symbol.toStringTag] | C: getAsFileSystemHandle | CFS: getAsFile getAsString kind type webkitGetAsEntry
+DataTransferItemList CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: add clear length remove
+DataView CFS | ?: [Symbol.toStringTag] | CFS: buffer byteLength byteOffset getBigInt64 getBigUint64 getFloat16 getFloat32 getFloat64 getInt16 getInt32 getInt8 getUint16 getUint32 getUint8 setBigInt64 setBigUint64 setFloat16 setFloat32 setFloat64 setInt16 setInt32 setInt8 setUint16 setUint32 setUint8
+Date CFS | ?: [Symbol.toPrimitive] | CFS: getDate getDay getFullYear getHours getMilliseconds getMinutes getMonth getSeconds getTime getTimezoneOffset getUTCDate getUTCDay getUTCFullYear getUTCHours getUTCMilliseconds getUTCMinutes getUTCMonth getUTCSeconds getYear setDate setFullYear setHours setMilliseconds setMinutes setMonth setSeconds setTime setUTCDate setUTCFullYear setUTCHours setUTCMilliseconds setUTCMinutes setUTCMonth setUTCSeconds setYear static:UTC static:now static:parse toDateString toGMTString toISOString toJSON toLocaleDateString toLocaleString toLocaleTimeString toString toTemporalInstant toTimeString toUTCString valueOf
+DecompressionStream CFS | ?: [Symbol.toStringTag] | CFS: readable writable
+DelayNode CFS | ?: [Symbol.toStringTag] | CFS: delayTime
+DelegatedInkTrailPresenter C | ?: [Symbol.toStringTag] | C: presentationArea updateInkTrailStartPoint
+DeviceMotionEvent CFS | ?: [Symbol.toStringTag] | C: static:requestPermission | CFS: acceleration accelerationIncludingGravity interval rotationRate
+DeviceMotionEventAcceleration CF | ?: [Symbol.toStringTag] | CF: x y z
+DeviceMotionEventRotationRate CF | ?: [Symbol.toStringTag] | CF: alpha beta gamma
+DeviceOrientationEvent CFS | ?: [Symbol.toStringTag] | C: static:requestPermission | CFS: absolute alpha beta gamma
+DevicePosture C | ?: [Symbol.toStringTag] | C: onchange type
+DigitalCredential CS | ?: [Symbol.toStringTag] | CS: data protocol static:userAgentAllowsProtocol toJSON
+DisposableStack CFS | ?: [Symbol.dispose] [Symbol.toStringTag] | CFS: adopt defer dispose disposed move use
+Document CFS | ?: [Symbol.toStringTag] [Symbol.unscopables] charset inputEncoding onabort onanimationcancel onanimationend onanimationiteration onanimationstart onauxclick onbeforecopy onbeforecut onbeforeinput onbeforematch onbeforepaste onbeforetoggle onbeforexrselect onblur oncancel oncanplay oncanplaythrough onchange onclick onclose oncommand oncontentvisibilityautostatechange oncontextlost oncontextmenu oncontextrestored oncopy oncuechange oncut ondblclick ondrag ondragend ondragenter ondragleave ondragover ondragstart ondrop ondurationchange onemptied onended onerror onfocus onformdata ongotpointercapture oninput oninstallresult oninvalid onkeydown onkeypress onkeyup onload onloadeddata onloadedmetadata onloadstart onlostpointercapture onmousedown onmouseenter onmouseleave onmousemove onmouseout onmouseover onmouseup onmousewheel onpaste onpause onplay onplaying onpointercancel onpointerdown onpointerenter onpointerleave onpointermove onpointerout onpointerover onpointerrawupdate onpointerup onprogress onratechange onreset onresize onsearch onseeked onseeking onselect onselectstart onslotchange onstalled onsubmit onsuspend ontimeupdate ontoggle ontransitioncancel ontransitionend ontransitionrun ontransitionstart onvolumechange onwaiting onwebkitanimationend onwebkitanimationiteration onwebkitanimationstart onwebkitfullscreenchange onwebkitfullscreenerror onwebkittransitionend onwheel webkitCancelFullScreen webkitCurrentFullScreenElement webkitExitFullscreen webkitFullscreenElement webkitFullscreenEnabled webkitHidden webkitIsFullScreen webkitVisibilityState | C: featurePolicy hasPrivateToken hasRedemptionRecord hasUnpartitionedCookieAccess onfreeze onprerenderingchange onresume onscrollsnapchange onscrollsnapchanging prerendering wasDiscarded | CF: moveBefore static:parseHTML | CFS: URL activeElement activeViewTransition adoptNode adoptedStyleSheets alinkColor all anchors append applets ariaNotify bgColor body captureEvents caretPositionFromPoint caretRangeFromPoint characterSet childElementCount children clear close compatMode contentType cookie createAttribute createAttributeNS createCDATASection createComment createDocumentFragment createElement createElementNS createEvent createExpression createNSResolver createNodeIterator createProcessingInstruction createRange createTextNode createTreeWalker currentScript customElementRegistry defaultView designMode dir doctype documentElement documentURI domain elementFromPoint elementsFromPoint embeds evaluate execCommand exitFullscreen exitPictureInPicture exitPointerLock fgColor firstElementChild fonts forms fragmentDirective fullscreen fullscreenElement fullscreenEnabled getAnimations getElementById getElementsByClassName getElementsByName getElementsByTagName getElementsByTagNameNS getSelection hasFocus hasStorageAccess head hidden images implementation importNode lastElementChild lastModified linkColor links onfullscreenchange onfullscreenerror onpointerlockchange onpointerlockerror onreadystatechange onscroll onscrollend onsecuritypolicyviolation onselectionchange onvisibilitychange open pictureInPictureElement pictureInPictureEnabled plugins pointerLockElement prepend queryCommandEnabled queryCommandIndeterm queryCommandState queryCommandSupported queryCommandValue querySelector querySelectorAll readyState referrer releaseEvents replaceChildren requestStorageAccess rootElement scripts scrollingElement startViewTransition static:parseHTMLUnsafe styleSheets timeline title visibilityState vlinkColor write writeln | CS: xmlEncoding xmlStandalone xmlVersion
+DocumentFragment CFS | ?: [Symbol.toStringTag] [Symbol.unscopables] | CF: moveBefore | CFS: append childElementCount children firstElementChild getElementById lastElementChild prepend querySelector querySelectorAll replaceChildren
+DocumentPictureInPicture CF | ?: [Symbol.toStringTag] | CF: onenter requestWindow window
+DocumentPictureInPictureEvent CF | ?: [Symbol.toStringTag] | CF: window
+DocumentTimeline CFS | ?: [Symbol.toStringTag]
+DocumentType CFS | ?: [Symbol.toStringTag] [Symbol.unscopables] | CFS: after before name publicId remove replaceWith systemId
+DragEvent CFS | ?: [Symbol.toStringTag] | CFS: dataTransfer
+DynamicsCompressorNode CFS | ?: [Symbol.toStringTag] | CFS: attack knee ratio reduction release threshold
+EditContext C | ?: [Symbol.toStringTag] | C: attachedElements characterBounds characterBoundsRangeStart oncharacterboundsupdate oncompositionend oncompositionstart ontextformatupdate ontextupdate selectionEnd selectionStart text updateCharacterBounds updateControlBounds updateSelection updateSelectionBounds updateText
+Element CFS | ?: [Symbol.toStringTag] [Symbol.unscopables] onbeforecopy onbeforecut onbeforepaste onsearch onwebkitfullscreenchange onwebkitfullscreenerror webkitMatchesSelector webkitRequestFullScreen webkitRequestFullscreen | C: activeViewTransition afterHTML afterHTMLUnsafe appendHTML appendHTMLUnsafe ariaActionsElements beforeHTML beforeHTMLUnsafe elementTiming prependHTML prependHTMLUnsafe pseudo replaceWithHTML replaceWithHTMLUnsafe startViewTransition streamAfterHTML streamAfterHTMLUnsafe streamAppendHTML streamAppendHTMLUnsafe streamBeforeHTML streamBeforeHTMLUnsafe streamHTML streamHTMLUnsafe streamPrependHTML streamPrependHTMLUnsafe streamReplaceWithHTML streamReplaceWithHTMLUnsafe | CF: moveBefore setHTML | CFS: after animate append ariaActiveDescendantElement ariaAtomic ariaAutoComplete ariaBrailleLabel ariaBrailleRoleDescription ariaBusy ariaChecked ariaColCount ariaColIndex ariaColIndexText ariaColSpan ariaControlsElements ariaCurrent ariaDescribedByElements ariaDescription ariaDetailsElements ariaDisabled ariaErrorMessageElements ariaExpanded ariaFlowToElements ariaHasPopup ariaHidden ariaInvalid ariaKeyShortcuts ariaLabel ariaLabelledByElements ariaLevel ariaLive ariaModal ariaMultiLine ariaMultiSelectable ariaNotify ariaOrientation ariaPlaceholder ariaPosInSet ariaPressed ariaReadOnly ariaRelevant ariaRequired ariaRoleDescription ariaRowCount ariaRowIndex ariaRowIndexText ariaRowSpan ariaSelected ariaSetSize ariaSort ariaValueMax ariaValueMin ariaValueNow ariaValueText assignedSlot attachShadow attributes before checkVisibility childElementCount children classList className clientHeight clientLeft clientTop clientWidth closest computedStyleMap currentCSSZoom customElementRegistry firstElementChild getAnimations getAttribute getAttributeNS getAttributeNames getAttributeNode getAttributeNodeNS getBoundingClientRect getClientRects getElementsByClassName getElementsByTagName getElementsByTagNameNS getHTML hasAttribute hasAttributeNS hasAttributes hasPointerCapture id innerHTML insertAdjacentElement insertAdjacentHTML insertAdjacentText lastElementChild localName matches namespaceURI nextElementSibling onfullscreenchange onfullscreenerror outerHTML part prefix prepend previousElementSibling querySelector querySelectorAll releasePointerCapture remove removeAttribute removeAttributeNS removeAttributeNode replaceChildren replaceWith requestFullscreen requestPointerLock role scroll scrollBy scrollHeight scrollIntoView scrollLeft scrollTo scrollTop scrollWidth setAttribute setAttributeNS setAttributeNode setAttributeNodeNS setHTMLUnsafe setPointerCapture shadowRoot slot tagName toggleAttribute | CS: scrollIntoViewIfNeeded
+ElementGeometryUpdateEvent C | ?: [Symbol.toStringTag] | C: elements
+ElementImage C | ?: [Symbol.toStringTag] | C: close
+ElementInternals CFS | ?: [Symbol.toStringTag] ariaActionsElements | CF: ariaColIndexText ariaDescription ariaRowIndexText | CFS: ariaActiveDescendantElement ariaAtomic ariaAutoComplete ariaBrailleLabel ariaBrailleRoleDescription ariaBusy ariaChecked ariaColCount ariaColIndex ariaColSpan ariaControlsElements ariaCurrent ariaDescribedByElements ariaDetailsElements ariaDisabled ariaErrorMessageElements ariaExpanded ariaFlowToElements ariaHasPopup ariaHidden ariaInvalid ariaKeyShortcuts ariaLabel ariaLabelledByElements ariaLevel ariaLive ariaModal ariaMultiLine ariaMultiSelectable ariaOrientation ariaPlaceholder ariaPosInSet ariaPressed ariaReadOnly ariaRelevant ariaRequired ariaRoleDescription ariaRowCount ariaRowIndex ariaRowSpan ariaSelected ariaSetSize ariaSort ariaValueMax ariaValueMin ariaValueNow ariaValueText checkValidity form labels reportValidity role setFormValue setValidity shadowRoot states validationMessage validity willValidate
+EncodedAudioChunk CFS | ?: [Symbol.toStringTag] | CFS: byteLength copyTo duration timestamp type
+EncodedVideoChunk CFS | ?: [Symbol.toStringTag] | CFS: byteLength copyTo duration timestamp type
+Error CFS | CFS: message name static:captureStackTrace static:isError static:stackTraceLimit toString
+ErrorEvent CFS | ?: [Symbol.toStringTag] | CFS: colno error filename lineno message
+EvalError CFS | ?: message name
+Event CFS | ?: AT_TARGET BUBBLING_PHASE CAPTURING_PHASE NONE [Symbol.toStringTag] static:AT_TARGET static:BUBBLING_PHASE static:CAPTURING_PHASE static:NONE | CFS: bubbles cancelBubble cancelable composed composedPath currentTarget defaultPrevented eventPhase initEvent preventDefault returnValue srcElement stopImmediatePropagation stopPropagation target timeStamp type
+EventCounts CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: entries forEach get has keys size values
+EventSource CFS | ?: CLOSED CONNECTING OPEN [Symbol.toStringTag] static:CLOSED static:CONNECTING static:OPEN | CFS: close onerror onmessage onopen readyState url withCredentials
+EventTarget CFS | ?: [Symbol.toStringTag] | C: when | CFS: addEventListener dispatchEvent removeEventListener
+External CF | ?: [Symbol.toStringTag] | CF: AddSearchProvider IsSearchProviderInstalled
+EyeDropper C | ?: [Symbol.toStringTag] | C: open
+FeaturePolicy C | ?: [Symbol.toStringTag] | C: allowedFeatures allowsFeature features getAllowlistForFeature
+FederatedCredential C | ?: [Symbol.toStringTag] | C: iconURL name protocol provider
+FetchLaterResult C | ?: [Symbol.toStringTag] | C: activated
+File CFS | ?: [Symbol.toStringTag] | C: lastModifiedDate | CFS: lastModified name webkitRelativePath
+FileList CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: item length
+FileReader CFS | ?: DONE EMPTY LOADING [Symbol.toStringTag] static:DONE static:EMPTY static:LOADING | CFS: abort error onabort onerror onload onloadend onloadstart onprogress readAsArrayBuffer readAsBinaryString readAsDataURL readAsText readyState result
+FileSystemDirectoryHandle CFS | ?: [Symbol.asyncIterator] [Symbol.toStringTag] | CFS: entries getDirectoryHandle getFileHandle keys removeEntry resolve values
+FileSystemFileHandle CFS | ?: [Symbol.toStringTag] move | CFS: createWritable getFile
+FileSystemHandle CFS | ?: [Symbol.toStringTag] | C: queryPermission remove requestPermission | CFS: isSameEntry kind name
+FileSystemObserver C | ?: [Symbol.toStringTag] | C: disconnect observe
+FileSystemWritableFileStream CFS | ?: [Symbol.toStringTag] mode | CFS: seek truncate write
+FinalizationRegistry CFS | ?: [Symbol.toStringTag] | CFS: register unregister
+Float16Array CFS | ?: BYTES_PER_ELEMENT static:BYTES_PER_ELEMENT
+Float32Array CFS | ?: BYTES_PER_ELEMENT static:BYTES_PER_ELEMENT
+Float64Array CFS | ?: BYTES_PER_ELEMENT static:BYTES_PER_ELEMENT
+FocusEvent CFS | ?: [Symbol.toStringTag] | CFS: relatedTarget
+FontData C | ?: [Symbol.toStringTag] | C: blob family fullName postscriptName style
+FontFace CFS | ?: [Symbol.toStringTag] | CF: variant variationSettings | CFS: ascentOverride descentOverride display family featureSettings lineGapOverride load loaded sizeAdjust status stretch style unicodeRange weight width
+FontFaceSet CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: add check clear delete entries forEach has keys load onloading onloadingdone onloadingerror ready size status values
+FontFaceSetLoadEvent CF | ?: [Symbol.toStringTag] | CF: fontfaces
+FormData CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: append delete entries forEach get getAll has keys set values
+FormDataEvent CFS | ?: [Symbol.toStringTag] | CFS: formData
+FragmentDirective CFS | ?: [Symbol.toStringTag]
+Function CFS | ?: [Symbol.hasInstance] | CFS: apply arguments bind call caller length name toString
+GPU CFS | ?: [Symbol.toStringTag] | CFS: getPreferredCanvasFormat requestAdapter wgslLanguageFeatures
+GPUAdapter CFS | ?: [Symbol.toStringTag] | CFS: features info limits requestDevice
+GPUAdapterInfo CFS | ?: [Symbol.toStringTag] | CFS: architecture description device isFallbackAdapter subgroupMaxSize subgroupMinSize vendor
+GPUBindGroup CFS | ?: [Symbol.toStringTag] | CFS: label
+GPUBindGroupLayout CFS | ?: [Symbol.toStringTag] | CFS: label
+GPUBuffer CFS | ?: [Symbol.toStringTag] | CFS: destroy getMappedRange label mapAsync mapState size unmap usage
+GPUBufferUsage ?
+GPUCanvasContext CFS | ?: [Symbol.toStringTag] | CFS: canvas configure getConfiguration getCurrentTexture unconfigure
+GPUColorWrite ?
+GPUCommandBuffer CFS | ?: [Symbol.toStringTag] | CFS: label
+GPUCommandEncoder CFS | ?: [Symbol.toStringTag] | CFS: beginComputePass beginRenderPass clearBuffer copyBufferToBuffer copyBufferToTexture copyTextureToBuffer copyTextureToTexture finish insertDebugMarker label popDebugGroup pushDebugGroup resolveQuerySet
+GPUCompilationInfo CFS | ?: [Symbol.toStringTag] | CFS: messages
+GPUCompilationMessage CFS | ?: [Symbol.toStringTag] | CFS: length lineNum linePos message offset type
+GPUComputePassEncoder CFS | ?: [Symbol.toStringTag] | C: setImmediates writeTimestamp | CFS: dispatchWorkgroups dispatchWorkgroupsIndirect end insertDebugMarker label popDebugGroup pushDebugGroup setBindGroup setPipeline
+GPUComputePipeline CFS | ?: [Symbol.toStringTag] | CFS: getBindGroupLayout label
+GPUDevice CFS | ?: [Symbol.toStringTag] | CFS: adapterInfo createBindGroup createBindGroupLayout createBuffer createCommandEncoder createComputePipeline createComputePipelineAsync createPipelineLayout createQuerySet createRenderBundleEncoder createRenderPipeline createRenderPipelineAsync createSampler createShaderModule createTexture destroy features importExternalTexture label limits lost onuncapturederror popErrorScope pushErrorScope queue
+GPUDeviceLostInfo CFS | ?: [Symbol.toStringTag] | CFS: message reason
+GPUError CFS | ?: [Symbol.toStringTag] | CFS: message
+GPUExternalTexture CFS | ?: [Symbol.toStringTag] | CFS: label
+GPUInternalError CFS | ?: [Symbol.toStringTag]
+GPUMapMode ?
+GPUOutOfMemoryError CFS | ?: [Symbol.toStringTag]
+GPUPipelineError CFS | ?: [Symbol.toStringTag] | CFS: reason
+GPUPipelineLayout CFS | ?: [Symbol.toStringTag] | CFS: label
+GPUQuerySet CFS | ?: [Symbol.toStringTag] | CFS: count destroy label type
+GPUQueue CFS | ?: [Symbol.toStringTag] | C: drawElementImageToTexture | CFS: copyExternalImageToTexture label onSubmittedWorkDone submit writeBuffer writeTexture
+GPURenderBundle CFS | ?: [Symbol.toStringTag] | CFS: label
+GPURenderBundleEncoder CFS | ?: [Symbol.toStringTag] | C: setImmediates | CFS: draw drawIndexed drawIndexedIndirect drawIndirect finish insertDebugMarker label popDebugGroup pushDebugGroup setBindGroup setIndexBuffer setPipeline setVertexBuffer
+GPURenderPassEncoder CFS | ?: [Symbol.toStringTag] | C: setImmediates writeTimestamp | CFS: beginOcclusionQuery draw drawIndexed drawIndexedIndirect drawIndirect end endOcclusionQuery executeBundles insertDebugMarker label popDebugGroup pushDebugGroup setBindGroup setBlendConstant setIndexBuffer setPipeline setScissorRect setStencilReference setVertexBuffer setViewport
+GPURenderPipeline CFS | ?: [Symbol.toStringTag] | CFS: getBindGroupLayout label
+GPUSampler CFS | ?: [Symbol.toStringTag] | CFS: label
+GPUShaderModule CFS | ?: [Symbol.toStringTag] | CFS: getCompilationInfo label
+GPUShaderStage ?
+GPUSupportedFeatures CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: entries forEach has keys size values
+GPUSupportedLimits CFS | ?: [Symbol.toStringTag] | C: maxImmediateSize | CFS: maxBindGroups maxBindGroupsPlusVertexBuffers maxBindingsPerBindGroup maxBufferSize maxColorAttachmentBytesPerSample maxColorAttachments maxComputeInvocationsPerWorkgroup maxComputeWorkgroupSizeX maxComputeWorkgroupSizeY maxComputeWorkgroupSizeZ maxComputeWorkgroupStorageSize maxComputeWorkgroupsPerDimension maxDynamicStorageBuffersPerPipelineLayout maxDynamicUniformBuffersPerPipelineLayout maxInterStageShaderVariables maxSampledTexturesPerShaderStage maxSamplersPerShaderStage maxStorageBufferBindingSize maxStorageBuffersInFragmentStage maxStorageBuffersInVertexStage maxStorageBuffersPerShaderStage maxStorageTexturesInFragmentStage maxStorageTexturesInVertexStage maxStorageTexturesPerShaderStage maxTextureArrayLayers maxTextureDimension1D maxTextureDimension2D maxTextureDimension3D maxUniformBufferBindingSize maxUniformBuffersPerShaderStage maxVertexAttributes maxVertexBufferArrayStride maxVertexBuffers minStorageBufferOffsetAlignment minUniformBufferOffsetAlignment
+GPUTexture CFS | ?: [Symbol.toStringTag] | CFS: createView depthOrArrayLayers destroy dimension format height label mipLevelCount sampleCount usage width | CS: textureBindingViewDimension
+GPUTextureUsage ?
+GPUTextureView CFS | ?: [Symbol.toStringTag] | CFS: label
+GPUUncapturedErrorEvent CFS | ?: [Symbol.toStringTag] | CFS: error
+GPUValidationError CFS | ?: [Symbol.toStringTag]
+GainNode CFS | ?: [Symbol.toStringTag] | CFS: gain
+Gamepad CFS | ?: [Symbol.toStringTag] | CFS: axes buttons connected id index mapping timestamp | CS: vibrationActuator
+GamepadButton CFS | ?: [Symbol.toStringTag] | CF: touched | CFS: pressed value
+GamepadEvent CFS | ?: [Symbol.toStringTag] | CFS: gamepad
+GamepadHapticActuator CFS | ?: [Symbol.toStringTag] | C: effects | CFS: type | CS: playEffect reset
+Geolocation CFS | ?: [Symbol.toStringTag] | CFS: clearWatch getCurrentPosition watchPosition
+GeolocationCoordinates CFS | ?: [Symbol.toStringTag] | CFS: accuracy altitude altitudeAccuracy heading latitude longitude speed toJSON
+GeolocationPosition CFS | ?: [Symbol.toStringTag] | CFS: coords timestamp toJSON
+GeolocationPositionError CFS | ?: PERMISSION_DENIED POSITION_UNAVAILABLE TIMEOUT [Symbol.toStringTag] static:PERMISSION_DENIED static:POSITION_UNAVAILABLE static:TIMEOUT | CFS: code message
+GravitySensor C | ?: [Symbol.toStringTag]
+Gyroscope C | ?: [Symbol.toStringTag] | C: x y z
+HID C | ?: [Symbol.toStringTag] | C: getDevices onconnect ondisconnect requestDevice
+HIDConnectionEvent C | ?: [Symbol.toStringTag] | C: device
+HIDDevice C | ?: [Symbol.toStringTag] | C: close collections forget oninputreport open opened productId productName receiveFeatureReport sendFeatureReport sendReport vendorId
+HIDInputReportEvent C | ?: [Symbol.toStringTag] | C: data device reportId
+HTMLAllCollection CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: item length namedItem
+HTMLAnchorElement CFS | ?: [Symbol.toStringTag] | C: hrefTranslate interestForElement | CFS: charset coords download hash host hostname href hreflang name origin password pathname ping port protocol referrerPolicy rel relList rev search shape target text toString type username
+HTMLAreaElement CFS | ?: [Symbol.toStringTag] | C: interestForElement | CFS: alt coords download hash host hostname href noHref origin password pathname ping port protocol referrerPolicy rel relList search shape target toString username
+HTMLAudioElement CFS | ?: [Symbol.toStringTag]
+HTMLBRElement CFS | ?: [Symbol.toStringTag] | CFS: clear
+HTMLBaseElement CFS | ?: [Symbol.toStringTag] | CFS: href target
+HTMLBodyElement CFS | ?: [Symbol.toStringTag] onafterprint onbeforeprint onbeforeunload onblur onerror onfocus ongamepadconnected ongamepaddisconnected onhashchange onlanguagechange onload onmessage onmessageerror onoffline ononline onpagehide onpageshow onpopstate onrejectionhandled onresize onscroll onstorage onunhandledrejection onunload | CFS: aLink background bgColor link text vLink
+HTMLButtonElement CFS | ?: [Symbol.toStringTag] | C: interestForElement | CFS: checkValidity command commandForElement disabled form formAction formEnctype formMethod formNoValidate formTarget labels name popoverTargetAction popoverTargetElement reportValidity setCustomValidity type validationMessage validity value willValidate
+HTMLCameraElement C | ?: [Symbol.toStringTag] | C: error oncancel onerror ontrack setConstraints track
+HTMLCanvasElement CFS | ?: [Symbol.toStringTag] | C: captureElementImage clearElementGeometry content getElementImageDefaultSize getElementTransform onelementgeometryupdate onpaint requestPaint updateElementGeometry | CFS: captureStream getContext height toBlob toDataURL transferControlToOffscreen width
+HTMLCollection CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: item length namedItem
+HTMLDListElement CFS | ?: [Symbol.toStringTag] | CFS: compact
+HTMLDataElement CFS | ?: [Symbol.toStringTag] | CFS: value
+HTMLDataListElement CFS | ?: [Symbol.toStringTag] | CFS: options
+HTMLDetailsElement CFS | ?: [Symbol.toStringTag] | CFS: name open
+HTMLDialogElement CFS | ?: [Symbol.toStringTag] | CFS: close closedBy open requestClose returnValue show showModal
+HTMLDirectoryElement CFS | ?: [Symbol.toStringTag] | CFS: compact
+HTMLDivElement CFS | ?: [Symbol.toStringTag] | CFS: align
+HTMLDocument CFS | ?: [Symbol.toStringTag]
+HTMLElement CFS | ?: [Symbol.toStringTag] onabort onanimationcancel onanimationend onanimationiteration onanimationstart onauxclick onbeforeinput onbeforematch onbeforexrselect onblur oncancel oncanplay oncanplaythrough onclick onclose oncontentvisibilityautostatechange oncontextlost oncontextmenu oncontextrestored oncopy oncuechange oncut ondblclick ondurationchange onemptied onended onfocus onformdata ongotpointercapture oninput oninstallresult oninvalid onkeydown onkeypress onkeyup onloadeddata onloadedmetadata onloadstart onlostpointercapture onmousedown onmouseenter onmouseleave onmousemove onmouseout onmouseover onmouseup onmousewheel onpaste onpause onplay onplaying onpointercancel onpointerdown onpointerenter onpointerleave onpointermove onpointerout onpointerover onpointerrawupdate onpointerup onprogress onratechange onreset onresize onscroll onscrollend onscrollsnapchange onscrollsnapchanging onsecuritypolicyviolation onseeked onseeking onselect onselectionchange onselectstart onslotchange onstalled onsubmit onsuspend ontimeupdate ontransitioncancel ontransitionend ontransitionrun ontransitionstart onvolumechange onwaiting onwebkitanimationend onwebkitanimationiteration onwebkitanimationstart onwebkittransitionend onwheel | C: editContext focusGroup focusGroupStart virtualKeyboardPolicy | CF: autocapitalize | CFS: accessKey attachInternals attributeStyleMap autocorrect autofocus blur click contentEditable dataset dir draggable enterKeyHint focus hidden hidePopover inert innerText inputMode isContentEditable lang nonce offsetHeight offsetLeft offsetParent offsetTop offsetWidth onbeforetoggle onchange oncommand ondrag ondragend ondragenter ondragleave ondragover ondragstart ondrop onerror onload ontoggle outerText popover showPopover spellcheck style tabIndex title togglePopover translate | CS: writingSuggestions
+HTMLEmbedElement CFS | ?: [Symbol.toStringTag] | CFS: align getSVGDocument height name src type width
+HTMLFieldSetElement CFS | ?: [Symbol.toStringTag] | CFS: checkValidity disabled elements form name reportValidity setCustomValidity type validationMessage validity willValidate
+HTMLFontElement CFS | ?: [Symbol.toStringTag] | CFS: color face size
+HTMLFormControlsCollection CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: namedItem
+HTMLFormElement CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: acceptCharset action autocomplete checkValidity elements encoding enctype length method name noValidate rel relList reportValidity requestSubmit reset submit target
+HTMLFrameElement CFS | ?: [Symbol.toStringTag] | CFS: contentDocument contentWindow frameBorder longDesc marginHeight marginWidth name noResize scrolling src
+HTMLFrameSetElement CFS | ?: [Symbol.toStringTag] onafterprint onbeforeprint onbeforeunload onblur onerror onfocus ongamepadconnected ongamepaddisconnected onhashchange onlanguagechange onload onmessage onmessageerror onoffline ononline onpagehide onpageshow onpopstate onrejectionhandled onresize onscroll onstorage onunhandledrejection onunload | CFS: cols rows
+HTMLGeolocationElement C | ?: [Symbol.toStringTag] accuracymode | C: autolocate error initialPermissionStatus invalidReason isValid onlocation onpromptaction onpromptdismiss onvalidationstatuschange permissionStatus position watch
+HTMLHRElement CFS | ?: [Symbol.toStringTag] | CFS: align color noShade size width
+HTMLHeadElement CFS | ?: [Symbol.toStringTag]
+HTMLHeadingElement CFS | ?: [Symbol.toStringTag] | CFS: align
+HTMLHtmlElement CFS | ?: [Symbol.toStringTag] | CFS: version
+HTMLIFrameElement CFS | ?: [Symbol.toStringTag] | C: allowPaymentRequest credentialless csp featurePolicy privateToken | CFS: align allow allowFullscreen contentDocument contentWindow frameBorder getSVGDocument height loading longDesc marginHeight marginWidth name referrerPolicy sandbox scrolling src srcdoc width
+HTMLImageElement CFS | ?: [Symbol.toStringTag] | CFS: align alt border complete crossOrigin currentSrc decode decoding fetchPriority height hspace isMap loading longDesc lowsrc name naturalHeight naturalWidth referrerPolicy sizes src srcset useMap vspace width x y
+HTMLInputElement CFS | ?: [Symbol.toStringTag] createValueRange | C: incremental | CFS: accept align alt autocomplete checkValidity checked defaultChecked defaultValue dirName disabled files form formAction formEnctype formMethod formNoValidate formTarget height indeterminate labels list max maxLength min minLength multiple name pattern placeholder popoverTargetAction popoverTargetElement readOnly reportValidity required select selectionDirection selectionEnd selectionStart setCustomValidity setRangeText setSelectionRange showPicker size src step stepDown stepUp type useMap validationMessage validity value valueAsDate valueAsNumber webkitEntries webkitdirectory width willValidate
+HTMLInstallElement C | ?: [Symbol.toStringTag] | C: invalidReason isValid manifest manifestId onvalidationstatuschange
+HTMLLIElement CFS | ?: [Symbol.toStringTag] | CFS: type value
+HTMLLabelElement CFS | ?: [Symbol.toStringTag] | CFS: control form htmlFor
+HTMLLegendElement CFS | ?: [Symbol.toStringTag] | CFS: align form
+HTMLLinkElement CFS | ?: [Symbol.toStringTag] | CFS: as blocking charset crossOrigin disabled fetchPriority href hreflang imageSizes imageSrcset integrity media referrerPolicy rel relList rev sheet sizes target type
+HTMLMapElement CFS | ?: [Symbol.toStringTag] | CFS: areas name
+HTMLMarqueeElement CFS | ?: [Symbol.toStringTag] | CFS: behavior bgColor direction height hspace loop scrollAmount scrollDelay start stop trueSpeed vspace width
+HTMLMediaElement CFS | ?: HAVE_CURRENT_DATA HAVE_ENOUGH_DATA HAVE_FUTURE_DATA HAVE_METADATA HAVE_NOTHING NETWORK_EMPTY NETWORK_IDLE NETWORK_LOADING NETWORK_NO_SOURCE [Symbol.toStringTag] static:HAVE_CURRENT_DATA static:HAVE_ENOUGH_DATA static:HAVE_FUTURE_DATA static:HAVE_METADATA static:HAVE_NOTHING static:NETWORK_EMPTY static:NETWORK_IDLE static:NETWORK_LOADING static:NETWORK_NO_SOURCE webkitAudioDecodedByteCount webkitVideoDecodedByteCount | C: controlsList loading | CF: captureStream | CFS: addTextTrack autoplay buffered canPlayType controls crossOrigin currentSrc currentTime defaultMuted defaultPlaybackRate duration ended error load loop mediaKeys muted networkState onencrypted onwaitingforkey pause paused play playbackRate played preload preservesPitch readyState seekable seeking setMediaKeys setSinkId sinkId src srcObject textTracks volume | CS: disableRemotePlayback remote
+HTMLMenuElement CFS | ?: [Symbol.toStringTag] | CFS: compact
+HTMLMetaElement CFS | ?: [Symbol.toStringTag] | CFS: content httpEquiv media name scheme
+HTMLMeterElement CFS | ?: [Symbol.toStringTag] | CFS: high labels low max min optimum value
+HTMLMicrophoneElement C | ?: [Symbol.toStringTag] | C: error oncancel onerror ontrack setConstraints track
+HTMLModElement CFS | ?: [Symbol.toStringTag] | CFS: cite dateTime
+HTMLOListElement CFS | ?: [Symbol.toStringTag] | CFS: compact reversed start type
+HTMLObjectElement CFS | ?: [Symbol.toStringTag] | CFS: align archive border checkValidity code codeBase codeType contentDocument contentWindow data declare form getSVGDocument height hspace name reportValidity setCustomValidity standby type useMap validationMessage validity vspace width willValidate
+HTMLOptGroupElement CFS | ?: [Symbol.toStringTag] | CFS: disabled label
+HTMLOptionElement CFS | ?: [Symbol.toStringTag] | CFS: defaultSelected disabled form index label selected text value
+HTMLOptionsCollection CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: add length remove selectedIndex
+HTMLOutputElement CFS | ?: [Symbol.toStringTag] | CFS: checkValidity defaultValue form htmlFor labels name reportValidity setCustomValidity type validationMessage validity value willValidate
+HTMLParagraphElement CFS | ?: [Symbol.toStringTag] | CFS: align
+HTMLParamElement CFS | ?: [Symbol.toStringTag] | CFS: name type value valueType
+HTMLPictureElement CFS | ?: [Symbol.toStringTag]
+HTMLPreElement CFS | ?: [Symbol.toStringTag] | CFS: width
+HTMLProgressElement CFS | ?: [Symbol.toStringTag] | CFS: labels max position value
+HTMLQuoteElement CFS | ?: [Symbol.toStringTag] | CFS: cite
+HTMLScriptElement CFS | ?: [Symbol.toStringTag] | CFS: async blocking charset crossOrigin defer event fetchPriority htmlFor innerText integrity noModule referrerPolicy src static:supports text textContent type
+HTMLSelectElement CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CF: showPicker | CFS: add autocomplete checkValidity disabled form item labels length multiple name namedItem options remove reportValidity required selectedIndex selectedOptions setCustomValidity size type validationMessage validity value willValidate
+HTMLSelectedContentElement CS | ?: [Symbol.toStringTag]
+HTMLSlotElement CFS | ?: [Symbol.toStringTag] | CFS: assign assignedElements assignedNodes name
+HTMLSourceElement CFS | ?: [Symbol.toStringTag] | CFS: height media sizes src srcset type width
+HTMLSpanElement CFS | ?: [Symbol.toStringTag]
+HTMLStyleElement CFS | ?: [Symbol.toStringTag] | CFS: blocking disabled media sheet type
+HTMLTableCaptionElement CFS | ?: [Symbol.toStringTag] | CFS: align
+HTMLTableCellElement CFS | ?: [Symbol.toStringTag] | CFS: abbr align axis bgColor cellIndex ch chOff colSpan headers height noWrap rowSpan scope vAlign width
+HTMLTableColElement CFS | ?: [Symbol.toStringTag] | CFS: align ch chOff span vAlign width
+HTMLTableElement CFS | ?: [Symbol.toStringTag] | CFS: align bgColor border caption cellPadding cellSpacing createCaption createTBody createTFoot createTHead deleteCaption deleteRow deleteTFoot deleteTHead frame insertRow rows rules summary tBodies tFoot tHead width
+HTMLTableRowElement CFS | ?: [Symbol.toStringTag] | CFS: align bgColor cells ch chOff deleteCell insertCell rowIndex sectionRowIndex vAlign
+HTMLTableSectionElement CFS | ?: [Symbol.toStringTag] | CFS: align ch chOff deleteRow insertRow rows vAlign
+HTMLTemplateElement CFS | ?: [Symbol.toStringTag] | C: htmlFor shadowRootReferenceTarget | CFS: content shadowRootClonable shadowRootCustomElementRegistry shadowRootDelegatesFocus shadowRootMode shadowRootSerializable shadowRootSlotAssignment
+HTMLTextAreaElement CFS | ?: [Symbol.toStringTag] createValueRange | CFS: autocomplete checkValidity cols defaultValue dirName disabled form labels maxLength minLength name placeholder readOnly reportValidity required rows select selectionDirection selectionEnd selectionStart setCustomValidity setRangeText setSelectionRange textLength type validationMessage validity value willValidate wrap
+HTMLTimeElement CFS | ?: [Symbol.toStringTag] | CFS: dateTime
+HTMLTitleElement CFS | ?: [Symbol.toStringTag] | CFS: text
+HTMLTrackElement CFS | ?: ERROR LOADED LOADING NONE [Symbol.toStringTag] static:ERROR static:LOADED static:LOADING static:NONE | CFS: default kind label readyState src srclang track
+HTMLUListElement CFS | ?: [Symbol.toStringTag] | CFS: compact type
+HTMLUnknownElement CFS | ?: [Symbol.toStringTag]
+HTMLUserMediaElement C | ?: [Symbol.toStringTag] | C: error oncancel onerror onstream setConstraints stream
+HTMLVideoElement CFS | ?: [Symbol.toStringTag] webkitDecodedFrameCount webkitDroppedFrameCount | CFS: cancelVideoFrameCallback disablePictureInPicture getVideoPlaybackQuality height onenterpictureinpicture onleavepictureinpicture poster requestPictureInPicture requestVideoFrameCallback videoHeight videoWidth width | CS: playsInline
+HashChangeEvent CFS | ?: [Symbol.toStringTag] | CFS: newURL oldURL
+Headers CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: append delete entries forEach get getSetCookie has keys set values
+Highlight CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: add clear delete entries forEach has keys priority size type values
+HighlightRegistry CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: clear delete entries forEach get has highlightsFromPoint keys set size values
+History CFS | ?: [Symbol.toStringTag] | CFS: back forward go length pushState replaceState scrollRestoration state
+IDBCursor CFS | ?: [Symbol.toStringTag] | CFS: advance continue continuePrimaryKey delete direction key primaryKey request source update
+IDBCursorWithValue CFS | ?: [Symbol.toStringTag] | CFS: value
+IDBDatabase CFS | ?: [Symbol.toStringTag] onerror | CFS: close createObjectStore deleteObjectStore name objectStoreNames onabort onclose onversionchange transaction version
+IDBFactory CFS | ?: [Symbol.toStringTag] | CFS: cmp databases deleteDatabase open
+IDBIndex CFS | ?: [Symbol.toStringTag] | CFS: count get getAll getAllKeys getAllRecords getKey keyPath multiEntry name objectStore openCursor openKeyCursor unique
+IDBKeyRange CFS | ?: [Symbol.toStringTag] | CFS: includes lower lowerOpen static:bound static:lowerBound static:only static:upperBound upper upperOpen
+IDBObjectStore CFS | ?: [Symbol.toStringTag] | CFS: add autoIncrement clear count createIndex delete deleteIndex get getAll getAllKeys getAllRecords getKey index indexNames keyPath name openCursor openKeyCursor put transaction
+IDBOpenDBRequest CFS | ?: [Symbol.toStringTag] | CFS: onblocked onupgradeneeded
+IDBRecord CFS | ?: [Symbol.toStringTag] | CFS: key primaryKey value
+IDBRequest CFS | ?: [Symbol.toStringTag] | CFS: error onerror onsuccess readyState result source transaction
+IDBTransaction CFS | ?: [Symbol.toStringTag] | CFS: abort commit db durability error mode objectStore objectStoreNames onabort oncomplete onerror
+IDBVersionChangeEvent CFS | ?: [Symbol.toStringTag] dataLoss dataLossMessage | CFS: newVersion oldVersion
+IIRFilterNode CFS | ?: [Symbol.toStringTag] | CFS: getFrequencyResponse
+IdentityCredential C | ?: [Symbol.toStringTag] | C: configURL isAutoSelected static:disconnect token
+IdentityCredentialError C | ?: [Symbol.toStringTag] code | C: error url
+IdentityProvider C | ?: [Symbol.toStringTag] | C: static:close static:getUserInfo static:resolve
+IdleDeadline CF | ?: [Symbol.toStringTag] | CF: didTimeout timeRemaining
+IdleDetector C | ?: [Symbol.toStringTag] | C: onchange screenState start static:requestPermission userState
+Image ? | ?: [Symbol.toStringTag] align alt border complete crossOrigin currentSrc decode decoding fetchPriority height hspace isMap loading longDesc lowsrc name naturalHeight naturalWidth referrerPolicy sizes src srcset useMap vspace width x y
+ImageBitmap CFS | ?: [Symbol.toStringTag] | CFS: close height width
+ImageBitmapRenderingContext CFS | ?: [Symbol.toStringTag] | CFS: canvas transferFromImageBitmap
+ImageCapture CS | ?: [Symbol.toStringTag] | CS: getPhotoCapabilities getPhotoSettings grabFrame takePhoto track
+ImageData CFS | ?: [Symbol.toStringTag] | C: pixelFormat | CFS: data height width | CS: colorSpace
+ImageDecoder CFS | ?: [Symbol.toStringTag] | CFS: close complete completed decode reset static:isTypeSupported tracks type
+ImageTrack CFS | ?: [Symbol.toStringTag] | CFS: animated frameCount repetitionCount selected
+ImageTrackList CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: length ready selectedIndex selectedTrack
+Infinity CFS
+Ink C | ?: [Symbol.toStringTag] | C: requestPresenter
+InputDeviceCapabilities C | ?: [Symbol.toStringTag] | C: firesTouchEvents
+InputDeviceInfo CS | ?: [Symbol.toStringTag] | CS: getCapabilities
+InputEvent CFS | ?: [Symbol.toStringTag] | CFS: data dataTransfer getTargetRanges inputType isComposing
+InstallResultEvent C | ?: [Symbol.toStringTag] | C: result
+Int16Array CFS | ?: BYTES_PER_ELEMENT static:BYTES_PER_ELEMENT
+Int32Array CFS | ?: BYTES_PER_ELEMENT static:BYTES_PER_ELEMENT
+Int8Array CFS | ?: BYTES_PER_ELEMENT static:BYTES_PER_ELEMENT
+IntegrityViolationReportBody ? | ?: [Symbol.toStringTag] blockedURL destination documentURL reportOnly toJSON
+InteractionContentfulPaint C | ?: [Symbol.toStringTag] | C: interactionId largestContentfulPaint paintTime presentationTime toJSON
+InterestEvent C | ?: [Symbol.toStringTag] | C: source
+IntersectionObserver CFS | ?: [Symbol.toStringTag] | C: trackVisibility | CF: delay | CFS: disconnect observe root rootMargin scrollMargin takeRecords thresholds unobserve
+IntersectionObserverEntry CFS | ?: [Symbol.toStringTag] | C: isVisible | CFS: boundingClientRect intersectionRatio intersectionRect isIntersecting rootBounds target time
+Intl CFS | ?: [Symbol.toStringTag] v8BreakIterator | CFS: Collator DateTimeFormat DisplayNames DurationFormat ListFormat Locale NumberFormat PluralRules RelativeTimeFormat Segmenter getCanonicalLocales supportedValuesOf
+Iterator CFS | ?: [Symbol.dispose] [Symbol.iterator] [Symbol.toStringTag] | CFS: drop every filter find flatMap forEach includes join map reduce some static:concat static:from static:zip static:zipKeyed take toArray
+JSON CFS | ?: [Symbol.toStringTag] | CFS: isRawJSON parse rawJSON stringify
+Keyboard C | ?: [Symbol.toStringTag] | C: getLayoutMap lock unlock
+KeyboardEvent CFS | ?: DOM_KEY_LOCATION_LEFT DOM_KEY_LOCATION_NUMPAD DOM_KEY_LOCATION_RIGHT DOM_KEY_LOCATION_STANDARD [Symbol.toStringTag] static:DOM_KEY_LOCATION_LEFT static:DOM_KEY_LOCATION_NUMPAD static:DOM_KEY_LOCATION_RIGHT static:DOM_KEY_LOCATION_STANDARD | CFS: altKey charCode code ctrlKey getModifierState initKeyboardEvent isComposing key keyCode location metaKey repeat shiftKey
+KeyboardLayoutMap C | ?: [Symbol.iterator] [Symbol.toStringTag] | C: entries forEach get has keys size values
+KeyframeEffect CFS | ?: [Symbol.toStringTag] | CFS: composite getKeyframes pseudoElement setKeyframes target
+LanguageDetector C | ?: [Symbol.toStringTag] | C: destroy detect expectedInputLanguages inputQuota measureInputUsage static:availability static:create
+LanguageModel C | ?: [Symbol.toStringTag] | C: append clone contextUsage contextWindow destroy measureContextUsage oncontextoverflow prompt promptStreaming static:availability static:create
+LargestContentfulPaint CFS | ?: [Symbol.toStringTag] | CFS: element id loadTime paintTime presentationTime renderTime size toJSON url
+LaunchParams C | ?: [Symbol.toStringTag] | C: files targetURL
+LaunchQueue C | ?: [Symbol.toStringTag] | C: setConsumer
+LayoutShift C | ?: [Symbol.toStringTag] | C: hadRecentInput lastInputTime sources toJSON value
+LayoutShiftAttribution C | ?: [Symbol.toStringTag] | C: currentRect node previousRect toJSON
+LinearAccelerationSensor C | ?: [Symbol.toStringTag]
+Location CFS | ?: [Symbol.toStringTag]
+Lock CFS | ?: [Symbol.toStringTag] | CFS: mode name
+LockManager CFS | ?: [Symbol.toStringTag] | CFS: query request
+MIDIAccess CF | ?: [Symbol.toStringTag] | CF: inputs onstatechange outputs sysexEnabled
+MIDIConnectionEvent CF | ?: [Symbol.toStringTag] | CF: port
+MIDIInput CF | ?: [Symbol.toStringTag] | CF: onmidimessage
+MIDIInputMap CF | ?: [Symbol.iterator] [Symbol.toStringTag] | CF: entries forEach get has keys size values
+MIDIMessageEvent CF | ?: [Symbol.toStringTag] | CF: data
+MIDIOutput CF | ?: [Symbol.toStringTag] | CF: send
+MIDIOutputMap CF | ?: [Symbol.iterator] [Symbol.toStringTag] | CF: entries forEach get has keys size values
+MIDIPort CF | ?: [Symbol.toStringTag] | CF: close connection id manufacturer name onstatechange open state type version
+Map CFS | ?: [Symbol.iterator] [Symbol.toStringTag] static:[Symbol.species] | CFS: clear delete entries forEach get getOrInsert getOrInsertComputed has keys set size static:groupBy values
+Math CFS | ?: [Symbol.toStringTag] | CFS: E LN10 LN2 LOG10E LOG2E PI SQRT1_2 SQRT2 abs acos acosh asin asinh atan atan2 atanh cbrt ceil clz32 cos cosh exp expm1 f16round floor fround hypot imul log log10 log1p log2 max min pow random round sign sin sinh sqrt sumPrecise tan tanh trunc
+MathMLElement CFS | ?: [Symbol.toStringTag] focusGroup focusGroupStart onabort onanimationcancel onanimationend onanimationiteration onanimationstart onauxclick onbeforeinput onbeforematch onbeforetoggle onbeforexrselect onblur oncancel oncanplay oncanplaythrough onchange onclick onclose oncommand oncontentvisibilityautostatechange oncontextlost oncontextmenu oncontextrestored oncopy oncuechange oncut ondblclick ondrag ondragend ondragenter ondragleave ondragover ondragstart ondrop ondurationchange onemptied onended onerror onfocus onformdata ongotpointercapture oninput oninstallresult oninvalid onkeydown onkeypress onkeyup onload onloadeddata onloadedmetadata onloadstart onlostpointercapture onmousedown onmouseenter onmouseleave onmousemove onmouseout onmouseover onmouseup onmousewheel onpaste onpause onplay onplaying onpointercancel onpointerdown onpointerenter onpointerleave onpointermove onpointerout onpointerover onpointerrawupdate onpointerup onprogress onratechange onreset onresize onscroll onscrollend onscrollsnapchange onscrollsnapchanging onsecuritypolicyviolation onseeked onseeking onselect onselectionchange onselectstart onslotchange onstalled onsubmit onsuspend ontimeupdate ontoggle ontransitioncancel ontransitionend ontransitionrun ontransitionstart onvolumechange onwaiting onwebkitanimationend onwebkitanimationiteration onwebkitanimationstart onwebkittransitionend onwheel | CFS: attributeStyleMap autofocus blur dataset focus nonce style tabIndex
+MediaCapabilities CFS | ?: [Symbol.toStringTag] | CFS: decodingInfo encodingInfo
+MediaDeviceInfo CFS | ?: [Symbol.toStringTag] | CFS: deviceId groupId kind label toJSON
+MediaDevices CFS | ?: [Symbol.toStringTag] | C: setCaptureHandleConfig | CFS: enumerateDevices getDisplayMedia getSupportedConstraints getUserMedia ondevicechange
+MediaElementAudioSourceNode CFS | ?: [Symbol.toStringTag] | CFS: mediaElement
+MediaEncryptedEvent CFS | ?: [Symbol.toStringTag] | CFS: initData initDataType
+MediaError CFS | ?: MEDIA_ERR_ABORTED MEDIA_ERR_DECODE MEDIA_ERR_NETWORK MEDIA_ERR_SRC_NOT_SUPPORTED [Symbol.toStringTag] static:MEDIA_ERR_ABORTED static:MEDIA_ERR_DECODE static:MEDIA_ERR_NETWORK static:MEDIA_ERR_SRC_NOT_SUPPORTED | CFS: code message
+MediaKeyMessageEvent CFS | ?: [Symbol.toStringTag] | CFS: message messageType
+MediaKeySession CFS | ?: [Symbol.toStringTag] | CFS: close closed expiration generateRequest keyStatuses load onkeystatuseschange onmessage remove sessionId update
+MediaKeyStatusMap CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: entries forEach get has keys size values
+MediaKeySystemAccess CFS | ?: [Symbol.toStringTag] | CFS: createMediaKeys getConfiguration keySystem
+MediaKeys CFS | ?: [Symbol.toStringTag] | CF: getStatusForPolicy | CFS: createSession setServerCertificate
+MediaList CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: appendMedium deleteMedium item length mediaText toString
+MediaMetadata CFS | ?: [Symbol.toStringTag] | C: chapterInfo | CFS: album artist artwork title
+MediaQueryList CFS | ?: [Symbol.toStringTag] | CFS: addListener matches media onchange removeListener
+MediaQueryListEvent CFS | ?: [Symbol.toStringTag] | CFS: matches media
+MediaRecorder CFS | ?: [Symbol.toStringTag] | C: audioBitrateMode | CFS: audioBitsPerSecond mimeType ondataavailable onerror onpause onresume onstart onstop pause requestData resume start state static:isTypeSupported stop stream videoBitsPerSecond
+MediaSession CFS | ?: [Symbol.toStringTag] | CFS: metadata playbackState setActionHandler setPositionState | CS: setCameraActive setMicrophoneActive
+MediaSource CFS | ?: [Symbol.toStringTag] | CFS: activeSourceBuffers addSourceBuffer clearLiveSeekableRange duration endOfStream onsourceclose onsourceended onsourceopen readyState removeSourceBuffer setLiveSeekableRange sourceBuffers static:isTypeSupported | CS: static:canConstructInDedicatedWorker
+MediaSourceHandle CS | ?: [Symbol.toStringTag]
+MediaStream CFS | ?: [Symbol.toStringTag] | C: onactive oninactive | CFS: active addTrack clone getAudioTracks getTrackById getTracks getVideoTracks id onaddtrack onremovetrack removeTrack
+MediaStreamAudioDestinationNode CFS | ?: [Symbol.toStringTag] | CFS: stream
+MediaStreamAudioSourceNode CFS | ?: [Symbol.toStringTag] | CFS: mediaStream
+MediaStreamEvent CF | ?: [Symbol.toStringTag] | CF: stream
+MediaStreamTrack CFS | ?: [Symbol.toStringTag] | C: getCaptureHandle oncapturehandlechange stats | CFS: applyConstraints clone enabled getCapabilities getConstraints getSettings id kind label muted onended onmute onunmute readyState stop | CS: contentHint
+MediaStreamTrackAudioStats C | ?: [Symbol.toStringTag] deliveredFrames deliveredFramesDuration totalFrames totalFramesDuration | C: averageLatency latency maximumLatency minimumLatency resetLatency toJSON
+MediaStreamTrackEvent CFS | ?: [Symbol.toStringTag] | CFS: track
+MediaStreamTrackGenerator C | ?: [Symbol.toStringTag] | C: writable
+MediaStreamTrackProcessor CS | ?: [Symbol.toStringTag] | C: discardedFrames totalFrames | CS: readable
+MediaStreamTrackVideoStats C | ?: [Symbol.toStringTag] | C: deliveredFrames discardedFrames toJSON totalFrames
+MessageChannel CFS | ?: [Symbol.toStringTag] | CFS: port1 port2
+MessageEvent CFS | ?: [Symbol.toStringTag] | C: userActivation | CFS: data initMessageEvent lastEventId origin ports source
+MessagePort CFS | ?: [Symbol.toStringTag] | CFS: close onmessage onmessageerror postMessage start
+MimeType CFS | ?: [Symbol.toStringTag] | CFS: description enabledPlugin suffixes type
+MimeTypeArray CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: item length namedItem
+MouseEvent CFS | ?: [Symbol.toStringTag] fromElement toElement | CFS: altKey button buttons clientX clientY ctrlKey getModifierState initMouseEvent layerX layerY metaKey movementX movementY offsetX offsetY pageX pageY relatedTarget screenX screenY shiftKey x y
+MutationObserver CFS | ?: [Symbol.toStringTag] | CFS: disconnect observe takeRecords
+MutationRecord CFS | ?: [Symbol.toStringTag] | CFS: addedNodes attributeName attributeNamespace nextSibling oldValue previousSibling removedNodes target type
+NaN CFS
+NamedNodeMap CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: getNamedItem getNamedItemNS item length removeNamedItem removeNamedItemNS setNamedItem setNamedItemNS
+NavigateEvent CFS | ?: [Symbol.toStringTag] | CFS: canIntercept destination downloadRequest formData hasUAVisualTransition hashChange info intercept navigationType scroll signal sourceElement userInitiated
+Navigation CFS | ?: [Symbol.toStringTag] | CFS: activation back canGoBack canGoForward currentEntry entries forward navigate oncurrententrychange onnavigate onnavigateerror onnavigatesuccess reload transition traverseTo updateCurrentEntry
+NavigationActivation CFS | ?: [Symbol.toStringTag] | CFS: entry from navigationType
+NavigationCurrentEntryChangeEvent CFS | ?: [Symbol.toStringTag] | CFS: from navigationType
+NavigationDestination CFS | ?: [Symbol.toStringTag] | CFS: getState id index key sameDocument url
+NavigationHistoryEntry CFS | ?: [Symbol.toStringTag] | CFS: getState id index key ondispose sameDocument url
+NavigationPrecommitController CFS | ?: [Symbol.toStringTag] | CFS: addHandler redirect
+NavigationPreloadManager CFS | ?: [Symbol.toStringTag] | CFS: disable enable getState setHeaderValue
+NavigationTransition CFS | ?: [Symbol.toStringTag] | CFS: committed finished from navigationType to
+Navigator CFS | ?: [Symbol.toStringTag] webkitGetUserMedia webkitPersistentStorage webkitTemporaryStorage | C: connection cpuPerformance deviceMemory devicePosture getBattery getInstalledRelatedApps getUserMedia hid ink install keyboard managed presentation scheduling storageBuckets unregisterProtocolHandler usb userAgentData vibrate virtualKeyboard windowControlsOverlay xr | CF: doNotTrack login registerProtocolHandler requestMIDIAccess serial | CFS: appCodeName appName appVersion clipboard cookieEnabled credentials geolocation getGamepads globalPrivacyControl gpu hardwareConcurrency javaEnabled language languages locks maxTouchPoints mediaCapabilities mediaDevices mediaSession mimeTypes onLine pdfViewerEnabled permissions platform plugins product productSub requestMediaKeySystemAccess sendBeacon serviceWorker storage userActivation userAgent vendor vendorSub wakeLock webdriver | CS: clearAppBadge setAppBadge
+NavigatorLogin CF | ?: [Symbol.toStringTag] | CF: setStatus
+NavigatorManagedData C | ?: [Symbol.toStringTag] | C: getManagedConfiguration onmanagedconfigurationchange
+NavigatorUAData C | ?: [Symbol.toStringTag] | C: brands getHighEntropyValues mobile platform toJSON
+NetworkInformation C | ?: [Symbol.toStringTag] | C: downlink effectiveType onchange rtt saveData
+Node CFS | ?: ATTRIBUTE_NODE CDATA_SECTION_NODE COMMENT_NODE DOCUMENT_FRAGMENT_NODE DOCUMENT_NODE DOCUMENT_POSITION_CONTAINED_BY DOCUMENT_POSITION_CONTAINS DOCUMENT_POSITION_DISCONNECTED DOCUMENT_POSITION_FOLLOWING DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC DOCUMENT_POSITION_PRECEDING DOCUMENT_TYPE_NODE ELEMENT_NODE ENTITY_NODE ENTITY_REFERENCE_NODE NOTATION_NODE PROCESSING_INSTRUCTION_NODE TEXT_NODE [Symbol.toStringTag] static:ATTRIBUTE_NODE static:CDATA_SECTION_NODE static:COMMENT_NODE static:DOCUMENT_FRAGMENT_NODE static:DOCUMENT_NODE static:DOCUMENT_POSITION_CONTAINED_BY static:DOCUMENT_POSITION_CONTAINS static:DOCUMENT_POSITION_DISCONNECTED static:DOCUMENT_POSITION_FOLLOWING static:DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC static:DOCUMENT_POSITION_PRECEDING static:DOCUMENT_TYPE_NODE static:ELEMENT_NODE static:ENTITY_NODE static:ENTITY_REFERENCE_NODE static:NOTATION_NODE static:PROCESSING_INSTRUCTION_NODE static:TEXT_NODE | CFS: appendChild baseURI childNodes cloneNode compareDocumentPosition contains firstChild getRootNode hasChildNodes insertBefore isConnected isDefaultNamespace isEqualNode isSameNode lastChild lookupNamespaceURI lookupPrefix nextSibling nodeName nodeType nodeValue normalize ownerDocument parentElement parentNode previousSibling removeChild replaceChild textContent
+NodeFilter ? | ?: static:FILTER_ACCEPT static:FILTER_REJECT static:FILTER_SKIP static:SHOW_ALL static:SHOW_ATTRIBUTE static:SHOW_CDATA_SECTION static:SHOW_COMMENT static:SHOW_DOCUMENT static:SHOW_DOCUMENT_FRAGMENT static:SHOW_DOCUMENT_TYPE static:SHOW_ELEMENT static:SHOW_ENTITY static:SHOW_ENTITY_REFERENCE static:SHOW_NOTATION static:SHOW_PROCESSING_INSTRUCTION static:SHOW_TEXT
+NodeIterator CFS | ?: [Symbol.toStringTag] | CFS: detach filter nextNode pointerBeforeReferenceNode previousNode referenceNode root whatToShow
+NodeList CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: entries forEach item keys length values
+NodeRange C | ?: [Symbol.toStringTag] | C: endContainer startContainer
+NotRestoredReasonDetails C | ?: [Symbol.toStringTag] | C: reason toJSON
+NotRestoredReasons C | ?: [Symbol.toStringTag] | C: children id name reasons src toJSON url
+Notification CFS | ?: [Symbol.toStringTag] | C: badge image renotify timestamp vibrate | CF: actions icon requireInteraction static:maxActions tag | CFS: body close data dir lang onclick onclose onerror onshow silent static:permission static:requestPermission title
+Number CFS | CFS: static:EPSILON static:MAX_SAFE_INTEGER static:MAX_VALUE static:MIN_SAFE_INTEGER static:MIN_VALUE static:NEGATIVE_INFINITY static:NaN static:POSITIVE_INFINITY static:isFinite static:isInteger static:isNaN static:isSafeInteger static:parseFloat static:parseInt toExponential toFixed toLocaleString toPrecision toString valueOf
+OTPCredential C | ?: [Symbol.toStringTag] | C: code
+Object CFS | CFS: hasOwnProperty isPrototypeOf propertyIsEnumerable static:assign static:create static:defineProperties static:defineProperty static:entries static:freeze static:fromEntries static:getOwnPropertyDescriptor static:getOwnPropertyDescriptors static:getOwnPropertyNames static:getOwnPropertySymbols static:getPrototypeOf static:groupBy static:hasOwn static:is static:isExtensible static:isFrozen static:isSealed static:keys static:preventExtensions static:seal static:setPrototypeOf static:values toLocaleString toString valueOf
+Observable C | ?: [Symbol.toStringTag] | C: catch drop every filter finally find first flatMap forEach inspect last map reduce some static:from subscribe switchMap take takeUntil toArray
+OfflineAudioCompletionEvent CFS | ?: [Symbol.toStringTag] | CFS: renderedBuffer
+OfflineAudioContext CFS | ?: [Symbol.toStringTag] | C: close | CFS: length oncomplete resume startRendering | CS: suspend
+OffscreenCanvas CFS | ?: [Symbol.toStringTag] | C: clearElementGeometry getElementImageDefaultSize updateElementGeometry | CF: oncontextlost oncontextrestored | CFS: convertToBlob getContext height transferToImageBitmap width
+OffscreenCanvasRenderingContext2D CFS | ?: [Symbol.toStringTag] | C: drawElementImage getContextAttributes | CF: filter fontKerning fontStretch fontVariantCaps isContextLost lang textRendering | CFS: arc arcTo beginPath bezierCurveTo canvas clearRect clip closePath createConicGradient createImageData createLinearGradient createPattern createRadialGradient direction drawImage ellipse fill fillRect fillStyle fillText font getImageData getLineDash getTransform globalAlpha globalCompositeOperation imageSmoothingEnabled isPointInPath isPointInStroke letterSpacing lineCap lineDashOffset lineJoin lineTo lineWidth measureText miterLimit moveTo putImageData quadraticCurveTo rect reset resetTransform restore rotate roundRect save scale setLineDash setTransform shadowBlur shadowColor shadowOffsetX shadowOffsetY stroke strokeRect strokeStyle strokeText textAlign textBaseline transform translate wordSpacing | CS: imageSmoothingQuality
+OpaqueRange ? | ?: [Symbol.toStringTag] disconnect getBoundingClientRect getClientRects
+Option ? | ?: [Symbol.toStringTag] defaultSelected disabled form index label selected text value
+OrientationSensor C | ?: [Symbol.toStringTag] | C: populateMatrix quaternion
+Origin CS | ?: [Symbol.toStringTag] | CS: isSameOrigin isSameSite opaque static:from
+OscillatorNode CFS | ?: [Symbol.toStringTag] | CFS: detune frequency setPeriodicWave type
+OverconstrainedError CS | ?: [Symbol.toStringTag] | CS: constraint
+PERSISTENT ?
+PageRevealEvent CFS | ?: [Symbol.toStringTag] | CFS: viewTransition
+PageSwapEvent CFS | ?: [Symbol.toStringTag] | CFS: activation viewTransition
+PageTransitionEvent CFS | ?: [Symbol.toStringTag] | CFS: persisted
+PannerNode CFS | ?: [Symbol.toStringTag] | CFS: coneInnerAngle coneOuterAngle coneOuterGain distanceModel maxDistance orientationX orientationY orientationZ panningModel positionX positionY positionZ refDistance rolloffFactor setOrientation setPosition
+PasswordCredential C | ?: [Symbol.toStringTag] | C: iconURL name password
+Path2D CFS | ?: [Symbol.toStringTag] | CFS: addPath arc arcTo bezierCurveTo closePath ellipse lineTo moveTo quadraticCurveTo rect roundRect
+PaymentAddress CS | ?: [Symbol.toStringTag] | CS: addressLine city country dependentLocality organization phone postalCode recipient region sortingCode toJSON
+PaymentManager C | ?: [Symbol.toStringTag] | C: enableDelegations userHint
+PaymentMethodChangeEvent CS | ?: [Symbol.toStringTag] | CS: methodDetails methodName
+PaymentRequest CS | ?: [Symbol.toStringTag] hasEnrolledInstrument | C: static:getSecurePaymentConfirmationCapabilities static:securePaymentConfirmationAvailability | CS: abort canMakePayment id onpaymentmethodchange onshippingaddresschange onshippingoptionchange shippingAddress shippingOption shippingType show
+PaymentRequestUpdateEvent CS | ?: [Symbol.toStringTag] | CS: updateWith
+PaymentResponse CS | ?: [Symbol.toStringTag] | CS: complete details methodName onpayerdetailchange payerEmail payerName payerPhone requestId retry shippingAddress shippingOption toJSON
+Performance CFS | ?: [Symbol.toStringTag] | C: memory | CFS: clearMarks clearMeasures clearResourceTimings eventCounts getEntries getEntriesByName getEntriesByType interactionCount mark measure navigation now onresourcetimingbufferfull setResourceTimingBufferSize timeOrigin timing toJSON
+PerformanceElementTiming C | ?: [Symbol.toStringTag] | C: element id identifier intersectionRect loadTime naturalHeight naturalWidth paintTime presentationTime renderTime toJSON url
+PerformanceEntry CFS | ?: [Symbol.toStringTag] | C: navigationId | CFS: duration entryType name startTime toJSON
+PerformanceEventTiming CFS | ?: [Symbol.toStringTag] | CFS: cancelable interactionId processingEnd processingStart target toJSON
+PerformanceLongAnimationFrameTiming C | ?: [Symbol.toStringTag] | C: blockingDuration firstUIEventTimestamp layoutDuration paintTime presentationTime renderStart scripts styleAndLayoutStart styleDuration toJSON
+PerformanceLongTaskTiming C | ?: [Symbol.toStringTag] | C: attribution toJSON
+PerformanceMark CFS | ?: [Symbol.toStringTag] | CFS: detail
+PerformanceMeasure CFS | ?: [Symbol.toStringTag] | CFS: detail
+PerformanceNavigation CFS | ?: TYPE_BACK_FORWARD TYPE_NAVIGATE TYPE_RELOAD TYPE_RESERVED [Symbol.toStringTag] static:TYPE_BACK_FORWARD static:TYPE_NAVIGATE static:TYPE_RELOAD static:TYPE_RESERVED | CFS: redirectCount toJSON type
+PerformanceNavigationTiming CFS | ?: [Symbol.toStringTag] | C: activationStart confidence criticalCHRestart notRestoredReasons | CFS: domComplete domContentLoadedEventEnd domContentLoadedEventStart domInteractive loadEventEnd loadEventStart redirectCount toJSON type unloadEventEnd unloadEventStart
+PerformanceObserver CFS | ?: [Symbol.toStringTag] | CFS: disconnect observe static:supportedEntryTypes takeRecords
+PerformanceObserverEntryList CFS | ?: [Symbol.toStringTag] | CFS: getEntries getEntriesByName getEntriesByType
+PerformancePaintTiming CFS | ?: [Symbol.toStringTag] | CF: paintTime presentationTime | CFS: toJSON
+PerformanceResourceTiming CFS | ?: [Symbol.toStringTag] | C: contentEncoding workerFinalSourceType workerMatchedSourceType | CF: contentType renderBlockingStatus responseStatus | CFS: connectEnd connectStart decodedBodySize deliveryType domainLookupEnd domainLookupStart encodedBodySize fetchStart finalResponseHeadersStart firstInterimResponseStart initiatorType nextHopProtocol redirectEnd redirectStart requestStart responseEnd responseStart secureConnectionStart serverTiming toJSON transferSize workerStart | CS: workerCacheLookupStart workerFinalRouterSource workerMatchedRouterSource workerRouterEvaluationStart
+PerformanceScriptTiming C | ?: [Symbol.toStringTag] | C: executionStart forcedLayoutDuration forcedStyleAndLayoutDuration forcedStyleDuration invoker invokerType pauseDuration sourceCharPosition sourceFunctionName sourceURL toJSON window windowAttribution
+PerformanceServerTiming CFS | ?: [Symbol.toStringTag] | CFS: description duration name toJSON
+PerformanceSoftNavigation C | ?: [Symbol.toStringTag] | C: getLargestInteractionContentfulPaint interactionId navigationType paintTime presentationTime
+PerformanceTiming CFS | ?: [Symbol.toStringTag] | CFS: connectEnd connectStart domComplete domContentLoadedEventEnd domContentLoadedEventStart domInteractive domLoading domainLookupEnd domainLookupStart fetchStart loadEventEnd loadEventStart navigationStart redirectEnd redirectStart requestStart responseEnd responseStart secureConnectionStart toJSON unloadEventEnd unloadEventStart
+PerformanceTimingConfidence C | ?: [Symbol.toStringTag] | C: randomizedTriggerRate toJSON value
+PeriodicSyncManager C | ?: [Symbol.toStringTag] | C: getTags register unregister
+PeriodicWave CFS | ?: [Symbol.toStringTag]
+PermissionStatus CFS | ?: [Symbol.toStringTag] | CFS: name onchange state
+Permissions CFS | ?: [Symbol.toStringTag] | CFS: query
+PermissionsPolicy C | ?: [Symbol.toStringTag] | C: allowedFeatures allowsFeature features getAllowlistForFeature
+PictureInPictureEvent CFS | ?: [Symbol.toStringTag] | CFS: pictureInPictureWindow
+PictureInPictureWindow CFS | ?: [Symbol.toStringTag] | CFS: height onresize width
+Plugin CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: description filename item length name namedItem
+PluginArray CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: item length namedItem refresh
+PointerEvent CFS | ?: [Symbol.toStringTag] | CF: persistentDeviceId | CFS: altitudeAngle azimuthAngle getCoalescedEvents getPredictedEvents height isPrimary pointerId pointerType pressure tangentialPressure tiltX tiltY twist width
+PopStateEvent CFS | ?: [Symbol.toStringTag] | CFS: hasUAVisualTransition state
+Presentation C | ?: [Symbol.toStringTag] | C: defaultRequest receiver
+PresentationAvailability C | ?: [Symbol.toStringTag] | C: onchange value
+PresentationConnection C | ?: [Symbol.toStringTag] | C: binaryType close id onclose onconnect onmessage onterminate send state terminate url
+PresentationConnectionAvailableEvent C | ?: [Symbol.toStringTag] | C: connection
+PresentationConnectionCloseEvent C | ?: [Symbol.toStringTag] | C: message reason
+PresentationConnectionList C | ?: [Symbol.toStringTag] | C: connections onconnectionavailable
+PresentationReceiver C | ?: [Symbol.toStringTag] | C: connectionList
+PresentationRequest C | ?: [Symbol.toStringTag] | C: getAvailability onconnectionavailable reconnect start
+PressureObserver C | ?: [Symbol.toStringTag] | C: disconnect observe static:knownSources takeRecords unobserve
+PressureRecord C | ?: [Symbol.toStringTag] | C: source state time toJSON
+ProcessingInstruction CFS | ?: [Symbol.toStringTag] | C: getAttribute getAttributeNames hasAttribute hasAttributes removeAttribute setAttribute toggleAttribute | CFS: sheet target
+Profiler C | ?: [Symbol.toStringTag] | C: sampleInterval stop stopped
+ProgressEvent CFS | ?: [Symbol.toStringTag] | CFS: lengthComputable loaded total
+Promise CFS | ?: [Symbol.toStringTag] static:[Symbol.species] | CFS: catch finally static:all static:allSettled static:any static:race static:reject static:resolve static:try static:withResolvers then
+PromiseRejectionEvent CFS | ?: [Symbol.toStringTag] | CFS: promise reason
+Proxy CFS | CFS: static:revocable
+PublicKeyCredential CFS | ?: [Symbol.toStringTag] | CFS: authenticatorAttachment getClientExtensionResults rawId response static:getClientCapabilities static:isConditionalMediationAvailable static:isUserVerifyingPlatformAuthenticatorAvailable static:parseCreationOptionsFromJSON static:parseRequestOptionsFromJSON toJSON | CS: static:signalAllAcceptedCredentials static:signalCurrentUserDetails static:signalUnknownCredential
+PushManager CFS | ?: [Symbol.toStringTag] | CFS: getSubscription permissionState static:supportedContentEncodings subscribe
+PushSubscription CFS | ?: [Symbol.toStringTag] | CFS: endpoint expirationTime getKey options toJSON unsubscribe
+PushSubscriptionOptions CFS | ?: [Symbol.toStringTag] | CFS: applicationServerKey | CS: userVisibleOnly
+QuotaExceededError CS | ?: [Symbol.toStringTag] | CS: quota requested
+RTCCertificate CFS | ?: [Symbol.toStringTag] | CFS: expires getFingerprints
+RTCDTMFSender CFS | ?: [Symbol.toStringTag] | CFS: canInsertDTMF insertDTMF ontonechange toneBuffer
+RTCDTMFToneChangeEvent CFS | ?: [Symbol.toStringTag] | CFS: tone
+RTCDataChannel CFS | ?: [Symbol.toStringTag] | C: reliable | CFS: binaryType bufferedAmount bufferedAmountLowThreshold close id label maxPacketLifeTime maxRetransmits negotiated onbufferedamountlow onclose onclosing onerror onmessage onopen ordered protocol readyState send
+RTCDataChannelEvent CFS | ?: [Symbol.toStringTag] | CFS: channel
+RTCDtlsTransport CFS | ?: [Symbol.toStringTag] | CFS: getRemoteCertificates iceTransport onerror onstatechange state
+RTCEncodedAudioFrame CFS | ?: [Symbol.toStringTag] toString | CFS: data getMetadata timestamp
+RTCEncodedVideoFrame CFS | ?: [Symbol.toStringTag] toString | CFS: data getMetadata timestamp type
+RTCError CFS | ?: [Symbol.toStringTag] | C: httpRequestStatusCode | CFS: errorDetail receivedAlert sctpCauseCode sdpLineNumber sentAlert
+RTCErrorEvent CFS | ?: [Symbol.toStringTag] | CFS: error
+RTCIceCandidate CFS | ?: [Symbol.toStringTag] | C: relayProtocol url | CFS: address candidate component foundation port priority protocol relatedAddress relatedPort sdpMLineIndex sdpMid tcpType toJSON type usernameFragment
+RTCIceTransport CFS | ?: [Symbol.toStringTag] | C: getLocalCandidates getLocalParameters getRemoteCandidates getRemoteParameters | CF: role | CFS: gatheringState getSelectedCandidatePair ongatheringstatechange onselectedcandidatepairchange onstatechange state
+RTCPeerConnection CFS | -: createDTMFSender | ?: [Symbol.toStringTag] | C: onremovestream removeStream static:cancelDiagnosticLogging static:startDiagnosticLogging static:stopDiagnosticLogging | CF: addStream getLocalStreams getRemoteStreams onaddstream | CFS: addIceCandidate addTrack addTransceiver canTrickleIceCandidates close connectionState createAnswer createDataChannel createOffer currentLocalDescription currentRemoteDescription getConfiguration getReceivers getSenders getStats getTransceivers iceConnectionState iceGatheringState localDescription onconnectionstatechange ondatachannel onicecandidate onicecandidateerror oniceconnectionstatechange onicegatheringstatechange onnegotiationneeded onsignalingstatechange ontrack pendingLocalDescription pendingRemoteDescription remoteDescription removeTrack restartIce sctp setConfiguration setLocalDescription setRemoteDescription signalingState static:generateCertificate
+RTCPeerConnectionIceErrorEvent CFS | ?: [Symbol.toStringTag] | C: hostCandidate | CFS: address errorCode errorText port url
+RTCPeerConnectionIceEvent CFS | ?: [Symbol.toStringTag] | CFS: candidate
+RTCRtpReceiver CFS | ?: [Symbol.toStringTag] playoutDelayHint | C: createEncodedStreams rtcpTransport | CFS: getContributingSources getParameters getStats getSynchronizationSources jitterBufferTarget static:getCapabilities track transform transport
+RTCRtpScriptTransform CFS | ?: [Symbol.toStringTag]
+RTCRtpSender CFS | ?: [Symbol.toStringTag] | C: createEncodedStreams rtcpTransport | CFS: dtmf getParameters getStats replaceTrack setParameters setStreams static:getCapabilities track transform transport
+RTCRtpTransceiver CFS | ?: [Symbol.toStringTag] | C: getHeaderExtensionsToNegotiate getNegotiatedHeaderExtensions setHeaderExtensionsToNegotiate | CFS: currentDirection direction mid receiver sender setCodecPreferences stop stopped
+RTCSctpTransport CFS | ?: [Symbol.toStringTag] | CFS: maxChannels maxMessageSize onstatechange state transport
+RTCSessionDescription CFS | ?: [Symbol.toStringTag] | CFS: sdp toJSON type
+RTCStatsReport CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: entries forEach get has keys size values
+RTCTrackEvent CFS | ?: [Symbol.toStringTag] | CFS: receiver streams track transceiver
+RadioNodeList CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: value
+Range CFS | ?: END_TO_END END_TO_START START_TO_END START_TO_START [Symbol.toStringTag] expand static:END_TO_END static:END_TO_START static:START_TO_END static:START_TO_START | CFS: cloneContents cloneRange collapse commonAncestorContainer compareBoundaryPoints comparePoint createContextualFragment deleteContents detach extractContents getBoundingClientRect getClientRects insertNode intersectsNode isPointInRange selectNode selectNodeContents setEnd setEndAfter setEndBefore setStart setStartAfter setStartBefore surroundContents toString
+RangeError CFS | ?: message name
+ReadableByteStreamController CFS | ?: [Symbol.toStringTag] | CFS: byobRequest close desiredSize enqueue error
+ReadableStream CFS | ?: [Symbol.asyncIterator] [Symbol.toStringTag] | CFS: cancel getReader locked pipeThrough pipeTo tee values
+ReadableStreamBYOBReader CFS | ?: [Symbol.toStringTag] | CFS: cancel closed read releaseLock
+ReadableStreamBYOBRequest CFS | ?: [Symbol.toStringTag] | CFS: respond respondWithNewView view
+ReadableStreamDefaultController CFS | ?: [Symbol.toStringTag] | CFS: close desiredSize enqueue error
+ReadableStreamDefaultReader CFS | ?: [Symbol.toStringTag] | CFS: cancel closed read releaseLock
+ReferenceError CFS | ?: message name
+Reflect CFS | ?: [Symbol.toStringTag] | CFS: apply construct defineProperty deleteProperty get getOwnPropertyDescriptor getPrototypeOf has isExtensible ownKeys preventExtensions set setPrototypeOf
+RegExp CFS | ?: [Symbol.matchAll] [Symbol.match] [Symbol.replace] [Symbol.search] [Symbol.split] static:$&amp; static:$' static:$+ static:$1 static:$2 static:$3 static:$4 static:$5 static:$6 static:$7 static:$8 static:$9 static:$_ static:$` static:[Symbol.species] | CFS: compile dotAll exec flags global hasIndices ignoreCase multiline source static:escape static:input static:lastMatch static:lastParen static:leftContext static:rightContext sticky test toString unicode unicodeSets
+RelativeOrientationSensor C | ?: [Symbol.toStringTag]
+RemotePlayback CS | ?: [Symbol.toStringTag] | CS: cancelWatchAvailability onconnect onconnecting ondisconnect prompt state watchAvailability
+ReportBody CFS | ?: [Symbol.toStringTag] | CFS: toJSON
+ReportingObserver CFS | ?: [Symbol.toStringTag] | CFS: disconnect observe takeRecords
+Request CFS | ?: [Symbol.toStringTag] | C: isHistoryNavigation isReloadNavigation targetAddressSpace textStream | CFS: arrayBuffer blob body bodyUsed bytes cache clone credentials destination duplex formData headers integrity json keepalive method mode redirect referrer referrerPolicy signal text url
+ResizeObserver CFS | ?: [Symbol.toStringTag] | CFS: disconnect observe unobserve
+ResizeObserverEntry CFS | ?: [Symbol.toStringTag] | CF: devicePixelContentBoxSize | CFS: borderBoxSize contentBoxSize contentRect target
+ResizeObserverSize CFS | ?: [Symbol.toStringTag] | CFS: blockSize inlineSize
+Response CFS | ?: [Symbol.toStringTag] | C: textStream | CFS: arrayBuffer blob body bodyUsed bytes clone formData headers json ok redirected static:error static:json static:redirect status statusText text type url
+RestrictionTarget C | ?: [Symbol.toStringTag] | C: static:fromElement
+SVGAElement CFS | ?: [Symbol.toStringTag] | C: interestForElement | CF: download ping referrerPolicy | CFS: href hreflang rel relList target type
+SVGAngle CFS | ?: SVG_ANGLETYPE_DEG SVG_ANGLETYPE_GRAD SVG_ANGLETYPE_RAD SVG_ANGLETYPE_UNKNOWN SVG_ANGLETYPE_UNSPECIFIED [Symbol.toStringTag] static:SVG_ANGLETYPE_DEG static:SVG_ANGLETYPE_GRAD static:SVG_ANGLETYPE_RAD static:SVG_ANGLETYPE_UNKNOWN static:SVG_ANGLETYPE_UNSPECIFIED | CFS: convertToSpecifiedUnits newValueSpecifiedUnits unitType value valueAsString valueInSpecifiedUnits
+SVGAnimateElement CFS | ?: [Symbol.toStringTag]
+SVGAnimateMotionElement CFS | ?: [Symbol.toStringTag]
+SVGAnimateTransformElement CFS | ?: [Symbol.toStringTag]
+SVGAnimatedAngle CFS | ?: [Symbol.toStringTag] | CFS: animVal baseVal
+SVGAnimatedBoolean CFS | ?: [Symbol.toStringTag] | CFS: animVal baseVal
+SVGAnimatedEnumeration CFS | ?: [Symbol.toStringTag] | CFS: animVal baseVal
+SVGAnimatedInteger CFS | ?: [Symbol.toStringTag] | CFS: animVal baseVal
+SVGAnimatedLength CFS | ?: [Symbol.toStringTag] | CFS: animVal baseVal
+SVGAnimatedLengthList CFS | ?: [Symbol.toStringTag] | CFS: animVal baseVal
+SVGAnimatedNumber CFS | ?: [Symbol.toStringTag] | CFS: animVal baseVal
+SVGAnimatedNumberList CFS | ?: [Symbol.toStringTag] | CFS: animVal baseVal
+SVGAnimatedPreserveAspectRatio CFS | ?: [Symbol.toStringTag] | CFS: animVal baseVal
+SVGAnimatedRect CFS | ?: [Symbol.toStringTag] | CFS: animVal baseVal
+SVGAnimatedString CFS | ?: [Symbol.toStringTag] | CFS: animVal baseVal
+SVGAnimatedTransformList CFS | ?: [Symbol.toStringTag] | CFS: animVal baseVal
+SVGAnimationElement CFS | ?: [Symbol.toStringTag] onbegin onend onrepeat | CFS: beginElement beginElementAt endElement endElementAt getCurrentTime getSimpleDuration getStartTime requiredExtensions systemLanguage targetElement
+SVGCircleElement CFS | ?: [Symbol.toStringTag] | CFS: cx cy r
+SVGClipPathElement CFS | ?: [Symbol.toStringTag] | CFS: clipPathUnits transform
+SVGComponentTransferFunctionElement CFS | ?: SVG_FECOMPONENTTRANSFER_TYPE_DISCRETE SVG_FECOMPONENTTRANSFER_TYPE_GAMMA SVG_FECOMPONENTTRANSFER_TYPE_IDENTITY SVG_FECOMPONENTTRANSFER_TYPE_LINEAR SVG_FECOMPONENTTRANSFER_TYPE_TABLE SVG_FECOMPONENTTRANSFER_TYPE_UNKNOWN [Symbol.toStringTag] static:SVG_FECOMPONENTTRANSFER_TYPE_DISCRETE static:SVG_FECOMPONENTTRANSFER_TYPE_GAMMA static:SVG_FECOMPONENTTRANSFER_TYPE_IDENTITY static:SVG_FECOMPONENTTRANSFER_TYPE_LINEAR static:SVG_FECOMPONENTTRANSFER_TYPE_TABLE static:SVG_FECOMPONENTTRANSFER_TYPE_UNKNOWN | CFS: amplitude exponent intercept offset slope tableValues type
+SVGDefsElement CFS | ?: [Symbol.toStringTag]
+SVGDescElement CFS | ?: [Symbol.toStringTag]
+SVGElement CFS | ?: [Symbol.toStringTag] onabort onanimationcancel onanimationend onanimationiteration onanimationstart onauxclick onbeforeinput onbeforematch onbeforetoggle onbeforexrselect onblur oncancel oncanplay oncanplaythrough onchange onclick onclose oncommand oncontentvisibilityautostatechange oncontextlost oncontextmenu oncontextrestored oncopy oncuechange oncut ondblclick ondrag ondragend ondragenter ondragleave ondragover ondragstart ondrop ondurationchange onemptied onended onfocus onformdata ongotpointercapture oninput oninstallresult oninvalid onkeydown onkeypress onkeyup onloadeddata onloadedmetadata onloadstart onlostpointercapture onmousedown onmouseenter onmouseleave onmousemove onmouseout onmouseover onmouseup onmousewheel onpaste onpause onplay onplaying onpointercancel onpointerdown onpointerenter onpointerleave onpointermove onpointerout onpointerover onpointerrawupdate onpointerup onprogress onratechange onreset onresize onscroll onscrollend onscrollsnapchange onscrollsnapchanging onsecuritypolicyviolation onseeked onseeking onselect onselectionchange onselectstart onslotchange onstalled onsubmit onsuspend ontimeupdate ontoggle ontransitioncancel ontransitionend ontransitionrun ontransitionstart onvolumechange onwaiting onwebkitanimationend onwebkitanimationiteration onwebkitanimationstart onwebkittransitionend onwheel | C: focusGroup focusGroupStart | CFS: attributeStyleMap autofocus blur className dataset focus nonce onerror onload ownerSVGElement style tabIndex viewportElement
+SVGEllipseElement CFS | ?: [Symbol.toStringTag] | CFS: cx cy rx ry
+SVGFEBlendElement CFS | ?: SVG_FEBLEND_MODE_COLOR SVG_FEBLEND_MODE_COLOR_BURN SVG_FEBLEND_MODE_COLOR_DODGE SVG_FEBLEND_MODE_DARKEN SVG_FEBLEND_MODE_DIFFERENCE SVG_FEBLEND_MODE_EXCLUSION SVG_FEBLEND_MODE_HARD_LIGHT SVG_FEBLEND_MODE_HUE SVG_FEBLEND_MODE_LIGHTEN SVG_FEBLEND_MODE_LUMINOSITY SVG_FEBLEND_MODE_MULTIPLY SVG_FEBLEND_MODE_NORMAL SVG_FEBLEND_MODE_OVERLAY SVG_FEBLEND_MODE_SATURATION SVG_FEBLEND_MODE_SCREEN SVG_FEBLEND_MODE_SOFT_LIGHT SVG_FEBLEND_MODE_UNKNOWN [Symbol.toStringTag] static:SVG_FEBLEND_MODE_COLOR static:SVG_FEBLEND_MODE_COLOR_BURN static:SVG_FEBLEND_MODE_COLOR_DODGE static:SVG_FEBLEND_MODE_DARKEN static:SVG_FEBLEND_MODE_DIFFERENCE static:SVG_FEBLEND_MODE_EXCLUSION static:SVG_FEBLEND_MODE_HARD_LIGHT static:SVG_FEBLEND_MODE_HUE static:SVG_FEBLEND_MODE_LIGHTEN static:SVG_FEBLEND_MODE_LUMINOSITY static:SVG_FEBLEND_MODE_MULTIPLY static:SVG_FEBLEND_MODE_NORMAL static:SVG_FEBLEND_MODE_OVERLAY static:SVG_FEBLEND_MODE_SATURATION static:SVG_FEBLEND_MODE_SCREEN static:SVG_FEBLEND_MODE_SOFT_LIGHT static:SVG_FEBLEND_MODE_UNKNOWN | CFS: height in1 in2 mode result width x y
+SVGFEColorMatrixElement CFS | ?: SVG_FECOLORMATRIX_TYPE_HUEROTATE SVG_FECOLORMATRIX_TYPE_LUMINANCETOALPHA SVG_FECOLORMATRIX_TYPE_MATRIX SVG_FECOLORMATRIX_TYPE_SATURATE SVG_FECOLORMATRIX_TYPE_UNKNOWN [Symbol.toStringTag] static:SVG_FECOLORMATRIX_TYPE_HUEROTATE static:SVG_FECOLORMATRIX_TYPE_LUMINANCETOALPHA static:SVG_FECOLORMATRIX_TYPE_MATRIX static:SVG_FECOLORMATRIX_TYPE_SATURATE static:SVG_FECOLORMATRIX_TYPE_UNKNOWN | CFS: height in1 result type values width x y
+SVGFEComponentTransferElement CFS | ?: [Symbol.toStringTag] | CFS: height in1 result width x y
+SVGFECompositeElement CFS | ?: SVG_FECOMPOSITE_OPERATOR_ARITHMETIC SVG_FECOMPOSITE_OPERATOR_ATOP SVG_FECOMPOSITE_OPERATOR_IN SVG_FECOMPOSITE_OPERATOR_OUT SVG_FECOMPOSITE_OPERATOR_OVER SVG_FECOMPOSITE_OPERATOR_UNKNOWN SVG_FECOMPOSITE_OPERATOR_XOR [Symbol.toStringTag] static:SVG_FECOMPOSITE_OPERATOR_ARITHMETIC static:SVG_FECOMPOSITE_OPERATOR_ATOP static:SVG_FECOMPOSITE_OPERATOR_IN static:SVG_FECOMPOSITE_OPERATOR_OUT static:SVG_FECOMPOSITE_OPERATOR_OVER static:SVG_FECOMPOSITE_OPERATOR_UNKNOWN static:SVG_FECOMPOSITE_OPERATOR_XOR | CFS: height in1 in2 k1 k2 k3 k4 operator result width x y
+SVGFEConvolveMatrixElement CFS | ?: SVG_EDGEMODE_DUPLICATE SVG_EDGEMODE_NONE SVG_EDGEMODE_UNKNOWN SVG_EDGEMODE_WRAP [Symbol.toStringTag] static:SVG_EDGEMODE_DUPLICATE static:SVG_EDGEMODE_NONE static:SVG_EDGEMODE_UNKNOWN static:SVG_EDGEMODE_WRAP | CFS: bias divisor edgeMode height in1 kernelMatrix kernelUnitLengthX kernelUnitLengthY orderX orderY preserveAlpha result targetX targetY width x y
+SVGFEDiffuseLightingElement CFS | ?: [Symbol.toStringTag] | CFS: diffuseConstant height in1 kernelUnitLengthX kernelUnitLengthY result surfaceScale width x y
+SVGFEDisplacementMapElement CFS | ?: SVG_CHANNEL_A SVG_CHANNEL_B SVG_CHANNEL_G SVG_CHANNEL_R SVG_CHANNEL_UNKNOWN [Symbol.toStringTag] static:SVG_CHANNEL_A static:SVG_CHANNEL_B static:SVG_CHANNEL_G static:SVG_CHANNEL_R static:SVG_CHANNEL_UNKNOWN | CFS: height in1 in2 result scale width x xChannelSelector y yChannelSelector
+SVGFEDistantLightElement CFS | ?: [Symbol.toStringTag] | CFS: azimuth elevation
+SVGFEDropShadowElement CFS | ?: [Symbol.toStringTag] | CFS: dx dy height in1 result setStdDeviation stdDeviationX stdDeviationY width x y
+SVGFEFloodElement CFS | ?: [Symbol.toStringTag] | CFS: height result width x y
+SVGFEFuncAElement CFS | ?: [Symbol.toStringTag]
+SVGFEFuncBElement CFS | ?: [Symbol.toStringTag]
+SVGFEFuncGElement CFS | ?: [Symbol.toStringTag]
+SVGFEFuncRElement CFS | ?: [Symbol.toStringTag]
+SVGFEGaussianBlurElement CFS | ?: [Symbol.toStringTag] | CFS: height in1 result setStdDeviation stdDeviationX stdDeviationY width x y
+SVGFEImageElement CFS | ?: [Symbol.toStringTag] | CFS: height href preserveAspectRatio result width x y
+SVGFEMergeElement CFS | ?: [Symbol.toStringTag] | CFS: height result width x y
+SVGFEMergeNodeElement CFS | ?: [Symbol.toStringTag] | CFS: in1
+SVGFEMorphologyElement CFS | ?: SVG_MORPHOLOGY_OPERATOR_DILATE SVG_MORPHOLOGY_OPERATOR_ERODE SVG_MORPHOLOGY_OPERATOR_UNKNOWN [Symbol.toStringTag] static:SVG_MORPHOLOGY_OPERATOR_DILATE static:SVG_MORPHOLOGY_OPERATOR_ERODE static:SVG_MORPHOLOGY_OPERATOR_UNKNOWN | CFS: height in1 operator radiusX radiusY result width x y
+SVGFEOffsetElement CFS | ?: [Symbol.toStringTag] | CFS: dx dy height in1 result width x y
+SVGFEPointLightElement CFS | ?: [Symbol.toStringTag] | CFS: x y z
+SVGFESpecularLightingElement CFS | ?: [Symbol.toStringTag] | CFS: height in1 kernelUnitLengthX kernelUnitLengthY result specularConstant specularExponent surfaceScale width x y
+SVGFESpotLightElement CFS | ?: [Symbol.toStringTag] | CFS: limitingConeAngle pointsAtX pointsAtY pointsAtZ specularExponent x y z
+SVGFETileElement CFS | ?: [Symbol.toStringTag] | CFS: height in1 result width x y
+SVGFETurbulenceElement CFS | ?: SVG_STITCHTYPE_NOSTITCH SVG_STITCHTYPE_STITCH SVG_STITCHTYPE_UNKNOWN SVG_TURBULENCE_TYPE_FRACTALNOISE SVG_TURBULENCE_TYPE_TURBULENCE SVG_TURBULENCE_TYPE_UNKNOWN [Symbol.toStringTag] static:SVG_STITCHTYPE_NOSTITCH static:SVG_STITCHTYPE_STITCH static:SVG_STITCHTYPE_UNKNOWN static:SVG_TURBULENCE_TYPE_FRACTALNOISE static:SVG_TURBULENCE_TYPE_TURBULENCE static:SVG_TURBULENCE_TYPE_UNKNOWN | CFS: baseFrequencyX baseFrequencyY height numOctaves result seed stitchTiles type width x y
+SVGFilterElement CFS | ?: [Symbol.toStringTag] | CFS: filterUnits height href primitiveUnits width x y
+SVGForeignObjectElement CFS | ?: [Symbol.toStringTag] | CFS: height width x y
+SVGGElement CFS | ?: [Symbol.toStringTag]
+SVGGeometryElement CFS | ?: [Symbol.toStringTag] | CFS: getPointAtLength getTotalLength isPointInFill isPointInStroke pathLength
+SVGGradientElement CFS | ?: SVG_SPREADMETHOD_PAD SVG_SPREADMETHOD_REFLECT SVG_SPREADMETHOD_REPEAT SVG_SPREADMETHOD_UNKNOWN [Symbol.toStringTag] static:SVG_SPREADMETHOD_PAD static:SVG_SPREADMETHOD_REFLECT static:SVG_SPREADMETHOD_REPEAT static:SVG_SPREADMETHOD_UNKNOWN | CFS: gradientTransform gradientUnits href spreadMethod
+SVGGraphicsElement CFS | ?: [Symbol.toStringTag] farthestViewportElement nearestViewportElement | CFS: getBBox getCTM getScreenCTM requiredExtensions systemLanguage transform
+SVGImageElement CFS | ?: [Symbol.toStringTag] | CF: decoding | CFS: crossOrigin decode height href preserveAspectRatio width x y
+SVGLength CFS | ?: SVG_LENGTHTYPE_CM SVG_LENGTHTYPE_EMS SVG_LENGTHTYPE_EXS SVG_LENGTHTYPE_IN SVG_LENGTHTYPE_MM SVG_LENGTHTYPE_NUMBER SVG_LENGTHTYPE_PC SVG_LENGTHTYPE_PERCENTAGE SVG_LENGTHTYPE_PT SVG_LENGTHTYPE_PX SVG_LENGTHTYPE_UNKNOWN [Symbol.toStringTag] static:SVG_LENGTHTYPE_CM static:SVG_LENGTHTYPE_EMS static:SVG_LENGTHTYPE_EXS static:SVG_LENGTHTYPE_IN static:SVG_LENGTHTYPE_MM static:SVG_LENGTHTYPE_NUMBER static:SVG_LENGTHTYPE_PC static:SVG_LENGTHTYPE_PERCENTAGE static:SVG_LENGTHTYPE_PT static:SVG_LENGTHTYPE_PX static:SVG_LENGTHTYPE_UNKNOWN | CFS: convertToSpecifiedUnits newValueSpecifiedUnits unitType value valueAsString valueInSpecifiedUnits
+SVGLengthList CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: appendItem clear getItem initialize insertItemBefore length numberOfItems removeItem replaceItem
+SVGLineElement CFS | ?: [Symbol.toStringTag] | CFS: x1 x2 y1 y2
+SVGLinearGradientElement CFS | ?: [Symbol.toStringTag] | CFS: x1 x2 y1 y2
+SVGMPathElement CFS | ?: [Symbol.toStringTag] | CFS: href
+SVGMarkerElement CFS | ?: SVG_MARKERUNITS_STROKEWIDTH SVG_MARKERUNITS_UNKNOWN SVG_MARKERUNITS_USERSPACEONUSE SVG_MARKER_ORIENT_ANGLE SVG_MARKER_ORIENT_AUTO SVG_MARKER_ORIENT_UNKNOWN [Symbol.toStringTag] static:SVG_MARKERUNITS_STROKEWIDTH static:SVG_MARKERUNITS_UNKNOWN static:SVG_MARKERUNITS_USERSPACEONUSE static:SVG_MARKER_ORIENT_ANGLE static:SVG_MARKER_ORIENT_AUTO static:SVG_MARKER_ORIENT_UNKNOWN | CFS: markerHeight markerUnits markerWidth orientAngle orientType preserveAspectRatio refX refY setOrientToAngle setOrientToAuto viewBox
+SVGMaskElement CFS | ?: [Symbol.toStringTag] requiredExtensions systemLanguage | CFS: height maskContentUnits maskUnits width x y
+SVGMatrix ? | ?: [Symbol.toStringTag] a b c d e f flipX flipY inverse multiply rotate rotateFromVector scale scaleNonUniform skewX skewY translate
+SVGMetadataElement CFS | ?: [Symbol.toStringTag]
+SVGNumber CFS | ?: [Symbol.toStringTag] | CFS: value
+SVGNumberList CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: appendItem clear getItem initialize insertItemBefore length numberOfItems removeItem replaceItem
+SVGPathElement CFS | ?: [Symbol.toStringTag]
+SVGPatternElement CFS | ?: [Symbol.toStringTag] requiredExtensions systemLanguage | CFS: height href patternContentUnits patternTransform patternUnits preserveAspectRatio viewBox width x y
+SVGPoint CFS | ?: [Symbol.toStringTag] | CFS: matrixTransform x y
+SVGPointList CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: appendItem clear getItem initialize insertItemBefore length numberOfItems removeItem replaceItem
+SVGPolygonElement CFS | ?: [Symbol.toStringTag] | CFS: animatedPoints points
+SVGPolylineElement CFS | ?: [Symbol.toStringTag] | CFS: animatedPoints points
+SVGPreserveAspectRatio CFS | ?: SVG_MEETORSLICE_MEET SVG_MEETORSLICE_SLICE SVG_MEETORSLICE_UNKNOWN SVG_PRESERVEASPECTRATIO_NONE SVG_PRESERVEASPECTRATIO_UNKNOWN SVG_PRESERVEASPECTRATIO_XMAXYMAX SVG_PRESERVEASPECTRATIO_XMAXYMID SVG_PRESERVEASPECTRATIO_XMAXYMIN SVG_PRESERVEASPECTRATIO_XMIDYMAX SVG_PRESERVEASPECTRATIO_XMIDYMID SVG_PRESERVEASPECTRATIO_XMIDYMIN SVG_PRESERVEASPECTRATIO_XMINYMAX SVG_PRESERVEASPECTRATIO_XMINYMID SVG_PRESERVEASPECTRATIO_XMINYMIN [Symbol.toStringTag] static:SVG_MEETORSLICE_MEET static:SVG_MEETORSLICE_SLICE static:SVG_MEETORSLICE_UNKNOWN static:SVG_PRESERVEASPECTRATIO_NONE static:SVG_PRESERVEASPECTRATIO_UNKNOWN static:SVG_PRESERVEASPECTRATIO_XMAXYMAX static:SVG_PRESERVEASPECTRATIO_XMAXYMID static:SVG_PRESERVEASPECTRATIO_XMAXYMIN static:SVG_PRESERVEASPECTRATIO_XMIDYMAX static:SVG_PRESERVEASPECTRATIO_XMIDYMID static:SVG_PRESERVEASPECTRATIO_XMIDYMIN static:SVG_PRESERVEASPECTRATIO_XMINYMAX static:SVG_PRESERVEASPECTRATIO_XMINYMID static:SVG_PRESERVEASPECTRATIO_XMINYMIN | CFS: align meetOrSlice
+SVGRadialGradientElement CFS | ?: [Symbol.toStringTag] | CFS: cx cy fr fx fy r
+SVGRect CFS | ?: [Symbol.toStringTag] | CFS: height width x y
+SVGRectElement CFS | ?: [Symbol.toStringTag] | CFS: height rx ry width x y
+SVGSVGElement CFS | ?: SVG_ZOOMANDPAN_DISABLE SVG_ZOOMANDPAN_MAGNIFY SVG_ZOOMANDPAN_UNKNOWN [Symbol.toStringTag] static:SVG_ZOOMANDPAN_DISABLE static:SVG_ZOOMANDPAN_MAGNIFY static:SVG_ZOOMANDPAN_UNKNOWN zoomAndPan | CFS: animationsPaused createSVGAngle createSVGLength createSVGMatrix createSVGNumber createSVGPoint createSVGRect createSVGTransform createSVGTransformFromMatrix currentScale currentTranslate deselectAll forceRedraw getCurrentTime getElementById height pauseAnimations preserveAspectRatio setCurrentTime suspendRedraw unpauseAnimations unsuspendRedraw unsuspendRedrawAll viewBox width x y | CS: checkEnclosure checkIntersection getEnclosureList getIntersectionList
+SVGScriptElement CFS | ?: [Symbol.toStringTag] | CFS: async href type
+SVGSetElement CFS | ?: [Symbol.toStringTag]
+SVGStopElement CFS | ?: [Symbol.toStringTag] | CFS: offset
+SVGStringList CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: appendItem clear getItem initialize insertItemBefore length numberOfItems removeItem replaceItem
+SVGStyleElement CFS | ?: [Symbol.toStringTag] | CFS: disabled media sheet title type
+SVGSwitchElement CFS | ?: [Symbol.toStringTag]
+SVGSymbolElement CFS | ?: [Symbol.toStringTag] | CFS: preserveAspectRatio viewBox
+SVGTSpanElement CFS | ?: [Symbol.toStringTag]
+SVGTextContentElement CFS | ?: LENGTHADJUST_SPACING LENGTHADJUST_SPACINGANDGLYPHS LENGTHADJUST_UNKNOWN [Symbol.toStringTag] static:LENGTHADJUST_SPACING static:LENGTHADJUST_SPACINGANDGLYPHS static:LENGTHADJUST_UNKNOWN | CFS: getCharNumAtPosition getComputedTextLength getEndPositionOfChar getExtentOfChar getNumberOfChars getRotationOfChar getStartPositionOfChar getSubStringLength lengthAdjust selectSubString textLength
+SVGTextElement CFS | ?: [Symbol.toStringTag]
+SVGTextPathElement CFS | ?: TEXTPATH_METHODTYPE_ALIGN TEXTPATH_METHODTYPE_STRETCH TEXTPATH_METHODTYPE_UNKNOWN TEXTPATH_SIDETYPE_LEFT TEXTPATH_SIDETYPE_RIGHT TEXTPATH_SIDETYPE_UNKNOWN TEXTPATH_SPACINGTYPE_AUTO TEXTPATH_SPACINGTYPE_EXACT TEXTPATH_SPACINGTYPE_UNKNOWN [Symbol.toStringTag] static:TEXTPATH_METHODTYPE_ALIGN static:TEXTPATH_METHODTYPE_STRETCH static:TEXTPATH_METHODTYPE_UNKNOWN static:TEXTPATH_SIDETYPE_LEFT static:TEXTPATH_SIDETYPE_RIGHT static:TEXTPATH_SIDETYPE_UNKNOWN static:TEXTPATH_SPACINGTYPE_AUTO static:TEXTPATH_SPACINGTYPE_EXACT static:TEXTPATH_SPACINGTYPE_UNKNOWN | CF: side | CFS: href method spacing startOffset
+SVGTextPositioningElement CFS | ?: [Symbol.toStringTag] | CFS: dx dy rotate x y
+SVGTitleElement CFS | ?: [Symbol.toStringTag]
+SVGTransform CFS | ?: SVG_TRANSFORM_MATRIX SVG_TRANSFORM_ROTATE SVG_TRANSFORM_SCALE SVG_TRANSFORM_SKEWX SVG_TRANSFORM_SKEWY SVG_TRANSFORM_TRANSLATE SVG_TRANSFORM_UNKNOWN [Symbol.toStringTag] static:SVG_TRANSFORM_MATRIX static:SVG_TRANSFORM_ROTATE static:SVG_TRANSFORM_SCALE static:SVG_TRANSFORM_SKEWX static:SVG_TRANSFORM_SKEWY static:SVG_TRANSFORM_TRANSLATE static:SVG_TRANSFORM_UNKNOWN | CFS: angle matrix setMatrix setRotate setScale setSkewX setSkewY setTranslate type
+SVGTransformList CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: appendItem clear consolidate createSVGTransformFromMatrix getItem initialize insertItemBefore length numberOfItems removeItem replaceItem
+SVGUnitTypes CFS | ?: SVG_UNIT_TYPE_OBJECTBOUNDINGBOX SVG_UNIT_TYPE_UNKNOWN SVG_UNIT_TYPE_USERSPACEONUSE [Symbol.toStringTag] static:SVG_UNIT_TYPE_OBJECTBOUNDINGBOX static:SVG_UNIT_TYPE_UNKNOWN static:SVG_UNIT_TYPE_USERSPACEONUSE
+SVGUseElement CFS | ?: [Symbol.toStringTag] | CFS: height href width x y
+SVGViewElement CFS | ?: SVG_ZOOMANDPAN_DISABLE SVG_ZOOMANDPAN_MAGNIFY SVG_ZOOMANDPAN_UNKNOWN [Symbol.toStringTag] static:SVG_ZOOMANDPAN_DISABLE static:SVG_ZOOMANDPAN_MAGNIFY static:SVG_ZOOMANDPAN_UNKNOWN zoomAndPan | CFS: preserveAspectRatio viewBox
+Sanitizer CF | ?: [Symbol.toStringTag] | C: allowProcessingInstruction removeProcessingInstruction | CF: allowAttribute allowElement get removeAttribute removeElement removeUnsafe replaceElementWithChildren setComments setDataAttributes setJavascriptURLs
+Scheduler CF | ?: [Symbol.toStringTag] | CF: postTask yield
+Scheduling C | ?: [Symbol.toStringTag] | C: isInputPending
+Screen CFS | ?: [Symbol.toStringTag] | C: isExtended onchange | CFS: availHeight availLeft availTop availWidth colorDepth height orientation pixelDepth width
+ScreenDetailed C | ?: [Symbol.toStringTag] | C: devicePixelRatio isInternal isPrimary label left top
+ScreenDetails C | ?: [Symbol.toStringTag] | C: currentScreen oncurrentscreenchange onscreenschange screens
+ScreenOrientation CFS | ?: [Symbol.toStringTag] | CF: lock unlock | CFS: angle onchange type
+ScriptProcessorNode CFS | ?: [Symbol.toStringTag] | CFS: bufferSize onaudioprocess
+ScrollTimeline CFS | ?: [Symbol.toStringTag] | CFS: axis source
+SecurityPolicyViolationEvent CFS | ?: [Symbol.toStringTag] | CFS: blockedURI columnNumber disposition documentURI effectiveDirective lineNumber originalPolicy referrer sample sourceFile statusCode violatedDirective
+Selection CFS | ?: [Symbol.toStringTag] baseNode baseOffset extentNode extentOffset | CFS: addRange anchorNode anchorOffset collapse collapseToEnd collapseToStart containsNode deleteFromDocument direction empty extend focusNode focusOffset getComposedRanges getRangeAt isCollapsed modify rangeCount removeAllRanges removeRange selectAllChildren setBaseAndExtent setPosition toString type
+Sensor C | ?: [Symbol.toStringTag] | C: activated hasReading onactivate onerror onreading start stop timestamp
+SensorErrorEvent C | ?: [Symbol.toStringTag] | C: error
+Serial CF | ?: [Symbol.toStringTag] onconnect ondisconnect | CF: getPorts requestPort
+SerialPort CF | ?: [Symbol.toStringTag] | CF: close connected forget getInfo getSignals onconnect ondisconnect open readable setSignals writable
+ServiceWorker CFS | ?: [Symbol.toStringTag] | CFS: onerror onstatechange postMessage scriptURL state
+ServiceWorkerContainer CFS | ?: [Symbol.toStringTag] | CFS: controller getRegistration getRegistrations oncontrollerchange onmessage onmessageerror ready register startMessages
+ServiceWorkerRegistration CFS | ?: [Symbol.toStringTag] | C: backgroundFetch paymentManager periodicSync sync | CF: cookies | CFS: active getNotifications installing navigationPreload onupdatefound pushManager scope showNotification unregister update updateViaCache waiting
+Set CFS | ?: [Symbol.iterator] [Symbol.toStringTag] static:[Symbol.species] | CFS: add clear delete difference entries forEach has intersection isDisjointFrom isSubsetOf isSupersetOf keys size symmetricDifference union values
+ShadowRoot CFS | ?: [Symbol.toStringTag] onslotchange | C: appendHTML appendHTMLUnsafe getSelection prependHTML prependHTMLUnsafe referenceTarget streamAppendHTML streamAppendHTMLUnsafe streamHTML streamHTMLUnsafe streamPrependHTML streamPrependHTMLUnsafe | CF: setHTML | CFS: activeElement adoptedStyleSheets clonable customElementRegistry delegatesFocus elementFromPoint elementsFromPoint fullscreenElement getAnimations getHTML host innerHTML mode pictureInPictureElement pointerLockElement serializable setHTMLUnsafe slotAssignment styleSheets
+SharedWorker CFS | ?: [Symbol.toStringTag] | CFS: onerror port
+SnapEvent C | ?: [Symbol.toStringTag] | C: snapTargetBlock snapTargetInline
+SourceBuffer CFS | ?: [Symbol.toStringTag] | CFS: abort appendBuffer appendWindowEnd appendWindowStart buffered changeType mode onabort onerror onupdate onupdateend onupdatestart remove timestampOffset updating
+SourceBufferList CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: length onaddsourcebuffer onremovesourcebuffer
+SpeechGrammar F | ?: [Symbol.toStringTag] | CF: src weight
+SpeechGrammarList CF | ?: [Symbol.iterator] [Symbol.toStringTag] | CF: addFromString addFromUri item length
+SpeechRecognition CF | ?: [Symbol.toStringTag] quality | CF: grammars phrases processLocally static:available static:install unspokenPunctuation | CFS: abort continuous interimResults lang maxAlternatives onaudioend onaudiostart onend onerror onnomatch onresult onsoundend onsoundstart onspeechend onspeechstart onstart start stop
+SpeechRecognitionErrorEvent CFS | ?: [Symbol.toStringTag] | CFS: error message
+SpeechRecognitionEvent CFS | ?: [Symbol.toStringTag] | CFS: resultIndex results
+SpeechRecognitionPhrase CF | ?: [Symbol.toStringTag] | CF: boost phrase
+SpeechSynthesis CFS | ?: [Symbol.toStringTag] | CFS: cancel getVoices onvoiceschanged pause paused pending resume speak speaking
+SpeechSynthesisErrorEvent CFS | ?: [Symbol.toStringTag] | CFS: error
+SpeechSynthesisEvent CFS | ?: [Symbol.toStringTag] | CFS: charIndex charLength elapsedTime name utterance
+SpeechSynthesisUtterance CFS | ?: [Symbol.toStringTag] | CFS: lang onboundary onend onerror onmark onpause onresume onstart pitch rate text voice volume
+SpeechSynthesisVoice CFS | ?: [Symbol.toStringTag] | CFS: default lang localService name voiceURI
+StaticRange CFS | ?: [Symbol.toStringTag]
+StereoPannerNode CFS | ?: [Symbol.toStringTag] | CFS: pan
+Storage CFS | ?: [Symbol.toStringTag] | CFS: clear getItem key length removeItem setItem
+StorageBucket C | ?: [Symbol.toStringTag] | C: caches estimate expires getDirectory indexedDB name persist persisted setExpires
+StorageBucketManager C | ?: [Symbol.toStringTag] | C: delete keys open
+StorageEvent CFS | ?: [Symbol.toStringTag] | CFS: initStorageEvent key newValue oldValue storageArea url
+StorageManager CFS | ?: [Symbol.toStringTag] | CFS: estimate getDirectory persist persisted
+String CFS | ?: [Symbol.iterator] | CFS: anchor at big blink bold charAt charCodeAt codePointAt concat endsWith fixed fontcolor fontsize includes indexOf isWellFormed italics lastIndexOf length link localeCompare match matchAll normalize padEnd padStart repeat replace replaceAll search slice small split startsWith static:fromCharCode static:fromCodePoint static:raw strike sub substr substring sup toLocaleLowerCase toLocaleUpperCase toLowerCase toString toUpperCase toWellFormed trim trimEnd trimLeft trimRight trimStart valueOf
+StylePropertyMap CFS | ?: [Symbol.toStringTag] | CFS: append clear delete set
+StylePropertyMapReadOnly CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: entries forEach get getAll has keys size values
+StyleSheet CFS | ?: [Symbol.toStringTag] | CFS: disabled href media ownerNode parentStyleSheet title type
+StyleSheetList CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: item length
+SubmitEvent CFS | ?: [Symbol.toStringTag] | CFS: submitter
+Subscriber C | ?: [Symbol.toStringTag] | C: active addTeardown complete error next signal
+SubtleCrypto CFS | ?: [Symbol.toStringTag] | C: decapsulateBits decapsulateKey encapsulateBits encapsulateKey getPublicKey static:supports | CFS: decrypt deriveBits deriveKey digest encrypt exportKey generateKey importKey sign unwrapKey verify wrapKey
+Summarizer C | ?: [Symbol.toStringTag] | C: destroy expectedContextLanguages expectedInputLanguages format inputQuota length measureInputUsage outputLanguage sharedContext static:availability static:create summarize summarizeStreaming type
+SuppressedError CFS | ?: message name
+Symbol CFS | ?: [Symbol.toPrimitive] [Symbol.toStringTag] | CFS: description static:asyncDispose static:asyncIterator static:dispose static:for static:hasInstance static:isConcatSpreadable static:iterator static:keyFor static:match static:matchAll static:replace static:search static:species static:split static:toPrimitive static:toStringTag static:unscopables toString valueOf
+SyncManager C | ?: [Symbol.toStringTag] | C: getTags register
+SyntaxError CFS | ?: message name
+TEMPORARY ?
+TaskAttributionTiming C | ?: [Symbol.toStringTag] | C: containerId containerName containerSrc containerType toJSON
+TaskController CF | ?: [Symbol.toStringTag] | CF: setPriority
+TaskPriorityChangeEvent CF | ?: [Symbol.toStringTag] | CF: previousPriority
+TaskSignal CF | ?: [Symbol.toStringTag] | CF: onprioritychange priority static:any
+Temporal CFS
+Text CFS | ?: [Symbol.toStringTag] | CFS: assignedSlot splitText wholeText
+TextDecoder CFS | ?: [Symbol.toStringTag] | CFS: decode encoding fatal ignoreBOM
+TextDecoderStream CFS | ?: [Symbol.toStringTag] | CFS: encoding fatal ignoreBOM readable writable
+TextEncoder CFS | ?: [Symbol.toStringTag] | CFS: encode encodeInto encoding
+TextEncoderStream CFS | ?: [Symbol.toStringTag] | CFS: encoding readable writable
+TextEvent CFS | ?: [Symbol.toStringTag] | CFS: data initTextEvent
+TextFormat C | ?: [Symbol.toStringTag] | C: rangeEnd rangeStart underlineStyle underlineThickness
+TextFormatUpdateEvent C | ?: [Symbol.toStringTag] | C: getTextFormats
+TextMetrics CFS | ?: [Symbol.toStringTag] | CFS: actualBoundingBoxAscent actualBoundingBoxDescent actualBoundingBoxLeft actualBoundingBoxRight alphabeticBaseline fontBoundingBoxAscent fontBoundingBoxDescent hangingBaseline ideographicBaseline width
+TextTrack CFS | ?: [Symbol.toStringTag] | CFS: activeCues addCue cues id kind label language mode oncuechange removeCue
+TextTrackCue CFS | ?: [Symbol.toStringTag] | CFS: endTime id onenter onexit pauseOnExit startTime track
+TextTrackCueList CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: getCueById length
+TextTrackList CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: getTrackById length onaddtrack onchange onremovetrack
+TextUpdateEvent C | ?: [Symbol.toStringTag] | C: selectionEnd selectionStart text updateRangeEnd updateRangeStart
+TimeRanges CFS | ?: [Symbol.toStringTag] | CFS: end length start
+TimelineTrigger C | ?: [Symbol.toStringTag] | C: ranges
+TimelineTriggerRange C | ?: [Symbol.toStringTag] | C: activationRangeEnd activationRangeStart activeRangeEnd activeRangeStart timeline
+TimelineTriggerRangeList C | ?: [Symbol.iterator] [Symbol.toStringTag] | C: entries forEach item keys length values
+ToggleEvent CFS | ?: [Symbol.toStringTag] | CFS: newState oldState source
+Touch CF | ?: [Symbol.toStringTag] | CF: clientX clientY force identifier pageX pageY radiusX radiusY rotationAngle screenX screenY target
+TouchEvent CF | ?: [Symbol.toStringTag] | CF: altKey changedTouches ctrlKey metaKey shiftKey targetTouches touches
+TouchList CF | ?: [Symbol.iterator] [Symbol.toStringTag] | CF: item length
+TrackEvent CFS | ?: [Symbol.toStringTag] | CFS: track
+TransformStream CFS | ?: [Symbol.toStringTag] | CFS: readable writable
+TransformStreamDefaultController CFS | ?: [Symbol.toStringTag] | CFS: desiredSize enqueue error terminate
+TransitionEvent CFS | ?: [Symbol.toStringTag] pseudoTarget | CFS: animation elapsedTime propertyName pseudoElement
+Translator C | ?: [Symbol.toStringTag] | C: destroy inputQuota measureInputUsage sourceLanguage static:availability static:create targetLanguage translate translateStreaming
+TreeWalker CFS | ?: [Symbol.toStringTag] | CFS: currentNode filter firstChild lastChild nextNode nextSibling parentNode previousNode previousSibling root whatToShow
+TrustedHTML CFS | ?: [Symbol.toStringTag] | CFS: toJSON toString
+TrustedHTMLParserOptions C | ?: [Symbol.toStringTag]
+TrustedScript CFS | ?: [Symbol.toStringTag] | CFS: toJSON toString
+TrustedScriptURL CFS | ?: [Symbol.toStringTag] | CFS: toJSON toString
+TrustedTypePolicy CFS | ?: [Symbol.toStringTag] | C: createParserOptions | CFS: createHTML createScript createScriptURL name
+TrustedTypePolicyFactory CFS | ?: [Symbol.toStringTag] getTypeMapping | CFS: createPolicy defaultPolicy emptyHTML emptyScript getAttributeType getPropertyType isHTML isScript isScriptURL
+TypeError CFS | ?: message name
+UIEvent CFS | ?: [Symbol.toStringTag] pseudoTarget | C: sourceCapabilities | CFS: detail initUIEvent view which
+URIError CFS | ?: message name
+URL CFS | ?: [Symbol.toStringTag] | CFS: hash host hostname href origin password pathname port protocol search searchParams static:canParse static:createObjectURL static:parse static:revokeObjectURL toJSON toString username
+URLPattern CFS | ?: [Symbol.toStringTag] | CFS: exec hasRegExpGroups hash hostname password pathname port protocol search test username
+URLSearchParams CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: append delete entries forEach get getAll has keys set size sort toString values
+USB C | ?: [Symbol.toStringTag] | C: getDevices onconnect ondisconnect requestDevice
+USBAlternateInterface C | ?: [Symbol.toStringTag] | C: alternateSetting endpoints interfaceClass interfaceName interfaceProtocol interfaceSubclass
+USBConfiguration C | ?: [Symbol.toStringTag] | C: configurationName configurationValue interfaces
+USBConnectionEvent C | ?: [Symbol.toStringTag] | C: device
+USBDevice C | ?: [Symbol.toStringTag] | C: claimInterface clearHalt close configuration configurations controlTransferIn controlTransferOut deviceClass deviceProtocol deviceSubclass deviceVersionMajor deviceVersionMinor deviceVersionSubminor forget isochronousTransferIn isochronousTransferOut manufacturerName open opened productId productName releaseInterface reset selectAlternateInterface selectConfiguration serialNumber transferIn transferOut usbVersionMajor usbVersionMinor usbVersionSubminor vendorId
+USBEndpoint C | ?: [Symbol.toStringTag] | C: direction endpointNumber packetSize type
+USBInTransferResult C | ?: [Symbol.toStringTag] | C: data status
+USBInterface C | ?: [Symbol.toStringTag] | C: alternate alternates claimed interfaceNumber
+USBIsochronousInTransferPacket C | ?: [Symbol.toStringTag] | C: data status
+USBIsochronousInTransferResult C | ?: [Symbol.toStringTag] | C: data packets
+USBIsochronousOutTransferPacket C | ?: [Symbol.toStringTag] | C: bytesWritten status
+USBIsochronousOutTransferResult C | ?: [Symbol.toStringTag] | C: packets
+USBOutTransferResult C | ?: [Symbol.toStringTag] | C: bytesWritten status
+Uint16Array CFS | ?: BYTES_PER_ELEMENT static:BYTES_PER_ELEMENT
+Uint32Array CFS | ?: BYTES_PER_ELEMENT static:BYTES_PER_ELEMENT
+Uint8Array CFS | ?: BYTES_PER_ELEMENT static:BYTES_PER_ELEMENT | CFS: setFromBase64 setFromHex static:fromBase64 static:fromHex toBase64 toHex
+Uint8ClampedArray CFS | ?: BYTES_PER_ELEMENT static:BYTES_PER_ELEMENT
+UserActivation CFS | ?: [Symbol.toStringTag] | CFS: hasBeenActive isActive
+VTTCue CFS | ?: [Symbol.toStringTag] | CFS: align getCueAsHTML line position size snapToLines text vertical
+ValidityState CFS | ?: [Symbol.toStringTag] | CFS: badInput customError patternMismatch rangeOverflow rangeUnderflow stepMismatch tooLong tooShort typeMismatch valid valueMissing
+VideoColorSpace CFS | ?: [Symbol.toStringTag] | CFS: fullRange matrix primaries toJSON transfer
+VideoDecoder CFS | ?: [Symbol.toStringTag] | CFS: close configure decode decodeQueueSize flush ondequeue reset state static:isConfigSupported
+VideoEncoder CFS | ?: [Symbol.toStringTag] | CFS: close configure encode encodeQueueSize flush ondequeue reset state static:isConfigSupported
+VideoFrame CFS | ?: [Symbol.toStringTag] | C: flip metadata rotation | CFS: allocationSize clone close codedHeight codedRect codedWidth colorSpace copyTo displayHeight displayWidth duration format timestamp visibleRect
+VideoPlaybackQuality CFS | ?: [Symbol.toStringTag] | CFS: creationTime droppedVideoFrames totalVideoFrames | CS: corruptedVideoFrames
+ViewTimeline CFS | ?: [Symbol.toStringTag] | CFS: endOffset startOffset subject
+ViewTransition CFS | ?: [Symbol.toStringTag] | C: transitionRoot waitUntil | CFS: finished ready skipTransition types updateCallbackDone
+ViewTransitionTypeSet CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: add clear delete entries forEach has keys size values
+Viewport C | ?: [Symbol.toStringTag] | C: segments
+VirtualKeyboard C | ?: [Symbol.toStringTag] | C: boundingRect hide ongeometrychange overlaysContent show
+VirtualKeyboardGeometryChangeEvent ? | ?: [Symbol.toStringTag]
+VisibilityStateEntry C | ?: [Symbol.toStringTag]
+VisualViewport CFS | ?: [Symbol.toStringTag] | CF: onscrollend | CFS: height offsetLeft offsetTop onresize onscroll pageLeft pageTop scale width
+WGSLLanguageFeatures CFS | ?: [Symbol.iterator] [Symbol.toStringTag] | CFS: entries forEach has keys size values
+WakeLock CFS | ?: [Symbol.toStringTag] | CFS: request
+WakeLockSentinel CFS | ?: [Symbol.toStringTag] | CFS: onrelease release released type
+WaveShaperNode CFS | ?: [Symbol.toStringTag] | CFS: curve oversample
+WeakMap CFS | ?: [Symbol.toStringTag] | CFS: delete get getOrInsert getOrInsertComputed has set
+WeakRef CFS | ?: [Symbol.toStringTag] | CFS: deref
+WeakSet CFS | ?: [Symbol.toStringTag] | CFS: add delete has
+WebAssembly ? | ?: CompileError Exception Global Instance JSTag LinkError Memory Module RuntimeError SuspendError Suspending Table Tag [Symbol.toStringTag] compile compileStreaming instantiate instantiateStreaming promising validate
+WebGL2RenderingContext CFS | ?: ACTIVE_ATTRIBUTES ACTIVE_TEXTURE ACTIVE_UNIFORMS ACTIVE_UNIFORM_BLOCKS ALIASED_LINE_WIDTH_RANGE ALIASED_POINT_SIZE_RANGE ALPHA ALPHA_BITS ALREADY_SIGNALED ALWAYS ANY_SAMPLES_PASSED ANY_SAMPLES_PASSED_CONSERVATIVE ARRAY_BUFFER ARRAY_BUFFER_BINDING ATTACHED_SHADERS BACK BLEND BLEND_COLOR BLEND_DST_ALPHA BLEND_DST_RGB BLEND_EQUATION BLEND_EQUATION_ALPHA BLEND_EQUATION_RGB BLEND_SRC_ALPHA BLEND_SRC_RGB BLUE_BITS BOOL BOOL_VEC2 BOOL_VEC3 BOOL_VEC4 BROWSER_DEFAULT_WEBGL BUFFER_SIZE BUFFER_USAGE BYTE CCW CLAMP_TO_EDGE COLOR COLOR_ATTACHMENT0 COLOR_ATTACHMENT1 COLOR_ATTACHMENT10 COLOR_ATTACHMENT11 COLOR_ATTACHMENT12 COLOR_ATTACHMENT13 COLOR_ATTACHMENT14 COLOR_ATTACHMENT15 COLOR_ATTACHMENT2 COLOR_ATTACHMENT3 COLOR_ATTACHMENT4 COLOR_ATTACHMENT5 COLOR_ATTACHMENT6 COLOR_ATTACHMENT7 COLOR_ATTACHMENT8 COLOR_ATTACHMENT9 COLOR_BUFFER_BIT COLOR_CLEAR_VALUE COLOR_WRITEMASK COMPARE_REF_TO_TEXTURE COMPILE_STATUS COMPRESSED_TEXTURE_FORMATS CONDITION_SATISFIED CONSTANT_ALPHA CONSTANT_COLOR CONTEXT_LOST_WEBGL COPY_READ_BUFFER COPY_READ_BUFFER_BINDING COPY_WRITE_BUFFER COPY_WRITE_BUFFER_BINDING CULL_FACE CULL_FACE_MODE CURRENT_PROGRAM CURRENT_QUERY CURRENT_VERTEX_ATTRIB CW DECR DECR_WRAP DELETE_STATUS DEPTH DEPTH24_STENCIL8 DEPTH32F_STENCIL8 DEPTH_ATTACHMENT DEPTH_BITS DEPTH_BUFFER_BIT DEPTH_CLEAR_VALUE DEPTH_COMPONENT DEPTH_COMPONENT16 DEPTH_COMPONENT24 DEPTH_COMPONENT32F DEPTH_FUNC DEPTH_RANGE DEPTH_STENCIL DEPTH_STENCIL_ATTACHMENT DEPTH_TEST DEPTH_WRITEMASK DITHER DONT_CARE DRAW_BUFFER0 DRAW_BUFFER1 DRAW_BUFFER10 DRAW_BUFFER11 DRAW_BUFFER12 DRAW_BUFFER13 DRAW_BUFFER14 DRAW_BUFFER15 DRAW_BUFFER2 DRAW_BUFFER3 DRAW_BUFFER4 DRAW_BUFFER5 DRAW_BUFFER6 DRAW_BUFFER7 DRAW_BUFFER8 DRAW_BUFFER9 DRAW_FRAMEBUFFER DRAW_FRAMEBUFFER_BINDING DST_ALPHA DST_COLOR DYNAMIC_COPY DYNAMIC_DRAW DYNAMIC_READ ELEMENT_ARRAY_BUFFER ELEMENT_ARRAY_BUFFER_BINDING EQUAL FASTEST FLOAT FLOAT_32_UNSIGNED_INT_24_8_REV FLOAT_MAT2 FLOAT_MAT2x3 FLOAT_MAT2x4 FLOAT_MAT3 FLOAT_MAT3x2 FLOAT_MAT3x4 FLOAT_MAT4 FLOAT_MAT4x2 FLOAT_MAT4x3 FLOAT_VEC2 FLOAT_VEC3 FLOAT_VEC4 FRAGMENT_SHADER FRAGMENT_SHADER_DERIVATIVE_HINT FRAMEBUFFER FRAMEBUFFER_ATTACHMENT_ALPHA_SIZE FRAMEBUFFER_ATTACHMENT_BLUE_SIZE FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE FRAMEBUFFER_ATTACHMENT_GREEN_SIZE FRAMEBUFFER_ATTACHMENT_OBJECT_NAME FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE FRAMEBUFFER_ATTACHMENT_RED_SIZE FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE FRAMEBUFFER_ATTACHMENT_TEXTURE_LAYER FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL FRAMEBUFFER_BINDING FRAMEBUFFER_COMPLETE FRAMEBUFFER_DEFAULT FRAMEBUFFER_INCOMPLETE_ATTACHMENT FRAMEBUFFER_INCOMPLETE_DIMENSIONS FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT FRAMEBUFFER_INCOMPLETE_MULTISAMPLE FRAMEBUFFER_UNSUPPORTED FRONT FRONT_AND_BACK FRONT_FACE FUNC_ADD FUNC_REVERSE_SUBTRACT FUNC_SUBTRACT GENERATE_MIPMAP_HINT GEQUAL GREATER GREEN_BITS HALF_FLOAT HIGH_FLOAT HIGH_INT IMPLEMENTATION_COLOR_READ_FORMAT IMPLEMENTATION_COLOR_READ_TYPE INCR INCR_WRAP INT INTERLEAVED_ATTRIBS INT_2_10_10_10_REV INT_SAMPLER_2D INT_SAMPLER_2D_ARRAY INT_SAMPLER_3D INT_SAMPLER_CUBE INT_VEC2 INT_VEC3 INT_VEC4 INVALID_ENUM INVALID_FRAMEBUFFER_OPERATION INVALID_INDEX INVALID_OPERATION INVALID_VALUE INVERT KEEP LEQUAL LESS LINEAR LINEAR_MIPMAP_LINEAR LINEAR_MIPMAP_NEAREST LINES LINE_LOOP LINE_STRIP LINE_WIDTH LINK_STATUS LOW_FLOAT LOW_INT LUMINANCE LUMINANCE_ALPHA MAX MAX_3D_TEXTURE_SIZE MAX_ARRAY_TEXTURE_LAYERS MAX_CLIENT_WAIT_TIMEOUT_WEBGL MAX_COLOR_ATTACHMENTS MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS MAX_COMBINED_TEXTURE_IMAGE_UNITS MAX_COMBINED_UNIFORM_BLOCKS MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS MAX_CUBE_MAP_TEXTURE_SIZE MAX_DRAW_BUFFERS MAX_ELEMENTS_INDICES MAX_ELEMENTS_VERTICES MAX_ELEMENT_INDEX MAX_FRAGMENT_INPUT_COMPONENTS MAX_FRAGMENT_UNIFORM_BLOCKS MAX_FRAGMENT_UNIFORM_COMPONENTS MAX_FRAGMENT_UNIFORM_VECTORS MAX_PROGRAM_TEXEL_OFFSET MAX_RENDERBUFFER_SIZE MAX_SAMPLES MAX_SERVER_WAIT_TIMEOUT MAX_TEXTURE_IMAGE_UNITS MAX_TEXTURE_LOD_BIAS MAX_TEXTURE_SIZE MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS MAX_UNIFORM_BLOCK_SIZE MAX_UNIFORM_BUFFER_BINDINGS MAX_VARYING_COMPONENTS MAX_VARYING_VECTORS MAX_VERTEX_ATTRIBS MAX_VERTEX_OUTPUT_COMPONENTS MAX_VERTEX_TEXTURE_IMAGE_UNITS MAX_VERTEX_UNIFORM_BLOCKS MAX_VERTEX_UNIFORM_COMPONENTS MAX_VERTEX_UNIFORM_VECTORS MAX_VIEWPORT_DIMS MEDIUM_FLOAT MEDIUM_INT MIN MIN_PROGRAM_TEXEL_OFFSET MIRRORED_REPEAT NEAREST NEAREST_MIPMAP_LINEAR NEAREST_MIPMAP_NEAREST NEVER NICEST NONE NOTEQUAL NO_ERROR OBJECT_TYPE ONE ONE_MINUS_CONSTANT_ALPHA ONE_MINUS_CONSTANT_COLOR ONE_MINUS_DST_ALPHA ONE_MINUS_DST_COLOR ONE_MINUS_SRC_ALPHA ONE_MINUS_SRC_COLOR OUT_OF_MEMORY PACK_ALIGNMENT PACK_ROW_LENGTH PACK_SKIP_PIXELS PACK_SKIP_ROWS PIXEL_PACK_BUFFER PIXEL_PACK_BUFFER_BINDING PIXEL_UNPACK_BUFFER PIXEL_UNPACK_BUFFER_BINDING POINTS POLYGON_OFFSET_FACTOR POLYGON_OFFSET_FILL POLYGON_OFFSET_UNITS QUERY_RESULT QUERY_RESULT_AVAILABLE R11F_G11F_B10F R16F R16I R16UI R32F R32I R32UI R8 R8I R8UI R8_SNORM RASTERIZER_DISCARD READ_BUFFER READ_FRAMEBUFFER READ_FRAMEBUFFER_BINDING RED RED_BITS RED_INTEGER RENDERBUFFER RENDERBUFFER_ALPHA_SIZE RENDERBUFFER_BINDING RENDERBUFFER_BLUE_SIZE RENDERBUFFER_DEPTH_SIZE RENDERBUFFER_GREEN_SIZE RENDERBUFFER_HEIGHT RENDERBUFFER_INTERNAL_FORMAT RENDERBUFFER_RED_SIZE RENDERBUFFER_SAMPLES RENDERBUFFER_STENCIL_SIZE RENDERBUFFER_WIDTH RENDERER REPEAT REPLACE RG RG16F RG16I RG16UI RG32F RG32I RG32UI RG8 RG8I RG8UI RG8_SNORM RGB RGB10_A2 RGB10_A2UI RGB16F RGB16I RGB16UI RGB32F RGB32I RGB32UI RGB565 RGB5_A1 RGB8 RGB8I RGB8UI RGB8_SNORM RGB9_E5 RGBA RGBA16F RGBA16I RGBA16UI RGBA32F RGBA32I RGBA32UI RGBA4 RGBA8 RGBA8I RGBA8UI RGBA8_SNORM RGBA_INTEGER RGB_INTEGER RG_INTEGER SAMPLER_2D SAMPLER_2D_ARRAY SAMPLER_2D_ARRAY_SHADOW SAMPLER_2D_SHADOW SAMPLER_3D SAMPLER_BINDING SAMPLER_CUBE SAMPLER_CUBE_SHADOW SAMPLES SAMPLE_ALPHA_TO_COVERAGE SAMPLE_BUFFERS SAMPLE_COVERAGE SAMPLE_COVERAGE_INVERT SAMPLE_COVERAGE_VALUE SCISSOR_BOX SCISSOR_TEST SEPARATE_ATTRIBS SHADER_TYPE SHADING_LANGUAGE_VERSION SHORT SIGNALED SIGNED_NORMALIZED SRC_ALPHA SRC_ALPHA_SATURATE SRC_COLOR SRGB SRGB8 SRGB8_ALPHA8 STATIC_COPY STATIC_DRAW STATIC_READ STENCIL STENCIL_ATTACHMENT STENCIL_BACK_FAIL STENCIL_BACK_FUNC STENCIL_BACK_PASS_DEPTH_FAIL STENCIL_BACK_PASS_DEPTH_PASS STENCIL_BACK_REF STENCIL_BACK_VALUE_MASK STENCIL_BACK_WRITEMASK STENCIL_BITS STENCIL_BUFFER_BIT STENCIL_CLEAR_VALUE STENCIL_FAIL STENCIL_FUNC STENCIL_INDEX8 STENCIL_PASS_DEPTH_FAIL STENCIL_PASS_DEPTH_PASS STENCIL_REF STENCIL_TEST STENCIL_VALUE_MASK STENCIL_WRITEMASK STREAM_COPY STREAM_DRAW STREAM_READ SUBPIXEL_BITS SYNC_CONDITION SYNC_FENCE SYNC_FLAGS SYNC_FLUSH_COMMANDS_BIT SYNC_GPU_COMMANDS_COMPLETE SYNC_STATUS TEXTURE TEXTURE0 TEXTURE1 TEXTURE10 TEXTURE11 TEXTURE12 TEXTURE13 TEXTURE14 TEXTURE15 TEXTURE16 TEXTURE17 TEXTURE18 TEXTURE19 TEXTURE2 TEXTURE20 TEXTURE21 TEXTURE22 TEXTURE23 TEXTURE24 TEXTURE25 TEXTURE26 TEXTURE27 TEXTURE28 TEXTURE29 TEXTURE3 TEXTURE30 TEXTURE31 TEXTURE4 TEXTURE5 TEXTURE6 TEXTURE7 TEXTURE8 TEXTURE9 TEXTURE_2D TEXTURE_2D_ARRAY TEXTURE_3D TEXTURE_BASE_LEVEL TEXTURE_BINDING_2D TEXTURE_BINDING_2D_ARRAY TEXTURE_BINDING_3D TEXTURE_BINDING_CUBE_MAP TEXTURE_COMPARE_FUNC TEXTURE_COMPARE_MODE TEXTURE_CUBE_MAP TEXTURE_CUBE_MAP_NEGATIVE_X TEXTURE_CUBE_MAP_NEGATIVE_Y TEXTURE_CUBE_MAP_NEGATIVE_Z TEXTURE_CUBE_MAP_POSITIVE_X TEXTURE_CUBE_MAP_POSITIVE_Y TEXTURE_CUBE_MAP_POSITIVE_Z TEXTURE_IMMUTABLE_FORMAT TEXTURE_IMMUTABLE_LEVELS TEXTURE_MAG_FILTER TEXTURE_MAX_LEVEL TEXTURE_MAX_LOD TEXTURE_MIN_FILTER TEXTURE_MIN_LOD TEXTURE_WRAP_R TEXTURE_WRAP_S TEXTURE_WRAP_T TIMEOUT_EXPIRED TIMEOUT_IGNORED TRANSFORM_FEEDBACK TRANSFORM_FEEDBACK_ACTIVE TRANSFORM_FEEDBACK_BINDING TRANSFORM_FEEDBACK_BUFFER TRANSFORM_FEEDBACK_BUFFER_BINDING TRANSFORM_FEEDBACK_BUFFER_MODE TRANSFORM_FEEDBACK_BUFFER_SIZE TRANSFORM_FEEDBACK_BUFFER_START TRANSFORM_FEEDBACK_PAUSED TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN TRANSFORM_FEEDBACK_VARYINGS TRIANGLES TRIANGLE_FAN TRIANGLE_STRIP UNIFORM_ARRAY_STRIDE UNIFORM_BLOCK_ACTIVE_UNIFORMS UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES UNIFORM_BLOCK_BINDING UNIFORM_BLOCK_DATA_SIZE UNIFORM_BLOCK_INDEX UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER UNIFORM_BLOCK_REFERENCED_BY_VERTEX_SHADER UNIFORM_BUFFER UNIFORM_BUFFER_BINDING UNIFORM_BUFFER_OFFSET_ALIGNMENT UNIFORM_BUFFER_SIZE UNIFORM_BUFFER_START UNIFORM_IS_ROW_MAJOR UNIFORM_MATRIX_STRIDE UNIFORM_OFFSET UNIFORM_SIZE UNIFORM_TYPE UNPACK_ALIGNMENT UNPACK_COLORSPACE_CONVERSION_WEBGL UNPACK_FLIP_Y_WEBGL UNPACK_IMAGE_HEIGHT UNPACK_PREMULTIPLY_ALPHA_WEBGL UNPACK_ROW_LENGTH UNPACK_SKIP_IMAGES UNPACK_SKIP_PIXELS UNPACK_SKIP_ROWS UNSIGNALED UNSIGNED_BYTE UNSIGNED_INT UNSIGNED_INT_10F_11F_11F_REV UNSIGNED_INT_24_8 UNSIGNED_INT_2_10_10_10_REV UNSIGNED_INT_5_9_9_9_REV UNSIGNED_INT_SAMPLER_2D UNSIGNED_INT_SAMPLER_2D_ARRAY UNSIGNED_INT_SAMPLER_3D UNSIGNED_INT_SAMPLER_CUBE UNSIGNED_INT_VEC2 UNSIGNED_INT_VEC3 UNSIGNED_INT_VEC4 UNSIGNED_NORMALIZED UNSIGNED_SHORT UNSIGNED_SHORT_4_4_4_4 UNSIGNED_SHORT_5_5_5_1 UNSIGNED_SHORT_5_6_5 VALIDATE_STATUS VENDOR VERSION VERTEX_ARRAY_BINDING VERTEX_ATTRIB_ARRAY_BUFFER_BINDING VERTEX_ATTRIB_ARRAY_DIVISOR VERTEX_ATTRIB_ARRAY_ENABLED VERTEX_ATTRIB_ARRAY_INTEGER VERTEX_ATTRIB_ARRAY_NORMALIZED VERTEX_ATTRIB_ARRAY_POINTER VERTEX_ATTRIB_ARRAY_SIZE VERTEX_ATTRIB_ARRAY_STRIDE VERTEX_ATTRIB_ARRAY_TYPE VERTEX_SHADER VIEWPORT WAIT_FAILED ZERO [Symbol.toStringTag] static:ACTIVE_ATTRIBUTES static:ACTIVE_TEXTURE static:ACTIVE_UNIFORMS static:ACTIVE_UNIFORM_BLOCKS static:ALIASED_LINE_WIDTH_RANGE static:ALIASED_POINT_SIZE_RANGE static:ALPHA static:ALPHA_BITS static:ALREADY_SIGNALED static:ALWAYS static:ANY_SAMPLES_PASSED static:ANY_SAMPLES_PASSED_CONSERVATIVE static:ARRAY_BUFFER static:ARRAY_BUFFER_BINDING static:ATTACHED_SHADERS static:BACK static:BLEND static:BLEND_COLOR static:BLEND_DST_ALPHA static:BLEND_DST_RGB static:BLEND_EQUATION static:BLEND_EQUATION_ALPHA static:BLEND_EQUATION_RGB static:BLEND_SRC_ALPHA static:BLEND_SRC_RGB static:BLUE_BITS static:BOOL static:BOOL_VEC2 static:BOOL_VEC3 static:BOOL_VEC4 static:BROWSER_DEFAULT_WEBGL static:BUFFER_SIZE static:BUFFER_USAGE static:BYTE static:CCW static:CLAMP_TO_EDGE static:COLOR static:COLOR_ATTACHMENT0 static:COLOR_ATTACHMENT1 static:COLOR_ATTACHMENT10 static:COLOR_ATTACHMENT11 static:COLOR_ATTACHMENT12 static:COLOR_ATTACHMENT13 static:COLOR_ATTACHMENT14 static:COLOR_ATTACHMENT15 static:COLOR_ATTACHMENT2 static:COLOR_ATTACHMENT3 static:COLOR_ATTACHMENT4 static:COLOR_ATTACHMENT5 static:COLOR_ATTACHMENT6 static:COLOR_ATTACHMENT7 static:COLOR_ATTACHMENT8 static:COLOR_ATTACHMENT9 static:COLOR_BUFFER_BIT static:COLOR_CLEAR_VALUE static:COLOR_WRITEMASK static:COMPARE_REF_TO_TEXTURE static:COMPILE_STATUS static:COMPRESSED_TEXTURE_FORMATS static:CONDITION_SATISFIED static:CONSTANT_ALPHA static:CONSTANT_COLOR static:CONTEXT_LOST_WEBGL static:COPY_READ_BUFFER static:COPY_READ_BUFFER_BINDING static:COPY_WRITE_BUFFER static:COPY_WRITE_BUFFER_BINDING static:CULL_FACE static:CULL_FACE_MODE static:CURRENT_PROGRAM static:CURRENT_QUERY static:CURRENT_VERTEX_ATTRIB static:CW static:DECR static:DECR_WRAP static:DELETE_STATUS static:DEPTH static:DEPTH24_STENCIL8 static:DEPTH32F_STENCIL8 static:DEPTH_ATTACHMENT static:DEPTH_BITS static:DEPTH_BUFFER_BIT static:DEPTH_CLEAR_VALUE static:DEPTH_COMPONENT static:DEPTH_COMPONENT16 static:DEPTH_COMPONENT24 static:DEPTH_COMPONENT32F static:DEPTH_FUNC static:DEPTH_RANGE static:DEPTH_STENCIL static:DEPTH_STENCIL_ATTACHMENT static:DEPTH_TEST static:DEPTH_WRITEMASK static:DITHER static:DONT_CARE static:DRAW_BUFFER0 static:DRAW_BUFFER1 static:DRAW_BUFFER10 static:DRAW_BUFFER11 static:DRAW_BUFFER12 static:DRAW_BUFFER13 static:DRAW_BUFFER14 static:DRAW_BUFFER15 static:DRAW_BUFFER2 static:DRAW_BUFFER3 static:DRAW_BUFFER4 static:DRAW_BUFFER5 static:DRAW_BUFFER6 static:DRAW_BUFFER7 static:DRAW_BUFFER8 static:DRAW_BUFFER9 static:DRAW_FRAMEBUFFER static:DRAW_FRAMEBUFFER_BINDING static:DST_ALPHA static:DST_COLOR static:DYNAMIC_COPY static:DYNAMIC_DRAW static:DYNAMIC_READ static:ELEMENT_ARRAY_BUFFER static:ELEMENT_ARRAY_BUFFER_BINDING static:EQUAL static:FASTEST static:FLOAT static:FLOAT_32_UNSIGNED_INT_24_8_REV static:FLOAT_MAT2 static:FLOAT_MAT2x3 static:FLOAT_MAT2x4 static:FLOAT_MAT3 static:FLOAT_MAT3x2 static:FLOAT_MAT3x4 static:FLOAT_MAT4 static:FLOAT_MAT4x2 static:FLOAT_MAT4x3 static:FLOAT_VEC2 static:FLOAT_VEC3 static:FLOAT_VEC4 static:FRAGMENT_SHADER static:FRAGMENT_SHADER_DERIVATIVE_HINT static:FRAMEBUFFER static:FRAMEBUFFER_ATTACHMENT_ALPHA_SIZE static:FRAMEBUFFER_ATTACHMENT_BLUE_SIZE static:FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING static:FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE static:FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE static:FRAMEBUFFER_ATTACHMENT_GREEN_SIZE static:FRAMEBUFFER_ATTACHMENT_OBJECT_NAME static:FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE static:FRAMEBUFFER_ATTACHMENT_RED_SIZE static:FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE static:FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE static:FRAMEBUFFER_ATTACHMENT_TEXTURE_LAYER static:FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL static:FRAMEBUFFER_BINDING static:FRAMEBUFFER_COMPLETE static:FRAMEBUFFER_DEFAULT static:FRAMEBUFFER_INCOMPLETE_ATTACHMENT static:FRAMEBUFFER_INCOMPLETE_DIMENSIONS static:FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT static:FRAMEBUFFER_INCOMPLETE_MULTISAMPLE static:FRAMEBUFFER_UNSUPPORTED static:FRONT static:FRONT_AND_BACK static:FRONT_FACE static:FUNC_ADD static:FUNC_REVERSE_SUBTRACT static:FUNC_SUBTRACT static:GENERATE_MIPMAP_HINT static:GEQUAL static:GREATER static:GREEN_BITS static:HALF_FLOAT static:HIGH_FLOAT static:HIGH_INT static:IMPLEMENTATION_COLOR_READ_FORMAT static:IMPLEMENTATION_COLOR_READ_TYPE static:INCR static:INCR_WRAP static:INT static:INTERLEAVED_ATTRIBS static:INT_2_10_10_10_REV static:INT_SAMPLER_2D static:INT_SAMPLER_2D_ARRAY static:INT_SAMPLER_3D static:INT_SAMPLER_CUBE static:INT_VEC2 static:INT_VEC3 static:INT_VEC4 static:INVALID_ENUM static:INVALID_FRAMEBUFFER_OPERATION static:INVALID_INDEX static:INVALID_OPERATION static:INVALID_VALUE static:INVERT static:KEEP static:LEQUAL static:LESS static:LINEAR static:LINEAR_MIPMAP_LINEAR static:LINEAR_MIPMAP_NEAREST static:LINES static:LINE_LOOP static:LINE_STRIP static:LINE_WIDTH static:LINK_STATUS static:LOW_FLOAT static:LOW_INT static:LUMINANCE static:LUMINANCE_ALPHA static:MAX static:MAX_3D_TEXTURE_SIZE static:MAX_ARRAY_TEXTURE_LAYERS static:MAX_CLIENT_WAIT_TIMEOUT_WEBGL static:MAX_COLOR_ATTACHMENTS static:MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS static:MAX_COMBINED_TEXTURE_IMAGE_UNITS static:MAX_COMBINED_UNIFORM_BLOCKS static:MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS static:MAX_CUBE_MAP_TEXTURE_SIZE static:MAX_DRAW_BUFFERS static:MAX_ELEMENTS_INDICES static:MAX_ELEMENTS_VERTICES static:MAX_ELEMENT_INDEX static:MAX_FRAGMENT_INPUT_COMPONENTS static:MAX_FRAGMENT_UNIFORM_BLOCKS static:MAX_FRAGMENT_UNIFORM_COMPONENTS static:MAX_FRAGMENT_UNIFORM_VECTORS static:MAX_PROGRAM_TEXEL_OFFSET static:MAX_RENDERBUFFER_SIZE static:MAX_SAMPLES static:MAX_SERVER_WAIT_TIMEOUT static:MAX_TEXTURE_IMAGE_UNITS static:MAX_TEXTURE_LOD_BIAS static:MAX_TEXTURE_SIZE static:MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS static:MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS static:MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS static:MAX_UNIFORM_BLOCK_SIZE static:MAX_UNIFORM_BUFFER_BINDINGS static:MAX_VARYING_COMPONENTS static:MAX_VARYING_VECTORS static:MAX_VERTEX_ATTRIBS static:MAX_VERTEX_OUTPUT_COMPONENTS static:MAX_VERTEX_TEXTURE_IMAGE_UNITS static:MAX_VERTEX_UNIFORM_BLOCKS static:MAX_VERTEX_UNIFORM_COMPONENTS static:MAX_VERTEX_UNIFORM_VECTORS static:MAX_VIEWPORT_DIMS static:MEDIUM_FLOAT static:MEDIUM_INT static:MIN static:MIN_PROGRAM_TEXEL_OFFSET static:MIRRORED_REPEAT static:NEAREST static:NEAREST_MIPMAP_LINEAR static:NEAREST_MIPMAP_NEAREST static:NEVER static:NICEST static:NONE static:NOTEQUAL static:NO_ERROR static:OBJECT_TYPE static:ONE static:ONE_MINUS_CONSTANT_ALPHA static:ONE_MINUS_CONSTANT_COLOR static:ONE_MINUS_DST_ALPHA static:ONE_MINUS_DST_COLOR static:ONE_MINUS_SRC_ALPHA static:ONE_MINUS_SRC_COLOR static:OUT_OF_MEMORY static:PACK_ALIGNMENT static:PACK_ROW_LENGTH static:PACK_SKIP_PIXELS static:PACK_SKIP_ROWS static:PIXEL_PACK_BUFFER static:PIXEL_PACK_BUFFER_BINDING static:PIXEL_UNPACK_BUFFER static:PIXEL_UNPACK_BUFFER_BINDING static:POINTS static:POLYGON_OFFSET_FACTOR static:POLYGON_OFFSET_FILL static:POLYGON_OFFSET_UNITS static:QUERY_RESULT static:QUERY_RESULT_AVAILABLE static:R11F_G11F_B10F static:R16F static:R16I static:R16UI static:R32F static:R32I static:R32UI static:R8 static:R8I static:R8UI static:R8_SNORM static:RASTERIZER_DISCARD static:READ_BUFFER static:READ_FRAMEBUFFER static:READ_FRAMEBUFFER_BINDING static:RED static:RED_BITS static:RED_INTEGER static:RENDERBUFFER static:RENDERBUFFER_ALPHA_SIZE static:RENDERBUFFER_BINDING static:RENDERBUFFER_BLUE_SIZE static:RENDERBUFFER_DEPTH_SIZE static:RENDERBUFFER_GREEN_SIZE static:RENDERBUFFER_HEIGHT static:RENDERBUFFER_INTERNAL_FORMAT static:RENDERBUFFER_RED_SIZE static:RENDERBUFFER_SAMPLES static:RENDERBUFFER_STENCIL_SIZE static:RENDERBUFFER_WIDTH static:RENDERER static:REPEAT static:REPLACE static:RG static:RG16F static:RG16I static:RG16UI static:RG32F static:RG32I static:RG32UI static:RG8 static:RG8I static:RG8UI static:RG8_SNORM static:RGB static:RGB10_A2 static:RGB10_A2UI static:RGB16F static:RGB16I static:RGB16UI static:RGB32F static:RGB32I static:RGB32UI static:RGB565 static:RGB5_A1 static:RGB8 static:RGB8I static:RGB8UI static:RGB8_SNORM static:RGB9_E5 static:RGBA static:RGBA16F static:RGBA16I static:RGBA16UI static:RGBA32F static:RGBA32I static:RGBA32UI static:RGBA4 static:RGBA8 static:RGBA8I static:RGBA8UI static:RGBA8_SNORM static:RGBA_INTEGER static:RGB_INTEGER static:RG_INTEGER static:SAMPLER_2D static:SAMPLER_2D_ARRAY static:SAMPLER_2D_ARRAY_SHADOW static:SAMPLER_2D_SHADOW static:SAMPLER_3D static:SAMPLER_BINDING static:SAMPLER_CUBE static:SAMPLER_CUBE_SHADOW static:SAMPLES static:SAMPLE_ALPHA_TO_COVERAGE static:SAMPLE_BUFFERS static:SAMPLE_COVERAGE static:SAMPLE_COVERAGE_INVERT static:SAMPLE_COVERAGE_VALUE static:SCISSOR_BOX static:SCISSOR_TEST static:SEPARATE_ATTRIBS static:SHADER_TYPE static:SHADING_LANGUAGE_VERSION static:SHORT static:SIGNALED static:SIGNED_NORMALIZED static:SRC_ALPHA static:SRC_ALPHA_SATURATE static:SRC_COLOR static:SRGB static:SRGB8 static:SRGB8_ALPHA8 static:STATIC_COPY static:STATIC_DRAW static:STATIC_READ static:STENCIL static:STENCIL_ATTACHMENT static:STENCIL_BACK_FAIL static:STENCIL_BACK_FUNC static:STENCIL_BACK_PASS_DEPTH_FAIL static:STENCIL_BACK_PASS_DEPTH_PASS static:STENCIL_BACK_REF static:STENCIL_BACK_VALUE_MASK static:STENCIL_BACK_WRITEMASK static:STENCIL_BITS static:STENCIL_BUFFER_BIT static:STENCIL_CLEAR_VALUE static:STENCIL_FAIL static:STENCIL_FUNC static:STENCIL_INDEX8 static:STENCIL_PASS_DEPTH_FAIL static:STENCIL_PASS_DEPTH_PASS static:STENCIL_REF static:STENCIL_TEST static:STENCIL_VALUE_MASK static:STENCIL_WRITEMASK static:STREAM_COPY static:STREAM_DRAW static:STREAM_READ static:SUBPIXEL_BITS static:SYNC_CONDITION static:SYNC_FENCE static:SYNC_FLAGS static:SYNC_FLUSH_COMMANDS_BIT static:SYNC_GPU_COMMANDS_COMPLETE static:SYNC_STATUS static:TEXTURE static:TEXTURE0 static:TEXTURE1 static:TEXTURE10 static:TEXTURE11 static:TEXTURE12 static:TEXTURE13 static:TEXTURE14 static:TEXTURE15 static:TEXTURE16 static:TEXTURE17 static:TEXTURE18 static:TEXTURE19 static:TEXTURE2 static:TEXTURE20 static:TEXTURE21 static:TEXTURE22 static:TEXTURE23 static:TEXTURE24 static:TEXTURE25 static:TEXTURE26 static:TEXTURE27 static:TEXTURE28 static:TEXTURE29 static:TEXTURE3 static:TEXTURE30 static:TEXTURE31 static:TEXTURE4 static:TEXTURE5 static:TEXTURE6 static:TEXTURE7 static:TEXTURE8 static:TEXTURE9 static:TEXTURE_2D static:TEXTURE_2D_ARRAY static:TEXTURE_3D static:TEXTURE_BASE_LEVEL static:TEXTURE_BINDING_2D static:TEXTURE_BINDING_2D_ARRAY static:TEXTURE_BINDING_3D static:TEXTURE_BINDING_CUBE_MAP static:TEXTURE_COMPARE_FUNC static:TEXTURE_COMPARE_MODE static:TEXTURE_CUBE_MAP static:TEXTURE_CUBE_MAP_NEGATIVE_X static:TEXTURE_CUBE_MAP_NEGATIVE_Y static:TEXTURE_CUBE_MAP_NEGATIVE_Z static:TEXTURE_CUBE_MAP_POSITIVE_X static:TEXTURE_CUBE_MAP_POSITIVE_Y static:TEXTURE_CUBE_MAP_POSITIVE_Z static:TEXTURE_IMMUTABLE_FORMAT static:TEXTURE_IMMUTABLE_LEVELS static:TEXTURE_MAG_FILTER static:TEXTURE_MAX_LEVEL static:TEXTURE_MAX_LOD static:TEXTURE_MIN_FILTER static:TEXTURE_MIN_LOD static:TEXTURE_WRAP_R static:TEXTURE_WRAP_S static:TEXTURE_WRAP_T static:TIMEOUT_EXPIRED static:TIMEOUT_IGNORED static:TRANSFORM_FEEDBACK static:TRANSFORM_FEEDBACK_ACTIVE static:TRANSFORM_FEEDBACK_BINDING static:TRANSFORM_FEEDBACK_BUFFER static:TRANSFORM_FEEDBACK_BUFFER_BINDING static:TRANSFORM_FEEDBACK_BUFFER_MODE static:TRANSFORM_FEEDBACK_BUFFER_SIZE static:TRANSFORM_FEEDBACK_BUFFER_START static:TRANSFORM_FEEDBACK_PAUSED static:TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN static:TRANSFORM_FEEDBACK_VARYINGS static:TRIANGLES static:TRIANGLE_FAN static:TRIANGLE_STRIP static:UNIFORM_ARRAY_STRIDE static:UNIFORM_BLOCK_ACTIVE_UNIFORMS static:UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES static:UNIFORM_BLOCK_BINDING static:UNIFORM_BLOCK_DATA_SIZE static:UNIFORM_BLOCK_INDEX static:UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER static:UNIFORM_BLOCK_REFERENCED_BY_VERTEX_SHADER static:UNIFORM_BUFFER static:UNIFORM_BUFFER_BINDING static:UNIFORM_BUFFER_OFFSET_ALIGNMENT static:UNIFORM_BUFFER_SIZE static:UNIFORM_BUFFER_START static:UNIFORM_IS_ROW_MAJOR static:UNIFORM_MATRIX_STRIDE static:UNIFORM_OFFSET static:UNIFORM_SIZE static:UNIFORM_TYPE static:UNPACK_ALIGNMENT static:UNPACK_COLORSPACE_CONVERSION_WEBGL static:UNPACK_FLIP_Y_WEBGL static:UNPACK_IMAGE_HEIGHT static:UNPACK_PREMULTIPLY_ALPHA_WEBGL static:UNPACK_ROW_LENGTH static:UNPACK_SKIP_IMAGES static:UNPACK_SKIP_PIXELS static:UNPACK_SKIP_ROWS static:UNSIGNALED static:UNSIGNED_BYTE static:UNSIGNED_INT static:UNSIGNED_INT_10F_11F_11F_REV static:UNSIGNED_INT_24_8 static:UNSIGNED_INT_2_10_10_10_REV static:UNSIGNED_INT_5_9_9_9_REV static:UNSIGNED_INT_SAMPLER_2D static:UNSIGNED_INT_SAMPLER_2D_ARRAY static:UNSIGNED_INT_SAMPLER_3D static:UNSIGNED_INT_SAMPLER_CUBE static:UNSIGNED_INT_VEC2 static:UNSIGNED_INT_VEC3 static:UNSIGNED_INT_VEC4 static:UNSIGNED_NORMALIZED static:UNSIGNED_SHORT static:UNSIGNED_SHORT_4_4_4_4 static:UNSIGNED_SHORT_5_5_5_1 static:UNSIGNED_SHORT_5_6_5 static:VALIDATE_STATUS static:VENDOR static:VERSION static:VERTEX_ARRAY_BINDING static:VERTEX_ATTRIB_ARRAY_BUFFER_BINDING static:VERTEX_ATTRIB_ARRAY_DIVISOR static:VERTEX_ATTRIB_ARRAY_ENABLED static:VERTEX_ATTRIB_ARRAY_INTEGER static:VERTEX_ATTRIB_ARRAY_NORMALIZED static:VERTEX_ATTRIB_ARRAY_POINTER static:VERTEX_ATTRIB_ARRAY_SIZE static:VERTEX_ATTRIB_ARRAY_STRIDE static:VERTEX_ATTRIB_ARRAY_TYPE static:VERTEX_SHADER static:VIEWPORT static:WAIT_FAILED static:ZERO | C: drawingBufferFormat drawingBufferStorage makeXRCompatible texElementSubImage2D | CF: unpackColorSpace | CFS: activeTexture attachShader beginQuery beginTransformFeedback bindAttribLocation bindBuffer bindBufferBase bindBufferRange bindFramebuffer bindRenderbuffer bindSampler bindTexture bindTransformFeedback bindVertexArray blendColor blendEquation blendEquationSeparate blendFunc blendFuncSeparate blitFramebuffer bufferData bufferSubData canvas checkFramebufferStatus clear clearBufferfi clearBufferfv clearBufferiv clearBufferuiv clearColor clearDepth clearStencil clientWaitSync colorMask compileShader compressedTexImage2D compressedTexImage3D compressedTexSubImage2D compressedTexSubImage3D copyBufferSubData copyTexImage2D copyTexSubImage2D copyTexSubImage3D createBuffer createFramebuffer createProgram createQuery createRenderbuffer createSampler createShader createTexture createTransformFeedback createVertexArray cullFace deleteBuffer deleteFramebuffer deleteProgram deleteQuery deleteRenderbuffer deleteSampler deleteShader deleteSync deleteTexture deleteTransformFeedback deleteVertexArray depthFunc depthMask depthRange detachShader disable disableVertexAttribArray drawArrays drawArraysInstanced drawBuffers drawElements drawElementsInstanced drawRangeElements drawingBufferColorSpace drawingBufferHeight drawingBufferWidth enable enableVertexAttribArray endQuery endTransformFeedback fenceSync finish flush framebufferRenderbuffer framebufferTexture2D framebufferTextureLayer frontFace generateMipmap getActiveAttrib getActiveUniform getActiveUniformBlockName getActiveUniformBlockParameter getActiveUniforms getAttachedShaders getAttribLocation getBufferParameter getBufferSubData getContextAttributes getError getExtension getFragDataLocation getFramebufferAttachmentParameter getIndexedParameter getInternalformatParameter getParameter getProgramInfoLog getProgramParameter getQuery getQueryParameter getRenderbufferParameter getSamplerParameter getShaderInfoLog getShaderParameter getShaderPrecisionFormat getShaderSource getSupportedExtensions getSyncParameter getTexParameter getTransformFeedbackVarying getUniform getUniformBlockIndex getUniformIndices getUniformLocation getVertexAttrib getVertexAttribOffset hint invalidateFramebuffer invalidateSubFramebuffer isBuffer isContextLost isEnabled isFramebuffer isProgram isQuery isRenderbuffer isSampler isShader isSync isTexture isTransformFeedback isVertexArray lineWidth linkProgram pauseTransformFeedback pixelStorei polygonOffset readBuffer readPixels renderbufferStorage renderbufferStorageMultisample resumeTransformFeedback sampleCoverage samplerParameterf samplerParameteri scissor shaderSource stencilFunc stencilFuncSeparate stencilMask stencilMaskSeparate stencilOp stencilOpSeparate texImage2D texImage3D texParameterf texParameteri texStorage2D texStorage3D texSubImage2D texSubImage3D transformFeedbackVaryings uniform1f uniform1fv uniform1i uniform1iv uniform1ui uniform1uiv uniform2f uniform2fv uniform2i uniform2iv uniform2ui uniform2uiv uniform3f uniform3fv uniform3i uniform3iv uniform3ui uniform3uiv uniform4f uniform4fv uniform4i uniform4iv uniform4ui uniform4uiv uniformBlockBinding uniformMatrix2fv uniformMatrix2x3fv uniformMatrix2x4fv uniformMatrix3fv uniformMatrix3x2fv uniformMatrix3x4fv uniformMatrix4fv uniformMatrix4x2fv uniformMatrix4x3fv useProgram validateProgram vertexAttrib1f vertexAttrib1fv vertexAttrib2f vertexAttrib2fv vertexAttrib3f vertexAttrib3fv vertexAttrib4f vertexAttrib4fv vertexAttribDivisor vertexAttribI4i vertexAttribI4iv vertexAttribI4ui vertexAttribI4uiv vertexAttribIPointer vertexAttribPointer viewport waitSync
+WebGLActiveInfo CFS | ?: [Symbol.toStringTag] | CFS: name size type
+WebGLBuffer CFS | ?: [Symbol.toStringTag]
+WebGLContextEvent CFS | ?: [Symbol.toStringTag] | CFS: statusMessage
+WebGLFramebuffer CFS | ?: [Symbol.toStringTag]
+WebGLObject C | ?: [Symbol.toStringTag]
+WebGLProgram CFS | ?: [Symbol.toStringTag]
+WebGLQuery CFS | ?: [Symbol.toStringTag]
+WebGLRenderbuffer CFS | ?: [Symbol.toStringTag]
+WebGLRenderingContext CFS | ?: ACTIVE_ATTRIBUTES ACTIVE_TEXTURE ACTIVE_UNIFORMS ALIASED_LINE_WIDTH_RANGE ALIASED_POINT_SIZE_RANGE ALPHA ALPHA_BITS ALWAYS ARRAY_BUFFER ARRAY_BUFFER_BINDING ATTACHED_SHADERS BACK BLEND BLEND_COLOR BLEND_DST_ALPHA BLEND_DST_RGB BLEND_EQUATION BLEND_EQUATION_ALPHA BLEND_EQUATION_RGB BLEND_SRC_ALPHA BLEND_SRC_RGB BLUE_BITS BOOL BOOL_VEC2 BOOL_VEC3 BOOL_VEC4 BROWSER_DEFAULT_WEBGL BUFFER_SIZE BUFFER_USAGE BYTE CCW CLAMP_TO_EDGE COLOR_ATTACHMENT0 COLOR_BUFFER_BIT COLOR_CLEAR_VALUE COLOR_WRITEMASK COMPILE_STATUS COMPRESSED_TEXTURE_FORMATS CONSTANT_ALPHA CONSTANT_COLOR CONTEXT_LOST_WEBGL CULL_FACE CULL_FACE_MODE CURRENT_PROGRAM CURRENT_VERTEX_ATTRIB CW DECR DECR_WRAP DELETE_STATUS DEPTH_ATTACHMENT DEPTH_BITS DEPTH_BUFFER_BIT DEPTH_CLEAR_VALUE DEPTH_COMPONENT DEPTH_COMPONENT16 DEPTH_FUNC DEPTH_RANGE DEPTH_STENCIL DEPTH_STENCIL_ATTACHMENT DEPTH_TEST DEPTH_WRITEMASK DITHER DONT_CARE DST_ALPHA DST_COLOR DYNAMIC_DRAW ELEMENT_ARRAY_BUFFER ELEMENT_ARRAY_BUFFER_BINDING EQUAL FASTEST FLOAT FLOAT_MAT2 FLOAT_MAT3 FLOAT_MAT4 FLOAT_VEC2 FLOAT_VEC3 FLOAT_VEC4 FRAGMENT_SHADER FRAMEBUFFER FRAMEBUFFER_ATTACHMENT_OBJECT_NAME FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL FRAMEBUFFER_BINDING FRAMEBUFFER_COMPLETE FRAMEBUFFER_INCOMPLETE_ATTACHMENT FRAMEBUFFER_INCOMPLETE_DIMENSIONS FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT FRAMEBUFFER_UNSUPPORTED FRONT FRONT_AND_BACK FRONT_FACE FUNC_ADD FUNC_REVERSE_SUBTRACT FUNC_SUBTRACT GENERATE_MIPMAP_HINT GEQUAL GREATER GREEN_BITS HIGH_FLOAT HIGH_INT IMPLEMENTATION_COLOR_READ_FORMAT IMPLEMENTATION_COLOR_READ_TYPE INCR INCR_WRAP INT INT_VEC2 INT_VEC3 INT_VEC4 INVALID_ENUM INVALID_FRAMEBUFFER_OPERATION INVALID_OPERATION INVALID_VALUE INVERT KEEP LEQUAL LESS LINEAR LINEAR_MIPMAP_LINEAR LINEAR_MIPMAP_NEAREST LINES LINE_LOOP LINE_STRIP LINE_WIDTH LINK_STATUS LOW_FLOAT LOW_INT LUMINANCE LUMINANCE_ALPHA MAX_COMBINED_TEXTURE_IMAGE_UNITS MAX_CUBE_MAP_TEXTURE_SIZE MAX_FRAGMENT_UNIFORM_VECTORS MAX_RENDERBUFFER_SIZE MAX_TEXTURE_IMAGE_UNITS MAX_TEXTURE_SIZE MAX_VARYING_VECTORS MAX_VERTEX_ATTRIBS MAX_VERTEX_TEXTURE_IMAGE_UNITS MAX_VERTEX_UNIFORM_VECTORS MAX_VIEWPORT_DIMS MEDIUM_FLOAT MEDIUM_INT MIRRORED_REPEAT NEAREST NEAREST_MIPMAP_LINEAR NEAREST_MIPMAP_NEAREST NEVER NICEST NONE NOTEQUAL NO_ERROR ONE ONE_MINUS_CONSTANT_ALPHA ONE_MINUS_CONSTANT_COLOR ONE_MINUS_DST_ALPHA ONE_MINUS_DST_COLOR ONE_MINUS_SRC_ALPHA ONE_MINUS_SRC_COLOR OUT_OF_MEMORY PACK_ALIGNMENT POINTS POLYGON_OFFSET_FACTOR POLYGON_OFFSET_FILL POLYGON_OFFSET_UNITS RED_BITS RENDERBUFFER RENDERBUFFER_ALPHA_SIZE RENDERBUFFER_BINDING RENDERBUFFER_BLUE_SIZE RENDERBUFFER_DEPTH_SIZE RENDERBUFFER_GREEN_SIZE RENDERBUFFER_HEIGHT RENDERBUFFER_INTERNAL_FORMAT RENDERBUFFER_RED_SIZE RENDERBUFFER_STENCIL_SIZE RENDERBUFFER_WIDTH RENDERER REPEAT REPLACE RGB RGB565 RGB5_A1 RGB8 RGBA RGBA4 RGBA8 SAMPLER_2D SAMPLER_CUBE SAMPLES SAMPLE_ALPHA_TO_COVERAGE SAMPLE_BUFFERS SAMPLE_COVERAGE SAMPLE_COVERAGE_INVERT SAMPLE_COVERAGE_VALUE SCISSOR_BOX SCISSOR_TEST SHADER_TYPE SHADING_LANGUAGE_VERSION SHORT SRC_ALPHA SRC_ALPHA_SATURATE SRC_COLOR STATIC_DRAW STENCIL_ATTACHMENT STENCIL_BACK_FAIL STENCIL_BACK_FUNC STENCIL_BACK_PASS_DEPTH_FAIL STENCIL_BACK_PASS_DEPTH_PASS STENCIL_BACK_REF STENCIL_BACK_VALUE_MASK STENCIL_BACK_WRITEMASK STENCIL_BITS STENCIL_BUFFER_BIT STENCIL_CLEAR_VALUE STENCIL_FAIL STENCIL_FUNC STENCIL_INDEX8 STENCIL_PASS_DEPTH_FAIL STENCIL_PASS_DEPTH_PASS STENCIL_REF STENCIL_TEST STENCIL_VALUE_MASK STENCIL_WRITEMASK STREAM_DRAW SUBPIXEL_BITS TEXTURE TEXTURE0 TEXTURE1 TEXTURE10 TEXTURE11 TEXTURE12 TEXTURE13 TEXTURE14 TEXTURE15 TEXTURE16 TEXTURE17 TEXTURE18 TEXTURE19 TEXTURE2 TEXTURE20 TEXTURE21 TEXTURE22 TEXTURE23 TEXTURE24 TEXTURE25 TEXTURE26 TEXTURE27 TEXTURE28 TEXTURE29 TEXTURE3 TEXTURE30 TEXTURE31 TEXTURE4 TEXTURE5 TEXTURE6 TEXTURE7 TEXTURE8 TEXTURE9 TEXTURE_2D TEXTURE_BINDING_2D TEXTURE_BINDING_CUBE_MAP TEXTURE_CUBE_MAP TEXTURE_CUBE_MAP_NEGATIVE_X TEXTURE_CUBE_MAP_NEGATIVE_Y TEXTURE_CUBE_MAP_NEGATIVE_Z TEXTURE_CUBE_MAP_POSITIVE_X TEXTURE_CUBE_MAP_POSITIVE_Y TEXTURE_CUBE_MAP_POSITIVE_Z TEXTURE_MAG_FILTER TEXTURE_MIN_FILTER TEXTURE_WRAP_S TEXTURE_WRAP_T TRIANGLES TRIANGLE_FAN TRIANGLE_STRIP UNPACK_ALIGNMENT UNPACK_COLORSPACE_CONVERSION_WEBGL UNPACK_FLIP_Y_WEBGL UNPACK_PREMULTIPLY_ALPHA_WEBGL UNSIGNED_BYTE UNSIGNED_INT UNSIGNED_SHORT UNSIGNED_SHORT_4_4_4_4 UNSIGNED_SHORT_5_5_5_1 UNSIGNED_SHORT_5_6_5 VALIDATE_STATUS VENDOR VERSION VERTEX_ATTRIB_ARRAY_BUFFER_BINDING VERTEX_ATTRIB_ARRAY_ENABLED VERTEX_ATTRIB_ARRAY_NORMALIZED VERTEX_ATTRIB_ARRAY_POINTER VERTEX_ATTRIB_ARRAY_SIZE VERTEX_ATTRIB_ARRAY_STRIDE VERTEX_ATTRIB_ARRAY_TYPE VERTEX_SHADER VIEWPORT ZERO [Symbol.toStringTag] static:ACTIVE_ATTRIBUTES static:ACTIVE_TEXTURE static:ACTIVE_UNIFORMS static:ALIASED_LINE_WIDTH_RANGE static:ALIASED_POINT_SIZE_RANGE static:ALPHA static:ALPHA_BITS static:ALWAYS static:ARRAY_BUFFER static:ARRAY_BUFFER_BINDING static:ATTACHED_SHADERS static:BACK static:BLEND static:BLEND_COLOR static:BLEND_DST_ALPHA static:BLEND_DST_RGB static:BLEND_EQUATION static:BLEND_EQUATION_ALPHA static:BLEND_EQUATION_RGB static:BLEND_SRC_ALPHA static:BLEND_SRC_RGB static:BLUE_BITS static:BOOL static:BOOL_VEC2 static:BOOL_VEC3 static:BOOL_VEC4 static:BROWSER_DEFAULT_WEBGL static:BUFFER_SIZE static:BUFFER_USAGE static:BYTE static:CCW static:CLAMP_TO_EDGE static:COLOR_ATTACHMENT0 static:COLOR_BUFFER_BIT static:COLOR_CLEAR_VALUE static:COLOR_WRITEMASK static:COMPILE_STATUS static:COMPRESSED_TEXTURE_FORMATS static:CONSTANT_ALPHA static:CONSTANT_COLOR static:CONTEXT_LOST_WEBGL static:CULL_FACE static:CULL_FACE_MODE static:CURRENT_PROGRAM static:CURRENT_VERTEX_ATTRIB static:CW static:DECR static:DECR_WRAP static:DELETE_STATUS static:DEPTH_ATTACHMENT static:DEPTH_BITS static:DEPTH_BUFFER_BIT static:DEPTH_CLEAR_VALUE static:DEPTH_COMPONENT static:DEPTH_COMPONENT16 static:DEPTH_FUNC static:DEPTH_RANGE static:DEPTH_STENCIL static:DEPTH_STENCIL_ATTACHMENT static:DEPTH_TEST static:DEPTH_WRITEMASK static:DITHER static:DONT_CARE static:DST_ALPHA static:DST_COLOR static:DYNAMIC_DRAW static:ELEMENT_ARRAY_BUFFER static:ELEMENT_ARRAY_BUFFER_BINDING static:EQUAL static:FASTEST static:FLOAT static:FLOAT_MAT2 static:FLOAT_MAT3 static:FLOAT_MAT4 static:FLOAT_VEC2 static:FLOAT_VEC3 static:FLOAT_VEC4 static:FRAGMENT_SHADER static:FRAMEBUFFER static:FRAMEBUFFER_ATTACHMENT_OBJECT_NAME static:FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE static:FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE static:FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL static:FRAMEBUFFER_BINDING static:FRAMEBUFFER_COMPLETE static:FRAMEBUFFER_INCOMPLETE_ATTACHMENT static:FRAMEBUFFER_INCOMPLETE_DIMENSIONS static:FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT static:FRAMEBUFFER_UNSUPPORTED static:FRONT static:FRONT_AND_BACK static:FRONT_FACE static:FUNC_ADD static:FUNC_REVERSE_SUBTRACT static:FUNC_SUBTRACT static:GENERATE_MIPMAP_HINT static:GEQUAL static:GREATER static:GREEN_BITS static:HIGH_FLOAT static:HIGH_INT static:IMPLEMENTATION_COLOR_READ_FORMAT static:IMPLEMENTATION_COLOR_READ_TYPE static:INCR static:INCR_WRAP static:INT static:INT_VEC2 static:INT_VEC3 static:INT_VEC4 static:INVALID_ENUM static:INVALID_FRAMEBUFFER_OPERATION static:INVALID_OPERATION static:INVALID_VALUE static:INVERT static:KEEP static:LEQUAL static:LESS static:LINEAR static:LINEAR_MIPMAP_LINEAR static:LINEAR_MIPMAP_NEAREST static:LINES static:LINE_LOOP static:LINE_STRIP static:LINE_WIDTH static:LINK_STATUS static:LOW_FLOAT static:LOW_INT static:LUMINANCE static:LUMINANCE_ALPHA static:MAX_COMBINED_TEXTURE_IMAGE_UNITS static:MAX_CUBE_MAP_TEXTURE_SIZE static:MAX_FRAGMENT_UNIFORM_VECTORS static:MAX_RENDERBUFFER_SIZE static:MAX_TEXTURE_IMAGE_UNITS static:MAX_TEXTURE_SIZE static:MAX_VARYING_VECTORS static:MAX_VERTEX_ATTRIBS static:MAX_VERTEX_TEXTURE_IMAGE_UNITS static:MAX_VERTEX_UNIFORM_VECTORS static:MAX_VIEWPORT_DIMS static:MEDIUM_FLOAT static:MEDIUM_INT static:MIRRORED_REPEAT static:NEAREST static:NEAREST_MIPMAP_LINEAR static:NEAREST_MIPMAP_NEAREST static:NEVER static:NICEST static:NONE static:NOTEQUAL static:NO_ERROR static:ONE static:ONE_MINUS_CONSTANT_ALPHA static:ONE_MINUS_CONSTANT_COLOR static:ONE_MINUS_DST_ALPHA static:ONE_MINUS_DST_COLOR static:ONE_MINUS_SRC_ALPHA static:ONE_MINUS_SRC_COLOR static:OUT_OF_MEMORY static:PACK_ALIGNMENT static:POINTS static:POLYGON_OFFSET_FACTOR static:POLYGON_OFFSET_FILL static:POLYGON_OFFSET_UNITS static:RED_BITS static:RENDERBUFFER static:RENDERBUFFER_ALPHA_SIZE static:RENDERBUFFER_BINDING static:RENDERBUFFER_BLUE_SIZE static:RENDERBUFFER_DEPTH_SIZE static:RENDERBUFFER_GREEN_SIZE static:RENDERBUFFER_HEIGHT static:RENDERBUFFER_INTERNAL_FORMAT static:RENDERBUFFER_RED_SIZE static:RENDERBUFFER_STENCIL_SIZE static:RENDERBUFFER_WIDTH static:RENDERER static:REPEAT static:REPLACE static:RGB static:RGB565 static:RGB5_A1 static:RGB8 static:RGBA static:RGBA4 static:RGBA8 static:SAMPLER_2D static:SAMPLER_CUBE static:SAMPLES static:SAMPLE_ALPHA_TO_COVERAGE static:SAMPLE_BUFFERS static:SAMPLE_COVERAGE static:SAMPLE_COVERAGE_INVERT static:SAMPLE_COVERAGE_VALUE static:SCISSOR_BOX static:SCISSOR_TEST static:SHADER_TYPE static:SHADING_LANGUAGE_VERSION static:SHORT static:SRC_ALPHA static:SRC_ALPHA_SATURATE static:SRC_COLOR static:STATIC_DRAW static:STENCIL_ATTACHMENT static:STENCIL_BACK_FAIL static:STENCIL_BACK_FUNC static:STENCIL_BACK_PASS_DEPTH_FAIL static:STENCIL_BACK_PASS_DEPTH_PASS static:STENCIL_BACK_REF static:STENCIL_BACK_VALUE_MASK static:STENCIL_BACK_WRITEMASK static:STENCIL_BITS static:STENCIL_BUFFER_BIT static:STENCIL_CLEAR_VALUE static:STENCIL_FAIL static:STENCIL_FUNC static:STENCIL_INDEX8 static:STENCIL_PASS_DEPTH_FAIL static:STENCIL_PASS_DEPTH_PASS static:STENCIL_REF static:STENCIL_TEST static:STENCIL_VALUE_MASK static:STENCIL_WRITEMASK static:STREAM_DRAW static:SUBPIXEL_BITS static:TEXTURE static:TEXTURE0 static:TEXTURE1 static:TEXTURE10 static:TEXTURE11 static:TEXTURE12 static:TEXTURE13 static:TEXTURE14 static:TEXTURE15 static:TEXTURE16 static:TEXTURE17 static:TEXTURE18 static:TEXTURE19 static:TEXTURE2 static:TEXTURE20 static:TEXTURE21 static:TEXTURE22 static:TEXTURE23 static:TEXTURE24 static:TEXTURE25 static:TEXTURE26 static:TEXTURE27 static:TEXTURE28 static:TEXTURE29 static:TEXTURE3 static:TEXTURE30 static:TEXTURE31 static:TEXTURE4 static:TEXTURE5 static:TEXTURE6 static:TEXTURE7 static:TEXTURE8 static:TEXTURE9 static:TEXTURE_2D static:TEXTURE_BINDING_2D static:TEXTURE_BINDING_CUBE_MAP static:TEXTURE_CUBE_MAP static:TEXTURE_CUBE_MAP_NEGATIVE_X static:TEXTURE_CUBE_MAP_NEGATIVE_Y static:TEXTURE_CUBE_MAP_NEGATIVE_Z static:TEXTURE_CUBE_MAP_POSITIVE_X static:TEXTURE_CUBE_MAP_POSITIVE_Y static:TEXTURE_CUBE_MAP_POSITIVE_Z static:TEXTURE_MAG_FILTER static:TEXTURE_MIN_FILTER static:TEXTURE_WRAP_S static:TEXTURE_WRAP_T static:TRIANGLES static:TRIANGLE_FAN static:TRIANGLE_STRIP static:UNPACK_ALIGNMENT static:UNPACK_COLORSPACE_CONVERSION_WEBGL static:UNPACK_FLIP_Y_WEBGL static:UNPACK_PREMULTIPLY_ALPHA_WEBGL static:UNSIGNED_BYTE static:UNSIGNED_INT static:UNSIGNED_SHORT static:UNSIGNED_SHORT_4_4_4_4 static:UNSIGNED_SHORT_5_5_5_1 static:UNSIGNED_SHORT_5_6_5 static:VALIDATE_STATUS static:VENDOR static:VERSION static:VERTEX_ATTRIB_ARRAY_BUFFER_BINDING static:VERTEX_ATTRIB_ARRAY_ENABLED static:VERTEX_ATTRIB_ARRAY_NORMALIZED static:VERTEX_ATTRIB_ARRAY_POINTER static:VERTEX_ATTRIB_ARRAY_SIZE static:VERTEX_ATTRIB_ARRAY_STRIDE static:VERTEX_ATTRIB_ARRAY_TYPE static:VERTEX_SHADER static:VIEWPORT static:ZERO | C: drawingBufferFormat drawingBufferStorage makeXRCompatible texElementSubImage2D | CF: unpackColorSpace | CFS: activeTexture attachShader bindAttribLocation bindBuffer bindFramebuffer bindRenderbuffer bindTexture blendColor blendEquation blendEquationSeparate blendFunc blendFuncSeparate bufferData bufferSubData canvas checkFramebufferStatus clear clearColor clearDepth clearStencil colorMask compileShader compressedTexImage2D compressedTexSubImage2D copyTexImage2D copyTexSubImage2D createBuffer createFramebuffer createProgram createRenderbuffer createShader createTexture cullFace deleteBuffer deleteFramebuffer deleteProgram deleteRenderbuffer deleteShader deleteTexture depthFunc depthMask depthRange detachShader disable disableVertexAttribArray drawArrays drawElements drawingBufferColorSpace drawingBufferHeight drawingBufferWidth enable enableVertexAttribArray finish flush framebufferRenderbuffer framebufferTexture2D frontFace generateMipmap getActiveAttrib getActiveUniform getAttachedShaders getAttribLocation getBufferParameter getContextAttributes getError getExtension getFramebufferAttachmentParameter getParameter getProgramInfoLog getProgramParameter getRenderbufferParameter getShaderInfoLog getShaderParameter getShaderPrecisionFormat getShaderSource getSupportedExtensions getTexParameter getUniform getUniformLocation getVertexAttrib getVertexAttribOffset hint isBuffer isContextLost isEnabled isFramebuffer isProgram isRenderbuffer isShader isTexture lineWidth linkProgram pixelStorei polygonOffset readPixels renderbufferStorage sampleCoverage scissor shaderSource stencilFunc stencilFuncSeparate stencilMask stencilMaskSeparate stencilOp stencilOpSeparate texImage2D texParameterf texParameteri texSubImage2D uniform1f uniform1fv uniform1i uniform1iv uniform2f uniform2fv uniform2i uniform2iv uniform3f uniform3fv uniform3i uniform3iv uniform4f uniform4fv uniform4i uniform4iv uniformMatrix2fv uniformMatrix3fv uniformMatrix4fv useProgram validateProgram vertexAttrib1f vertexAttrib1fv vertexAttrib2f vertexAttrib2fv vertexAttrib3f vertexAttrib3fv vertexAttrib4f vertexAttrib4fv vertexAttribPointer viewport
+WebGLSampler CFS | ?: [Symbol.toStringTag]
+WebGLShader CFS | ?: [Symbol.toStringTag]
+WebGLShaderPrecisionFormat CFS | ?: [Symbol.toStringTag] | CFS: precision rangeMax rangeMin
+WebGLSync CFS | ?: [Symbol.toStringTag]
+WebGLTexture CFS | ?: [Symbol.toStringTag]
+WebGLTransformFeedback CFS | ?: [Symbol.toStringTag]
+WebGLUniformLocation CFS | ?: [Symbol.toStringTag]
+WebGLVertexArrayObject CFS | ?: [Symbol.toStringTag]
+WebKitCSSMatrix ? | ?: [Symbol.toStringTag] a b c d e f invertSelf m11 m12 m13 m14 m21 m22 m23 m24 m31 m32 m33 m34 m41 m42 m43 m44 multiplySelf preMultiplySelf rotateAxisAngleSelf rotateFromVectorSelf rotateSelf scale3dSelf scaleSelf setMatrixValue skewXSelf skewYSelf static:fromFloat32Array static:fromFloat64Array static:fromMatrix translateSelf
+WebKitMutationObserver ? | ?: [Symbol.toStringTag] disconnect observe takeRecords
+WebSocket CFS | ?: CLOSED CLOSING CONNECTING OPEN [Symbol.toStringTag] static:CLOSED static:CLOSING static:CONNECTING static:OPEN | CFS: binaryType bufferedAmount close extensions onclose onerror onmessage onopen protocol readyState send url
+WebSocketError C | ?: [Symbol.toStringTag] | C: closeCode reason
+WebSocketStream C | ?: [Symbol.toStringTag] | C: close closed opened url
+WebTransport CFS | ?: [Symbol.toStringTag] | CFS: anticipatedConcurrentIncomingBidirectionalStreams anticipatedConcurrentIncomingUnidirectionalStreams close closed congestionControl createBidirectionalStream createSendGroup createUnidirectionalStream datagrams draining exportKeyingMaterial incomingBidirectionalStreams incomingUnidirectionalStreams protocol ready reliability responseHeaders static:supportsReliableOnly
+WebTransportBidirectionalStream CFS | ?: [Symbol.toStringTag] | CFS: readable writable
+WebTransportDatagramDuplexStream CFS | ?: [Symbol.toStringTag] | C: incomingHighWaterMark outgoingHighWaterMark | CF: writable | CFS: createWritable incomingMaxAge incomingMaxBufferedDatagrams maxDatagramSize outgoingMaxAge outgoingMaxBufferedDatagrams readable
+WebTransportDatagramsWritable CFS | ?: [Symbol.toStringTag] | CFS: sendGroup sendOrder
+WebTransportError CFS | ?: [Symbol.toStringTag] | CFS: source streamErrorCode
+WebTransportReceiveStream CFS | ?: [Symbol.toStringTag] | CFS: getStats
+WebTransportSendGroup CFS | ?: [Symbol.toStringTag] | CFS: getStats
+WebTransportSendStream CFS | ?: [Symbol.toStringTag] | CFS: getStats sendGroup sendOrder
+WheelEvent CFS | ?: DOM_DELTA_LINE DOM_DELTA_PAGE DOM_DELTA_PIXEL [Symbol.toStringTag] static:DOM_DELTA_LINE static:DOM_DELTA_PAGE static:DOM_DELTA_PIXEL | C: momentum | CFS: deltaMode deltaX deltaY deltaZ wheelDelta wheelDeltaX wheelDeltaY
+Window CFS | ?: PERSISTENT TEMPORARY [Symbol.toStringTag] static:PERSISTENT static:TEMPORARY
+WindowControlsOverlay C | ?: [Symbol.toStringTag] | C: getTitlebarAreaRect ongeometrychange visible
+WindowControlsOverlayGeometryChangeEvent C | ?: [Symbol.toStringTag] | C: titlebarAreaRect visible
+Worker CFS | ?: [Symbol.toStringTag] | CFS: onerror onmessage postMessage terminate
+Worklet CFS | ?: [Symbol.toStringTag] | CFS: addModule
+WritableStream CFS | ?: [Symbol.toStringTag] | CFS: abort close getWriter locked
+WritableStreamDefaultController CFS | ?: [Symbol.toStringTag] | CFS: error signal
+WritableStreamDefaultWriter CFS | ?: [Symbol.toStringTag] | CFS: abort close closed desiredSize ready releaseLock write
+XMLDocument CFS | ?: [Symbol.toStringTag]
+XMLHttpRequest CFS | ?: DONE HEADERS_RECEIVED LOADING OPENED UNSENT [Symbol.toStringTag] static:DONE static:HEADERS_RECEIVED static:LOADING static:OPENED static:UNSENT | C: setPrivateToken | CFS: abort getAllResponseHeaders getResponseHeader onreadystatechange open overrideMimeType readyState response responseText responseType responseURL responseXML send setRequestHeader status statusText timeout upload withCredentials
+XMLHttpRequestEventTarget CFS | ?: [Symbol.toStringTag] onabort onerror onload onloadend onloadstart onprogress ontimeout
+XMLHttpRequestUpload CFS | ?: [Symbol.toStringTag]
+XMLSerializer CFS | ?: [Symbol.toStringTag] | CFS: serializeToString
+XPathEvaluator CFS | ?: [Symbol.toStringTag] | CFS: createExpression createNSResolver evaluate
+XPathExpression CFS | ?: [Symbol.toStringTag] | CFS: evaluate
+XPathResult CFS | ?: ANY_TYPE ANY_UNORDERED_NODE_TYPE BOOLEAN_TYPE FIRST_ORDERED_NODE_TYPE NUMBER_TYPE ORDERED_NODE_ITERATOR_TYPE ORDERED_NODE_SNAPSHOT_TYPE STRING_TYPE UNORDERED_NODE_ITERATOR_TYPE UNORDERED_NODE_SNAPSHOT_TYPE [Symbol.toStringTag] static:ANY_TYPE static:ANY_UNORDERED_NODE_TYPE static:BOOLEAN_TYPE static:FIRST_ORDERED_NODE_TYPE static:NUMBER_TYPE static:ORDERED_NODE_ITERATOR_TYPE static:ORDERED_NODE_SNAPSHOT_TYPE static:STRING_TYPE static:UNORDERED_NODE_ITERATOR_TYPE static:UNORDERED_NODE_SNAPSHOT_TYPE | CFS: booleanValue invalidIteratorState iterateNext numberValue resultType singleNodeValue snapshotItem snapshotLength stringValue
+XRAnchor C | ?: [Symbol.toStringTag] | C: anchorSpace delete
+XRAnchorSet C | ?: [Symbol.iterator] [Symbol.toStringTag] | C: entries forEach has keys size values
+XRBoundedReferenceSpace C | ?: [Symbol.toStringTag] | C: boundsGeometry
+XRCPUDepthInformation C | ?: [Symbol.toStringTag] | C: data getDepthInMeters
+XRCamera C | ?: [Symbol.toStringTag] | C: height width
+XRCompositionLayer C | ?: [Symbol.toStringTag] | C: blendTextureSourceAlpha destroy forceMonoPresentation layout mipLevels needsRedraw opacity
+XRCubeLayer C | ?: [Symbol.toStringTag] | C: onredraw orientation space
+XRCylinderLayer C | ?: [Symbol.toStringTag] | C: aspectRatio centralAngle onredraw radius space transform
+XRDOMOverlayState ? | ?: [Symbol.toStringTag] type
+XRDepthInformation C | ?: [Symbol.toStringTag] | C: height normDepthBufferFromNormView projectionMatrix rawValueToMeters transform width
+XREquirectLayer C | ?: [Symbol.toStringTag] | C: centralHorizontalAngle lowerVerticalAngle onredraw radius space transform upperVerticalAngle
+XRFrame C | ?: [Symbol.toStringTag] | C: createAnchor detectedPlanes fillJointRadii fillPoses getDepthInformation getHitTestResults getHitTestResultsForTransientInput getJointPose getLightEstimate getPose getViewerPose session trackedAnchors
+XRHand C | ?: [Symbol.iterator] [Symbol.toStringTag] | C: entries forEach get keys size values
+XRHitTestResult C | ?: [Symbol.toStringTag] | C: createAnchor getPose
+XRHitTestSource C | ?: [Symbol.toStringTag] | C: cancel
+XRInputSource C | ?: [Symbol.toStringTag] | C: gamepad gripSpace hand handedness profiles targetRayMode targetRaySpace
+XRInputSourceArray C | ?: [Symbol.iterator] [Symbol.toStringTag] | C: entries forEach keys length values
+XRInputSourceEvent C | ?: [Symbol.toStringTag] | C: frame inputSource
+XRInputSourcesChangeEvent C | ?: [Symbol.toStringTag] | C: added removed session
+XRJointPose C | ?: [Symbol.toStringTag] | C: radius
+XRJointSpace C | ?: [Symbol.toStringTag] | C: jointName
+XRLayer C | ?: [Symbol.toStringTag]
+XRLayerEvent C | ?: [Symbol.toStringTag] | C: layer
+XRLightEstimate C | ?: [Symbol.toStringTag] | C: primaryLightDirection primaryLightIntensity sphericalHarmonicsCoefficients
+XRLightProbe C | ?: [Symbol.toStringTag] | C: onreflectionchange probeSpace
+XRPlane C | ?: [Symbol.toStringTag] | C: lastChangedTime orientation planeSpace polygon semanticLabel
+XRPlaneSet C | ?: [Symbol.iterator] [Symbol.toStringTag] | C: entries forEach has keys size values
+XRPose C | ?: [Symbol.toStringTag] | C: emulatedPosition transform
+XRProjectionLayer C | ?: [Symbol.toStringTag] | C: deltaPose fixedFoveation ignoreDepthValues textureArrayLength textureHeight textureWidth
+XRQuadLayer C | ?: [Symbol.toStringTag] | C: height onredraw space transform width
+XRRay C | ?: [Symbol.toStringTag] | C: direction matrix origin
+XRReferenceSpace C | ?: [Symbol.toStringTag] | C: getOffsetReferenceSpace onreset
+XRReferenceSpaceEvent C | ?: [Symbol.toStringTag] | C: referenceSpace transform
+XRRenderState C | ?: [Symbol.toStringTag] | C: baseLayer depthFar depthNear inlineVerticalFieldOfView layers
+XRRigidTransform C | ?: [Symbol.toStringTag] | C: inverse matrix orientation position
+XRSession C | ?: [Symbol.toStringTag] | C: cancelAnimationFrame depthActive depthDataFormat depthType depthUsage domOverlayState enabledFeatures end environmentBlendMode initiateRoomCapture inputSources interactionMode maxRenderLayers onend oninputsourceschange onselect onselectend onselectstart onsqueeze onsqueezeend onsqueezestart onvisibilitychange onvisibilitymaskchange pauseDepthSensing preferredReflectionFormat renderState requestAnimationFrame requestHitTestSource requestHitTestSourceForTransientInput requestLightProbe requestReferenceSpace resumeDepthSensing updateRenderState visibilityState
+XRSessionEvent C | ?: [Symbol.toStringTag] | C: session
+XRSpace C | ?: [Symbol.toStringTag]
+XRSubImage C | ?: [Symbol.toStringTag] | C: viewport
+XRSystem C | ?: [Symbol.toStringTag] | C: isSessionSupported ondevicechange requestSession
+XRTransientInputHitTestResult C | ?: [Symbol.toStringTag] | C: inputSource results
+XRTransientInputHitTestSource C | ?: [Symbol.toStringTag] | C: cancel
+XRView C | ?: [Symbol.toStringTag] | C: camera eye index isFirstPersonObserver projectionMatrix recommendedViewportScale requestViewportScale transform
+XRViewerPose C | ?: [Symbol.toStringTag] | C: views
+XRViewport C | ?: [Symbol.toStringTag] | C: height width x y
+XRVisibilityMaskChangeEvent C | ?: [Symbol.toStringTag] | C: eye index indices session vertices
+XRWebGLBinding C | ?: [Symbol.toStringTag] | C: createCubeLayer createCylinderLayer createEquirectLayer createProjectionLayer createQuadLayer getCameraImage getDepthInformation getReflectionCubeMap getSubImage getViewSubImage nativeProjectionScaleFactor usesDepthValues
+XRWebGLDepthInformation C | ?: [Symbol.toStringTag] | C: texture
+XRWebGLLayer C | ?: [Symbol.toStringTag] | C: antialias framebuffer framebufferHeight framebufferWidth getViewport ignoreDepthValues static:getNativeFramebufferScaleFactor
+XRWebGLSubImage C | ?: [Symbol.toStringTag] | C: colorTexture colorTextureHeight colorTextureWidth depthStencilTexture depthStencilTextureHeight depthStencilTextureWidth imageIndex motionVectorTexture motionVectorTextureHeight motionVectorTextureWidth
+addEventListener ?
+alert CFS
+atob CFS
+blur CFS
+btoa CFS
+caches CFS
+cancelAnimationFrame CFS
+cancelIdleCallback CF
+captureEvents CFS
+chrome ?
+clearInterval CFS
+clearTimeout CFS
+clientInformation ?
+close CFS
+closed CFS
+confirm CFS
+console CFS | ?: [Symbol.toStringTag] assert clear context count countReset createTask debug dir dirxml error group groupCollapsed groupEnd info log memory profile profileEnd table time timeEnd timeLog timeStamp trace warn
+constructor ? | ?: static:PERSISTENT static:TEMPORARY
+cookieStore CFS
+crashReport C
+createImageBitmap CFS
+credentialless C
+crossOriginIsolated CFS
+crypto CFS
+customElements CFS
+decodeURI CFS
+decodeURIComponent CFS
+devicePixelRatio CFS
+dispatchEvent ?
+document CFS
+documentPictureInPicture CF
+encodeURI CFS
+encodeURIComponent CFS
+escape CFS
+eval CFS
+event CFS
+external CF
+fetch CFS
+fetchLater C
+find CFS
+focus CFS
+frameElement CFS
+frames CFS
+getComputedStyle CFS
+getScreenDetails C
+getSelection CFS
+globalThis CFS
+history CFS
+indexedDB CFS
+innerHeight CFS
+innerWidth CFS
+isFinite CFS
+isNaN CFS
+isSecureContext CFS
+launchQueue C
+length CFS
+localStorage CFS
+location CFS
+locationbar CFS
+matchMedia CFS
+menubar CFS
+moveBy CFS
+moveTo CFS
+name CFS
+navigation CFS
+navigator CFS
+offscreenBuffering ?
+onabort CFS
+onafterprint CFS
+onanimationcancel CFS
+onanimationend CFS
+onanimationiteration CFS
+onanimationstart CFS
+onappinstalled C
+onauxclick CFS
+onbeforeinput CFS
+onbeforeinstallprompt C
+onbeforematch CFS
+onbeforeprint CFS
+onbeforetoggle CFS
+onbeforeunload CFS
+onbeforexrselect C
+onblur CFS
+oncancel ?
+oncanplay CFS
+oncanplaythrough CFS
+onchange CFS
+onclick CFS
+onclose ?
+oncommand CFS
+oncontentvisibilityautostatechange CFS
+oncontextlost ?
+oncontextmenu CFS
+oncontextrestored ?
+oncuechange ?
+ondblclick CFS
+ondevicemotion CFS
+ondeviceorientation CFS
+ondeviceorientationabsolute CF
+ondrag CFS
+ondragend CFS
+ondragenter CFS
+ondragleave CFS
+ondragover CFS
+ondragstart CFS
+ondrop CFS
+ondurationchange CFS
+onemptied CFS
+onended CFS
+onerror CFS
+onfocus CFS
+onformdata ?
+ongamepadconnected CFS
+ongamepaddisconnected CFS
+ongotpointercapture CFS
+onhashchange CFS
+oninput CFS
+oninstallresult ?
+oninvalid ?
+onkeydown CFS
+onkeypress CFS
+onkeyup CFS
+onlanguagechange CFS
+onload CFS
+onloadeddata CFS
+onloadedmetadata CFS
+onloadstart CFS
+onlostpointercapture CFS
+onmessage CFS
+onmessageerror CFS
+onmousedown CFS
+onmouseenter CFS
+onmouseleave CFS
+onmousemove CFS
+onmouseout CFS
+onmouseover CFS
+onmouseup CFS
+onmousewheel CS
+onoffline CFS
+ononline CFS
+onpagehide CFS
+onpagereveal CFS
+onpageshow CFS
+onpageswap CFS
+onpause CFS
+onplay CFS
+onplaying CFS
+onpointercancel CFS
+onpointerdown CFS
+onpointerenter CFS
+onpointerleave CFS
+onpointermove CFS
+onpointerout CFS
+onpointerover CFS
+onpointerrawupdate CF
+onpointerup CFS
+onpopstate CFS
+onprogress CFS
+onratechange CFS
+onrejectionhandled CFS
+onreset ?
+onresize CFS
+onscroll CFS
+onscrollend CFS
+onscrollsnapchange C
+onscrollsnapchanging C
+onsearch ?
+onsecuritypolicyviolation CFS
+onseeked CFS
+onseeking CFS
+onselect ?
+onselectionchange CFS
+onselectstart ?
+onslotchange ?
+onstalled CFS
+onstorage CFS
+onsubmit ?
+onsuspend CFS
+ontimeupdate CFS
+ontoggle CFS
+ontransitioncancel CFS
+ontransitionend CFS
+ontransitionrun CFS
+ontransitionstart CFS
+onunhandledrejection CFS
+onunload CFS
+onvolumechange CFS
+onwaiting CFS
+onwebkitanimationend ?
+onwebkitanimationiteration ?
+onwebkitanimationstart ?
+onwebkittransitionend ?
+onwheel CFS
+open CFS
+opener CFS
+origin CFS
+originAgentCluster CFS
+outerHeight CFS
+outerWidth CFS
+pageXOffset ?
+pageYOffset ?
+parent CFS
+parseFloat CFS
+parseInt CFS
+performance CFS
+personalbar CFS
+postMessage CFS
+print CFS
+prompt CFS
+queryLocalFonts C
+queueMicrotask CFS
+releaseEvents CFS
+removeEventListener ?
+reportError CFS
+requestAnimationFrame CFS
+requestIdleCallback CF
+requestResize C
+resizeBy CFS
+resizeTo CFS
+scheduler CF
+screen CFS
+screenLeft CFS
+screenTop CFS
+screenX CFS
+screenY CFS
+scroll CFS
+scrollBy CFS
+scrollTo CFS
+scrollX CFS
+scrollY CFS
+scrollbars CFS
+self CFS
+sessionStorage CFS
+setInterval CFS
+setTimeout CFS
+showDirectoryPicker C
+showOpenFilePicker C
+showSaveFilePicker C
+speechSynthesis CFS
+status CFS
+statusbar CFS
+stop CFS
+structuredClone CFS
+styleMedia CS
+toolbar CFS
+top CFS
+trustedTypes CFS
+undefined CFS
+unescape CFS
+viewport C
+visualViewport CFS
+webkitCancelAnimationFrame ?
+webkitMediaStream ?
+webkitRTCPeerConnection ? | ?: static:cancelDiagnosticLogging static:generateCertificate static:startDiagnosticLogging static:stopDiagnosticLogging
+webkitRequestAnimationFrame ?
+webkitRequestFileSystem ?
+webkitResolveLocalFileSystemURL ?
+webkitSpeechGrammar ?
+webkitSpeechGrammarList ?
+webkitSpeechRecognition ? | ?: static:available static:install
+webkitSpeechRecognitionError ?
+webkitSpeechRecognitionEvent ?
+webkitURL ? | ?: static:canParse static:createObjectURL static:parse static:revokeObjectURL
+when ?
+window CFS
