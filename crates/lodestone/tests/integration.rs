@@ -139,6 +139,8 @@ mod focus_hidden;
 mod font_fallback;
 #[path = "font_features.rs"]
 mod font_features;
+#[path = "font_shorthand_keywords.rs"]
+mod font_shorthand_keywords;
 #[path = "font_synthesis.rs"]
 mod font_synthesis;
 #[path = "font_units.rs"]

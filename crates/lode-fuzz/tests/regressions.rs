@@ -300,10 +300,16 @@ fn nested_media_and_malformed_queries() {
 fn font_shorthand_edge_cases() {
     let css = "p{font:italic small-caps bold 1e30px/1e30 'a', serif}\
                b{font:12px/calc(1px/0) x}i{font:var(--none) serif}u{font:}\
-               div{font:99999999999999999999 12px a,b,c,d,e,f,g,h}";
+               div{font:99999999999999999999 12px a,b,c,d,e,f,g,h}\
+               em{font:caption}strong{font:small-caption}span{font:bold caption}\
+               abbr{font:caption 12px}";
     run_all(
         "font",
-        &page(css, "<p>a</p><b>b</b><i>c</i><u>d</u><div>e</div>"),
+        &page(
+            css,
+            "<p>a</p><b>b</b><i>c</i><u>d</u><div>e</div><em>f</em><strong>g</strong>\
+             <span>h</span><abbr>i</abbr>",
+        ),
     );
 }
 
