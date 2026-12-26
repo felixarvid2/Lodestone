@@ -155,7 +155,7 @@ impl Values {
 
 pub(crate) struct Partition {
     origins: RefCell<HashMap<Origin, Values>>,
-    indexed: RefCell<HashMap<Origin, Rc<lode_js::dom::storage::DatabaseArea>>>,
+    indexed: RefCell<HashMap<Origin, Arc<lode_js::dom::storage::DatabaseArea>>>,
     limit: usize,
     backend: Option<Rc<dyn StorageBackend>>,
 }
@@ -348,7 +348,7 @@ impl StorageHost for PageStorage {
                 + lode_js::dom::storage::DatabaseArea::new(self.local.limit * 2).limit(),
         ))
     }
-    fn databases(&self) -> Result<Rc<lode_js::dom::storage::DatabaseArea>, StorageError> {
+    fn databases(&self) -> Result<Arc<lode_js::dom::storage::DatabaseArea>, StorageError> {
         if !self.allowed() {
             return Err(StorageError::Unavailable);
         }
@@ -363,7 +363,7 @@ impl StorageHost for PageStorage {
         if areas.len() >= MAX_ORIGINS {
             return Err(StorageError::QuotaExceeded);
         }
-        let area = Rc::new(lode_js::dom::storage::DatabaseArea::new(
+        let area = Arc::new(lode_js::dom::storage::DatabaseArea::new(
             self.local.limit * 2,
         ));
         areas.insert(self.origin.clone(), area.clone());

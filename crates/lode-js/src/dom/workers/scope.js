@@ -30,8 +30,13 @@
         "CSSMathClamp", "CSSNumericArray", "CSSUnparsedValue", "CSSVariableReferenceValue",
         "CSSImageValue", "CSSTransformValue", "CSSTransformComponent", "CSSMatrixComponent",
         "CSSTranslate", "CSSScale", "CSSRotate", "CSSSkew", "CSSSkewX", "CSSSkewY", "CSSPerspective",
-        "StylePropertyMapReadOnly",
+        "StylePropertyMapReadOnly", "FontFace", "FontFaceSet", "FontFaceSetLoadEvent",
+        "WebSocket", "EventSource",
+        "indexedDB", "IDBKeyRange", "IDBFactory", "IDBVersionChangeEvent", "IDBDatabase", "IDBTransaction",
+        "IDBObjectStore", "IDBIndex", "IDBRequest", "IDBOpenDBRequest", "IDBCursor", "IDBCursorWithValue",
+        "IDBRecord",
     ]) keep.add(name);
+    const page = document;
     const here = new URL(location.href), origin = g.__lodeOrigin, agent = navigator;
     delete g.__lodeOrigin;
     for (const name of O.getOwnPropertyNames(g))
@@ -74,6 +79,9 @@
             configurable: true, enumerable: true}); }});
     read("location", new WorkerLocation(key));
     read("navigator", new WorkerNavigator(key));
+    // Read only when it is asked for: the binding installs then.
+    define(g, "fonts", {__proto__: null, configurable: true, enumerable: true, get() { return page.fonts; },
+        set: undefined});
     define(g, "origin", {__proto__: null, configurable: true, enumerable: true, writable: true,
         value: origin});
     read("name", g.__lodeName);

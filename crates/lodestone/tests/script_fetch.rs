@@ -3902,3 +3902,73 @@ fn performance_entries_answer_through_accessors_of_their_interfaces() {
         );
     })
 }
+
+#[test]
+fn a_worker_draws_with_a_font_it_loaded() {
+    big_stack(|| {
+        let (mut v, mock) = font_page("<!doctype html>");
+        let js = ("Content-Type", "text/javascript");
+        mock.respond("https://a.test/dir/w.js", 200, &[js], br#"(async () => {
+            const g = new OffscreenCanvas(100, 50).getContext("2d");
+            const width = () => (g.font = "20px Sample", g.measureText("iiiiiiiiii").width);
+            const before = width(), f = new FontFace("Sample", "url(article.ttf)");
+            f.load();
+            const loading = f.status, after = width();
+            self.fonts.add(f);
+            await self.fonts.ready;
+            postMessage([loading, before === after, f.status, width() !== before, fonts.size, fonts.check("20px Sample")].join());
+            fonts.delete(f);
+            await 0;
+            setTimeout(async () => {
+                const gone = width() === before;
+                const bytes = await (await fetch("binary.ttf")).arrayBuffer();
+                const own = await new FontFace("Own", bytes).load();
+                const foreign = await new FontFace("No", "url(https://b.test/a.ttf)").load().catch(e => e.name);
+                const next = await new FontFace("Next", "url(missing.ttf), url(https://b.test/b.ttf)").load();
+                postMessage([gone, own.status, foreign, next.status, typeof document].join());
+            }, 0);
+        })().catch(e => postMessage(String(e)))"#);
+        assert!(v.evaluate_script(
+            "const w = new Worker('w.js'); w.onmessage = e => console.log(e.data); w.onerror = e => console.log(e.message)"
+        ));
+        assert_eq!(
+            wait(&mut v, 2),
+            [
+                "loading,true,loaded,true,1,true",
+                "true,loaded,NetworkError,loaded,undefined"
+            ]
+        );
+        let calls = mock.calls();
+        let font = |url: &str| calls.iter().find(|r| r.url.as_str() == url).unwrap();
+        let article = font("https://a.test/dir/article.ttf");
+        assert_eq!(article.destination, Destination::Font);
+        assert_eq!(font("https://b.test/a.ttf").mode, RequestMode::Cors);
+    });
+}
+
+#[test]
+fn a_workers_font_is_under_the_pages_font_src() {
+    big_stack(|| {
+        let (mut v, mock) =
+            font_page(r#"<meta http-equiv="Content-Security-Policy" content="font-src 'self'">"#);
+        let js = ("Content-Type", "text/javascript");
+        mock.respond(
+            "https://a.test/dir/w.js",
+            200,
+            &[js],
+            br#"Promise.all(["article.ttf", "https://b.test/b.ttf", "data:,x"].map(u =>
+                new FontFace("F", `url(${u})`).load().then(f => f.status, e => e.name)))
+                .then(a => postMessage(a.join()))"#,
+        );
+        assert!(v.evaluate_script(
+            "const w = new Worker('w.js'); w.onmessage = e => console.log(e.data)"
+        ));
+        let mut lines = vec![];
+        while lines.is_empty() {
+            lines = wait(&mut v, 1);
+            lines.retain(|l| !l.contains("font-src"));
+        }
+        assert_eq!(lines, ["loaded,NetworkError,NetworkError"]);
+        assert!(!mock.calls().iter().any(|r| r.url.path() == "/b.ttf"));
+    });
+}

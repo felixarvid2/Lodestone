@@ -42,13 +42,15 @@ const DELIVER: &str = "__lodeDeliverFetch";
 const DELIVER_PROGRESS: &str = "__lodeDeliverFetchProgress";
 type Fields = Vec<(String, String)>;
 
-/// A script that a worker runs, fetched for it by its page.
+/// What a worker's page fetches for the worker itself, not for its script.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkerScript {
     /// The script of `new Worker(url)`: CSP `worker-src`.
     Main,
     /// A script of `importScripts(url)`: CSP `script-src`.
     Import,
+    /// The font of a `FontFace`: CSP `font-src`.
+    Font,
 }
 
 /// The host's checks of a request, as functions that a worker's own thread can call.
@@ -77,9 +79,9 @@ pub struct Request {
     pub use_cors_preflight: bool,
     /// Whether the host may report [`FetchProgress`] for this request (XMLHttpRequest only).
     pub progress: bool,
-    /// The worker script this request loads. The host answers only with a successful response of
-    /// a JavaScript type, whose bytes never reach page script: they are there even when the
-    /// response is opaque. No page's request carries it.
+    /// The worker script or font this request loads. The host answers only with a successful
+    /// response, a script's only of a JavaScript type. Its bytes never reach page script: they
+    /// are there even when the response is opaque. No page's request carries it.
     pub script: Option<WorkerScript>,
 }
 

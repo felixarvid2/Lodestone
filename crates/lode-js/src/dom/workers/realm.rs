@@ -1,9 +1,12 @@
 //! The worker's side of its page: the port and fetch hosts of the context on the worker's thread.
 //! They own nothing of the page. What the page has to do for the worker goes through the pipe as
 //! owned data, and the page does it under its own policy, origin and limits.
-use super::pipe::{Moved, Out};
+use super::pipe::{Moved, Out, SocketOp};
 use super::*;
-use crate::dom::fetch::{Completion, Failure, FetchHost, FetchProgress, Guards, Request};
+use crate::dom::fetch::{
+    Completion, Failure, FetchHost, FetchProgress, Guards, Request, SocketData, SocketEvent,
+    SocketTask, SourceError, SourceEvent, SourceTask,
+};
 use crate::dom::windows::{TargetOrigin, WindowId, WindowsHost};
 use lode_dom::{Document, NodeId};
 use std::collections::HashMap;
@@ -36,6 +39,7 @@ pub(super) struct Link {
     next_port: Cell<u64>,
     next_request: Cell<u64>,
     pending: RefCell<Vec<u64>>,
+    next_socket: Cell<u64>,
 }
 
 impl Link {
@@ -47,7 +51,26 @@ impl Link {
             next_port: Cell::new(FIRST_PORT),
             next_request: Cell::new(0),
             pending: RefCell::default(),
+            next_socket: Cell::new(0),
         }
+    }
+
+    /// Sends the page a request with a number of its own.
+    fn ask(&self, out: impl FnOnce(u64) -> Out) -> Option<u64> {
+        let id = self.next_request.get();
+        if self.pending.borrow().len() >= MAX_PENDING || !self.pipe.send(out(id)) {
+            return None;
+        }
+        self.next_request.set(id + 1);
+        self.pending.borrow_mut().push(id);
+        Some(id)
+    }
+
+    /// Asks the page for a font. The answer is an [`Item::Fetched`] like that of a `fetch()`.
+    pub(super) fn font(&self, url: Url) -> Option<u64> {
+        let mut wanted = script(url, fetch::WorkerScript::Font);
+        wanted.mode = "cors".into();
+        self.ask(|id| Out::Fetch(id, wanted))
     }
 
     /// Ports that arrive from the page.
@@ -119,6 +142,11 @@ impl Link {
                 self.post(Some(peer), packet);
             }
         }
+    }
+
+    /// Whether the page's answer to `id` is still wanted.
+    pub(super) fn waits(&self, id: u64) -> bool {
+        self.pending.borrow().contains(&id)
     }
 
     /// Whether the page's answer to `id` is still wanted, which it then no longer is.
@@ -217,15 +245,42 @@ impl FetchHost for Host {
     }
     /// The page makes the request: its connect-src, its caps, its policy.
     fn start(&self, _: &Document, _: &Url, request: Request) -> Result<u64, Failure> {
-        let id = self.0.next_request.get();
-        if self.0.pending.borrow().len() >= MAX_PENDING
-            || !self.0.pipe.send(Out::Fetch(id, request))
-        {
-            return Err(Failure::Network);
+        let mut request = request;
+        request.script = None;
+        self.0
+            .ask(|id| Out::Fetch(id, request))
+            .ok_or(Failure::Network)
+    }
+    fn event_source(
+        &self,
+        _: &Document,
+        _: &Url,
+        url: Url,
+        with_credentials: bool,
+    ) -> Result<u64, SourceError> {
+        self.0
+            .ask(|id| Out::Source(id, url, with_credentials))
+            .ok_or(SourceError::Quota)
+    }
+    fn open_socket(&self, _: &Url, url: Url, protocols: Vec<String>) -> Result<u64, SourceError> {
+        let id = self.0.next_socket.get();
+        if !(self.0.pipe).send(Out::Socket(id, SocketOp::Open(url, protocols))) {
+            return Err(SourceError::Quota);
         }
-        self.0.next_request.set(id + 1);
-        self.0.pending.borrow_mut().push(id);
+        self.0.next_socket.set(id + 1);
         Ok(id)
+    }
+    fn send_socket(&self, id: u64, data: SocketData) {
+        // What waits for the page is bounded by count, and each message by its size.
+        if !self.0.pipe.send(Out::Socket(id, SocketOp::Send(data))) {
+            self.fail_socket(id)
+        }
+    }
+    fn close_socket(&self, id: u64, code: Option<(u16, String)>) {
+        self.0.pipe.send(Out::Socket(id, SocketOp::Close(code)));
+    }
+    fn fail_socket(&self, id: u64) {
+        self.0.pipe.send(Out::Socket(id, SocketOp::Fail));
     }
     fn abort(&self, id: u64) {
         if self.0.settle(id) {
@@ -238,6 +293,8 @@ impl FetchHost for Host {
 pub(super) enum Use {
     /// A `fetch()` or `XMLHttpRequest` of the worker, by its number there.
     Fetch(u64),
+    /// An `EventSource`, by its number there.
+    Source(u64),
     /// The script of `importScripts` that this ticket waits for.
     Import(u64),
     /// A module that this ticket waits for.
@@ -268,6 +325,7 @@ pub(in crate::dom) fn fetched(ctx: &Context, mut done: Completion) -> Option<Com
             done.id = id;
             route.pipe.push(Item::Fetched(done));
         }
+        Use::Source(_) => {}
         Use::Import(ticket) => route.pipe.imported(ticket, imported(done)),
         Use::Module(ticket) => route.pipe.push(Item::Module(ticket, imported(done))),
         Use::Main => {
@@ -291,5 +349,121 @@ pub(in crate::dom) fn progress(ctx: &Context, mut p: FetchProgress) -> Option<Fe
     let routes = o.routes.borrow();
     let route = routes.iter().find(|r| r.id == worker)?;
     route.pipe.push(Item::Progress(p));
+    None
+}
+
+/// Does `op` with the socket that the worker `worker` knows as `number`.
+pub(super) fn socket(s: &Shared, ctx: &Context, worker: u32, number: u64, op: SocketOp) {
+    let (Ok(o), Some(host)) = (owner(ctx), fetch::host_of(ctx)) else {
+        return;
+    };
+    if let SocketOp::Open(url, protocols) = op {
+        let opened = navigation::document_url(s)
+            .and_then(|source| host.open_socket(&source, url, protocols).ok());
+        match opened {
+            Some(id) => {
+                o.sockets.borrow_mut().insert(id, (worker, number));
+            }
+            None => {
+                let event = SocketEvent::Closed {
+                    code: 1006,
+                    reason: String::new(),
+                    clean: false,
+                };
+                if let Some(pipe) = o.pipe(worker) {
+                    pipe.push(Item::Socket(SocketTask { id: number, event }, None));
+                }
+            }
+        }
+        return;
+    }
+    let found = (o.sockets.borrow().iter())
+        .find(|(_, of)| **of == (worker, number))
+        .map(|(&id, _)| id);
+    let Some(id) = found else { return };
+    match op {
+        SocketOp::Open(..) => {}
+        SocketOp::Send(data) => host.send_socket(id, data),
+        SocketOp::Close(code) => host.close_socket(id, code),
+        SocketOp::Fail => host.fail_socket(id),
+    }
+}
+
+/// An event of a WebSocket that the page may hold for one of its workers. Gives back any other.
+pub(in crate::dom) fn socket_event(ctx: &Context, mut task: SocketTask) -> Option<SocketTask> {
+    let Ok(o) = owner(ctx) else { return Some(task) };
+    let id = task.id;
+    let Some((worker, number)) = o.sockets.borrow().get(&id).copied() else {
+        return Some(task);
+    };
+    task.id = number;
+    let size = match &task.event {
+        SocketEvent::Closed { .. } => {
+            o.sockets.borrow_mut().remove(&id);
+            None
+        }
+        SocketEvent::Message(data) => Some(data.len()),
+        SocketEvent::Open { .. } | SocketEvent::Sent(_) => Some(0),
+    };
+    let pipe = o.pipe(worker)?;
+    let packet = size.map(|bytes| Packet::charge(&o.budget, bytes));
+    match packet {
+        // The worker does not take what it is sent.
+        Some(None) => {
+            if let Some(host) = fetch::host_of(ctx) {
+                host.fail_socket(id)
+            }
+        }
+        Some(packet) => pipe.push(Item::Socket(task, packet)),
+        None => pipe.push(Item::Socket(task, None)),
+    }
+    None
+}
+
+/// Opens an EventSource for the worker `worker`, which knows it as `number`.
+pub(super) fn source(s: &Shared, ctx: &Context, worker: u32, number: u64, url: Url, with: bool) {
+    let Ok(o) = owner(ctx) else { return };
+    let opened = (|| {
+        let source = navigation::document_url(s)?;
+        let doc = s.doc().ok()?;
+        fetch::host_of(ctx)?
+            .event_source(&doc, &source, url, with)
+            .ok()
+    })();
+    if let Some(id) = opened {
+        (o.requests.borrow_mut()).insert(id, (worker, Use::Source(number)));
+    } else if let Some(pipe) = o.pipe(worker) {
+        let event = SourceEvent::Closed;
+        pipe.push(Item::Source(SourceTask { id: number, event }, None));
+    }
+}
+
+/// Like [`socket_event`], for an EventSource.
+pub(in crate::dom) fn source_event(ctx: &Context, mut task: SourceTask) -> Option<SourceTask> {
+    let Ok(o) = owner(ctx) else { return Some(task) };
+    let id = task.id;
+    let (worker, number) = match o.requests.borrow().get(&id) {
+        Some((worker, Use::Source(number))) => (*worker, *number),
+        _ => return Some(task),
+    };
+    task.id = number;
+    let pipe = o.pipe(worker)?;
+    let size = match &task.event {
+        SourceEvent::Message { data, .. } => data.len(),
+        _ => 0,
+    };
+    let packet = Packet::charge(&o.budget, size);
+    let ended = matches!(task.event, SourceEvent::Closed) || packet.is_none();
+    if ended {
+        o.requests.borrow_mut().remove(&id);
+    }
+    if packet.is_none() {
+        // The worker does not take what it is sent.
+        if let Some(host) = fetch::host_of(ctx) {
+            host.abort(id)
+        }
+        task.event = SourceEvent::Closed;
+    }
+    pipe.push(Item::Source(task, packet));
     None
 }

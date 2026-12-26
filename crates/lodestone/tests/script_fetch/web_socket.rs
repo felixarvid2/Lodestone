@@ -405,3 +405,86 @@ fn a_page_that_is_left_closes_its_connections() {
         assert_eq!(v.url().unwrap().as_str(), next);
     });
 }
+
+#[test]
+fn a_worker_has_sockets_of_its_own() {
+    big_stack(|| {
+        let (mut v, net) = page(PAGE, "<!doctype html>", None);
+        let lines = run(
+            &mut v,
+            r#"
+            const code = `const s = new WebSocket("wss://b.test/chat", "v1"), left = new WebSocket("wss://c.test/");
+                s.binaryType = "arraybuffer";
+                for (const t of ["open", "message", "error", "close"])
+                    s.addEventListener(t, e => postMessage([t, s.readyState, s.protocol, t === "message" ? e.origin + " " +
+                        (typeof e.data === "string" ? e.data : e.data.byteLength) : e.code ?? "", s.bufferedAmount].join()));
+                onmessage = e => { s.send(e.data); s.close(4000, "done") };
+                postMessage("made " + s.url + s.readyState);`;
+            var w = new Worker(URL.createObjectURL(new Blob([code], {type: "text/javascript"})));
+            w.onmessage = e => console.log(e.data);
+            w.onerror = e => console.log(e.message);
+        "#,
+        );
+        assert_eq!(lines, ["made wss://b.test/chat0"]);
+        quiet(&mut v);
+        let link = net.link(0);
+        assert_eq!(link.req.url.as_str(), "https://b.test/chat");
+        let initiator = link.req.initiator.as_ref().unwrap();
+        assert_eq!(initiator.ascii_serialization(), "https://a.test");
+        assert_eq!(link.protocols, ["v1"]);
+        link.open("v1");
+        link.text("hello");
+        link.event(SocketEvent::Message(SocketMessage::Binary(vec![1, 2, 3])));
+        assert_eq!(
+            wait(&mut v, 3),
+            [
+                "open,1,v1,,0",
+                "message,1,v1,wss://b.test hello,0",
+                "message,1,v1,wss://b.test 3,0"
+            ]
+        );
+        assert!(v.evaluate_script("w.postMessage('bye')"));
+        quiet(&mut v);
+        assert_eq!(
+            link.log.lock().unwrap().sent,
+            [SocketMessage::Text("bye".into())]
+        );
+        assert_eq!(
+            link.log.lock().unwrap().closed,
+            [Some((4000, "done".into()))]
+        );
+        link.close(4000, "done", true);
+        assert_eq!(wait(&mut v, 1), ["close,3,v1,4000,3"]);
+        // The other one is still open when the worker ends.
+        let other = net.link(1);
+        other.open("");
+        assert!(v.evaluate_script("w.terminate()"));
+        quiet(&mut v);
+        assert_eq!(other.log.lock().unwrap().closed.len(), 1);
+    });
+}
+
+#[test]
+fn a_workers_socket_is_under_the_pages_policy() {
+    big_stack(|| {
+        let html = r#"<!doctype html>
+            <meta http-equiv=Content-Security-Policy content="connect-src https://a.test">
+            <script>const code = `const s = new WebSocket("wss://b.test/");
+                s.onerror = () => postMessage("error");
+                s.onclose = e => postMessage([e.code, e.wasClean].join())`;
+            const w = new Worker(URL.createObjectURL(new Blob([code], {type: "text/javascript"})));
+            w.onmessage = e => console.log(e.data);</script>"#;
+        let (mut v, net) = page(PAGE, html, None);
+        v.load_url(PAGE);
+        let mut lines = vec![];
+        for _ in 0..200 {
+            lines.extend(quiet(&mut v));
+            if lines.iter().any(|l| l == "1006,false") {
+                break;
+            }
+        }
+        lines.retain(|l| l == "error" || l.starts_with("1006"));
+        assert_eq!(lines, ["error", "1006,false"]);
+        assert_eq!(net.count(), 0);
+    });
+}

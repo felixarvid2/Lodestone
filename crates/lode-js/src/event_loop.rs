@@ -71,7 +71,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 use std::time::Instant;
 
 use boa_engine::builtins::promise::{OperationType, Promise};
@@ -1136,13 +1136,13 @@ pub struct Loop<'c> {
     tasks: VecDeque<Task>,
     /// Messages of unhandled rejections the host has not taken yet.
     unhandled: Vec<String>,
-    alive: Rc<()>,
+    alive: std::sync::Arc<()>,
 }
 
 /// Whether a loop is still there. Its realm can stay for as long as something of the agent has
 /// an object of it.
 #[derive(Clone, Debug)]
-pub(crate) struct Alive(Weak<()>);
+pub(crate) struct Alive(std::sync::Weak<()>);
 
 impl Alive {
     pub(crate) fn of(ctx: &Context) -> Option<Self> {
@@ -1246,8 +1246,8 @@ impl<'c> Loop<'c> {
         install(&mut js.ctx, state.clone()).expect("defining the timer globals on a fresh realm");
         js.ctx.insert_data(CurrentLocation(state.location.clone()));
         js.ctx.insert_data(Clock(micro.clone()));
-        let alive = Rc::new(());
-        js.ctx.insert_data(Alive(Rc::downgrade(&alive)));
+        let alive = std::sync::Arc::new(());
+        js.ctx.insert_data(Alive(std::sync::Arc::downgrade(&alive)));
         Self {
             js,
             state,
