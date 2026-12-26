@@ -3117,8 +3117,9 @@ The encoding stream holds at most one trailing high surrogate.
 
 ### Document, language and media bindings
 
-Locale handling uses the fixed navigator language en-US and UTC. No system or network
-locale lookup runs. Locale lists take up to 64 names of 128 UTF-16 units. Formatting a list
+Locale handling uses the fixed navigator language en-US. No system or network
+locale lookup runs. The default time zone is the machine's (D34): its name is read from `TZ`,
+`/etc/localtime` or `/etc/timezone`, and a page can see it. Locale lists take up to 64 names of 128 UTF-16 units. Formatting a list
 accepts 1,024 entries and 65,536 units including separators. Collation accepts up to 65,536
 units per operand. Segmentation accepts 65,536 units and 16,384 parts.
 XPath bounds each expression to 4,096 units, 512 tokens and 32 nesting levels, each set to

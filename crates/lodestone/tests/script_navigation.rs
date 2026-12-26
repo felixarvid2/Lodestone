@@ -731,7 +731,8 @@ fn lifecycle_order_name_and_modified_header() {
                 ("Last-Modified", "Tue, 15 Nov 1994 12:45:26 GMT"),
             ],
             br#"<!doctype html><script>
- console.log(document.readyState,document.lastModified);
+ const last=document.lastModified;
+ console.log(document.readyState,/^\d\d\/\d\d\/1994 \d\d:\d\d:\d\d$/.test(last),new Date(last).toISOString());
  window.name="saved";
  document.onreadystatechange=()=>console.log(document.readyState);
  document.addEventListener("DOMContentLoaded",()=>console.log("dom"));
@@ -751,7 +752,7 @@ fn lifecycle_order_name_and_modified_header() {
         assert_eq!(
             messages(&mut v),
             [
-                "loading 11/15/1994 12:45:26",
+                "loading true 1994-11-15T12:45:26.000Z",
                 "interactive",
                 "dom",
                 "complete",
