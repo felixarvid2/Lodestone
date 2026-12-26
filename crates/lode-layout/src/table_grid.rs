@@ -106,6 +106,9 @@ impl SizeSpec {
             LengthPercentageAuto::Px(px) => SizeSpec::Px(pos(px)),
             LengthPercentageAuto::Percent(p) => SizeSpec::Pct(pos(p)),
             LengthPercentageAuto::Calc(c) => {
+                if c.has_anchors() {
+                    return SizeSpec::Auto;
+                }
                 if c.resolve(0.0) == c.resolve(100.0) {
                     SizeSpec::Px(pos(c.resolve(0.0)))
                 } else {

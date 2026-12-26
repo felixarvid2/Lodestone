@@ -1080,7 +1080,7 @@ fn parse_size_lpa(toks: &[Token], max: bool) -> Option<Value> {
     Some(Value::Lpa(if max {
         parse_max(toks)?
     } else {
-        parse_lpa(toks, false)?
+        crate::values::parse_lpa_anchored(toks, false)?
     }))
 }
 
@@ -1624,7 +1624,7 @@ fn parse_inset(toks: &[Token], allow_negative: bool) -> Option<Value> {
             return parse_anchor_size(toks, allow_negative).map(Value::AnchorSize);
         }
     }
-    parse_lpa(toks, allow_negative).map(Value::Lpa)
+    crate::values::parse_lpa_anchored(toks, allow_negative).map(Value::Lpa)
 }
 
 /// A margin property value: `auto`, a `<length-percentage>` or an `anchor-size()` function
@@ -1636,7 +1636,7 @@ fn parse_margin(toks: &[Token]) -> Option<Value> {
     {
         return Some(Value::AnchorSize(parse_anchor_size(toks, true)?));
     }
-    parse_lpa(toks, true).map(Value::Lpa)
+    crate::values::parse_lpa_anchored(toks, true).map(Value::Lpa)
 }
 
 /// One component of an `anchor-size()` function's first argument: a `<dashed-ident>`
@@ -1686,7 +1686,7 @@ fn parse_anchor_size_first(
 /// `<dashed-ident>` is the anchor name with the size keyword omitted. Functions in the
 /// fallback (`anchor-size()` in `calc()` too) are not supported and make the declaration
 /// invalid.
-fn parse_anchor_size(toks: &[Token], allow_negative: bool) -> Option<AnchorSizeSpec> {
+pub(crate) fn parse_anchor_size(toks: &[Token], allow_negative: bool) -> Option<AnchorSizeSpec> {
     let [Token::Function(name), ..] = toks else {
         return None;
     };
@@ -4962,7 +4962,7 @@ fn parse_max(toks: &[Token]) -> Option<Lpa> {
     if let [Token::Ident(i)] = toks {
         return i.eq_ignore_ascii_case("none").then_some(Lpa::Auto);
     }
-    match parse_lpa(toks, false)? {
+    match crate::values::parse_lpa_anchored(toks, false)? {
         Lpa::Auto => None,
         v => Some(v),
     }

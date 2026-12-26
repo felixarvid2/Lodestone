@@ -340,7 +340,20 @@ impl LengthPercentageAuto {
     pub fn anchor_size(a: AnchorSizeFunction) -> Self {
         LengthPercentageAuto::AnchorSize(Arc::new(a))
     }
+
+    /// Whether this value contains an `anchor-size()` function, directly or inside a `calc()`.
+    pub fn has_anchor_size(&self) -> bool {
+        match self {
+            LengthPercentageAuto::AnchorSize(_) => true,
+            LengthPercentageAuto::Calc(c) => c.has_anchors(),
+            _ => false,
+        }
+    }
 }
+
+/// Most `anchor-size()` functions accepted in one math function in a sizing, margin or inset
+/// property (CSS Anchor Positioning 1 §5.1). A value with more is invalid.
+pub const MAX_CALC_ANCHORS: usize = 8;
 
 /// The side of an anchor box that `anchor()` measures (CSS Anchor Positioning 1 §3.1).
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -403,6 +416,14 @@ pub struct AnchorSizeFunction {
     pub name: Option<Arc<str>>,
     pub size: Option<AnchorSize>,
     pub fallback: Option<LengthPercentageAuto>,
+}
+
+impl AnchorSizeFunction {
+    /// The fallback as `(px, percent)` against `base` (a percentage stays a percentage when
+    /// `base` is unknown; a non-linear `calc()` fallback is evaluated when `base` is known).
+    pub fn fallback_term(fallback: Option<&LengthPercentageAuto>, base: Option<f32>) -> (f32, f32) {
+        fallback_term(fallback, base)
+    }
 }
 
 /// An intrinsic sizing keyword on `width`, `min-width` or `max-width` (CSS Box Sizing 3 §2.1,
@@ -528,12 +549,35 @@ impl SizeKeywords {
     }
 }
 
+/// One `anchor-size()` fallback as `(px, percent)`: a percentage stays a percentage when
+/// `base` is unknown, and a non-linear `calc()` fallback is evaluated when `base` is known.
+fn fallback_term(f: Option<&LengthPercentageAuto>, base: Option<f32>) -> (f32, f32) {
+    match f {
+        Some(LengthPercentageAuto::Px(p)) => (*p, 0.0),
+        Some(LengthPercentageAuto::Percent(p)) => match base {
+            Some(b) => (p / 100.0 * b, 0.0),
+            None => (0.0, *p),
+        },
+        Some(LengthPercentageAuto::Calc(c)) => match base {
+            Some(b) => (c.resolve(b), 0.0),
+            None if c.is_linear() => (c.value.px, c.value.percent),
+            None => (c.resolve(0.0), 0.0),
+        },
+        _ => (0.0, 0.0),
+    }
+}
+
 /// `px + percent% of the basis`, the computed form of a `calc()` without a function.
+/// `anchor[i]` is the coefficient of `Calc::anchors[i]`, an `anchor-size()` function that
+/// layout resolves before the value is used; [`Linear::at`] ignores those terms (they are
+/// substituted by [`Calc::with_anchor_terms`] first).
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub struct Linear {
     pub px: f32,
     /// In percent: `50.0` is 50%.
     pub percent: f32,
+    /// Coefficients of the `anchor-size()` functions in `Calc::anchors`, by same index.
+    pub anchor: [f32; MAX_CALC_ANCHORS],
 }
 
 impl Linear {
@@ -545,6 +589,33 @@ impl Linear {
         } else {
             self.px + self.percent / 100.0 * base
         }
+    }
+
+    /// This linear combination with each `anchor[i]` replaced by `terms[i] = (px, percent)`.
+    fn with_anchor_terms(&self, terms: &[(f32, f32)]) -> Linear {
+        let mut out = Linear {
+            anchor: [0.0; MAX_CALC_ANCHORS],
+            ..*self
+        };
+        for (i, k) in self.anchor.iter().enumerate() {
+            if *k == 0.0 {
+                continue;
+            }
+            let (px, percent) = terms.get(i).copied().unwrap_or((0.0, 0.0));
+            out.px = clamp_f32(out.px as f64 + f64::from(*k) * f64::from(px));
+            out.percent = clamp_f32(out.percent as f64 + f64::from(*k) * f64::from(percent));
+        }
+        out
+    }
+}
+
+/// A coefficient as `f32`, finite and within ±[`cascade::MAX_LENGTH`].
+fn clamp_f32(v: f64) -> f32 {
+    let m = f64::from(cascade::MAX_LENGTH);
+    if !v.is_finite() {
+        0.0
+    } else {
+        v.clamp(-m, m) as f32
     }
 }
 
@@ -567,6 +638,9 @@ pub struct Calc {
     /// A term `k * op(args...)` added to `value` before the bounds apply: what the bounds cannot
     /// express, such as `max(1em, min(50%, 420px))`.
     pub term: Option<Box<Term>>,
+    /// The `anchor-size()` functions referenced by the coefficients in each [`Linear`]'s
+    /// `anchor` array (CSS Anchor Positioning 1 §5.1). Empty for a calc without them.
+    pub anchors: Vec<AnchorSizeFunction>,
 }
 
 /// The operation of a [`Term`].
@@ -694,13 +768,83 @@ impl Nl {
 }
 
 impl Calc {
-    /// Only `value`: no bounds and no other terms.
+    /// Only `value`: no bounds, no other terms and no anchors.
     pub fn is_linear(&self) -> bool {
         self.lo == [None, None]
             && self.hi == [None, None]
             && self.nl.is_none()
             && self.hypot.is_none()
             && self.term.is_none()
+            && self.anchors.is_empty()
+    }
+
+    /// Whether this value has any `anchor-size()` term left for layout to resolve.
+    pub fn has_anchors(&self) -> bool {
+        !self.anchors.is_empty()
+    }
+
+    /// Replaces each `anchor-size()` term `i` with `terms[i] = (px, percent)` and returns a
+    /// value without anchors. A missing term is `0`.
+    pub fn with_anchor_terms(&self, terms: &[(f32, f32)]) -> LengthPercentageAuto {
+        let c = self.with_anchor_terms_calc(terms);
+        if c.lo == [None, None]
+            && c.hi == [None, None]
+            && c.nl.is_none()
+            && c.hypot.is_none()
+            && c.term.is_none()
+        {
+            if c.value.percent == 0.0 {
+                return LengthPercentageAuto::Px(c.value.px);
+            }
+            if c.value.px == 0.0 {
+                return LengthPercentageAuto::Percent(c.value.percent);
+            }
+        }
+        LengthPercentageAuto::calc(c)
+    }
+
+    fn with_anchor_terms_calc(&self, terms: &[(f32, f32)]) -> Calc {
+        let sub = |l: &Linear| l.with_anchor_terms(terms);
+        Calc {
+            value: sub(&self.value),
+            lo: self.lo.map(|l| l.map(|l| sub(&l))),
+            hi: self.hi.map(|l| l.map(|l| sub(&l))),
+            nl: self.nl.map(|n| Nl {
+                op: n.op,
+                k: n.k,
+                a: sub(&n.a),
+                b: sub(&n.b),
+            }),
+            hypot: self.hypot.as_ref().map(|h| {
+                Box::new(Hypot {
+                    k: h.k,
+                    args: h.args.iter().map(sub).collect(),
+                })
+            }),
+            term: self.term.as_ref().map(|t| {
+                Box::new(Term {
+                    op: t.op,
+                    k: t.k,
+                    args: t
+                        .args
+                        .iter()
+                        .map(|a| a.with_anchor_terms_calc(terms))
+                        .collect(),
+                })
+            }),
+            anchors: Vec::new(),
+        }
+    }
+
+    /// Replaces each `anchor-size()` term by its own fallback (or `0` without one), against
+    /// `base` for a percentage fallback when the basis is known.
+    pub fn resolve_with_fallbacks(&self, base: Option<f32>) -> LengthPercentageAuto {
+        let terms: Vec<(f32, f32)> = self
+            .anchors
+            .iter()
+            .map(|a| fallback_term(a.fallback.as_ref(), base))
+            .collect();
+        self.with_anchor_terms(&terms)
     }
 
     /// The value in px for a percentage basis of `base` px, clamped to `±1e7`; never NaN.

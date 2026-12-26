@@ -70,6 +70,10 @@ Last updated: 2026-12-26
   other properties, `:hover` / `:active` / `:focus` / `:focus-visible` / `:focus-within` after
   the pseudo-element match the input's state, `display: none` hides the button, the UA sheet
   keeps the default look and disabled colours, and `getComputedStyle` reads the style.
+- `anchor-size()` (CSS Anchor Positioning 1 §5.1) also works as a term inside `calc()`, `min()`,
+  `max()` and `clamp()` in the sizing, margin and inset properties (at most 8 terms per math
+  function): layout resolves each term against the chosen anchor box under the anchor work
+  budget, with its fallback (else `0`) when the anchor is missing.
 - CSS `if()` (CSS Values 5) also substitutes in generated `content` (`::before` / `::after`):
   its `style()`, `media()` and `supports()` conditions select a content list at computed-value
   time, keeping untyped `attr()` lazy and the existing branch, nesting and token caps.

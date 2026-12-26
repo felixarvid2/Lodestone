@@ -1014,6 +1014,175 @@ fn anchor_size_parser_is_bounded() {
     }
 }
 
+// ---------- anchor-size() inside math functions (CSS Anchor Positioning 1 §5.1) ----------
+
+fn calc_has_anchor(v: &LengthPercentageAuto) -> bool {
+    matches!(v, LengthPercentageAuto::Calc(c) if c.has_anchors())
+}
+
+#[test]
+fn anchor_size_in_calc_min_max_clamp_parses_and_serializes() {
+    let s = one("width: calc(anchor-size(--a width) + 10px); \
+         height: calc(anchor-size(--b) * 2); \
+         min-width: min(anchor-size(--c), 100px); \
+         max-width: max(50px, anchor-size(--d height)); \
+         margin-left: clamp(10px, anchor-size(--e inline), 80px); \
+         top: calc(5px + anchor-size(--f block, 25%))");
+    for v in [
+        &s.width,
+        &s.height,
+        &s.min_width,
+        &s.max_width,
+        &s.margin.left,
+        &s.inset.top,
+    ] {
+        assert!(calc_has_anchor(v), "{v:?}");
+    }
+    assert_eq!(
+        computed_property_value(&s, "width", None).as_deref(),
+        Some("calc(10px + anchor-size(--a width))")
+    );
+    assert_eq!(
+        computed_property_value(&s, "height", None).as_deref(),
+        Some("calc(2 * anchor-size(--b))")
+    );
+    assert_eq!(
+        computed_property_value(&s, "min-width", None).as_deref(),
+        Some("min(anchor-size(--c), 100px)")
+    );
+    assert_eq!(
+        computed_property_value(&s, "max-width", None).as_deref(),
+        Some("max(50px, anchor-size(--d height))")
+    );
+    assert_eq!(
+        computed_property_value(&s, "margin-left", None).as_deref(),
+        Some("clamp(10px, anchor-size(--e inline), 80px)")
+    );
+    assert_eq!(
+        computed_property_value(&s, "top", None).as_deref(),
+        Some("calc(5px + anchor-size(--f block, 25%))")
+    );
+}
+
+#[test]
+fn anchor_size_in_math_functions_works_in_every_permitted_property() {
+    let fields: [(&str, &str); 14] = [
+        ("width", "width"),
+        ("height", "height"),
+        ("min-width", "min-width"),
+        ("max-width", "max-width"),
+        ("min-height", "min-height"),
+        ("max-height", "max-height"),
+        ("margin-top", "margin-top"),
+        ("margin-right", "margin-right"),
+        ("margin-bottom", "margin-bottom"),
+        ("margin-left", "margin-left"),
+        ("top", "top"),
+        ("right", "right"),
+        ("bottom", "bottom"),
+        ("left", "left"),
+    ];
+    for (prop, _) in fields {
+        let css = format!("{prop}: min(anchor-size(--a) + 1px, 20px)");
+        let s = one(&format!("{prop}: 3px; {css}"));
+        let v = computed_property_value(&s, prop, None).unwrap();
+        assert!(v.contains("anchor-size(--a)"), "{prop}: {v}");
+    }
+    // Logical sizing, margin and inset properties accept it too.
+    let s = one(
+        "inline-size: calc(anchor-size(--a) + 1px); block-size: calc(anchor-size(--b) * 1); \
+         margin-inline-start: calc(anchor-size(--c) + 2px); \
+         inset-block-end: calc(anchor-size(--d) + 3px)",
+    );
+    assert!(matches!(s.width, LengthPercentageAuto::Calc(_)));
+    assert!(matches!(s.height, LengthPercentageAuto::Calc(_)));
+    assert!(matches!(s.margin.left, LengthPercentageAuto::Calc(_)));
+    assert!(matches!(s.inset.bottom, LengthPercentageAuto::Calc(_)));
+    // Other length properties do not accept anchor-size(), even inside calc().
+    let s = one(
+        "padding-left: calc(anchor-size(--a) + 1px); border-top-width: calc(anchor-size(--a) + 1px); \
+         border-top-left-radius: calc(anchor-size(--a) + 1px); gap: calc(anchor-size(--a) + 1px)",
+    );
+    assert_eq!(s.padding.left, LengthPercentage::Px(0.0));
+    assert_eq!(s.border_width.top, 0.0);
+    assert_eq!(
+        s.border_radius.top_left.horizontal,
+        LengthPercentage::Px(0.0)
+    );
+    // `flex-basis` does not take anchor-size() either.
+    let s = one("flex-basis: calc(anchor-size(--a) + 1px)");
+    assert_eq!(s.flex_basis, FlexBasis::Auto);
+}
+
+#[test]
+fn anchor_size_in_math_functions_invalid_values_are_ignored() {
+    let keep = "width: 3px; margin-top: 4px; top: 5px; ";
+    for bad in [
+        "calc(anchor-size(--a) +)",
+        "calc(anchor-size(--a) + 10)",
+        "calc(anchor-size(--a) 10px)",
+        "calc(anchor-size(--a, ) + 1px)",
+        "calc(anchor-size(--a, calc(anchor-size(--b))) + 1px)",
+        "clamp(anchor-size(--a), 2px)",
+        "calc()",
+        "calc(anchor-size(--a) / 0)",
+    ] {
+        let s = one(&format!(
+            "{keep}width: {bad}; margin-top: {bad}; top: {bad}"
+        ));
+        assert_eq!(s.width, LengthPercentageAuto::Px(3.0), "{bad}");
+        assert_eq!(s.margin.top, LengthPercentageAuto::Px(4.0), "{bad}");
+        assert_eq!(s.inset.top, LengthPercentageAuto::Px(5.0), "{bad}");
+    }
+    // A negative fallback is rejected in a sizing property and allowed in a margin/inset.
+    let s = one("width: calc(anchor-size(--a, -5px) + 1px); \
+         margin-left: calc(anchor-size(--a, -5px) + 1px); \
+         top: calc(anchor-size(--a, -5px) + 1px)");
+    assert_eq!(s.width, LengthPercentageAuto::Auto);
+    assert!(matches!(s.margin.left, LengthPercentageAuto::Calc(_)));
+    assert!(matches!(s.inset.top, LengthPercentageAuto::Calc(_)));
+}
+
+#[test]
+fn anchor_size_in_math_functions_caps_are_enforced() {
+    let many = |n: usize| {
+        (0..n)
+            .map(|i| format!("anchor-size(--n{i})"))
+            .collect::<Vec<_>>()
+            .join(" + ")
+    };
+    let s = one(&format!("width: calc({})", many(MAX_CALC_ANCHORS)));
+    assert!(calc_has_anchor(&s.width));
+    let s = one(&format!(
+        "width: 3px; width: calc({})",
+        many(MAX_CALC_ANCHORS + 1)
+    ));
+    assert_eq!(s.width, LengthPercentageAuto::Px(3.0));
+    // Hostile inputs stay bounded.
+    let keep = "width: 3px; margin-top: 4px; top: 5px; ";
+    for css in [
+        format!("{keep}width: calc({}", "anchor-size(".repeat(10_000)),
+        format!("{keep}width: calc({})", "(".repeat(100_000)),
+        format!(
+            "{keep}margin-top: calc(anchor-size(--a, {}) + 1px)",
+            "(".repeat(100_000)
+        ),
+        format!(
+            "{keep}top: calc(anchor-size(--a) + {})",
+            "1px + ".repeat(10_000)
+        ),
+        format!(
+            "{keep}width: calc(anchor-size(--{}, width))",
+            "a".repeat(100_000)
+        ),
+    ] {
+        let s = one(&css);
+        assert_eq!(s.width, LengthPercentageAuto::Px(3.0), "{:.80}", css);
+        assert_eq!(s.margin.top, LengthPercentageAuto::Px(4.0), "{:.80}", css);
+        assert_eq!(s.inset.top, LengthPercentageAuto::Px(5.0), "{:.80}", css);
+    }
+}
+
 // ---------- position-area (CSS Anchor Positioning 1 §3.1) ----------
 
 /// The computed serialization of `position-area` for `css` (or `None` when invalid,

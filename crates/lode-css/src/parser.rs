@@ -504,6 +504,7 @@ pub(crate) struct MediaBlock {
 
 /// The condition of a [`MediaBlock`].
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum BlockCond {
     /// `@media`: static for a viewport.
     Media(MediaQueryList),
