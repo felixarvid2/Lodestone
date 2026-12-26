@@ -6169,13 +6169,21 @@ that grows past about 800 changed lines.
   siblings. Tests in `lode-css/tests/counters.rs`, `lode-layout/src/counters.rs`,
   `lode-layout/src/tests/box_reuse.rs` and `lodestone/tests/counters.rs`; roadmap, security model
   and `features.toml` updated.
-- [ ] `font` shorthand system font keywords
+- [x] `font` shorthand system font keywords
   Accept the system font keywords `caption`, `icon`, `menu`, `message-box`, `small-caption` and
   `status-bar` as the whole `font` shorthand value (CSS Fonts 4 §7), mapping each to fixed
   system-font longhands (family, size, weight, style and resets of the other font subproperties)
   independent of the host, reject mixing them with other font components, and serialize them.
   Tests in `lode-css` and through `lodestone`; document the fixed mapping as a deviation and
   update the feature note.
+  Done: `parse_font_shorthand` accepts the six keywords only as the whole value and emits the
+  fixed longhands (bundled `sans-serif`, 13px for `caption`/`menu`/`message-box`, 12px for
+  `icon`/`status-bar`, 10px for `small-caption`, weight 400, upright) with the other font
+  subproperties reset; specified values serialize the keyword in lower case and computed values
+  serialize as the resulting longhands. Tests in `lode-css/src/computed_value/specified.rs`,
+  `lode-css/tests/css.rs`, `lode-css/tests/specified_values.rs`,
+  `lodestone/tests/font_shorthand_keywords.rs` and `lode-fuzz/tests/regressions.rs`; roadmap,
+  README and the feature note updated.
 - [ ] `text-box-edge: ideographic | ideographic-ink` and `line-fit-edge`
   Add the `ideographic` and `ideographic-ink` edges of CSS Inline Layout 3 §6 and the
   `line-fit-edge` property of CSS Text 5 to `text-box-trim`/`text-box-edge`/`text-box` and line

@@ -64,6 +64,8 @@ fn a_specified_value_has_one_spelling() {
             "bold 12px/1.5 Arial,sans-serif",
             "bold 12px / 1.5 Arial, sans-serif",
         ),
+        ("font", "Caption", "caption"),
+        ("font", "small-caption", "small-caption"),
         (
             "font-family",
             r#""Open Sans",Arial,'serif'"#,

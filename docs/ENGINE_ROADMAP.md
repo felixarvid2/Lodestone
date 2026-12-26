@@ -848,7 +848,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `font` shorthand: **Implemented**. Style, variant (`normal` and `small-caps`; `small-caps` sets
   `font-variant-caps`), weight, stretch (ignored), size with optional `/line-height`, and family.
   It resets the unset subproperties (including `font-variant-caps`, `font-variant-ligatures`,
-  `font-variant-numeric` and `font-feature-settings`). System font keywords are not supported.
+  `font-variant-numeric` and `font-feature-settings`). The system font keywords `caption`, `icon`,
+  `menu`, `message-box`, `small-caption` and `status-bar` are accepted only as the whole value
+  (mixing them with other font components is invalid) and map to fixed longhands independent of
+  the host: the bundled `sans-serif` family at 13px (`caption`, `menu`, `message-box`), 12px
+  (`icon`, `status-bar`) or 10px (`small-caption`), weight 400, upright, with the other font
+  subproperties reset to their initial values. The fixed mapping is a deliberate deviation from
+  CSS Fonts 4 §7, which leaves system fonts to the platform. Computed values serialize as the
+  resulting longhands.
 - `font-feature-settings`, `font-variant-ligatures`, `font-variant-numeric`: **Implemented**
   (partial; inherited). `font-feature-settings: normal | <string> [<integer >= 0> | on | off]?
   [<start> <end>]?` (comma list; the string is exactly 4 printable ASCII characters; more than 32
@@ -1043,9 +1050,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   through the platform's fallback list for a rough script of the character (regular weight, upright).
   Caps: 64 system faces, 32 MiB per file, unparsable files skipped (`docs/SECURITY_MODEL.md`). Named faces
   support synthetic bold on static regular faces and variable wght and wdth axes, with explicit
-  variation settings taking priority. Remaining limitations include `font-family` names
-  in `font` for system UI keywords, locale-aware fallback. Output with system fonts on depends on the
-  machine; tests, reftests and demos use the bundled fonts only.
+  variation settings taking priority. Remaining limitations: locale-aware fallback. Output with
+  system fonts on depends on the machine; tests, reftests and demos use the bundled fonts only.
 - `@font-face` (phase 6 / long-term plan C, part 1): **Implemented** (partial). `lode-css` parses the rule
   (`font_face.rs`; also inside `@media`, `@supports` and `@layer`, dropped in `@container`) with `font-family`,
   `src` (`url()` with `format()` and `tech()`, `local()`), `font-weight` and `font-style` ranges, `font-stretch`
