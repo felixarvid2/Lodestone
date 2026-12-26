@@ -135,8 +135,9 @@ pub use content::{
 pub use counter_style::{
     ComplexStyle as CounterComplexStyle, CounterRuleText, CounterStyleRule, CounterStyles,
     MAX_COUNTER_STYLE_RULES, MAX_COUNTER_STYLES_TOTAL, MAX_COUNTER_SYMBOLS, MAX_EXTENDS_DEPTH,
-    MAX_PAD, MAX_RANGES, MAX_REPRESENTATION_SYMBOLS, MAX_SYMBOL_BYTES, System as CounterSystem,
-    builtin_names as builtin_counter_style_names, builtin_rules as builtin_counter_style_rules,
+    MAX_PAD, MAX_RANGES, MAX_REPRESENTATION_SYMBOLS, MAX_SYMBOL_BYTES, SymbolsStyle, SymbolsSystem,
+    System as CounterSystem, builtin_names as builtin_counter_style_names,
+    builtin_rules as builtin_counter_style_rules,
 };
 pub use emphasis::{
     EmphasisShape, MAX_EMPHASIS_MARK_CHARS, TextEmphasisPosition, TextEmphasisStyle,
@@ -3118,11 +3119,12 @@ impl WhiteSpace {
     }
 }
 
-/// `list-style-type` (CSS Lists 3 §3.1): `none`, a counter style by name or a string. The
-/// named variants are the predefined styles the engine knows by name (`lower-latin` is
-/// `LowerAlpha`); any other counter style (predefined ones such as `lower-greek` and the
-/// author's `@counter-style` rules) is `Named`, resolved when the marker or `counter()` is
-/// formatted (see [`CounterStyles`]; an unknown name renders as `decimal`).
+/// `list-style-type` (CSS Lists 3 §3.1): `none`, a counter style by name, a string or an
+/// anonymous `symbols()` style (CSS Counter Styles 3 §4). The named variants are the
+/// predefined styles the engine knows by name (`lower-latin` is `LowerAlpha`); any other
+/// counter style (predefined ones such as `lower-greek` and the author's `@counter-style`
+/// rules) is `Named`, resolved when the marker or `counter()` is formatted (see
+/// [`CounterStyles`]; an unknown name renders as `decimal`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListStyleType {
     None,
@@ -3139,13 +3141,15 @@ pub enum ListStyleType {
     Named(Arc<str>),
     /// A string: the marker text as is.
     Str(Arc<str>),
+    /// An anonymous `symbols()` counter style.
+    Symbols(Arc<SymbolsStyle>),
 }
 
 impl ListStyleType {
-    /// The counter style this value names (`None` for `none` and strings).
+    /// The counter style this value names (`None` for `none`, strings and `symbols()`).
     pub fn counter_style_name(&self) -> Option<&str> {
         Some(match self {
-            ListStyleType::None | ListStyleType::Str(_) => return None,
+            ListStyleType::None | ListStyleType::Str(_) | ListStyleType::Symbols(_) => return None,
             ListStyleType::Disc => "disc",
             ListStyleType::Circle => "circle",
             ListStyleType::Square => "square",

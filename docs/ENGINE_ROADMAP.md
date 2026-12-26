@@ -1251,8 +1251,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   generated summary handles Tab, Enter and Space. Find and fragment navigation can reveal hidden
   matches. Remaining deviations include disclosure animations and transitions on `::details-content`.
 - List markers for `display: list-item`: **Implemented**. `list-style-type` none, any counter
-  style (see "CSS Counter Styles 3" below: every predefined style of §6 and §7.1 and
-  `@counter-style` rules) or a string; the `list-style` shorthand; `ol start`, `li value`, `ol reversed`. `list-style-position: outside` draws
+  style (see "CSS Counter Styles 3" below: every predefined style of §6 and §7.1, `@counter-style`
+  rules and `symbols()`) or a string; the `list-style` shorthand; `ol start`, `li value`, `ol reversed`. `list-style-position: outside` draws
   the marker left of the content box; `inside` makes it the first inline of the first line (in the
   first line of the first plain block descendant; before a table, flex container, scroll container
   or atomic box it gets an anonymous line of its own), with bullets as the glyphs U+2022 / U+25E6 /
@@ -1290,7 +1290,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   does not know, and generation is already the single document-order walk. A counter lives in
   its parent's child list (the element, later siblings, their descendants, and the parent's
   `::before` / `::after`); a reset by a sibling replaces it, a reset in a descendant nests. Not
-  supported: `reversed()`, `symbols()` as a counter style, and counters on elements deeper than the 256-level box
+  supported: `reversed()`, and counters on elements deeper than the 256-level box
   generation limit (they generate nothing). Caps: 64 counter entries per property, 64 `content`
   items, 64 KiB per generated string, 65 536 counters in scope at once, `counters()` joins at
   most 256 nested counters (one per frame), 4 MiB of computed generated text per document
@@ -1303,7 +1303,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   and fallback loops end in decimal) and `speak-as` (parsed, ignored). Symbols are strings and
   identifiers; a `url()` symbol makes the descriptor invalid, so do invalid rules (a system
   without the symbols it needs, `extends` with `symbols`, additive weights not strictly
-  descending). Cascade: later rules with the same name win (UA sheet first, then author sheets in
+  descending). The anonymous counter style `symbols([<symbols-type>]? <string>+)` of §4 is
+  accepted by `list-style-type`, `list-style`, `counter()` and `counters()`: its optional system
+  is `cyclic`, `symbolic`, `alphabetic`, `numeric` or `fixed` (default `symbolic`, `fixed`
+  starts at 1, `alphabetic` and `numeric` need two symbols); it has an empty prefix, a single
+  space suffix, range `auto`, `decimal` fallback, `-` negative and no padding. Only strings are
+  accepted: `<image>` symbols are not supported and make the function invalid, like a `url()`
+  symbol in a descriptor. It is held by `ListStyleType::Symbols` (`SymbolsStyle`); computed
+  serialization writes `symbols(` with the system keyword only when it was given and the
+  strings CSSOM-escaped, and uses the same symbol count and length caps. Cascade: later rules with the same name win (UA sheet first, then author sheets in
   order; `@media` is evaluated, `@layer` order is ignored); `decimal`, `disc`, `square`,
   `circle`, `disclosure-open`, `disclosure-closed`, `none` and CSS-wide keywords cannot be
   defined; `extends` cycles, an unknown target and chains deeper than 16 extend `decimal`.
@@ -1330,8 +1338,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `prefix` + representation + `suffix` of the named style (suffix `" "` for the bullets, `"/ "` for
   `ethiopic-numeric`, `、` for the Japanese and CJK branch/stem styles and the §7.1 Japanese and
   Chinese styles, `, ` for the Korean styles). An unknown name is `decimal`. Not supported: the
-  additional styles such as `lower-hexadecimal` (unknown names, so decimal), `symbols()`, image
-  symbols, speech.
+  additional styles such as `lower-hexadecimal` (unknown names, so decimal), image symbols and
+  speech; `symbols()` accepts strings only.
   Deviations: implementing the optional extended range of §7.1.2 means values above 9999 use
   longhand groups rather than the required implementation's `cjk-decimal`; pad counts `char`s
   and not the negative sign (`-03`); `lower-latin` /

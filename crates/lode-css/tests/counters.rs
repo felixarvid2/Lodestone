@@ -255,6 +255,32 @@ fn counter_functions_take_any_counter_style_name() {
 }
 
 #[test]
+fn counter_functions_take_symbols_styles() {
+    let styles = CounterStyles::default();
+    let items = content("content: counter(a, symbols(cyclic '*' '†'))").unwrap();
+    let ContentItem::Counter { style, .. } = &items[0] else {
+        panic!("not a counter()");
+    };
+    assert_eq!(styles.counter_text(style, 1), "*");
+    assert_eq!(styles.counter_text(style, 2), "†");
+    assert_eq!(styles.counter_text(style, 3), "*");
+    let items = content("content: counters(a, '.', symbols(numeric '0' '1'))").unwrap();
+    let ContentItem::Counters { style, .. } = &items[0] else {
+        panic!("not a counters()");
+    };
+    assert_eq!(styles.counter_text(style, 2), "10");
+    assert_eq!(styles.marker_text(style, 2), "10 ");
+    for bad in [
+        "content: counter(a, symbols())",
+        "content: counter(a, symbols(numeric '1'))",
+        "content: counter(a, symbols(cyclic '*') x)",
+        "content: counters(a, '.', symbols(cyclic url(a.png)))",
+    ] {
+        assert_eq!(content(bad), None, "{bad}");
+    }
+}
+
+#[test]
 fn invalid_content_functions_drop_the_declaration() {
     for bad in [
         "counter()",

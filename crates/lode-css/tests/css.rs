@@ -2665,6 +2665,146 @@ fn list_style_shorthand() {
 }
 
 #[test]
+fn list_style_symbols_function() {
+    use lode_css::SymbolsSystem;
+    use std::sync::Arc;
+    let styles = CounterStyles::default();
+    let style = |decl: &str| one_div_style(&format!("div {{ {decl} }}"));
+    let s = style("list-style-type: symbols(cyclic '*' '†' '‡')");
+    assert_eq!(
+        computed_property_value(&s, "list-style-type", None).unwrap(),
+        "symbols(cyclic \"*\" \"†\" \"‡\")"
+    );
+    let ListStyleType::Symbols(sym) = &s.list_style_type else {
+        panic!("not a symbols() style");
+    };
+    assert_eq!(sym.system, Some(SymbolsSystem::Cyclic));
+    assert_eq!(
+        sym.symbols.as_ref(),
+        [Arc::from("*"), Arc::from("†"), Arc::from("‡")]
+    );
+    // Cyclic repeats, also for zero and negative values; markers add the " " suffix.
+    let c = |n| styles.counter_text(&s.list_style_type, n);
+    let m = |n| styles.marker_text(&s.list_style_type, n);
+    assert_eq!(c(1), "*");
+    assert_eq!(c(3), "‡");
+    assert_eq!(c(4), "*");
+    assert_eq!(c(0), "‡");
+    assert_eq!(c(-1), "†");
+    assert_eq!(m(2), "† ");
+
+    // The default system is symbolic: 1..n repeated by length; 0 falls back to decimal.
+    let s = style("list-style-type: symbols('*' '†')");
+    assert_eq!(
+        computed_property_value(&s, "list-style-type", None).unwrap(),
+        "symbols(\"*\" \"†\")"
+    );
+    assert_eq!(styles.counter_text(&s.list_style_type, 1), "*");
+    assert_eq!(styles.counter_text(&s.list_style_type, 2), "†");
+    assert_eq!(styles.counter_text(&s.list_style_type, 3), "**");
+    assert_eq!(styles.counter_text(&s.list_style_type, 4), "††");
+    assert_eq!(styles.counter_text(&s.list_style_type, 0), "0");
+    assert_eq!(styles.marker_text(&s.list_style_type, 3), "** ");
+
+    // Numeric, alphabetic and fixed systems.
+    let s = style("list-style-type: symbols(numeric '0' '1')");
+    assert_eq!(styles.counter_text(&s.list_style_type, 2), "10");
+    let s = style("list-style-type: symbols(alphabetic 'a' 'b')");
+    assert_eq!(styles.counter_text(&s.list_style_type, 3), "aa");
+    let s = style("list-style-type: symbols(fixed 'x' 'y')");
+    assert_eq!(
+        computed_property_value(&s, "list-style-type", None).unwrap(),
+        "symbols(fixed \"x\" \"y\")"
+    );
+    assert_eq!(styles.counter_text(&s.list_style_type, 1), "x");
+    assert_eq!(styles.counter_text(&s.list_style_type, 2), "y");
+    // Out of range: the decimal fallback.
+    assert_eq!(styles.counter_text(&s.list_style_type, 3), "3");
+    // The keyword is case-insensitive; strings serialize escaped.
+    let s = style("list-style-type: SYMBOLS(SYMBOLIC '\\2020')");
+    assert_eq!(
+        computed_property_value(&s, "list-style-type", None).unwrap(),
+        "symbols(symbolic \"†\")"
+    );
+    // The shorthand takes it with the other parts in any order.
+    let (ty, pos) = list_style_of("list-style: symbols(cyclic '*') inside");
+    assert!(matches!(ty, ListStyleType::Symbols(_)));
+    assert_eq!(pos, ListStylePosition::Inside);
+    let (ty, pos) = list_style_of("list-style: inside symbols(cyclic '*')");
+    assert!(matches!(ty, ListStyleType::Symbols(_)));
+    assert_eq!(pos, ListStylePosition::Inside);
+    let s = style("list-style: symbols(cyclic '*') inside");
+    assert_eq!(
+        computed_property_value(&s, "list-style", None).unwrap(),
+        "inside none symbols(cyclic \"*\")"
+    );
+    // Invalid values leave the initial value.
+    for bad in [
+        "symbols()",
+        "symbols(cyclic)",
+        "symbols(bogus '*')",
+        "symbols(cyclic *)",
+        "symbols(numeric '1')",
+        "symbols(alphabetic 'a')",
+        "symbols(cyclic 'a' 'b'",
+        "symbols(cyclic 'a') extra",
+        "symbols(cyclic url(a.png))",
+        "symbols(cyclic 'a' 'b') symbols(cyclic 'c')",
+    ] {
+        assert_eq!(
+            list_style_of(&format!("list-style-type: {bad}")).0,
+            ListStyleType::Disc,
+            "{bad}"
+        );
+    }
+    // Caps: at most MAX_COUNTER_SYMBOLS of at most MAX_SYMBOL_BYTES bytes.
+    let many = "'x' ".repeat(MAX_COUNTER_SYMBOLS);
+    assert!(matches!(
+        list_style_of(&format!("list-style-type: symbols(cyclic {many})")).0,
+        ListStyleType::Symbols(_)
+    ));
+    let too_many = "'x' ".repeat(MAX_COUNTER_SYMBOLS + 1);
+    assert_eq!(
+        list_style_of(&format!("list-style-type: symbols(cyclic {too_many})")).0,
+        ListStyleType::Disc
+    );
+    let long = "y".repeat(MAX_SYMBOL_BYTES);
+    assert!(matches!(
+        list_style_of(&format!("list-style-type: symbols(cyclic '{long}')")).0,
+        ListStyleType::Symbols(_)
+    ));
+    let too_long = "y".repeat(MAX_SYMBOL_BYTES + 1);
+    assert_eq!(
+        list_style_of(&format!("list-style-type: symbols(cyclic '{too_long}')")).0,
+        ListStyleType::Disc
+    );
+}
+
+#[test]
+fn symbols_function_robustness() {
+    // Deeply nested, unclosed and oversized inputs are rejected without a panic or recursion.
+    let many = "'x' ".repeat(4000);
+    for bad in [
+        "symbols(".to_string(),
+        "symbols(cyclic 'x'".to_string(),
+        format!("symbols(cyclic {many})"),
+        format!("symbols(cyclic {}'x'{})", "(".repeat(256), ")".repeat(256)),
+        format!("symbols(cyclic {}'x')", "symbols(".repeat(256)),
+    ] {
+        assert_eq!(
+            list_style_of(&format!("list-style-type: {bad}")).0,
+            ListStyleType::Disc,
+            "{bad}"
+        );
+        assert_eq!(
+            list_style_of(&format!("list-style: {bad} inside")).0,
+            ListStyleType::Disc,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
 fn list_style_inherits_and_wide_keywords() {
     let mut d = Document::new();
     let root = d.root();

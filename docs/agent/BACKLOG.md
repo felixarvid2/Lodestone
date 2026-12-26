@@ -6098,3 +6098,77 @@ that grows past about 800 changed lines.
   limits bound the work; tests in `registered.rs`, `lode-css/tests/property_rule.rs`,
   `lodestone/tests/property_rule.rs` and `register_property.rs`; docs, security model and
   feature note updated.
+
+## CSS, layout and paint, part 37
+
+Nine tasks for the DeepSeek agent drawn from the gaps recorded in `docs/ENGINE_ROADMAP.md` (the
+feature status entries and next steps). The rules of part 28 apply: parsing and computed-value
+tests in `lode-css`, layout or pixel tests where the feature draws, a robustness test for every
+new parser path, bounded work with any new caps in `docs/SECURITY_MODEL.md`, an entry in
+`docs/features.toml`, and a plain note of what is not supported instead of a stub. Split a task
+that grows past about 800 changed lines.
+
+- [x] `symbols()` anonymous counter styles
+  Implement the `symbols([<symbols-type>]? <string>+)` counter style of CSS Counter Styles 3 §4
+  in `list-style-type`, `list-style`, `counter()` and `counters()`: parse the optional system
+  (`cyclic`, `symbolic`, `alphabetic`, `numeric`, `fixed`, default `symbolic`), validate the
+  symbol count and the existing symbol caps, format it with its empty prefix, single-space
+  suffix and `decimal` fallback, serialize it as a computed value, and document that `<image>`
+  symbols are not supported. Tests in `lode-css` and through `lodestone`, including malformed
+  and hostile input; update docs and the feature note.
+  Done: `SymbolsStyle`/`SymbolsSystem` and `ListStyleType::Symbols` hold the parsed style
+  (`parse_symbols_function`, `parse_list_style_type` in `counter_style.rs`), so `list-style-type`,
+  the `list-style` shorthand, `counter()` and `counters()` accept it. `CounterStyles` formats it
+  with the existing algorithms (prefix `""`, suffix `" "`, range `auto`, `decimal` fallback,
+  fixed starting at 1, at least two symbols for alphabetic/numeric) under the existing
+  `MAX_COUNTER_SYMBOLS`/`MAX_SYMBOL_BYTES` caps; only `<string>` symbols are accepted (images
+  are invalid, documented as unsupported). `getComputedStyle` serializes the canonical
+  `symbols(...)` form. Tests in `lode-css/tests/css.rs`, `counters.rs` and
+  `lodestone/tests/counters.rs` (parsing, formatting of every system, fallback, shorthand,
+  `counter()`/`counters()`, malformed input and caps); roadmap, security model and `features.toml`
+  updated.
+- [ ] `counter-reset: reversed(<counter-name>)` reversed counters
+  Support the `reversed(<counter-name>)` entries of CSS Lists 3 §4.1 in `counter-reset`: parse
+  and compute them, keep the counter's value descending from the reset value through
+  `counter-increment`/`counter-set`, and interact with `counter()`, `counters()`, list markers
+  and `ol reversed` as the spec requires, under the existing counter caps. Tests in `lode-css`,
+  `lode-layout` and `lodestone`; update docs and the feature note.
+- [ ] `font` shorthand system font keywords
+  Accept the system font keywords `caption`, `icon`, `menu`, `message-box`, `small-caption` and
+  `status-bar` as the whole `font` shorthand value (CSS Fonts 4 §7), mapping each to fixed
+  system-font longhands (family, size, weight, style and resets of the other font subproperties)
+  independent of the host, reject mixing them with other font components, and serialize them.
+  Tests in `lode-css` and through `lodestone`; document the fixed mapping as a deviation and
+  update the feature note.
+- [ ] `text-box-edge: ideographic | ideographic-ink` and `line-fit-edge`
+  Add the `ideographic` and `ideographic-ink` edges of CSS Inline Layout 3 §6 and the
+  `line-fit-edge` property of CSS Text 5 to `text-box-trim`/`text-box-edge`/`text-box` and line
+  trimming, using fallback ideographic metrics where a face has none and keeping the existing
+  trim propagation rules. Tests in `lode-css` and `lodestone`; update docs and the feature note.
+- [ ] `@font-face` ranged `font-feature-settings` entries
+  Accept `[<string> [<integer> | on | off]? [<start> <end>]?]` entries in the `@font-face`
+  `font-feature-settings` descriptor (CSS Fonts 4) and apply the face's default features only
+  to the code points in their ranges, with the element's settings still winning per tag.
+  Tests in `lode-css` and through `lodestone`; update docs and the feature note.
+- [ ] Nested anchor functions as fallback arguments
+  Allow `anchor-size()` (and nested `anchor()`) inside an `anchor()` fallback value in the
+  properties CSS Anchor Positioning 1 §5.1 permits, resolving them against the chosen anchor
+  with the existing anchor lookup and depth/work budgets and the fallback when missing. Tests in
+  `lode-css`, `lode-layout` and `lodestone` for each property, missing anchors, cycles and
+  caps; update docs and the feature note.
+- [ ] `text-spacing-trim: punctuation | trim-both | trim-all`
+  Add the remaining `text-spacing-trim` values of CSS Text 4 (`punctuation`, `trim-both`,
+  `trim-all`), including trimming at inline element boundaries and across forced breaks under
+  the existing shaped-run caps. Tests in `lode-css` and `lodestone`; update docs and the feature
+  note.
+- [ ] `calc-size()` in `flex-basis` and grid tracks
+  Accept `calc-size()` on `flex-basis` and in grid track sizes (CSS Box Sizing 4 §7), resolving
+  the keyword bases and `size` in the flex and grid sizing algorithms under the existing
+  calculation caps; keep `fit-content()`/`stretch()` keyword transitions documented as
+  unsupported. Tests in `lode-css`, `lode-layout` and `lodestone`; update docs and the feature
+  note.
+- [ ] Gradient images in generated content
+  Support `linear-gradient()`/`radial-gradient()`/`conic-gradient()` images in the `content`
+  property (CSS Generated Content 3, CSS Images 3), painting them in the generated box with
+  its normal sizing, under the existing content item, layer and paint caps. Tests in `lode-css`,
+  `lode-paint` and `lodestone`; update docs and the feature note.
