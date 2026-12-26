@@ -6127,6 +6127,21 @@ that grows past about 800 changed lines.
   `lodestone/tests/counters.rs` (parsing, formatting of every system, fallback, shorthand,
   `counter()`/`counters()`, malformed input and caps); roadmap, security model and `features.toml`
   updated.
+- [ ] `CSS.registerProperty()` without `initialValue` for any syntax
+  Fix the regression from #877: `CSS.registerProperty({name, syntax: "<length>"})` throws
+  `TypeError` (`RegistrationError::MissingInitialValue`), but CSS Properties and Values API 1
+  §4 (registerProperty, current draft) says a missing `initialValue` makes the initial value the
+  guaranteed-invalid value for every syntax, and WPT
+  `css/css-properties-values-api/register-property.html` ("registerProperty allows omitting
+  initialValue for any syntax", "registerProperty defaults initialValue to guaranteed-invalid")
+  expects no exception. Neither TypeError nor SyntaxError is right. Let a script registration of
+  a typed syntax carry no initial value (the registration is serialized as an `@property` rule
+  today, and `@property` itself must keep requiring `initial-value` for a non-universal
+  syntax, so the script path needs its own way to record "no initial value"): the property
+  then computes to the guaranteed-invalid value when not set, `var()` uses its fallback, and
+  the registration still validates the syntax and keeps the existing caps. Remove or rework
+  `MissingInitialValue`, update the `lode-css`, `lode-js` and `lodestone` tests that assert the
+  exception, and correct the docs.
 - [ ] `counter-reset: reversed(<counter-name>)` reversed counters
   Support the `reversed(<counter-name>)` entries of CSS Lists 3 §4.1 in `counter-reset`: parse
   and compute them, keep the counter's value descending from the reset value through
