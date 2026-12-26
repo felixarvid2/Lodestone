@@ -6118,6 +6118,18 @@ pub struct HighlightStyle {
 }
 
 impl StyledDocument {
+    /// Whether any computed style (of an element or a generated box) has a
+    /// `counter-reset: reversed(<name>)` entry without a starting value, whose value is
+    /// calculated at layout time (CSS Lists 3 §4.4.2).
+    pub fn has_dynamic_reversed_reset(&self) -> bool {
+        let dynamic = |s: &SharedStyle| {
+            s.counter_reset
+                .iter()
+                .any(|op| op.reversed && op.value.is_none())
+        };
+        self.styles.iter().flatten().any(|(_, s)| dynamic(s)) || self.pseudo.values().any(dynamic)
+    }
+
     pub fn highlight_style(&self, id: NodeId, name: &str) -> Option<&HighlightStyle> {
         self.highlights
             .get(&id)?

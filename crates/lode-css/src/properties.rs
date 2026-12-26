@@ -7765,17 +7765,17 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
         "counter-reset" => spec(
             out,
             Prop::CounterReset,
-            Value::CounterOps(crate::content::parse_counter_ops(toks, 0)?),
+            Value::CounterOps(crate::content::parse_counter_ops(toks, 0, true)?),
         ),
         "counter-increment" => spec(
             out,
             Prop::CounterIncrement,
-            Value::CounterOps(crate::content::parse_counter_ops(toks, 1)?),
+            Value::CounterOps(crate::content::parse_counter_ops(toks, 1, false)?),
         ),
         "counter-set" => spec(
             out,
             Prop::CounterSet,
-            Value::CounterOps(crate::content::parse_counter_ops(toks, 0)?),
+            Value::CounterOps(crate::content::parse_counter_ops(toks, 0, false)?),
         ),
         "quotes" => spec(
             out,

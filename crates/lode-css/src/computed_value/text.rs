@@ -253,7 +253,16 @@ pub(super) fn counters(list: &[CounterOp]) -> String {
         return "none".into();
     }
     list.iter()
-        .map(|op| format!("{} {}", ident(&op.name), op.value))
+        .map(|op| {
+            if op.reversed {
+                match op.value {
+                    Some(v) => format!("reversed({}) {v}", ident(&op.name)),
+                    None => format!("reversed({})", ident(&op.name)),
+                }
+            } else {
+                format!("{} {}", ident(&op.name), op.value.unwrap_or(0))
+            }
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
