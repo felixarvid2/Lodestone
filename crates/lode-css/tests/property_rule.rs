@@ -573,6 +573,48 @@ fn register_property_validates_and_builds_an_at_property_rule() {
     assert_eq!(r.initial_value, None);
     let s = parse_stylesheet(&r.source, Origin::Author);
     assert_eq!(s.property_names().collect::<Vec<_>>(), ["--any"]);
+
+    // A typed syntax may omit initialValue too: the initial value is the guaranteed-invalid
+    // value (CSS Properties and Values API 1 §4, current draft), recorded by an internal
+    // descriptor because an authored `@property` rule still requires `initial-value`.
+    for (syn, bad) in [
+        ("<length>", "red"),
+        ("<color>", "5px"),
+        ("<length-percentage>", "red"),
+        ("auto | <length>", "red"),
+        ("<length>+", "red"),
+        ("<color>#", "5px"),
+        ("<custom-ident>", "1px"),
+    ] {
+        let r = register_property("--typed", syn, false, None).unwrap();
+        assert_eq!(r.initial_value, None, "{syn}");
+        let s = parse_stylesheet(&r.source, Origin::Author);
+        assert_eq!(s.property_names().collect::<Vec<_>>(), ["--typed"], "{syn}");
+        // Unset or invalid values are guaranteed-invalid: var() uses its fallback.
+        let (_, p) = dp(&format!("{} p {{ width: var(--typed, 6px) }}", r.source));
+        assert_eq!(p.width, w(6.0), "{syn} unset");
+        let (_, p) = dp(&format!(
+            "{} p {{ --typed: {bad}; width: var(--typed, 6px) }}",
+            r.source
+        ));
+        assert_eq!(p.width, w(6.0), "{syn} invalid {bad:?}");
+    }
+    let r = register_property("--typed", "<length>", false, None).unwrap();
+    let (d, p) = dp(&format!(
+        "{} div {{ --typed: 12px; width: var(--typed, 6px) }} p {{ width: var(--typed, 6px) }}",
+        r.source
+    ));
+    assert_eq!(d.width, w(12.0));
+    assert_eq!(
+        p.width,
+        w(6.0),
+        "inherits: false resets to guaranteed-invalid"
+    );
+    let (_, p) = dp(&format!(
+        "{} p {{ --typed: 12px; width: var(--typed, 6px) }}",
+        r.source
+    ));
+    assert_eq!(p.width, w(12.0));
     // Strings (with a quote, a semicolon and a comment start), urls and escapes survive.
     for value in [
         "\"a;}\\/*\"",
@@ -640,9 +682,14 @@ fn register_property_reports_each_invalid_descriptor() {
             "{syntax:?}"
         );
     }
+    // Syntax and name are still validated without an initial value.
     assert_eq!(
-        register_property("--w", "<length>", true, None),
-        Err(RegistrationError::MissingInitialValue)
+        register_property("--w", "<url>", true, None),
+        Err(RegistrationError::Syntax)
+    );
+    assert_eq!(
+        register_property("w", "<length>", true, None),
+        Err(RegistrationError::Name)
     );
     for initial in [
         "red",
@@ -747,12 +794,20 @@ fn register_property_robustness() {
     for a in pieces {
         for b in pieces {
             let _ = register_property(a, b, a.len() % 2 == 0, Some(b));
+            let _ = register_property(a, b, a.len() % 2 == 0, None);
             let _ = register_property(a, "*", true, Some(&format!("{a}{b}")));
             if let Ok(r) = register_property("--p", "*", false, Some(&format!("{a}{b}"))) {
                 assert_eq!(
                     parse_stylesheet(&r.source, Origin::Author).property_rule_count(),
                     1,
                     "{a:?} {b:?}"
+                );
+            }
+            if let Ok(r) = register_property("--p", b, false, None) {
+                assert_eq!(
+                    parse_stylesheet(&r.source, Origin::Author).property_rule_count(),
+                    1,
+                    "{b:?} without initialValue"
                 );
             }
         }

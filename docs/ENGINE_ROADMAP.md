@@ -576,12 +576,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `inherits`, a missing `initial-value` (unless `*`) and a non-absolute or `var()` initial value make
   the rule invalid. `CSS.registerProperty({name, syntax, inherits, initialValue})` validates the
   descriptor through the same parser into an `@property` rule of the document's registry: missing
-  required members, a missing `initialValue` when the syntax is not `*`, and symbol conversions
-  throw `TypeError`; an invalid name, syntax or initial value `SyntaxError`; a name already
+  required members and symbol conversions throw `TypeError`; a missing `initialValue` is accepted
+  for any syntax and makes the initial value the guaranteed-invalid value (recorded by the internal
+  `-lodestone-initial-value: guaranteed-invalid` descriptor, since an authored `@property` rule
+  still requires `initial-value` unless the syntax is `*`); an invalid name, syntax or initial
+  value `SyntaxError`; a name already
   registered by script or an `@property` rule `InvalidModificationError`; and the caps
   `QuotaExceededError`. Any
   valid `@property` rule in the document's sheets counts as registered for duplicate checks, also
-  inside `@media`. Unset properties take the initial value (found by `var()`), `inherits: false`
+  inside `@media`. Unset properties take the initial value (found by `var()`, else the
+  guaranteed-invalid value), `inherits: false`
   resets children to it, declared values are computed (lengths in px, colours resolved) before they
   are inherited, and a value that does not match is invalid at computed-value time (`unset`). The
   last rule wins, also inside `@media` and `@supports`. Math functions are accepted for
