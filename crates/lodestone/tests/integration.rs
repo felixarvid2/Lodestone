@@ -349,6 +349,8 @@ mod referrer_policy;
 mod refresh_favicon;
 #[path = "reftests.rs"]
 mod reftests;
+#[path = "register_property.rs"]
+mod register_property;
 #[path = "relative_inline.rs"]
 mod relative_inline;
 #[path = "resource_timing.rs"]

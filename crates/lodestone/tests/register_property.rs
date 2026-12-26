@@ -1,0 +1,278 @@
+//! `CSS.registerProperty()` in script (CSS Properties and Values API 1 §4): descriptor
+//! validation and hostile descriptors, the document's shared `@property` registry, computed
+//! values, incremental restyles, transitions and the registration caps. Script tests run on a
+//! thread with a 256 MiB stack.
+
+use std::time::{Duration, Instant};
+
+use lodestone::{AllowAll, Engine, EngineConfig, Frame, Url, View, ViewConfig, ViewEvent};
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+const WHITE: [u8; 4] = [255, 255, 255, 255];
+
+fn big_stack(body: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(body)
+        .expect("spawn the script thread")
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+fn load(html: &str) -> (View, Vec<ViewEvent>) {
+    let engine = Engine::new(EngineConfig {
+        scripting: true,
+        ..Default::default()
+    });
+    let mut v = engine.create_view(
+        ViewConfig {
+            width: 200,
+            height: 200,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    v.load_html(
+        &format!(
+            "<!DOCTYPE html><style>body{{margin:0}} .b{{display:block;height:10px;width:var(--w);background:red}}</style>{html}"
+        ),
+        Url::parse("https://a.test/").unwrap(),
+    );
+    let events = settle(&mut v);
+    (v, events)
+}
+
+fn settle(v: &mut View) -> Vec<ViewEvent> {
+    v.pump(Instant::now());
+    v.drain_events()
+}
+
+fn messages(events: &[ViewEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ViewEvent::Console { message, .. } => Some(message.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn px(f: &Frame, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * f.width + x) * 4) as usize;
+    [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2], f.rgba[i + 3]]
+}
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+#[test]
+fn descriptor_errors_and_hostile_objects() {
+    big_stack(|| {
+        let (_, ev) = load(
+            r#"<div class=b id=a></div><script>
+const t = f => { try { f(); return "ok"; } catch (e) { return e.name; } };
+const out = [
+  t(() => CSS.registerProperty()),
+  t(() => CSS.registerProperty(null)),
+  t(() => CSS.registerProperty(7)),
+  t(() => CSS.registerProperty({inherits: true})),
+  t(() => CSS.registerProperty({name: "--x"})),
+  t(() => CSS.registerProperty({name: Symbol(), inherits: true})),
+  t(() => CSS.registerProperty({name: "--x", syntax: Symbol(), inherits: true})),
+  t(() => CSS.registerProperty({name: "--x", inherits: true, initialValue: Symbol()})),
+  t(() => CSS.registerProperty({name: "x", inherits: true})),
+  t(() => CSS.registerProperty({name: "--", inherits: true})),
+  t(() => CSS.registerProperty({name: "--x", syntax: "<url>", inherits: true, initialValue: "none"})),
+  t(() => CSS.registerProperty({name: "--x", syntax: "<color>", inherits: true})),
+  t(() => CSS.registerProperty({name: "--x", syntax: "<color>", inherits: true, initialValue: "nope"})),
+  t(() => CSS.registerProperty({name: "--x", syntax: "<length>", inherits: true, initialValue: "1em"})),
+  // The name is checked before the duplicate, and the duplicate before the syntax.
+  t(() => CSS.registerProperty({name: "--x", syntax: "<color>", inherits: true, initialValue: "red"})),
+  t(() => CSS.registerProperty({name: "--x", syntax: "<url>", inherits: true, initialValue: "none"})),
+  // undefined initialValue is absent; null converts to the string "null".
+  t(() => CSS.registerProperty({name: "--n", syntax: "*", inherits: true, initialValue: null})),
+  t(() => CSS.registerProperty({name: "--n2", syntax: "<color>", inherits: true, initialValue: null})),
+  t(() => CSS.registerProperty({name: "--m", syntax: "*", inherits: false})),
+  t(() => CSS.registerProperty({name: "--m", syntax: "*", inherits: false})),
+  // Descriptor caps.
+  t(() => CSS.registerProperty({name: "--s" + "a".repeat(300), syntax: "*", inherits: true})),
+  t(() => CSS.registerProperty({name: "--bigsyn", syntax: "<length> | ".repeat(30), inherits: true, initialValue: "1px"})),
+  t(() => CSS.registerProperty({name: "--bigval", syntax: "*", inherits: true, initialValue: Array(1025).fill("a").join(" ")})),
+];
+let order = "";
+try { CSS.registerProperty({get name(){ order += "n"; return "--t"; }, get syntax(){ order += "s"; throw new RangeError("stop"); }, get inherits(){ order += "i"; return true; }}); } catch (e) { order += e.name; }
+let early = "";
+try { CSS.registerProperty({get syntax(){ early += "s"; return "*"; }, get inherits(){ early += "i"; return true; }}); } catch (e) { early += e.name; }
+const {proxy, revoke} = Proxy.revocable({}, {}); revoke();
+const desc = {name: "--mut", syntax: "*", inherits: true};
+Object.defineProperty(desc, "name", {get(){ delete desc.inherits; return "--mut"; }});
+const staticOk = t(() => CSS.registerProperty.call(42, {name: "--called", syntax: "*", inherits: true}));
+console.log(out.join(","));
+console.log(order);
+console.log(early);
+console.log(t(() => CSS.registerProperty(proxy)), staticOk, t(() => CSS.registerProperty(desc)));
+console.log(getComputedStyle(document.body).getPropertyValue("--n"));
+</script>"#,
+        );
+        assert_eq!(
+            messages(&ev),
+            [
+                "TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,SyntaxError,SyntaxError,SyntaxError,TypeError,SyntaxError,SyntaxError,ok,InvalidModificationError,ok,SyntaxError,ok,InvalidModificationError,SyntaxError,SyntaxError,SyntaxError",
+                "nsRangeError",
+                "TypeError",
+                "TypeError ok TypeError",
+                "null",
+            ]
+        );
+    })
+}
+
+#[test]
+fn registrations_reach_cascade_paint_and_incremental_restyle() {
+    big_stack(|| {
+        let (mut v, ev) = load(
+            r#"<div class=b id=box></div>
+            <div style="--w:150px"><div class=b id=inner></div></div><script>
+CSS.registerProperty({name:"--w", syntax:"<length>", inherits:false, initialValue:"40px"});
+console.log(getComputedStyle(document.getElementById("box")).getPropertyValue("--w"),
+            getComputedStyle(document.getElementById("inner")).getPropertyValue("--w"));
+</script>"#,
+        );
+        // inherits:false resets the child to the initial value.
+        assert_eq!(messages(&ev), ["40px 40px"]);
+        let f = v.render();
+        assert_eq!(px(&f, 30, 5), RED);
+        assert_eq!(px(&f, 50, 5), WHITE);
+        assert_eq!(px(&f, 30, 15), RED, "the child keeps the initial 40px");
+        assert_eq!(px(&f, 100, 15), WHITE);
+        // The value set from script restyles the box incrementally.
+        assert!(v.evaluate_script(
+            "document.getElementById('box').style.setProperty('--w','90px');\
+             console.log(getComputedStyle(document.getElementById('box')).getPropertyValue('--w'))"
+        ));
+        let ev = settle(&mut v);
+        assert_eq!(messages(&ev), ["90px"]);
+        let f = v.render();
+        assert_eq!(px(&f, 80, 5), RED);
+        assert_eq!(px(&f, 100, 5), WHITE);
+        // An invalid value is invalid at computed-value time: the non-inheriting property
+        // behaves as unset and takes its initial value.
+        assert!(v.evaluate_script(
+            "document.getElementById('box').style.setProperty('--w','red');\
+             console.log(getComputedStyle(document.getElementById('box')).getPropertyValue('--w'))"
+        ));
+        let ev = settle(&mut v);
+        assert_eq!(messages(&ev), ["40px"]);
+        let f = v.render();
+        assert_eq!(px(&f, 30, 5), RED);
+        assert_eq!(px(&f, 50, 5), WHITE);
+    })
+}
+
+#[test]
+fn registrations_drive_var_getcomputedstyle_and_transitions() {
+    big_stack(|| {
+        let (mut v, ev) = load(
+            r#"<style>
+            #a { transition: --w 1s linear; --w: 10px }
+            #b { width: var(--w); height: 10px; background: red }
+            #c { --w: 150px } .child { width: var(--w); height: 10px; background: blue }
+            </style>
+            <div id=a><div id=b></div></div>
+            <div id=c><div class="child"></div></div>
+            <script>
+            CSS.registerProperty({name:"--w",syntax:"<length>",inherits:true,initialValue:"10px"});
+            for (const k of ["run","start","end"]) document.addEventListener("transition"+k, e => console.log(k+e.propertyName));
+            const c = document.querySelector(".child");
+            console.log(getComputedStyle(c).getPropertyValue("--w"));
+            </script>"#,
+        );
+        // The child of #c inherits its 150px.
+        assert_eq!(messages(&ev), ["150px"]);
+        let f = v.render();
+        assert_eq!(px(&f, 5, 5), RED, "the initial 10px");
+        assert_eq!(px(&f, 20, 5), WHITE);
+        assert_eq!(px(&f, 5, 15), BLUE, "the child inherits 150px");
+        assert_eq!(px(&f, 160, 15), WHITE);
+
+        let t = Instant::now();
+        v.pump(t);
+        assert_eq!(
+            v.mutate(|d| {
+                let a = d.element_by_id("a").unwrap();
+                d.set_attribute(a, "style", "--w:110px")
+            }),
+            Some(true)
+        );
+        v.pump(t);
+        v.pump(t + ms(500));
+        let f = v.render();
+        assert_eq!(px(&f, 55, 5), RED, "halfway: about 60px");
+        assert_eq!(px(&f, 65, 5), WHITE);
+        v.pump(t + ms(1000));
+        let f = v.render();
+        assert_eq!(px(&f, 105, 5), RED);
+        assert_eq!(px(&f, 115, 5), WHITE);
+        assert_eq!(
+            messages(&v.drain_events()),
+            ["run--w", "start--w", "end--w"]
+        );
+    })
+}
+
+#[test]
+fn duplicates_with_stylesheets_and_registration_caps() {
+    big_stack(|| {
+        let mut css = String::from(
+            "@property --dup {syntax:'<length>';inherits:false;initial-value:5px}\
+             @property --other {syntax:'*';inherits:true}",
+        );
+        for i in 0..253 {
+            css.push_str(&format!(
+                "@property --sheet{i} {{syntax:'<length>';inherits:true;initial-value:1px}}"
+            ));
+        }
+        let (_v, ev) = load(&format!(
+            r#"<style>{css}</style><div class=b id=box></div><script>
+const t = f => {{ try {{ f(); return "ok"; }} catch (e) {{ return e.name; }} }};
+const r = [
+  t(() => CSS.registerProperty({{name:"--dup", syntax:"<url>", inherits:true, initialValue:"none"}})),
+  t(() => CSS.registerProperty({{name:"--other", syntax:"*", inherits:true}})),
+  t(() => CSS.registerProperty({{name:"--script", syntax:"<length>", inherits:true, initialValue:"60px"}})),
+  t(() => CSS.registerProperty({{name:"--script", syntax:"<color>", inherits:true, initialValue:"red"}})),
+  t(() => CSS.registerProperty({{name:"--cap1", syntax:"*", inherits:true}})),
+  t(() => CSS.registerProperty({{name:"--cap2", syntax:"*", inherits:true}})),
+];
+console.log(r.join(","));
+console.log(getComputedStyle(document.getElementById("box")).getPropertyValue("--script"));
+</script>"#
+        ));
+        // 2 stylesheet rules + 253 = 255 registrations; --script fills the 256th.
+        assert_eq!(
+            messages(&ev),
+            [
+                "InvalidModificationError,InvalidModificationError,ok,InvalidModificationError,QuotaExceededError,QuotaExceededError",
+                "60px",
+            ]
+        );
+    })
+}
+
+#[test]
+fn registration_source_size_cap() {
+    big_stack(|| {
+        let (_v, ev) = load(
+            r#"<script>
+const t = f => { try { f(); return "ok"; } catch (e) { return e.name; } };
+const r = [];
+for (const k of ["a","b","c","d","e"])
+  r.push(t(() => CSS.registerProperty({name:"--"+k, syntax:"*", inherits:true, initialValue:k.repeat(60000)})));
+console.log(r.join(","));
+</script>"#,
+        );
+        // The source cap is 262144 bytes: four 60000-byte rules fit, the fifth does not.
+        assert_eq!(messages(&ev), ["ok,ok,ok,ok,QuotaExceededError"]);
+    })
+}

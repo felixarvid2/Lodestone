@@ -890,6 +890,19 @@ In place or being built:
   is linear in the value; each typed value is charged one `var()`
   substitution budget unit per token, and resetting non-inheriting properties costs one lookup
   per such registration per element (at most 256).
+  `CSS.registerProperty` (`lode-js` `dom/sheets.rs`) reads the descriptor members once in IDL order,
+  caps each string conversion at 2 MiB (`QuotaExceededError`), then validates the name, syntax and
+  initial value through the same parser: a name over 256 bytes (`MAX_PROPERTY_NAME_BYTES`), a
+  syntax over 256 bytes, an initial value over 1024 tokens or 64 KiB (`MAX_INITIAL_BYTES`), or a
+  non-computationally-independent or mismatching initial value is a `SyntaxError`; a missing
+  `initialValue` with a non-universal syntax is a `TypeError`. The registration
+  is stored as one serialized `@property` rule per call (the descriptor tokens are re-escaped, so
+  they cannot inject CSS); all script registrations of a document share a 256 KiB cap
+  (`MAX_REGISTERED_SOURCE_BYTES`) and the 256-name cap with the document's stylesheets (every valid
+  `@property` rule in the document's sheets counts as registered, including ones in non-matching
+  `@media` blocks), and reaching either throws `QuotaExceededError`. Duplicate checks scan the
+  document's parsed sheet rules (at most the registration cap is remembered, with the sheets' rule
+  limits bounding the walk), so the cost is linear in the document's `@property` rules per call.
 - Counter styles (`lode-css` `counter_style.rs`): at most 256 `@counter-style` rules per stylesheet
   (`MAX_COUNTER_STYLE_RULES`, more are dropped with one diagnostic) and 1024 author styles in a
   document's registry (`MAX_COUNTER_STYLES_TOTAL`); at most 256 symbols or additive tuples per
