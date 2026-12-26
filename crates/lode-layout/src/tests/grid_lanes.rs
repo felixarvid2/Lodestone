@@ -2020,3 +2020,26 @@ fn row_lanes_pack_the_stack_with_justify_content() {
         near(rect(&t, ids[1]), (b, 0., 40., 10.));
     }
 }
+
+#[test]
+fn row_lanes_make_room_for_the_largest_span() {
+    // One explicit row and an item that spans three: two implicit rows, also with sizes that
+    // depend on the items, where a span past the last lane once was out of bounds.
+    for auto in [false, true] {
+        let mut style = lanes(|s| {
+            s.grid_lanes_direction.axis = LanesAxis::Row;
+            s.grid_template_columns = vec![];
+            s.grid_template_rows = vec![if auto { TrackSize::AUTO } else { px(20.0) }];
+            s.grid_auto_rows = vec![px(20.0)];
+        });
+        style.height = LPA::Auto;
+        let mut items = heights(&[20.0, 20.0, 60.0]);
+        items[2].grid_row = GridPlacement {
+            start: span(3),
+            end: GridLine::Auto,
+        };
+        let (d, _, it) = grid_of(style, items);
+        let t = d.layout();
+        near(rect(&t, it[2]), (100.0, 0.0, 100.0, 60.0));
+    }
+}
