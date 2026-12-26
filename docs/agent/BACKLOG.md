@@ -6062,13 +6062,25 @@ that grows past about 800 changed lines.
   `mask_url_layers_compose_with_composites`, `mask_url_tile_cap_paints_only_the_first_tile`,
   `mask_url_does_not_affect_hit_testing`). README, roadmap, security model and `features.toml`
   updated for `url()` mask sources and their caps; SVG `<mask>` references stay unsupported.
-- [ ] (after: js-core) `CSS.registerProperty()` in script
+- [x] (after: js-core) `CSS.registerProperty()` in script
   Implement `CSS.registerProperty({name, syntax, inherits, initialValue})` (CSS Properties and
   Values API 1 §4): validate the descriptor, register into the document's existing `@property`
   registry, reject duplicates and invalid descriptors with the specified DOMException, make the
   registered property visible to `var()`, `getComputedStyle`, transitions and incremental
   restyles, and enforce the registration caps. Tests in `lode-css` and `lodestone` with
   scripting, plus robustness for hostile descriptor objects; update docs and the feature note.
+  Done: `lode_css::register_property`/`canonical_property_name` validate the descriptor with the
+  stylesheet parser (syntax, computational independence, typed match) and serialize it into an
+  escaped `@property` rule; `CSS.registerProperty` reads the IDL members once in order (Symbols
+  and missing members `TypeError`), checks the name, duplicate (script registrations plus valid
+  `@property` rules of the document's sheets via a `LayoutHost` hook), syntax/initial value
+  (`TypeError` for a missing initial value with a non-universal syntax, else `SyntaxError`) and
+  the 256-registration, 256-byte name/syntax, 1024-token/64 KiB initial value
+  and 256 KiB source caps (`QuotaExceededError`), and appends the registration to the document so
+  `var()`, `getComputedStyle`, transitions and incremental restyles see it. Tests in
+  `lode-css/tests/property_rule.rs` and `lodestone/tests/register_property.rs` (paint,
+  incremental restyle, transitions, duplicate/cap checks, hostile descriptors and descriptor
+  getters); roadmap, security model and the `features.toml` note updated.
 - [ ] `calc()` in registered `<percentage>`, `<angle>` and `<integer>` values
   Extend `@property` typed values to accept `calc()` (and percentage-with-calc in
   `<length-percentage>`) for `<percentage>`, `<angle>`, `<integer>` and `<length-percentage>`

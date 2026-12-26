@@ -339,6 +339,15 @@ impl FrameLayout {
 }
 
 impl LayoutHost for FrameLayout {
+    fn property_registration(
+        &mut self,
+        doc: &mut Document,
+        name: &str,
+    ) -> Result<lode_css::PropertyRegistrations, LayoutError> {
+        self.with_fresh(doc, |h| {
+            lode_css::property_registrations(h.frame.author.iter(), name)
+        })
+    }
     fn css_animations(
         &mut self,
         doc: &mut Document,
