@@ -5977,13 +5977,19 @@ that grows past about 800 changed lines.
   out-of-flow boxes stay unaligned. Tests in `lode-layout` (`block_alignment.rs`) and `lodestone`
   (`cssom.rs`) cover both directions, explicit and auto widths, auto margins, overflow and the
   initial value, plus the `features.toml`, roadmap and README notes.
-- [ ] `::file-selector-button` for `<input type=file>`
+- [x] `::file-selector-button` for `<input type=file>`
   Support the `::file-selector-button` pseudo-element (CSS Pseudo-Elements 4): match it on file
   inputs, cascade the properties that apply to it (font, color, background, border, padding,
   border-radius and the other box properties), keep the UA default look and disabled state, and
   expose it to `getComputedStyle`. Tests in `lode-css`, `lode-layout`, `lode-paint` and
   `lodestone` for author styles, pseudo-classes, incremental restyle and other elements,
   with bounded matching; update docs and the feature note.
+  Done: `PseudoElement::FileSelectorButton` has its own selector bucket and cascade pass on
+  HTML file inputs (inheriting from the input, with variables and custom properties), the UA
+  sheet carries the default and disabled button rules, trailing user action pseudo-classes
+  match the input's state, layout builds the button from the pseudo style (hidden by
+  `display: none`, default look when no style exists), `getComputedStyle` reads it, and tests
+  cover cascade, layout, paint, hover, incremental restyle and hostile selectors.
 - [ ] `path()` in `clip-path` and `shape-outside`
   Accept `path()` with the SVG path grammar (absolute and relative move/line/horizontal/vertical
   curve/smooth/quadratic/arc/close commands, implicit repeats, exponents) in `clip-path` and

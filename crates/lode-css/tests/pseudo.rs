@@ -275,6 +275,9 @@ fn supports_selector_accepts_the_pseudo_elements() {
          @supports selector(::placeholder) { p { margin-left: 9px } } \
          @supports selector(input::placeholder) { p { padding-top: 4px } } \
          @supports selector(p:placeholder) { p { padding-left: 5px } } \
+         @supports selector(input::file-selector-button) { p { padding-right: 6px } } \
+         @supports selector(input::file-selector-button:hover) { p { padding-bottom: 7px } } \
+         @supports selector(p:file-selector-button) { p { padding-left: 8px } } \
          @supports selector(a::before b) { p { margin-right: 9px } }",
     );
     let (mut d, body) = skeleton();
@@ -287,7 +290,9 @@ fn supports_selector_accepts_the_pseudo_elements() {
     assert_eq!(c.margin.left, px(9.0));
     assert_eq!(c.margin.right, px(0.0));
     assert_eq!(c.padding.top, LengthPercentage::Px(4.0));
-    // The single-colon form is not valid for `::placeholder`.
+    assert_eq!(c.padding.right, LengthPercentage::Px(6.0));
+    assert_eq!(c.padding.bottom, LengthPercentage::Px(7.0));
+    // The single-colon form is not valid for `::placeholder` or `::file-selector-button`.
     assert_eq!(c.padding.left, LengthPercentage::Px(0.0));
 }
 
@@ -407,4 +412,147 @@ fn pseudo_attributes_substitute_before_content_validation() {
         let css = format!("p::before{{content:'ok';content:{value}}}");
         assert_eq!(content_of(&css, before), None, "{value}");
     }
+}
+
+// `::file-selector-button` (CSS Pseudo-Elements 4 §3.5): the button of an `<input type=file>`.
+#[test]
+fn file_selector_button_applies_to_file_inputs_only() {
+    let (mut d, body) = skeleton();
+    let file = el(&mut d, body, "input", &[("type", "file")]);
+    let text = el(&mut d, body, "input", &[]);
+    let div = el(&mut d, body, "div", &[]);
+    let button = el(&mut d, body, "button", &[]);
+    let sheet = author(
+        "input::file-selector-button { color: red; background: #010203; padding: 4px 8px; \
+         border: 3px solid #112233; border-radius: 5px; font-size: 18px }",
+    );
+    let ua = user_agent_stylesheet();
+    let st = compute_styles(&d, &[ua, &sheet]);
+    let b = st.file_selector_button_style(file).unwrap();
+    assert_eq!(b.color, Color::rgb(255, 0, 0));
+    assert_eq!(b.background_color, Color::rgb(1, 2, 3));
+    assert_eq!(b.padding.top, LengthPercentage::Px(4.0));
+    assert_eq!(b.padding.left, LengthPercentage::Px(8.0));
+    assert_eq!(b.border_width.top, 3.0);
+    assert_eq!(b.border_style.top, BorderStyle::Solid);
+    assert_eq!(b.border_color.top, Color::rgb(0x11, 0x22, 0x33));
+    assert_eq!(
+        b.border_radius.top_left.horizontal,
+        LengthPercentage::Px(5.0)
+    );
+    assert_eq!(b.font_size, 18.0);
+    // The pseudo-element exists only on HTML file inputs.
+    assert!(st.file_selector_button_style(text).is_none());
+    assert!(st.file_selector_button_style(div).is_none());
+    assert!(st.file_selector_button_style(button).is_none());
+    // Without author rules the UA sheet gives the button its default look.
+    let st = compute_styles(&d, &[ua]);
+    let b = st.file_selector_button_style(file).unwrap();
+    assert_eq!(b.display, Display::InlineBlock);
+    assert_eq!(b.padding.top, LengthPercentage::Px(1.0));
+    assert_eq!(b.padding.left, LengthPercentage::Px(6.0));
+    assert_eq!(b.border_width.top, 2.0);
+    assert_eq!(b.border_style.top, BorderStyle::Outset);
+    assert_eq!(b.background_color, Color::rgb(239, 239, 239));
+    assert_eq!(b.color, Color::rgb(0, 0, 0));
+    assert_eq!(b.margin.right, LengthPercentageAuto::Px(4.0));
+    assert_eq!(
+        st.pseudo(file, PseudoElement::FileSelectorButton)
+            .unwrap()
+            .display,
+        Display::InlineBlock
+    );
+}
+
+#[test]
+fn file_selector_button_inherits_and_resolves_variables() {
+    let (mut d, body) = skeleton();
+    let file = el(&mut d, body, "input", &[("type", "file")]);
+    let st = only(
+        &d,
+        "input { color: #102030; font-size: 20px; --c: #0d0e0f } \
+         input::file-selector-button { --c: #445566; background-color: var(--c); \
+           border-color: currentColor; padding-left: 2em }",
+    );
+    let b = st.file_selector_button_style(file).unwrap();
+    assert_eq!(b.color, Color::rgb(0x10, 0x20, 0x30));
+    assert_eq!(b.font_size, 20.0);
+    assert_eq!(b.background_color, Color::rgb(0x44, 0x55, 0x66));
+    assert_eq!(b.border_color.top, Color::rgb(0x10, 0x20, 0x30));
+    assert_eq!(b.padding.left, LengthPercentage::Px(40.0));
+}
+
+#[test]
+fn file_selector_button_matches_pseudo_classes_of_the_input() {
+    let (mut d, body) = skeleton();
+    let file = el(&mut d, body, "input", &[("type", "file")]);
+    let disabled = el(&mut d, body, "input", &[("type", "file"), ("disabled", "")]);
+    let ua = user_agent_stylesheet();
+    // The UA sheet greys the button of a disabled input.
+    let st = compute_styles(&d, &[ua]);
+    let b = st.file_selector_button_style(disabled).unwrap();
+    assert_eq!(
+        b.color,
+        Color {
+            r: 16,
+            g: 16,
+            b: 16,
+            a: 77
+        }
+    );
+    assert_eq!(
+        st.file_selector_button_style(file).unwrap().color,
+        Color::rgb(0, 0, 0)
+    );
+    // Author rules on pseudo-classes of the input override it.
+    let sheet = author(
+        "input:disabled::file-selector-button { color: red } \
+         input::file-selector-button:hover { background-color: #00ff00 }",
+    );
+    let st = compute_styles(&d, &[ua, &sheet]);
+    assert_eq!(
+        st.file_selector_button_style(disabled).unwrap().color,
+        Color::rgb(255, 0, 0)
+    );
+    d.set_hover(Some(file));
+    let st = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
+    assert_eq!(
+        st.file_selector_button_style(file)
+            .unwrap()
+            .background_color,
+        Color::rgb(0, 255, 0)
+    );
+    d.set_hover(None);
+    let st = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
+    assert_eq!(
+        st.file_selector_button_style(file)
+            .unwrap()
+            .background_color,
+        Color::rgb(239, 239, 239)
+    );
+}
+
+#[test]
+fn hostile_file_selector_button_selectors_are_bounded() {
+    let (mut d, body) = skeleton();
+    let file = el(&mut d, body, "input", &[("type", "file")]);
+    let long = format!(
+        "input::file-selector-button{} {{ color: #010203 }}",
+        ":hover".repeat(20_000)
+    );
+    let sheet = author(&long);
+    let st = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
+    // The selector does not match while the input is not hovered.
+    assert_eq!(
+        st.file_selector_button_style(file).unwrap().color,
+        Color::rgb(0, 0, 0)
+    );
+    let rules = "input::file-selector-button { color: #010203 }".repeat(5_000);
+    let sheet = author(&rules);
+    d.set_hover(Some(file));
+    let st = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
+    assert_eq!(
+        st.file_selector_button_style(file).unwrap().color,
+        Color::rgb(1, 2, 3)
+    );
 }

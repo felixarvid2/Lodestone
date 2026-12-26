@@ -292,6 +292,12 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
   `crates/lodestone/tests/iframes_scrollbars.rs` feeds a 10^8 px frame document, a 100 000 px
   frame and NaN / infinite pointer points through rendering, press, drag and release, asserting
   no panic and a finite scroll offset.
+- `::file-selector-button` (CSS Pseudo-Elements 4 §3.5): `crates/lode-css/tests/pseudo.rs` checks
+  matching on file inputs only, inherited values, custom properties, pseudo-classes and hostile
+  selectors (20 000 trailing `:hover` tokens and 5 000 rules under the selector budgets);
+  `lode-layout` (`tests/forms.rs`) and `lode-paint` (`file_selector_button_tests.rs`) check the
+  button box's style and paint; `crates/lodestone/tests/form_controls_part5.rs` and `cssom.rs`
+  check author styles, hover, incremental restyle, `display: none` and `getComputedStyle`.
 - Scroll snapping considers at most 4,096 targets per document (`MAX_SNAP_TARGETS`), built in
   one iterative walk of the DOM and the layout tree; wheel, key and fragment snaps clamp every
   offset to the scrollable overflow. `hostile_scroll_snap_properties` in

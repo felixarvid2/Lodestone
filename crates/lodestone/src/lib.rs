@@ -6739,9 +6739,9 @@ impl Page {
 
     /// [`Page::outside_containers`] for `n` and the boxes generated in it.
     fn boxes_outside_containers(&self, n: lode_dom::NodeId) -> bool {
-        use lode_css::PseudoElement::{After, Before, DetailsContent, Marker};
+        use lode_css::PseudoElement::{After, Before, DetailsContent, FileSelectorButton, Marker};
         let holds_none = || {
-            let generated = [Before, After, Marker, DetailsContent];
+            let generated = [Before, After, Marker, DetailsContent, FileSelectorButton];
             let mut styles = generated.iter().map(|&p| self.styles.pseudo(n, p));
             styles.all(|s| s.is_none())
         };

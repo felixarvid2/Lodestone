@@ -587,3 +587,76 @@ fn vertical_sliders_paint_and_drag_along_the_inline_axis() {
         }
     }
 }
+
+// ---- `::file-selector-button` (CSS Pseudo-Elements 4 §3.5) ----
+
+fn blue_pixels(v: &mut View) -> usize {
+    v.render()
+        .rgba
+        .chunks(4)
+        .filter(|p| p[2] > 200 && p[0] < 60 && p[1] < 60)
+        .count()
+}
+
+#[test]
+fn a_file_selector_button_takes_its_author_style_and_hover_state() {
+    let css = "body{margin:0;background:#fff} #f{width:300px} \
+        input::file-selector-button{background-color:#00ff00;color:#fff;border:0;padding:4px 10px} \
+        input::file-selector-button:hover{background-color:#0000ff} \
+        input:disabled::file-selector-button{color:#ff0000}";
+    let mut v = view(&format!(
+        "<style>{css}</style><input type=file id=f><input type=file id=x disabled>"
+    ));
+    let h = node(&mut v, "f");
+    let (_, cy) = centre(&v, h);
+    let y = cy as u32;
+    let f = v.render();
+    // The button face is the author's green (not the UA's grey).
+    assert!(near(px(&f, 4, y), [0, 255, 0]), "{:?}", px(&f, 4, y));
+    // Hovering the input matches `::file-selector-button:hover` on its button.
+    pointer(&mut v, None, 20.0, cy);
+    assert!(blue_pixels(&mut v) > 100);
+    // Moving the pointer away restores the green face.
+    v.send_input(InputEvent::PointerLeave);
+    let f = v.render();
+    assert!(near(px(&f, 4, y), [0, 255, 0]), "{:?}", px(&f, 4, y));
+    assert_eq!(blue_pixels(&mut v), 0);
+}
+
+#[test]
+fn a_file_selector_button_restyles_after_a_class_change() {
+    let mut v = view(
+        "<style>body{margin:0;background:#fff} #f{width:300px} \
+         input::file-selector-button{background-color:#00ff00;border:0;padding:4px 10px} \
+         .hot::file-selector-button{background-color:#0000ff}</style>\
+         <input type=file id=f>",
+    );
+    assert_eq!(blue_pixels(&mut v), 0);
+    let h = node(&mut v, "f");
+    let (_, cy) = centre(&v, h);
+    v.mutate(|e| {
+        e.set_attribute(h, "class", "hot");
+    });
+    let f = v.render();
+    assert!(blue_pixels(&mut v) > 100);
+    assert!(
+        near(px(&f, 4, cy as u32), [0, 0, 255]),
+        "{:?}",
+        px(&f, 4, cy as u32)
+    );
+}
+
+#[test]
+fn a_file_selector_button_can_be_hidden() {
+    let mut v = view(
+        "<style>body{margin:0;background:#fff} \
+         input::file-selector-button{display:none}</style><input type=file id=f>",
+    );
+    let f = v.render();
+    // No button box: the file name text stays, on the white page.
+    assert!(near(px(&f, 20, 10), [255, 255, 255]));
+    let h = node(&mut v, "f");
+    let (cx, cy) = centre(&v, h);
+    assert!(cx > 20.0, "the input is still hit-testable");
+    assert!(v.hit_test(cx, cy).is_some_and(|r| r.node == h));
+}

@@ -152,7 +152,7 @@ input[type=radio i] { margin: 3px 3px 0 5px }
 input[type=hidden i] { display: none }
 /* `input type=range`, `color` and `file`, `progress` and `meter` (HTML §15.5). Range, colour,
    progress and meter are replaced boxes that paint themselves (lode-paint `controls`); the file
-   input is a box with a generated button and text. */
+   input is a box with a button (`::file-selector-button`) and text. */
 input[type=range i] {
   box-sizing: content-box; width: 129px; height: 16px; margin: 2px; padding: 0; border: 0 none;
   background: none; cursor: default; overflow: visible
@@ -167,6 +167,19 @@ input[type=color i] {
 input[type=file i] {
   box-sizing: content-box; background: none; border: 0 none; padding: 0; cursor: default;
   text-overflow: ellipsis
+}
+/* The button of a file input (`::file-selector-button`, CSS Pseudo-Elements 4 §3.5): the same
+   look as the other buttons, with a gap before the file name. Author rules override it. */
+input[type=file i]::file-selector-button {
+  display: inline-block; background-color: light-dark(#efefef, #6b6b6b);
+  border: 2px outset light-dark(#000, #fff); padding: 1px 6px; cursor: default;
+  color: light-dark(#000, #fff); margin-inline-end: 4px
+}
+input[type=file i]:disabled::file-selector-button {
+  color: light-dark(rgba(16,16,16,0.3), rgba(255,255,255,0.3));
+  border-color: light-dark(rgba(118,118,118,0.3), rgba(195,195,195,0.3));
+  background-color: light-dark(rgba(239,239,239,0.3), rgba(19,1,1,0.3));
+  cursor: default
 }
 progress, meter {
   display: inline-block; box-sizing: content-box; width: 10em; height: 1em; margin: 0;

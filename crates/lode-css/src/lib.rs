@@ -5854,12 +5854,15 @@ impl PseudoSet {
             || old.after.is_some() != new.after.is_some()
             || old.marker.is_some() != new.marker.is_some()
             || old.details_content.is_some() != new.details_content.is_some()
+            || old.file_selector_button.is_some() != new.file_selector_button.is_some()
             || old.first_letter.is_some() != new.first_letter.is_some()
         {
             return ChangeKind::BoxTree;
         }
         // The placeholder text item holds a copy of its style: a change is laid out again.
-        if old.placeholder != new.placeholder {
+        if old.placeholder != new.placeholder
+            || old.file_selector_button != new.file_selector_button
+        {
             return ChangeKind::Layout;
         }
         let mut same_selection = old.clone();
@@ -5891,6 +5894,7 @@ pub(crate) struct PseudoSet {
     after: Option<SharedStyle>,
     marker: Option<SharedStyle>,
     details_content: Option<SharedStyle>,
+    file_selector_button: Option<SharedStyle>,
     backdrop: Option<SharedStyle>,
     first_letter: Option<Box<FirstLetterEntry>>,
     selection: Option<SelectionStyle>,
@@ -5905,6 +5909,7 @@ impl PseudoSet {
             && self.backdrop.is_none()
             && self.marker.is_none()
             && self.details_content.is_none()
+            && self.file_selector_button.is_none()
             && self.only_boxes()
     }
     /// Whether both generate the same boxes with the same styles.
@@ -5918,6 +5923,7 @@ impl PseudoSet {
             && same(&self.after, &other.after)
             && same(&self.marker, &other.marker)
             && same(&self.details_content, &other.details_content)
+            && same(&self.file_selector_button, &other.file_selector_button)
             && same(&self.backdrop, &other.backdrop)
             && same(&self.placeholder, &other.placeholder)
             && self.first_letter == other.first_letter
@@ -5936,6 +5942,7 @@ impl PseudoSet {
             PseudoElement::After => self.after.as_ref(),
             PseudoElement::Marker => self.marker.as_ref(),
             PseudoElement::DetailsContent => self.details_content.as_ref(),
+            PseudoElement::FileSelectorButton => self.file_selector_button.as_ref(),
             PseudoElement::Backdrop => self.backdrop.as_ref(),
             PseudoElement::Placeholder => self.placeholder.as_ref(),
             _ => None,
@@ -6022,6 +6029,10 @@ pub enum PseudoElement {
     /// whenever a rule matches a text field or `textarea` (see
     /// [`StyledDocument::placeholder_style`]).
     Placeholder,
+    /// The button of an `<input type=file>` (CSS Pseudo-Elements 4 §3.5). It inherits from the
+    /// input and all supported properties apply; the UA sheet gives it the default button look
+    /// and layout draws it as an atomic box inside the input. Present for every HTML file input.
+    FileSelectorButton,
     /// A named custom highlight. Index assigned by the stylesheet matcher.
     Highlight(u8),
     Backdrop,
@@ -6464,6 +6475,11 @@ impl StyledDocument {
     /// that apply to `::placeholder` are cascaded; the rest are inherited or initial.
     pub fn placeholder_style(&self, id: NodeId) -> Option<&ComputedStyle> {
         self.pseudo(id, PseudoElement::Placeholder)
+    }
+    /// The style of the `::file-selector-button` button of the file input `id`
+    /// ([`PseudoElement::FileSelectorButton`]); `None` for any other element.
+    pub fn file_selector_button_style(&self, id: NodeId) -> Option<&ComputedStyle> {
+        self.pseudo(id, PseudoElement::FileSelectorButton)
     }
     pub(crate) fn set_counter_styles(&mut self, styles: CounterStyles) {
         self.counter_styles = Arc::new(styles);
@@ -7143,6 +7159,7 @@ impl StyledDocument {
             after: take(&mut self.pseudo, &(i, PseudoElement::After)),
             marker: take(&mut self.pseudo, &(i, PseudoElement::Marker)),
             details_content: take(&mut self.pseudo, &(i, PseudoElement::DetailsContent)),
+            file_selector_button: take(&mut self.pseudo, &(i, PseudoElement::FileSelectorButton)),
             backdrop: take(&mut self.pseudo, &(i, PseudoElement::Backdrop)),
             first_letter: take(&mut self.first_letter, &i),
             selection: take(&mut self.selection, &i),
@@ -7161,6 +7178,10 @@ impl StyledDocument {
             details_content: self
                 .pseudo
                 .get(&(i, PseudoElement::DetailsContent))
+                .cloned(),
+            file_selector_button: self
+                .pseudo
+                .get(&(i, PseudoElement::FileSelectorButton))
                 .cloned(),
             backdrop: self.pseudo.get(&(i, PseudoElement::Backdrop)).cloned(),
             first_letter: self.first_letter.get(&i).cloned(),
