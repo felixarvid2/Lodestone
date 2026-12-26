@@ -74,3 +74,32 @@ fn an_invalid_rule_registers_nothing() {
     let f = render(&page(css, "<div class=b></div>"));
     assert_eq!(px(&f, 150, 5), RED);
 }
+
+#[test]
+fn keyword_syntax_components() {
+    // Initial value is the keyword `auto`: the block box fills the viewport.
+    let rule = "@property --w { syntax: 'auto | <length>'; inherits: false; initial-value: auto }";
+    let f = render(&page(rule, "<div class=b></div>"));
+    assert_eq!(px(&f, 150, 5), RED, "auto width fills the viewport");
+    // A matching length alternative is used.
+    let css = format!("{rule} .b{{--w:90px}}");
+    assert_width(&render(&page(&css, "<div class=b></div>")), 90);
+    // Keywords match ASCII case-insensitively.
+    let css = format!("{rule} .b{{--w:AUTO}}");
+    let f = render(&page(&css, "<div class=b></div>"));
+    assert_eq!(px(&f, 150, 5), RED, "AUTO is the auto keyword");
+    // A value that matches no alternative is invalid at computed-value time:
+    // non-inheriting, so the initial keyword applies.
+    let css = format!("{rule} .b{{--w:50%}}");
+    let f = render(&page(&css, "<div class=b></div>"));
+    assert_eq!(px(&f, 150, 5), RED);
+    // A CSS-wide keyword or malformed keyword syntax registers nothing.
+    for bad in [
+        "@property --w { syntax: 'inherit | <length>'; inherits: false; initial-value: 60px }",
+        "@property --w { syntax: 'auto auto'; inherits: false; initial-value: auto }",
+    ] {
+        // Not registered: `var(--w)` is invalid at computed-value time, so width is auto.
+        let f = render(&page(bad, "<div class=b></div>"));
+        assert_eq!(px(&f, 150, 5), RED, "{bad}");
+    }
+}

@@ -264,7 +264,9 @@ fn invalid_rules_register_nothing() {
         "@property --w { syntax: '<length>'; inherits: true; initial-value: red }",
         // Unsupported syntax strings are rejected, not ignored.
         "@property --w { syntax: '<string>'; inherits: true; initial-value: 'a' }",
-        "@property --w { syntax: 'auto | <length>'; inherits: true; initial-value: auto }",
+        "@property --w { syntax: 'auto auto'; inherits: true; initial-value: auto }",
+        "@property --w { syntax: 'inherit | auto'; inherits: true; initial-value: auto }",
+        "@property --w { syntax: 'auto |'; inherits: true; initial-value: auto }",
         "@property --w { syntax: '<transform-list>'; inherits: true; initial-value: none }",
         "@property --w { syntax: <length>; inherits: true; initial-value: 5px }",
         "@property --w { syntax: '<length>'; inherits: yes; initial-value: 5px }",
@@ -353,6 +355,107 @@ fn colour_number_and_other_types() {
     assert_eq!(dp(&css).1.width, w(1.0));
 }
 
+#[test]
+fn keyword_syntax_components() {
+    // A keyword alternative validates the initial value and declared values.
+    let css = format!(
+        "{} div {{ width: var(--w) }} p {{ --w: 10px; width: var(--w) }}",
+        reg("--w", "auto | <length>", false, "auto")
+    );
+    let (d, p) = dp(&css);
+    assert_eq!(d.width, LengthPercentageAuto::Auto);
+    assert_eq!(p.width, w(10.0));
+    // Keywords are matched ASCII case-insensitively and compute to the lowercase keyword.
+    let css = format!(
+        "{} p {{ --w: AUTO; width: var(--w) }}",
+        reg("--w", "auto | <length>", false, "10px")
+    );
+    assert_eq!(dp(&css).1.width, LengthPercentageAuto::Auto);
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let p = el(&mut d, body, "p", &[]);
+    let s = parse_stylesheet(&css, Origin::Author);
+    assert_eq!(
+        compute_styles(&d, &[&s])
+            .custom_property(p, "--w")
+            .as_deref(),
+        Some("auto")
+    );
+    // The initial value's case does not matter either.
+    let css = format!(
+        "{} p {{ width: var(--w) }}",
+        reg("--w", "none | auto", true, "AUTO")
+    );
+    assert_eq!(dp(&css).1.width, LengthPercentageAuto::Auto);
+    // A value that matches no alternative is invalid at computed-value time.
+    let css = format!(
+        "{} div {{ --w: 12px }} p {{ --w: 10%; width: var(--w) }}",
+        reg("--w", "auto | <length>", true, "5px")
+    );
+    assert_eq!(
+        dp(&css).1.width,
+        w(12.0),
+        "inherits the parent's valid value"
+    );
+    let css = format!(
+        "{} p {{ --w: red; width: var(--w) }}",
+        reg("--w", "none | auto", true, "none")
+    );
+    assert_eq!(
+        dp(&css).1.width,
+        LengthPercentageAuto::Auto,
+        "none means auto width"
+    );
+    // Alternative selection and var() substitution work through the keyword component.
+    let css = format!(
+        "{} {} div {{ --k: AUTO }} p {{ --w: var(--k); width: var(--w) }}",
+        reg("--w", "auto | <length>", true, "5px"),
+        reg("--k", "<custom-ident>", true, "x"),
+    );
+    assert_eq!(dp(&css).1.width, LengthPercentageAuto::Auto);
+    let css = format!(
+        "{} p {{ --w: 1in; width: var(--w) }}",
+        reg("--w", "auto | <length>", true, "auto")
+    );
+    assert_eq!(dp(&css).1.width, w(96.0));
+}
+
+#[test]
+fn keyword_list_syntax_components() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let p = el(&mut d, body, "p", &[]);
+    let value = |syntax: &str, initial: &str, declared: &str| {
+        let css = format!(
+            "{} p {{ --x: {declared} }}",
+            reg("--x", syntax, true, initial)
+        );
+        let s = parse_stylesheet(&css, Origin::Author);
+        compute_styles(&d, &[&s]).custom_property(p, "--x")
+    };
+    assert_eq!(value("foo+", "foo", "FOO foo").as_deref(), Some("foo foo"));
+    assert_eq!(value("foo#", "foo", "FOO, foo").as_deref(), Some("foo,foo"));
+    assert_eq!(
+        value("foo+", "foo", "foo, foo").as_deref(),
+        Some("foo"),
+        "a comma list is not a space list; falls back to the initial value"
+    );
+    assert_eq!(value("foo#", "foo", "foo foo").as_deref(), Some("foo"));
+    // A keyword can be one alternative among typed ones, with a list multiplier.
+    assert_eq!(
+        value("none | <length>#", "none", "1px, 2em").as_deref(),
+        Some("1px,32px")
+    );
+    assert_eq!(
+        value("none | <length>#", "none", "none").as_deref(),
+        Some("none")
+    );
+}
+
 /// The widths and font sizes are Chromium's (archive.org sizes its menu this way).
 #[test]
 fn em_is_the_elements_own_font_size_when_that_uses_var() {
@@ -409,9 +512,29 @@ fn robustness() {
         "@property --w { syntax: ; inherits: ; initial-value: }",
         "@property --w { syntax: '<length>'; inherits: true; initial-value: calc( }",
         "@property --w { syntax: '*'; inherits: true; initial-value: { } }",
+        "@property --w { syntax: 'auto |'; inherits: true; initial-value: auto }",
+        "@property --w { syntax: 'auto auto'; inherits: true; initial-value: auto }",
+        "@property --w { syntax: 'initial'; inherits: true; initial-value: initial }",
+        "@property --w { syntax: 'auto+'; inherits: true; initial-value: }",
+        "@property --w { syntax: '\\'; inherits: true; initial-value: auto }",
     ] {
         let s = parse_stylesheet(src, Origin::Author);
         let _ = dp(&format!("{src} p {{ width: var(--w, 1px) }}"));
         let _ = s.property_rule_count();
     }
+    // Many keyword alternatives up to the byte cap are accepted and matched linearly.
+    let many = format!("{}auto", "auto | ".repeat(30));
+    assert!(many.len() <= MAX_SYNTAX_BYTES);
+    let s = parse_stylesheet(
+        &format!("@property --k {{ syntax: '{many}'; inherits: true; initial-value: auto }}"),
+        Origin::Author,
+    );
+    assert_eq!(s.property_rule_count(), 1);
+    let over = format!("{}auto", "auto | ".repeat(38));
+    assert!(over.len() > MAX_SYNTAX_BYTES);
+    let s = parse_stylesheet(
+        &format!("@property --k {{ syntax: '{over}'; inherits: true; initial-value: auto }}"),
+        Origin::Author,
+    );
+    assert_eq!(s.property_rule_count(), 0, "over the byte cap");
 }

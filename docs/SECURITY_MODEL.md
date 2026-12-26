@@ -865,7 +865,8 @@ In place or being built:
   more are dropped with one diagnostic) and 256 registered properties in a document
   (`MAX_REGISTRATIONS`, rules for further names are ignored); a `syntax` over 256 bytes
   (`MAX_SYNTAX_BYTES`) or an `initial-value` over 1024 tokens (`MAX_INITIAL_TOKENS`) makes the rule
-  invalid. Syntax matching is linear in the value; each typed value is charged one `var()`
+  invalid. Syntax matching (including literal keyword components, matched ASCII case-insensitively)
+  is linear in the value; each typed value is charged one `var()`
   substitution budget unit per token, and resetting non-inheriting properties costs one lookup
   per such registration per element (at most 256).
 - Counter styles (`lode-css` `counter_style.rs`): at most 256 `@counter-style` rules per stylesheet
