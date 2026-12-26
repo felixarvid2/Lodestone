@@ -336,21 +336,99 @@ pub(crate) fn build_root(
         }
     }
     let images = with_canvases.as_ref().unwrap_or(images);
+    // A reversed counter without a starting value depends on the increments and sets of its
+    // whole scope, which are not known when it is instantiated. When the document has one, the
+    // box generation runs twice: the first pass records the counter operations (and cannot use
+    // kept boxes, whose notes do not carry such lookahead), the second uses the starting values
+    // calculated from the record.
+    let dynamic = styles.has_dynamic_reversed_reset();
+    let first = build_pass(
+        doc,
+        styles,
+        images,
+        blocks,
+        kept,
+        root,
+        &style,
+        !dynamic,
+        if dynamic {
+            PassMode::Record
+        } else {
+            PassMode::Normal
+        },
+    );
+    let (trees, made) = match first.values {
+        Some(values) if !values.is_empty() => {
+            let second = build_pass(
+                doc,
+                styles,
+                images,
+                blocks,
+                kept,
+                root,
+                &style,
+                false,
+                PassMode::Replay(values),
+            );
+            (second.trees, second.made)
+        }
+        _ => (first.trees, first.made),
+    };
+    if let Some(kept) = kept {
+        kept.borrow_mut().made = made;
+    }
+    trees
+}
+
+/// How one box generation pass obtains reversed-counter starting values.
+enum PassMode {
+    Normal,
+    Record,
+    Replay(Vec<i32>),
+}
+
+struct PassResult {
+    trees: Option<(BoxNode, Vec<BoxNode>)>,
+    values: Option<Vec<i32>>,
+    made: u32,
+}
+
+/// One box generation pass of the root and the top layer.
+#[allow(clippy::too_many_arguments)]
+fn build_pass(
+    doc: &Document,
+    styles: &StyledDocument,
+    images: &ImageMap,
+    blocks: Option<&RefCell<crate::block_cache::Store>>,
+    kept: Option<&RefCell<crate::box_reuse::Store>>,
+    root: NodeId,
+    style: &SharedStyle,
+    reuse: bool,
+    mode: PassMode,
+) -> PassResult {
+    let counters = match mode {
+        PassMode::Normal => Counters::with_styles(styles.counter_styles().clone()),
+        PassMode::Record => Counters::recording_with_styles(styles.counter_styles().clone()),
+        PassMode::Replay(values) => {
+            Counters::replaying_with_styles(styles.counter_styles().clone(), values)
+        }
+    };
     let builder = Builder {
         doc,
         styles,
         images,
-        counters: RefCell::new(Counters::with_styles(styles.counter_styles().clone())),
+        counters: RefCell::new(counters),
         orders: tree_order_keys(doc, styles, root),
         blocks,
         kept,
+        reuse,
         spare: RefCell::new(Vec::new()),
         use_budget: Cell::new(MAX_USE_EXPANSIONS),
         made: Cell::new(0),
         ids: OnceCell::new(),
     };
-    builder.enter(root, &style);
-    let base = builder.block(root, &style, 1);
+    builder.enter(root, style);
+    let base = builder.block(root, style, 1);
     // Detached formatting contexts are claimed against the viewport, outside
     // ancestor transform, clipping and stacking contexts.
     let mut layers = Vec::new();
@@ -391,10 +469,12 @@ pub(crate) fn build_root(
         b.order = (u32::MAX - 64 + layers.len() as u32).into();
         layers.push(b);
     }
-    if let Some(kept) = kept {
-        kept.borrow_mut().made = builder.made.get();
+    let values = builder.counters.borrow().recorded_reversed_values();
+    PassResult {
+        trees: Some((base, layers)),
+        values,
+        made: builder.made.get(),
     }
-    Some((base, layers))
 }
 
 /// The tree-order keys of the elements below `root`, indexed by node slot: `[box, ::before,
@@ -517,6 +597,8 @@ struct Builder<'a> {
     blocks: Option<&'a RefCell<crate::block_cache::Store>>,
     /// The kept boxes of the previous pass (see [`build_root`]).
     kept: Option<&'a RefCell<crate::box_reuse::Store>>,
+    /// Whether boxes of an element may be taken from `kept`.
+    reuse: bool,
     /// Emptied child lists of finished containers (see [`Builder::container`]): the next
     /// container collects into one of them instead of allocating its own. At most
     /// [`MAX_SPARE_LISTS`] lists of at most [`MAX_SPARE_CHILDREN`] slots each are kept.
@@ -3285,6 +3367,9 @@ impl Builder<'_> {
 
     #[inline(never)]
     fn reused(&self, kind: BoxKind, c: NodeId, cs: &SharedStyle, depth: usize) -> Option<BoxNode> {
+        if !self.reuse {
+            return None;
+        }
         let mut kept = self.kept?.borrow_mut();
         let mut b = kept.take(c)?;
         #[cfg(debug_assertions)]

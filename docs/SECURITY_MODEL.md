@@ -868,11 +868,15 @@ In place or being built:
   `::file-selector-button` adds one selector match per HTML file input (charged to the same
   match budget), cascades one computed style per such input (every supported property, no extra
   cap), and layout builds one inline button box from it; `display: none` omits the box.
-- Counters, `attr()` and quotes in `content` (`lode-layout` `counters.rs`, evaluated in the single
-  tree-order box generation pass): at most 64 `<name> <integer>` entries per `counter-reset` /
-  `counter-increment` / `counter-set` and 64 items per `content` (`lode_css::MAX_COUNTER_ENTRIES`,
-  `MAX_CONTENT_ITEMS`), at most 16 pairs of at most 256 bytes in `quotes` and 256 bytes per
-  `counters()` separator (over a cap the declaration is invalid); at most 65 536 counters in scope
+- Counters, `attr()` and quotes in `content` (`lode-layout` `counters.rs`, evaluated in tree-order
+  box generation; a document with a `counter-reset: reversed(<name>)` without a starting value is
+  generated twice, the first pass recording the counter operations): at most 64 `<name> <integer>`
+  entries per `counter-reset` / `counter-increment` / `counter-set` and 64 items per `content`
+  (`lode_css::MAX_COUNTER_ENTRIES`, `MAX_CONTENT_ITEMS`), at most 16 pairs of at most 256 bytes
+  in `quotes` and 256 bytes per `counters()` separator (over a cap the declaration is invalid);
+  the reversed-counter lookahead log holds at most `MAX_REVERSED_LOG_EVENTS` (262 144) events
+  and `MAX_REVERSED_LOG_OPS` (1 048 576) counter operations, after which later reversed counters
+  without a starting value start at 0; at most 65 536 counters in scope
   at once (`MAX_LIVE_COUNTERS`; further instantiations are ignored and read as 0), and one counter
   per name and nesting level, so `counters()` joins at most 256 values (the box generation depth
   limit); a generated string is cut at 64 KiB, and the computed text of a document (counter,

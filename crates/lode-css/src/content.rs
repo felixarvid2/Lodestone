@@ -52,12 +52,16 @@ pub enum ContentItem {
     NoCloseQuote,
 }
 
-/// One `<counter-name> <integer>` entry of `counter-reset`, `counter-increment` or
-/// `counter-set` (the integer defaults per property: 0, 1, 0).
+/// One entry of `counter-reset`, `counter-increment` or `counter-set`: a counter name, an
+/// optional integer and whether it is a `reversed()` entry of `counter-reset` (CSS Lists 3
+/// §4.1). The integer defaults per property: 0 for `counter-reset` and `counter-set`, 1 for
+/// `counter-increment`; a `reversed()` entry without one has no starting value (`None`) and its
+/// value is calculated at layout time.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CounterOp {
     pub name: Arc<str>,
-    pub value: i32,
+    pub value: Option<i32>,
+    pub reversed: bool,
 }
 
 /// The computed `quotes` (inherited).
@@ -99,9 +103,16 @@ fn counter_name(t: &Token) -> Option<Arc<str>> {
     Some(Arc::from(s.as_str()))
 }
 
-/// `counter-reset` / `counter-increment` / `counter-set`: `none | [<name> <integer>?]+`.
-/// `default` is the integer of an entry without one. Out-of-range integers saturate.
-pub(crate) fn parse_counter_ops(toks: &[Token], default: i32) -> Option<Vec<CounterOp>> {
+/// `counter-reset` (`allow_reversed`): `none | [<name> <integer>? | reversed(<name>)
+/// <integer>?]+`; `counter-increment` / `counter-set`: `none | [<name> <integer>?]+`.
+/// `default` is the integer of an entry without one. Out-of-range integers saturate. A
+/// `reversed(<name>)` entry without an integer has `value: None` (its starting value is
+/// calculated at layout time, CSS Lists 3 §4.4.2).
+pub(crate) fn parse_counter_ops(
+    toks: &[Token],
+    default: i32,
+    allow_reversed: bool,
+) -> Option<Vec<CounterOp>> {
     if let [Token::Ident(k)] = toks
         && k.eq_ignore_ascii_case("none")
     {
@@ -110,21 +121,41 @@ pub(crate) fn parse_counter_ops(toks: &[Token], default: i32) -> Option<Vec<Coun
     let mut out = Vec::new();
     let mut i = 0;
     while i < toks.len() {
-        let name = counter_name(&toks[i])?;
-        i += 1;
-        let mut value = default;
+        let (name, reversed, after) = match &toks[i] {
+            Token::Function(f) => {
+                if !allow_reversed || !f.eq_ignore_ascii_case("reversed") {
+                    return None;
+                }
+                let (end, closed) = crate::parser::skip_block(toks, i);
+                if !closed {
+                    return None;
+                }
+                let inner = &toks[i + 1..end - 1];
+                let [Token::Ident(_)] = inner else {
+                    return None;
+                };
+                (counter_name(&inner[0])?, true, end)
+            }
+            t => (counter_name(t)?, false, i + 1),
+        };
+        i = after;
+        let mut value = if reversed { None } else { Some(default) };
         if let Some(Token::Number {
             value: v,
             is_int: true,
         }) = toks.get(i)
         {
-            value = v.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+            value = Some(v.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32);
             i += 1;
         }
         if out.len() == MAX_COUNTER_ENTRIES {
             return None;
         }
-        out.push(CounterOp { name, value });
+        out.push(CounterOp {
+            name,
+            value,
+            reversed,
+        });
     }
     (!out.is_empty()).then_some(out)
 }

@@ -411,3 +411,92 @@ fn generated_content_reads_typed_attributes_and_fallbacks() {
     );
     assert_eq!(t, ["abc/fallback:0x", "/fallback:0y", "none/fallback:0z"]);
 }
+
+#[test]
+fn reversed_counter_counts_down_from_the_number_of_items() {
+    let t = texts(
+        "div{display:block}.r{counter-reset:reversed(c)}.i{counter-increment:c -1}\
+         .i::before{content:counter(c) ' '}",
+        "<div class=r><div class=i>a</div><div class=i>b</div><div class=i>c</div></div>",
+    );
+    assert_eq!(t, ["3 a", "2 b", "1 c"]);
+}
+
+#[test]
+fn reversed_counter_with_start_value_and_set() {
+    let t = texts(
+        "div{display:block}.r{counter-reset:reversed(c) 10}.i{counter-increment:c -1}\
+         .i::before{content:counter(c) ' '}",
+        "<div class=r><div class=i>a</div><div class=i>b</div></div>",
+    );
+    assert_eq!(t, ["9 a", "8 b"]);
+    // `counter-set` stops the calculation and sets the counter; a nested reversed counter of
+    // the same name starts from its own scope.
+    let t = texts(
+        "ol,li{display:block;margin:0}ol{counter-reset:reversed(foo)}\
+         li::before{counter-increment:foo -1;content:counter(foo) '. '}\
+         .set{counter-set:foo 10}",
+        "<ol><li>Three</li><li>Two<ol><li>Eleven</li><li class=set>Nine</li>\
+         <li>Eight</li></ol></li><li>One</li></ol>",
+    );
+    assert_eq!(
+        t,
+        [
+            "3. Three",
+            "2. Two",
+            "11. Eleven",
+            "9. Nine",
+            "8. Eight",
+            "1. One"
+        ]
+    );
+}
+
+#[test]
+fn reversed_counter_ignores_display_none_and_handles_siblings() {
+    let t = texts(
+        "div{display:block}.i{counter-increment:c -1}.i::before{content:counter(c) ' '}\
+         .none{display:none}",
+        "<div style='counter-reset:reversed(c)'>\
+         <div class=i>a</div><div class='i none'>x</div><div class=i>b</div></div>",
+    );
+    assert_eq!(t, ["2 a", "1 b"]);
+    // A counter created by a sibling is visible to later siblings.
+    let t = texts(
+        "div{display:block}.i{counter-increment:c -1}.i::before{content:counter(c) ' '}",
+        "<div style='counter-reset:reversed(c)'><div class=i>a</div></div>\
+         <div class=i>b</div>",
+    );
+    assert_eq!(t, ["2 a", "1 b"]);
+    // A regular reset in the same scope replaces the reversed counter.
+    let t = texts(
+        "div{display:block}.i{counter-increment:c -1}.i::before{content:counter(c) ' '}",
+        "<div style='counter-reset:reversed(c)'><div class=i>a</div></div>\
+         <div style='counter-reset:c 5'></div><div class=i>b</div>",
+    );
+    assert_eq!(t, ["1 a", "4 b"]);
+}
+
+#[test]
+fn reversed_list_item_numbering_and_ol_reversed() {
+    let t = texts(
+        "div{display:block}.li{display:list-item}.i{counter-increment:c -1}\
+         .i::before{content:counter(c) ' '}",
+        "<div style='counter-reset:reversed(c)'><div class=i>a</div><div class=i>b</div></div>",
+    );
+    assert_eq!(t, ["2 a", "1 b"]);
+    // The implicit list-item counter of display: list-item counts down when reversed.
+    let t = texts(
+        "span{display:list-item;list-style-position:inside}::marker{content:none}\
+         .r{counter-reset:reversed(list-item)}.show::before{content:counter(list-item) ' '}",
+        "<span class='r show'></span><span class=show></span><span class=show></span><span class=show></span>",
+    );
+    assert_eq!(t, ["4", "3", "2", "1"]);
+    // `ol reversed` keeps counting down and `counter-reset: reversed(c) N` starts where given.
+    let t = texts(
+        "ol{list-style:none;margin:0}li{counter-increment:c -1}\
+         li::before{content:counter(list-item) ':' counter(c) ' '}",
+        "<ol reversed style='counter-reset:reversed(c) 5'><li>a</li><li>b</li></ol>",
+    );
+    assert_eq!(t, ["2:4 a", "1:3 b"]);
+}
