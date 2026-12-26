@@ -6705,6 +6705,8 @@ fn clip_path_is_reported_by_supports() {
         "border-box",
         "circle(5px) content-box",
         "path('M0 0')",
+        "path('M0 0 L10 10 h5 v-5 z')",
+        "path(evenodd, 'M0 0 L10 10')",
         "fill-box",
         "view-box",
     ] {
@@ -6713,6 +6715,9 @@ fn clip_path_is_reported_by_supports() {
     for f in [
         "url(#a)",
         "path('L0 0')",
+        "path('M0 0 X')",
+        "path(odd, 'M0 0')",
+        "path()",
         "polygon()",
         "shape(from 0 0)",
         "shape(from 0 0, line 1px 1px)",
@@ -6777,6 +6782,69 @@ fn shape_outside_serializes_shape_commands() {
         lode_css::computed_property_value(&s, "shape-outside", None).unwrap(),
         "shape(from 0px 0px, line by 16px 1px, close) content-box"
     );
+}
+
+#[test]
+fn path_computes_and_serializes_as_shape_commands() {
+    let c = clip("path('M0 0 L10 10h5v-5Z')").unwrap();
+    let Some(BasicShape::Shape {
+        evenodd,
+        from,
+        commands,
+    }) = c.shape
+    else {
+        panic!("not a shape");
+    };
+    assert!(!evenodd);
+    assert_eq!(from, (LengthPercentage::Px(0.0), LengthPercentage::Px(0.0)));
+    assert_eq!(commands.len(), 4);
+    let s = one("clip-path: path('M0 0 L10 10h5v-5Z')");
+    assert_eq!(
+        computed_property_value(&s, "clip-path", None).unwrap(),
+        "shape(from 0px 0px, line to 10px 10px, hline by 5px, vline by -5px, close)"
+    );
+    let s = one("clip-path: path(evenodd, 'M0 0h100v80h-100zM20 20h40v40h-40z') content-box");
+    assert_eq!(
+        computed_property_value(&s, "clip-path", None).unwrap(),
+        "shape(evenodd from 0px 0px, hline by 100px, vline by 80px, hline by -100px, close, \
+         move to 20px 20px, hline by 40px, vline by 40px, hline by -40px, close) content-box"
+    );
+    let s = one("shape-outside: path('M0 0 L10 10')");
+    assert_eq!(
+        computed_property_value(&s, "shape-outside", None).unwrap(),
+        "shape(from 0px 0px, line to 10px 10px)"
+    );
+    let s = one("shape-outside: path('M0 0 L10 10') content-box");
+    assert_eq!(
+        computed_property_value(&s, "shape-outside", None).unwrap(),
+        "shape(from 0px 0px, line to 10px 10px) content-box"
+    );
+    for (decl, ok) in [
+        ("clip-path: path('M0 0 L10 10')", true),
+        ("clip-path: path(evenodd, 'M0 0 L10 10')", true),
+        ("clip-path: path('M0 0 A5 5 0 0 1 10 10')", true),
+        ("clip-path: path('L0 0')", false),
+        ("clip-path: path('M0 0 X')", false),
+        ("clip-path: path(odd, 'M0 0')", false),
+        ("clip-path: path()", false),
+        ("shape-outside: path('M0 0 L10 10')", true),
+        (
+            "shape-outside: path(evenodd, 'M0 0 L10 10') content-box",
+            true,
+        ),
+        ("shape-outside: path('M0 0 A5 5 0 0 1 10 10')", true),
+        ("shape-outside: path('L0 0')", false),
+        ("shape-outside: path('M0 0 L1em 2em')", false),
+        ("shape-outside: path('M0 0 L10 10') fill-box", false),
+    ] {
+        let s = one(decl);
+        let got = if decl.starts_with("clip-path") {
+            s.clip_path.is_some()
+        } else {
+            s.shape_outside.is_some()
+        };
+        assert_eq!(got, ok, "{decl}");
+    }
 }
 
 // ------------------------------------------------------------------------ shape-outside
@@ -6890,6 +6958,8 @@ fn shape_outside_invalid_declarations_are_dropped() {
         "circle(5px) padding-box",
         "polygon(0 0, 10px 0, 5px 10px)",
         "polygon(evenodd, 0 0, 100% 0, 50% 100%) content-box",
+        "path('M0 0 L10 10')",
+        "path(evenodd, 'M0 0h10v10h-10z') content-box",
         "url(#x)",
         "url(\"a.png\")",
         // An empty URL is valid and never loads (CSS Values 4 §4.5.1).
@@ -6904,6 +6974,9 @@ fn shape_outside_invalid_declarations_are_dropped() {
         "url(#a) url(b.png)",
         "polygon()",
         "polygon(0 0, 1px)",
+        "path()",
+        "path('L0 0')",
+        "path('M0 0 L10')",
         "fill-box",
         "none border-box",
         "circle(5px) fill-box",
@@ -7087,6 +7160,8 @@ fn shape_outside_and_margin_are_reported_by_supports() {
         "shape-outside: polygon(evenodd, 0 0, 10px 0, 5px 10px)",
         "shape-outside: polygon(nonzero, 0 0, 10px 0, 5px 10px) content-box",
         "shape-outside: url(#a)",
+        "shape-outside: path('M0 0 L10 10')",
+        "shape-outside: path(evenodd, 'M0 0 L10 10') content-box",
         "shape-outside: linear-gradient(to right, red 50%, transparent 50%)",
         "shape-image-threshold: 0.5",
         "shape-image-threshold: 50%",
@@ -7099,6 +7174,8 @@ fn shape_outside_and_margin_are_reported_by_supports() {
     for f in [
         "shape-outside: url(#a) content-box",
         "shape-outside: polygon()",
+        "shape-outside: path('L0 0')",
+        "shape-outside: path()",
         "shape-outside: fill-box",
         "shape-image-threshold: auto",
         "shape-image-threshold: 1px",

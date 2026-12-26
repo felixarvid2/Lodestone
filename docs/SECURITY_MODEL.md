@@ -531,19 +531,24 @@ In place or being built:
     64-term caps. `calc()` in media-query length features is the same parser (no extra loops); a
     `calc()` gradient position keeps at most two distinct units besides the percentage.
   - `clip-path`: a `polygon()` with more than 1024 points (`lode_css::MAX_CLIP_PATH_POINTS`) makes
-    the declaration invalid; `url()`, `path()` and the SVG boxes are invalid. A `shape()` is capped
-    at 1024 commands (`lode_css::MAX_SHAPE_COMMANDS`; more makes the declaration invalid) and its
+    the declaration invalid; `url()` is invalid on a CSS box. A `shape()` or `path()` is capped
+    at 1024 commands (`lode_css::MAX_SHAPE_COMMANDS`; more makes the declaration invalid), and its
     painting flattens at most 65 536 points (`lode_paint::MAX_SHAPE_FLATTEN_POINTS`; later curve and
     arc points add none, and each of the 1024 commands appends only a constant or bounded number
-    of points). Resolved coordinates and radii are clamped to ±1e7 px and non-finite values to 0
+    of points). Path data is parsed in linear time with no recursion; numbers that overflow f32
+    make the path invalid. `path()` becomes the same `shape()` commands, so it shares every cap.
+    `rect()` and `xywh()` lower to insets; the SVG boxes stand for the CSS boxes. Resolved
+    coordinates and radii are clamped to ±1e7 px and non-finite values to 0
     (arc radii are scaled to fit as SVG requires). A clip-path group is one offscreen surface of at
     most the visible region, counted against the 32-deep layer stack and the 2^27 live-pixel
     budget (shared with the other groups) plus a coverage mask of one byte per surface pixel while
     it closes; a group that does not fit paints nothing (never unclipped content), so hostile
     nesting or sibling counts stay bounded. Painting and hit testing are iterative.
-  - `shape-outside` / `shape-margin`: `inset()`, `circle()`, `ellipse()`, `polygon()` and
-    reference boxes are accepted (`url()` and other shapes make the declaration invalid); a
-    `polygon()` with more than 1024 points (`lode_css::MAX_CLIP_PATH_POINTS`) is invalid.
+  - `shape-outside` / `shape-margin`: `inset()`, `rect()`, `xywh()`, `circle()`, `ellipse()`,
+    `polygon()`, `shape()`, `path()`, reference boxes and `url()`/gradient image shapes are
+    accepted; a `polygon()` with more than 1024 points (`lode_css::MAX_CLIP_PATH_POINTS`) is
+    invalid, and a `shape()`/`path()` whose flattened contours exceed 1024 points leaves the
+    exclusion empty (later points add none past the paint cap of 65 536).
     Resolved coordinates, radii and the margin are clamped to ±1e7 px and non-finite values to
     0. A line-box query scans at most `MAX_FLOATS` (4096) floats, and each shape's edge over the
     line's vertical extent evaluates a constant number of candidate rows for a rect, ellipse or

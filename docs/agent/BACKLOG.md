@@ -5990,7 +5990,7 @@ that grows past about 800 changed lines.
   match the input's state, layout builds the button from the pseudo style (hidden by
   `display: none`, default look when no style exists), `getComputedStyle` reads it, and tests
   cover cascade, layout, paint, hover, incremental restyle and hostile selectors.
-- [ ] `path()` in `clip-path` and `shape-outside`
+- [x] `path()` in `clip-path` and `shape-outside`
   Accept `path()` with the SVG path grammar (absolute and relative move/line/horizontal/vertical
   curve/smooth/quadratic/arc/close commands, implicit repeats, exponents) in `clip-path` and
   `shape-outside` (CSS Shapes 1 §3.1, CSS Masking 1 §5), flatten it with the existing bounded
@@ -5998,6 +5998,19 @@ that grows past about 800 changed lines.
   point limits; `url()`, `rect()`, `xywh()` and the SVG geometry boxes stay unsupported. Tests
   for parsing, serialization, paint, hit tests and hostile path data; update docs and the
   feature note.
+  Done: `path([nonzero|evenodd,]? <string>)` parses the SVG path grammar (`M`/`L`/`H`/`V`/`C`/`S`/
+  `Q`/`T`/`A`/`Z` in absolute and relative forms, implicit repeats, packed arc flags, exponents,
+  and a trailing decimal point) in both properties, with `S`/`T` reflecting only a matching cubic
+  or quadratic predecessor and otherwise using the current point as the control. It becomes the
+  equivalent `shape()` commands in px with the same fill rule (at most `MAX_SHAPE_COMMANDS` 1024
+  commands; more is invalid), so it computes and serializes as `shape()`, paints and hit tests
+  through the existing anti-aliased path mask under the 65 536-point paint cap, and drives float
+  exclusions through `flatten_shape` under the existing 1024-point budget. `rect()`, `xywh()` and
+  the SVG geometry boxes were already accepted and are now documented; `url()` stays invalid on
+  CSS boxes. Tests in `lode-css` (parsing, reflection, caps, serialization, `@supports`, hostile
+  data), `lode-layout` (float exclusion and point budget) and `lodestone` (paint, hit testing,
+  even-odd, arcs, float wrapping, hostile path data); roadmap, security model, README and feature
+  notes updated.
 - [ ] `anchor-size()` inside `calc()`, `min()`, `max()` and `clamp()`
   Allow `anchor-size()` terms inside the math functions in the sizing, margin and inset
   properties CSS Anchor Positioning 1 §5.1 permits, resolving them against the chosen anchor

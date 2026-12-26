@@ -165,12 +165,21 @@ fn hostile_values_render() {
         "circle(1e30px at -1e30px 1e30px)".to_string(),
         "ellipse(1e999% 1e-999px)".to_string(),
         "inset(-1e30px round 1e30px)".to_string(),
+        "path('M0 0 L1e30 1e30 L-1e30 0 Z')".to_string(),
+        "path('M0 0 A1e30 1e30 1e30 1 1 -1e30 -1e30 Z')".to_string(),
+        "path('M0 0 A0 0 0 0 0 1 1')".to_string(),
+        format!("path('M0 0{}')", " Q10 10 20 0".repeat(2000)),
+        format!("path('M0 0{}')", " z".repeat(2000)),
     ] {
         let _ = frame(&format!("clip-path:{v}"));
     }
     // More than 1024 points: invalid, so the box is not clipped.
     let many: Vec<String> = (0..1025).map(|i| format!("{}px 0", i % 100)).collect();
     let f = frame(&format!("clip-path:polygon({})", many.join(",")));
+    assert_eq!(px(&f, 55, 55), RED);
+    // More than 1024 path commands: invalid, so the box is not clipped either.
+    let many: Vec<String> = (0..1025).map(|i| format!("L{} 0", i % 100)).collect();
+    let f = frame(&format!("clip-path:path('M0 0 {}')", many.join(" ")));
     assert_eq!(px(&f, 55, 55), RED);
 }
 
@@ -212,6 +221,40 @@ fn shape_edge_offsets_follow_the_reference_box() {
     assert!(a.rgba == b.rgba);
     assert_eq!(px(&a, 60, 150), WHITE);
     assert_eq!(px(&a, 115, 100), RED);
+}
+
+#[test]
+fn path_clips_paints_and_hit_tests() {
+    // The same triangle as the `shape()` test, written as SVG path data in the border box.
+    let style = "clip-path:path('M0 0 L130 0 L65 130 Z')";
+    let f = frame(style);
+    assert_eq!(px(&f, 115, 100), RED, "inside the triangle");
+    assert_eq!(px(&f, 115, 75), BLUE, "the child is clipped to the path");
+    assert_eq!(px(&f, 60, 150), WHITE, "outside the bottom-left corner");
+    assert_eq!(px(&f, 170, 150), WHITE, "outside the bottom-right corner");
+    assert_eq!(px(&f, 60, 100), WHITE);
+    // Hit testing follows the path, and the overflowing child is hit only inside it.
+    let v = view(&page(style));
+    let hit = |x, y| v.hit_test(x, y).map(|h| h.id.unwrap_or(h.tag));
+    assert_eq!(hit(115.0, 100.0).as_deref(), Some("b"));
+    assert_eq!(hit(115.0, 75.0).as_deref(), Some("k"));
+    assert_eq!(hit(60.0, 150.0).as_deref(), Some("html"));
+    assert_eq!(hit(170.0, 150.0).as_deref(), Some("html"));
+
+    // Two subpaths with the even-odd fill rule leave a hole; nonzero fills it.
+    let ring = "M0 0 H130 V130 H0 Z M30 30 H100 V100 H30 Z";
+    let f = frame(&format!("clip-path:path(evenodd, '{ring}')"));
+    assert_eq!(px(&f, 115, 115), WHITE, "the even-odd hole");
+    assert_eq!(px(&f, 60, 150), RED, "the ring");
+    let f = frame(&format!("clip-path:path(nonzero, '{ring}')"));
+    assert_eq!(px(&f, 115, 115), RED, "the same direction fills it");
+
+    // A full circle from two SVG arcs of radius 65 around the centre (115, 115).
+    let f = frame("clip-path:path('M65 0 A65 65 0 1 1 65 130 A65 65 0 1 1 65 0 Z')");
+    assert_eq!(px(&f, 115, 115), RED);
+    assert_eq!(px(&f, 115, 75), BLUE);
+    assert_eq!(px(&f, 55, 55), WHITE, "the corner is outside the circle");
+    assert_eq!(px(&f, 175, 175), WHITE);
 }
 
 /// `clip: rect()` (CSS Masking 1 §8.1): offsets from the border box's top left corner, for an
