@@ -9,6 +9,10 @@
 //!   `initial-value` is missing and the syntax is not `"*"`, or when `initial-value` is not
 //!   computationally independent (relative units, `var()`) or does not match the syntax.
 //!   Unknown descriptors are ignored; a repeated descriptor is overridden by the later one.
+//!   The internal descriptor `-lodestone-initial-value: guaranteed-invalid` records that a
+//!   rule has no initial value even for a non-universal syntax; `register_property()` writes
+//!   it when `initialValue` is omitted (CSS Properties and Values API 1 §4), while an authored
+//!   `@property` rule still requires `initial-value` unless the syntax is `"*"`.
 //! - Syntax strings: `"*"` (universal), or `|`-separated alternatives of `<length>`,
 //!   `<number>`, `<percentage>`, `<length-percentage>`, `<color>`, `<integer>`, `<angle>`,
 //!   `<custom-ident>` and literal keyword components (an `<ident>` that is not a CSS-wide
@@ -92,8 +96,6 @@ pub enum RegistrationError {
     Name,
     /// `syntax` is not a syntax definition this engine supports.
     Syntax,
-    /// `initialValue` is absent while the syntax is not universal (`*`).
-    MissingInitialValue,
     /// `initialValue` does not parse, is not computationally independent, does not match the
     /// syntax, or is over a cap.
     InitialValue,
@@ -104,7 +106,6 @@ impl std::fmt::Display for RegistrationError {
         f.write_str(match self {
             Self::Name => "the name is not a valid custom property name",
             Self::Syntax => "the syntax is not a supported syntax definition",
-            Self::MissingInitialValue => "initialValue is required when syntax is not \"*\"",
             Self::InitialValue => {
                 "initialValue is not computationally independent or does not match the syntax"
             }
@@ -423,8 +424,8 @@ pub fn canonical_property_name(name: &str) -> Result<String, RegistrationError> 
 /// custom property identifier of at most [`MAX_PROPERTY_NAME_BYTES`] bytes; `syntax` follows
 /// [`parse_syntax`]; `initial` is parsed as a CSS value and must be computationally independent,
 /// match the syntax, and have at most [`MAX_INITIAL_TOKENS`] tokens and
-/// [`MAX_INITIAL_BYTES`] bytes. Without an initial value the syntax must be `*`; a non-universal
-/// syntax then fails with [`RegistrationError::MissingInitialValue`] (`TypeError` in script).
+/// [`MAX_INITIAL_BYTES`] bytes. Without an initial value the initial value is the
+/// guaranteed-invalid value for any syntax (CSS Properties and Values API 1 §4, current draft).
 pub fn register_property(
     name: &str,
     syntax: &str,
@@ -434,12 +435,7 @@ pub fn register_property(
     let canonical_name = canonical_property_name(name)?;
     let syn = parse_syntax(syntax).map_err(|_| RegistrationError::Syntax)?;
     let initial_value = match initial {
-        None => {
-            if syn != Syntax::Universal {
-                return Err(RegistrationError::MissingInitialValue);
-            }
-            None
-        }
+        None => None,
         Some(text) => {
             if text.len() > MAX_INITIAL_BYTES {
                 return Err(RegistrationError::InitialValue);
@@ -473,6 +469,8 @@ pub fn register_property(
     if let Some(v) = &initial_value {
         body.push_str(";initial-value:");
         body.push_str(v);
+    } else if syn != Syntax::Universal {
+        body.push_str(";-lodestone-initial-value:guaranteed-invalid");
     }
     body.push(';');
     // The rule that later stylesheet collections parse must be valid and register the same
@@ -484,7 +482,11 @@ pub fn register_property(
     );
     let valid = matches!(
         parsed,
-        Some((ref n, ref reg)) if **n == *canonical_name && reg.inherits == inherits && reg.syntax == syn
+        Some((ref n, ref reg))
+            if **n == *canonical_name
+                && reg.inherits == inherits
+                && reg.syntax == syn
+                && reg.initial.is_none() == initial_value.is_none()
     );
     if !valid {
         return Err(RegistrationError::InitialValue);
@@ -543,7 +545,7 @@ pub(crate) struct Registration {
     pub(crate) syntax: Syntax,
     pub(crate) inherits: bool,
     /// The computed initial value; `None` is the guaranteed-invalid value (universal syntax
-    /// without `initial-value`).
+    /// without `initial-value`, or a script registration without `initialValue`).
     pub(crate) initial: Slot,
 }
 
@@ -569,9 +571,16 @@ pub(crate) fn parse_property_rule(
             return None;
         }
     };
+    // The `initial-value` descriptor seen so far.
+    enum InitialDesc<'t> {
+        Missing,
+        Value(&'t [Token]),
+        // Written by `register_property()` for a missing `initialValue`.
+        GuaranteedInvalid,
+    }
     let mut syntax: Option<Syntax> = None;
     let mut inherits: Option<bool> = None;
-    let mut initial: Option<&[Token]> = None;
+    let mut initial = InitialDesc::Missing;
     let mut i = 0;
     while i < body.len() {
         let end = find_semicolon(body, i);
@@ -605,7 +614,16 @@ pub(crate) fn parse_property_rule(
                     _ => None,
                 };
             }
-            "initial-value" => initial = Some(value),
+            "initial-value" => initial = InitialDesc::Value(value),
+            // Internal descriptor emitted by `register_property()`: a missing `initialValue`
+            // is the guaranteed-invalid value for any syntax, while an authored `@property`
+            // rule still requires `initial-value` unless the syntax is `*`.
+            "-lodestone-initial-value" => {
+                if matches!(value, [Token::Ident(v)] if v.eq_ignore_ascii_case("guaranteed-invalid"))
+                {
+                    initial = InitialDesc::GuaranteedInvalid;
+                }
+            }
             _ => {}
         }
     }
@@ -616,14 +634,15 @@ pub(crate) fn parse_property_rule(
         return None;
     };
     let initial: Slot = match (&syntax, initial) {
-        (Syntax::Universal, None) => None,
-        (_, None) => {
+        (_, InitialDesc::GuaranteedInvalid) => None,
+        (Syntax::Universal, InitialDesc::Missing) => None,
+        (_, InitialDesc::Missing) => {
             diags.push(format!(
                 "@property `{name}` dropped: `initial-value` is required unless the syntax is `*`"
             ));
             return None;
         }
-        (syn, Some(v)) => {
+        (syn, InitialDesc::Value(v)) => {
             let ok = v.len() <= MAX_INITIAL_TOKENS
                 && !contains_substitution(v)
                 && matches!(crate::custom::parse_template(v), Ok(None));
@@ -1276,6 +1295,22 @@ mod tests {
             r.initial.map(|v| v.tokens.to_vec()),
             Some(vec![Token::Ident("auto".into())])
         );
+        // The internal descriptor records a missing initial value for a typed syntax, and is
+        // overridden by a later initial-value like any repeated descriptor.
+        for body in [
+            "syntax: '<length>'; inherits: false; -lodestone-initial-value: guaranteed-invalid",
+            "syntax: '<length>'; inherits: false; -LODESTONE-INITIAL-VALUE: GUARANTEED-INVALID",
+            "syntax: '<length>'; inherits: false; initial-value: 1px; -lodestone-initial-value: guaranteed-invalid",
+        ] {
+            let (_, r) = rule("--d", body).unwrap();
+            assert_eq!(r.initial, None, "{body}");
+        }
+        let (_, r) = rule(
+            "--d",
+            "syntax: '<length>'; inherits: false; -lodestone-initial-value: guaranteed-invalid; initial-value: 1px",
+        )
+        .unwrap();
+        assert_eq!(r.initial.map(|v| v.tokens.to_vec()), Some(px(1.0)));
     }
 
     #[test]
@@ -1291,6 +1326,22 @@ mod tests {
         assert!(
             rule("--a", "syntax: '<length>'; inherits: true").is_none(),
             "initial-value is required"
+        );
+        assert!(
+            rule(
+                "--a",
+                "syntax: '<length>'; inherits: true; -lodestone-initial-value: yes"
+            )
+            .is_none(),
+            "a malformed internal descriptor does not supply an initial value"
+        );
+        assert!(
+            rule(
+                "--a",
+                "syntax: '*'; inherits: true; -lodestone-initial-value: yes"
+            )
+            .is_some(),
+            "a malformed internal descriptor is ignored for the universal syntax"
         );
         assert!(rule("--a", "syntax: '*'; inherits: maybe").is_none());
         assert!(

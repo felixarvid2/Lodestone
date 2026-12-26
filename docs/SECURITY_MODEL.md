@@ -899,9 +899,11 @@ In place or being built:
   initial value through the same parser: a name over 256 bytes (`MAX_PROPERTY_NAME_BYTES`), a
   syntax over 256 bytes, an initial value over 1024 tokens or 64 KiB (`MAX_INITIAL_BYTES`), or a
   non-computationally-independent or mismatching initial value is a `SyntaxError`; a missing
-  `initialValue` with a non-universal syntax is a `TypeError`. The registration
-  is stored as one serialized `@property` rule per call (the descriptor tokens are re-escaped, so
-  they cannot inject CSS); all script registrations of a document share a 256 KiB cap
+  `initialValue` is accepted for any syntax and registers the guaranteed-invalid initial value
+  (recorded by the internal `-lodestone-initial-value: guaranteed-invalid` descriptor, since an
+  authored `@property` rule still requires `initial-value` unless the syntax is `*`). The
+  registration is stored as one serialized `@property` rule per call (the descriptor tokens are
+  re-escaped, so they cannot inject CSS); all script registrations of a document share a 256 KiB cap
   (`MAX_REGISTERED_SOURCE_BYTES`) and the 256-name cap with the document's stylesheets (every valid
   `@property` rule in the document's sheets counts as registered, including ones in non-matching
   `@media` blocks), and reaching either throws `QuotaExceededError`. Duplicate checks scan the

@@ -85,9 +85,11 @@ const out = [
   t(() => CSS.registerProperty({name: "x", inherits: true})),
   t(() => CSS.registerProperty({name: "--", inherits: true})),
   t(() => CSS.registerProperty({name: "--x", syntax: "<url>", inherits: true, initialValue: "none"})),
-  t(() => CSS.registerProperty({name: "--x", syntax: "<color>", inherits: true})),
-  t(() => CSS.registerProperty({name: "--x", syntax: "<color>", inherits: true, initialValue: "nope"})),
-  t(() => CSS.registerProperty({name: "--x", syntax: "<length>", inherits: true, initialValue: "1em"})),
+  // A missing initialValue is allowed for any syntax (CSS Properties and Values API 1 §4,
+  // current draft): the initial value is the guaranteed-invalid value.
+  t(() => CSS.registerProperty({name: "--noinit", syntax: "<color>", inherits: true})),
+  t(() => CSS.registerProperty({name: "--badinit", syntax: "<color>", inherits: true, initialValue: "nope"})),
+  t(() => CSS.registerProperty({name: "--relative", syntax: "<length>", inherits: true, initialValue: "1em"})),
   // The name is checked before the duplicate, and the duplicate before the syntax.
   t(() => CSS.registerProperty({name: "--x", syntax: "<color>", inherits: true, initialValue: "red"})),
   t(() => CSS.registerProperty({name: "--x", syntax: "<url>", inherits: true, initialValue: "none"})),
@@ -119,12 +121,75 @@ console.log(getComputedStyle(document.body).getPropertyValue("--n"));
         assert_eq!(
             messages(&ev),
             [
-                "TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,SyntaxError,SyntaxError,SyntaxError,TypeError,SyntaxError,SyntaxError,ok,InvalidModificationError,ok,SyntaxError,ok,InvalidModificationError,SyntaxError,SyntaxError,SyntaxError",
+                "TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,SyntaxError,SyntaxError,SyntaxError,ok,SyntaxError,SyntaxError,ok,InvalidModificationError,ok,SyntaxError,ok,InvalidModificationError,SyntaxError,SyntaxError,SyntaxError",
                 "nsRangeError",
                 "TypeError",
                 "TypeError ok TypeError",
                 "null",
             ]
+        );
+    })
+}
+
+#[test]
+fn missing_initial_value_is_guaranteed_invalid_for_any_syntax() {
+    big_stack(|| {
+        let (mut v, ev) = load(
+            r#"<div class=b id=box></div>
+            <div class=b id=fb style="width: var(--w, 30px)"></div>
+            <div id=parent style="--w: 20px; --p: 25px"><div class=b id=child style="width: var(--p, 6px)"></div></div>
+            <script>
+const t = f => { try { f(); return "ok"; } catch (e) { return e.name; } };
+const syntaxes = ["*", "<length>", "<color>", "<percentage>", "<length-percentage>",
+                  "<number>", "<integer>", "<angle>", "<custom-ident>", "auto | <length>",
+                  "<length>+", "<color>#"];
+const r = [];
+for (let i = 0; i < syntaxes.length; i++)
+  r.push(t(() => CSS.registerProperty({name: "--s" + i, syntax: syntaxes[i], inherits: i % 2 === 0})));
+r.push(t(() => CSS.registerProperty({name: "--bad", syntax: "<url>", inherits: true})));
+r.push(t(() => CSS.registerProperty({name: "bad", syntax: "<length>", inherits: true})));
+console.log(r.join(","));
+CSS.registerProperty({name: "--w", syntax: "<length>", inherits: false});
+CSS.registerProperty({name: "--p", syntax: "<length>", inherits: true});
+const cs = getComputedStyle(document.getElementById("box"));
+const child = getComputedStyle(document.getElementById("child"));
+console.log(JSON.stringify([cs.getPropertyValue("--w"), child.getPropertyValue("--w"), child.getPropertyValue("--p")]));
+document.getElementById("box").style.setProperty("--w", "50px");
+console.log(cs.getPropertyValue("--w"));
+document.getElementById("box").style.setProperty("--w", "red");
+console.log(JSON.stringify([cs.getPropertyValue("--w")]));
+</script>"#,
+        );
+        assert_eq!(
+            messages(&ev),
+            [
+                "ok,ok,ok,ok,ok,ok,ok,ok,ok,ok,ok,ok,SyntaxError,SyntaxError",
+                r#"["","","25px"]"#,
+                "50px",
+                r#"[""]"#,
+            ]
+        );
+        let f = v.render();
+        assert_eq!(px(&f, 150, 5), RED, "guaranteed-invalid width is auto");
+        assert_eq!(px(&f, 25, 15), RED, "var() fallback is used");
+        assert_eq!(px(&f, 35, 15), WHITE);
+        assert_eq!(px(&f, 20, 25), RED, "the inheriting property inherits 25px");
+        assert_eq!(px(&f, 35, 25), WHITE);
+        // Rendering after script mutations needs a new frame.
+        assert!(
+            v.evaluate_script("document.getElementById('box').style.setProperty('--w','50px')")
+        );
+        let _ = settle(&mut v);
+        let f = v.render();
+        assert_eq!(px(&f, 40, 5), RED);
+        assert_eq!(px(&f, 60, 5), WHITE);
+        assert!(v.evaluate_script("document.getElementById('box').style.setProperty('--w','red')"));
+        let _ = settle(&mut v);
+        let f = v.render();
+        assert_eq!(
+            px(&f, 150, 5),
+            RED,
+            "invalid value returns to guaranteed-invalid"
         );
     })
 }

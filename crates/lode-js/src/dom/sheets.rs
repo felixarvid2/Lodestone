@@ -923,7 +923,8 @@ fn property(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
 /// `CSS.registerProperty(definition)`: the descriptor arrives as `(name, syntax, inherits,
 /// initialValue)` with the IDL conversions already done in `sheets.js`. The property is
 /// validated by the stylesheet parser's own rule code and appended to the document's
-/// registrations as an `@property` rule (CSS Properties and Values API 1 §4).
+/// registrations as an `@property` rule (CSS Properties and Values API 1 §4); a missing
+/// `initialValue` gives the guaranteed-invalid initial value for any syntax.
 fn register_property(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let s = events::shared_of(ctx)?;
     let text = |i: usize| -> JsResult<String> {
@@ -958,17 +959,8 @@ fn register_property(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
             "This custom property is already registered",
         ));
     }
-    let reg =
-        lode_css::register_property(&name, &syntax, inherits, initial.as_deref()).map_err(|e| {
-            match e {
-                // CSS Properties and Values API 1 §4: a missing initialValue with a non-universal
-                // syntax is a TypeError; every other descriptor failure is a SyntaxError.
-                lode_css::RegistrationError::MissingInitialValue => {
-                    s.exc("TypeError", e.to_string())
-                }
-                _ => s.exc("SyntaxError", e.to_string()),
-            }
-        })?;
+    let reg = lode_css::register_property(&name, &syntax, inherits, initial.as_deref())
+        .map_err(|e| s.exc("SyntaxError", e.to_string()))?;
     let doc_names: std::collections::HashSet<&str> = d
         .registered_properties()
         .iter()
