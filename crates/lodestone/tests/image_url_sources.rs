@@ -397,3 +397,94 @@ fn csp_img_src_none_blocks_border_and_mask_urls() {
     assert_px(&f, 30, 10, WHITE);
     assert_px(&f, 25, 150, WHITE);
 }
+
+#[test]
+fn mask_url_honours_origin_clip_size_position_and_shorthand() {
+    let tile = data_url(&png(1, 1, |_, _| BLACK));
+    let page = |style: &str| {
+        format!(
+            "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\n\
+             #b{{box-sizing:border-box;width:100px;height:100px;padding:20px;\
+             background:red;{style}}}</style><div id=b></div>"
+        )
+    };
+    let longhand = format!(
+        "mask-image:{tile};mask-origin:content-box;mask-clip:content-box;\
+         mask-size:20px 20px;mask-position:20px 20px;mask-repeat:no-repeat"
+    );
+    let shorthand = format!("mask:{tile} 20px 20px / 20px 20px no-repeat content-box");
+    let a = render(&page(&longhand));
+    let b = render(&page(&shorthand));
+    assert_eq!(a.rgba, b.rgba);
+    // The tile is placed 20 px from the content box's origin and is 20 x 20; `mask-clip:
+    // content-box` hides the padding.
+    assert_px(&a, 10, 10, WHITE);
+    assert_px(&a, 30, 30, WHITE);
+    assert_px(&a, 50, 50, RED);
+    assert_px(&a, 70, 70, WHITE);
+}
+
+#[test]
+fn mask_url_layers_compose_with_composites() {
+    let left = data_url(&png(2, 1, |x, _| if x == 0 { BLACK } else { [0, 0, 0, 0] }));
+    let top = data_url(&png(1, 2, |_, y| if y == 0 { BLACK } else { [0, 0, 0, 0] }));
+    let page = |style: &str| {
+        format!(
+            "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\n\
+             #b{{width:100px;height:100px;background:red;{style}}}</style><div id=b></div>"
+        )
+    };
+    let base = format!(
+        "mask-image:{left},{top};mask-size:100px 100px;mask-repeat:no-repeat;\
+         mask-composite:"
+    );
+    let f = render(&page(&format!("{base}intersect,add")));
+    assert_px(&f, 25, 25, RED);
+    assert_px(&f, 75, 25, WHITE);
+    assert_px(&f, 25, 75, WHITE);
+    assert_px(&f, 75, 75, WHITE);
+    let f = render(&page(&format!("{base}subtract,add")));
+    assert_px(&f, 25, 25, WHITE);
+    assert_px(&f, 25, 75, RED);
+    assert_px(&f, 75, 25, WHITE);
+    // A `url()` layer composes with a gradient layer too.
+    let f = render(&page(&format!(
+        "mask-image:{top},linear-gradient(to right,#000 50%,transparent 50%);\
+         mask-size:100px 100px;mask-repeat:no-repeat;mask-composite:intersect,add"
+    )));
+    assert_px(&f, 25, 25, RED);
+    assert_px(&f, 75, 25, WHITE);
+    assert_px(&f, 25, 75, WHITE);
+}
+
+#[test]
+fn mask_url_tile_cap_paints_only_the_first_tile() {
+    let tile = data_url(&png(1, 1, |_, _| BLACK));
+    // 5000 tiles fit the 5000 px wide box; over `MAX_MASK_TILES` (4096) only the first paints.
+    let html = format!(
+        "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\n\
+         #b{{width:5000px;height:100px;background:red;\
+         mask-image:{tile};mask-size:1px 1px;mask-repeat:space no-repeat}}\
+         </style><div id=b></div>"
+    );
+    let f = render(&html);
+    assert_px(&f, 0, 0, RED);
+    assert_px(&f, 50, 50, WHITE);
+}
+
+#[test]
+fn mask_url_does_not_affect_hit_testing() {
+    let left = data_url(&png(2, 1, |x, _| if x == 0 { BLACK } else { [0, 0, 0, 0] }));
+    let html = format!(
+        "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\n\
+         #b{{position:absolute;left:0;top:0;width:100px;height:100px;background:red;\
+         mask-image:{left};mask-size:100px 100px;mask-repeat:no-repeat}}\
+         </style><div id=b></div>"
+    );
+    let mut v = view_with_fetcher(None);
+    v.load_html(&html, Url::parse("https://example.test/").unwrap());
+    let hit = |x, y| v.hit_test(x, y).map(|h| h.id.unwrap_or(h.tag));
+    assert_eq!(hit(25.0, 50.0).as_deref(), Some("b"));
+    // CSS Masking 1 §6.1: the transparent half is still part of the box.
+    assert_eq!(hit(75.0, 50.0).as_deref(), Some("b"));
+}

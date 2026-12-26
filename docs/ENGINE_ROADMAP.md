@@ -2335,22 +2335,32 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `shape()` starting points and absolute end points also take edge offsets (three or four
   components). Relative `by` commands still require coordinate pairs. As before,
   non-atomic inline elements ignore `clip-path`; coordinates and radii are capped at 1e7 px.
-- Image masks (CSS Masking 1 §6): **Implemented** with gradient sources. `mask-image: none | <gradient>#`,
-  `mask-mode: alpha | luminance | match-source` (`match-source` is alpha for gradients; luminance uses the
-  `feColorMatrix` luminance-to-alpha coefficients times the alpha, in sRGB), `mask-repeat`, `mask-position`,
-  `mask-size`, `mask-origin` (`border-box`, `padding-box`, `content-box`), `mask-clip` (the same boxes and
-  `no-clip`), `mask-composite: add | subtract | intersect | exclude` and the `mask` shorthand, with up to 16
-  layers parsed and placed like background layers (positions, sizes, `repeat`/`space`/`round`). The layers
-  compose bottom-up; the last layer's operator is ignored; a `none` layer is transparent black and an
-  all-`none` list is no mask. A masked box is a stacking context (not a containing block) painted into one
-  offscreen group inside its transform group and outside its clip-path and filter groups; descendants are
-  masked with it. The mask does not affect hit testing (§6.1). Not inherited. **Not supported:** `url()`
-  sources (images and SVG `<mask>` references: the declaration is invalid; Lodestone loads no images),
-  `fill-box`, `stroke-box`, `view-box` and `margin-box`, `mask-type`, and the other `-webkit-mask-*`
-  aliases (`-webkit-mask-box-image` is supported with `mask-border` below). **Limits:** a group over 2^24 pixels, or past 2^28 mask pixel passes per
-  frame, paints nothing; at most 4096 tiles of a layer's image paint (then only the first tile); the
-  layer limits of the other groups apply (32 nested surfaces, 2^27 live pixels). Non-atomic inline
-  elements ignore masks like `clip-path`.
+- Image masks (CSS Masking 1 §6): **Implemented** for `none`, gradients, `url()` images and
+  `image-set()`. `mask-image: none | <image>#`,
+  `mask-mode: alpha | luminance | match-source` (`match-source` is alpha for gradients and images;
+  luminance uses the `feColorMatrix` luminance-to-alpha coefficients times the alpha, in sRGB),
+  `mask-repeat`, `mask-position`, `mask-size`, `mask-origin`, `mask-clip` (the three CSS boxes and
+  `no-clip`; `fill-box` stands for `content-box` and `stroke-box`/`view-box` for `border-box`),
+  `mask-composite: add | subtract | intersect | exclude` and the `mask` shorthand,
+  with up to 16 layers parsed and placed like background layers (positions, sizes,
+  `repeat`/`space`/`round`). A `url()` is resolved against the sheet's base URL when it has one,
+  is an image reference (there is no SVG `<mask>` support: `url(#id)` fails to load), and loads
+  through the same resource map, URL policy, CSP, decode limits and restyle-on-arrival path as
+  `background-image` (one decode per URL; a broken, missing or unloaded image is a transparent
+  black layer, so the box is not painted); `image-set()` shares the background candidate limits
+  and density selection. The layers compose bottom-up; the last layer's operator is ignored; a
+  `none` layer is transparent black and an all-`none` list is no mask. A masked box is a stacking
+  context (not a containing block) painted into one offscreen group inside its transform group and
+  outside its clip-path and filter groups; descendants are masked with it. The mask does not
+  affect hit testing (§6.1). Not inherited. **Not supported:** SVG `<mask>` references,
+  `image()`/`cross-fade()` and other image functions, `margin-box`, `mask-type`, and the other
+  `-webkit-mask-*` aliases (`-webkit-mask-box-image` is supported with `mask-border` below).
+  **Limits:** a group over 2^24 pixels, or past 2^28 mask pixel passes per frame (layers with a
+  gradient, `url()` image or `mask-border` source each count a pass), paints nothing; at most
+  4096 tiles of a layer's image paint (then only the first tile; `repeat`/`round` are one
+  repeating shader when the tile aligns and `space` paints tiles one by one); image geometry is
+  capped at `MAX_TILE_SIZE` (10^7 px); the layer limits of the other groups apply (32 nested
+  surfaces, 2^27 live pixels). Non-atomic inline elements ignore masks like `clip-path`.
 - `mask-border-*` and `mask-border` (CSS Masking 1 §8, plus the `-webkit-mask-box-image` alias):
   **Implemented** (partial; not inherited). `mask-border-source`, `-slice` (with `fill`), `-width`,
   `-outset`, `-repeat`, `-mode` (`alpha` initial or `luminance`), the `mask-border` shorthand and
@@ -2549,16 +2559,22 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   than 64 tiles paints only the first tile. Painted for block-level boxes and `inline-block`s,
   not for inline elements' own fragments; `currentcolor` in stops is resolved against the element's
   own colour (also through `inherit`, using the parent's resolved colour).
-- `border-image` (CSS Backgrounds 3 §6): **Partial**. `border-image-source` (`none | <gradient>`: linear, radial,
-  conic and the `repeating-` forms; `url()` and other images are invalid, as Lodestone loads no images),
+- `border-image` (CSS Backgrounds 3 §6): **Partial**. `border-image-source` (`none | <gradient> |
+  <url()> | <image-set()>`: gradients are linear, radial,
+  conic and the `repeating-` forms; a `url()` loads through the same resource map, policy, CSP,
+  decode limits and restyle-on-arrival path as `background-image`, resolved against the sheet's
+  base URL when it has one, and `image-set()` shares the background candidate limits and density
+  selection),
   `-slice` (1 to 4 numbers or percentages, `fill`), `-width` (lengths, percentages, numbers as multiples of
-  the border width, `auto` = the border width because a gradient has no intrinsic size; 1 to 4 values),
+  the border width, `auto` = the border width for a gradient and the slice size for a `url()` image; 1 to 4 values),
   `-outset` (lengths and numbers, 1 to 4), `-repeat` (`stretch | repeat | round | space`, 1 or 2 values) and
   the `border-image` shorthand (any order, `/` forms); not inherited; the `border` shorthand resets it.
   A gradient is sized to the border image area (the border box grown by the outset) and cut into nine slices;
-  corners stretch, the edges and the `fill` middle follow the repeat modes (`repeat` centres a tile, `round`
+  a `url()` image's natural pixels are the slice units (numbers are image px, percentages of the natural
+  size); corners stretch, the edges and the `fill` middle follow the repeat modes (`repeat` centres a tile, `round`
   rescales to a whole number, `space` shares the leftover space around whole tiles), widths that do not fit
-  are scaled down together (§6.4). It replaces the border styles' painting (border widths still lay out), is
+  are scaled down together (§6.4). A missing or failed `url()` image paints nothing, so the border style
+  shows. It replaces the border styles' painting (border widths still lay out), is
   not clipped by `border-radius` (box-shadow and background still use it) and follows `opacity`. Limits: at
   most 64 tiles per region (more: stretched), `calc()` not accepted for the plain numbers of the slice, width
   and outset, no `image()` or `cross-fade()`, not painted on `::first-line`, collapsed table borders ignore

@@ -562,16 +562,24 @@ In place or being built:
     no layout loop is unbounded. Baseline sharing in row lanes is linear in the items (one pass
     over them per group), and a grid container's first and last baselines take the maximum over
     its items in one pass.
-  - `mask-image` and the other mask properties: `none` or gradients only (`url()`, including a
-    reference to an SVG `<mask>`, and other image functions invalidate the declaration), at most 16
-    layers (`MAX_BACKGROUND_LAYERS`, more is invalid). A mask group is one offscreen surface of at
-    most the visible region, counted against the 32-deep layer stack and the 2^27 live-pixel budget,
-    and additionally limited to 2^24 pixels (`lode_paint::MAX_MASK_PIXELS`) because it needs a
-    scratch surface and a 4-byte coverage value per pixel and per accumulated layer while it
-    closes. Each frame may spend 2^28 pixel passes (`MAX_MASK_WORK`: group pixels times one plus the
-    layers with an image) on masks. A group over either cap paints nothing, never unmasked content.
+  - `mask-image` and the other mask properties: `none`, gradients, `url()` images (resolved against
+    the sheet's base URL when it has one; an SVG `<mask>` reference is an ordinary image reference
+    and fails to load) and `image-set()` (at most 64 candidates, each URL at most 8192 bytes and a
+    `type()` string at most 256 bytes, sharing the background selection and `MAX_TILE_SIZE`);
+    other image functions invalidate the declaration. At most 16 layers (`MAX_BACKGROUND_LAYERS`,
+    more is invalid). `url()` images load through the same `<img>` resource map, URL policy, CSP
+    and page caps as `background-image` (4096 distinct URLs, 128 MiB encoded, 512 MiB decoded, one
+    decode per URL, the URLs collected from the layout tree after each restyle); a missing,
+    broken, unloaded or blocked image is a transparent black layer (the box is not painted). A
+    mask group is one offscreen surface of at most the visible region, counted against the 32-deep
+    layer stack and the 2^27 live-pixel budget, and additionally limited to 2^24 pixels
+    (`lode_paint::MAX_MASK_PIXELS`) because it needs a scratch surface and a 4-byte coverage value
+    per pixel and per accumulated layer while it closes. Each frame may spend 2^28 pixel passes
+    (`MAX_MASK_WORK`: group pixels times one plus the layers with a gradient, `url()` image or
+    `mask-border` source) on masks. A group over either cap paints nothing, never unmasked content.
     A layer paints at most 4096 tiles of its image (`MAX_MASK_TILES`; beyond that only the first
-    tile paints), so a huge element with a 1px repeating mask costs a bounded amount of work.
+    tile paints; `repeat`/`round` are one repeating shader when the tile aligns and `space` paints
+    tiles one by one), so a huge element with a 1px repeating mask costs a bounded amount of work.
     `mask-border` (and `-webkit-mask-box-image`) is one more layer in the same mask group: it
     reuses the `border-image` nine-slice geometry and piece layout, painting at most
     `MAX_BORDER_IMAGE_TILES` (64) tiles per edge or middle region (a region that would need more
@@ -924,7 +932,8 @@ In place or being built:
   layer pixel and depth caps like any other. A scaled `url()` image whose tiles all start on device
   pixels is painted tile by tile when there are at most 64 tiles per axis (else as one repeating
   pattern).
-  `image-set()` (in `background-image`, `content` and `list-style-image`): at most
+  `image-set()` (in `background-image`, `content`, `list-style-image`, `mask-image`,
+  `border-image-source` and `mask-border-source`): at most
   `MAX_IMAGE_SET_OPTIONS` (64) `url()`/string candidates, each URL at most 8192 bytes and a
   `type()` string at most `MAX_IMAGE_SET_TYPE_BYTES` (256) bytes; a resolution is a finite positive
   `<dimension>` (converted to `f32`; a non-finite or non-positive result or an unknown unit is
@@ -1911,7 +1920,7 @@ Caps (a frame over a cap stays empty; no request is made for it):
   timeouts bound it), and a script that inserts a frame reaches that path. The pool has 4 workers and a queue of
   16 jobs shared by the engine: hanging sheet (or image, font) fetches of one document delay the
   others' fetches. A sheet, image or font fetch (the page's or a frame's, nested frames
-  included; images of `<img>` and `background-image`; `@font-face` `src` entries) the full queue
+  included; images of `<img>`, `background-image`, `border-image` and `mask-image`; `@font-face` `src` entries) the full queue
   refuses stays pending and is submitted again every 100 ms (`net::POOL_RETRY_DELAY`, the view
   asks for a pump then, and the first refusal wakes it), in order; one document's queued sheets
   share one bound, its queued images another and its queued font sources a third
