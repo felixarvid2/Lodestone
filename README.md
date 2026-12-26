@@ -303,8 +303,8 @@ and highlighting does not change it.
   icon and its alternative text. The JPEG EXIF orientation is applied (`image-orientation: from-image`, the
   initial value); `image-orientation: none` shows the pixels and the intrinsic size as stored in
   the file (so a 90° or 270° orientation gives the transposed natural size).
-  `<base href>` is honoured for links, images and sheets, and `url()` in a sheet is relative to the sheet. `srcset`, `sizes` and `<picture>` choose the source (re-chosen on resize and zoom). `image-set()` (and `-webkit-image-set()`) in `background-image`, `content` and `list-style-image` picks the candidate for the device pixel ratio (and a supported `type()`), scales the intrinsic size by its resolution and is re-chosen when the pixel ratio changes. Not supported: animated GIFs
-  (first frame only), `border-image` and `mask` URL sources.
+  `<base href>` is honoured for links, images and sheets, and `url()` in a sheet is relative to the sheet. `srcset`, `sizes` and `<picture>` choose the source (re-chosen on resize and zoom). `image-set()` (and `-webkit-image-set()`) in `background-image`, `content`, `list-style-image`, `mask-image`, `border-image-source` and `mask-border-source` picks the candidate for the device pixel ratio (and a supported `type()`), scales the intrinsic size by its resolution and is re-chosen when the pixel ratio changes. Not supported: animated GIFs
+  (first frame only).
   Bounded SVG images work in `<img>`, CSS backgrounds, list markers, generated content and
   canvas. See [the image subset](crates/lode-svg/README.md). Inline fragments lack backgrounds.
 - HTML: SVG and MathML foreign content is parsed (namespaces, name adjustments, breakout tags,
@@ -325,7 +325,6 @@ and highlighting does not change it.
   `::first-letter`, `::first-line`, `::placeholder`, `::details-content` and `::file-selector-button`
   (the last accepting user action pseudo-classes after it) are supported).
   `@import layer()`,
-  `url()` border images and `url()` in `mask-image` (only gradient `border-image` and `mask-image` sources exist; `background-image: url()` is supported),
   `env()` and `attr()` outside `content` are not supported. `display: grid-lanes | inline-grid-lanes`,
   `grid-lanes-direction` and `fit-tolerance` parse and compute; column and row lanes are laid out (placement in the
   lowest lane run within the `fit-tolerance`, `dense` packing into a skipped space with `grid-auto-flow`,
@@ -418,7 +417,7 @@ and highlighting does not change it.
 - Rendering: CPU only. GPU rendering (wgpu) is **Planned**. `dashed`, `dotted` and `double` borders
   and `outline` are painted (also on rounded corners; `groove`/`ridge`/`inset`/`outset` borders
   are painted solid; `outline-style: auto` draws a two-pixel focus ring in the UA focus colour
-  `#1A73E8` following `border-radius`, whatever its width and colour). Rounded corners, opacity, `filter`, `backdrop-filter` (blur, drop-shadow and the colour functions; no `url()`), `clip-path` basic shapes, gradient `mask-image` masks, 2D transforms and projective 3D transforms (`perspective()`, the `perspective` and `perspective-origin` properties, `transform-style: preserve-3d` without depth sorting, `backface-visibility`), text decorations (with `text-decoration-style`, `-thickness` and `-skip-ink`) and `overflow: hidden` clipping (to the
+  `#1A73E8` following `border-radius`, whatever its width and colour). Rounded corners, opacity, `filter`, `backdrop-filter` (blur, drop-shadow and the colour functions; no `url()`), `clip-path` basic shapes, `mask-image` masks (gradients and loaded `url()` images), 2D transforms and projective 3D transforms (`perspective()`, the `perspective` and `perspective-origin` properties, `transform-style: preserve-3d` without depth sorting, `backface-visibility`), text decorations (with `text-decoration-style`, `-thickness` and `-skip-ink`) and `overflow: hidden` clipping (to the
   padding box, with rounded corners) and `box-shadow` (outer and inset, blur capped at 100 px) and `text-shadow` are implemented; gradient backgrounds are supported, images are not, and `background-blend-mode` blends each background image layer with the background colour and the layers below it (never with the content behind the element). The straight
   edges of backgrounds, borders (inner edges too), decoration lines and background painting areas
   snap to device pixels, and a computed `border-width` and `outline-width` snap as a line width

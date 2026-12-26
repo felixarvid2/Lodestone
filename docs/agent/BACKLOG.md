@@ -6043,7 +6043,7 @@ that grows past about 800 changed lines.
   `lode-layout/src/tests/replaced.rs` and `lodestone/tests/size_keywords.rs`; README, roadmap,
   security model and `features.toml` updated. Vertical writing modes with a size keyword are
   still laid out horizontally (documented).
-- [ ] `url()` image sources in `mask-image`
+- [x] `url()` image sources in `mask-image`
   Support `url()` sources in `mask-image` and the `mask` shorthand (CSS Masking 1 §6), loaded
   through the existing image loader, policy checks and decode limits and painted with
   `mask-mode` (`alpha`, `luminance` and `match-source`), `mask-repeat`, `mask-position`,
@@ -6051,6 +6051,17 @@ that grows past about 800 changed lines.
   and pixel caps; masks stay hit-test neutral. Tests for loading, painting, layer composition
   and caps; SVG `<mask>` references stay unsupported and are documented; update docs and the
   feature note.
+  Done: `mask-image` and the `mask` shorthand accept `url()` layers through the shared image
+  loader (`MaskLayerStyle::url`, `background_urls`, policy/CSP/decode limits, restyle on arrival)
+  and paint them with the existing mask code. This run made the mask caps cover `url()` layers:
+  `MAX_MASK_WORK` now counts image layers (not only gradients and `mask-border`), and
+  `background_image::draw` takes the caller's tile cap so a mask image layer paints at most
+  `MAX_MASK_TILES` (4096) tiles. Tests: `crates/lode-paint/src/mask_tests.rs`
+  (`url_image_layers_count_against_the_work_cap`), `crates/lodestone/tests/image_url_sources.rs`
+  (`mask_url_honours_origin_clip_size_position_and_shorthand`,
+  `mask_url_layers_compose_with_composites`, `mask_url_tile_cap_paints_only_the_first_tile`,
+  `mask_url_does_not_affect_hit_testing`). README, roadmap, security model and `features.toml`
+  updated for `url()` mask sources and their caps; SVG `<mask>` references stay unsupported.
 - [ ] (after: js-core) `CSS.registerProperty()` in script
   Implement `CSS.registerProperty({name, syntax, inherits, initialValue})` (CSS Properties and
   Values API 1 §4): validate the descriptor, register into the document's existing `@property`

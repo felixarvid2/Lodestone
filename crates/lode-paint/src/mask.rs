@@ -159,6 +159,7 @@ fn layer_coverage(
                     &img.radii,
                     1.0,
                     None,
+                    MAX_MASK_TILES,
                 );
             }
             (None, None) => {

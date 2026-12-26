@@ -207,3 +207,48 @@ fn degenerate_groups_are_harmless() {
     );
     assert_eq!(px(&img, 1, 1), WHITE);
 }
+
+/// A layer covering `area` with a 1x1 opaque black image.
+fn image_layer(area: Rect) -> MaskLayer {
+    let image = std::sync::Arc::new(
+        lode_image::DecodedImage::from_premultiplied(1, 1, vec![0, 0, 0, 255]).unwrap(),
+    );
+    MaskLayer {
+        luminance: false,
+        composite: MaskComposite::Add,
+        gradient: None,
+        image: Some(MaskImage {
+            rect: Some(area),
+            radii: CornerRadii::ZERO,
+            tile: area,
+            tiling: Tiling::both(area),
+            image,
+        }),
+        border: None,
+    }
+}
+
+#[test]
+fn url_image_layers_count_against_the_work_cap() {
+    // Under the cap, opaque image layers show the content.
+    let b = r(0.0, 0.0, 20.0, 20.0);
+    let img = render(
+        &masked(b, (0..16).map(|_| image_layer(b)).collect()),
+        20,
+        20,
+    );
+    assert_eq!(px(&img, 10, 10), RED);
+    // 4000 x 4000 pixels times one pass plus the 16 image layers is over MAX_MASK_WORK, so
+    // the group paints nothing: a URL image layer counts as an image pass.
+    let side = 4000u32;
+    let b = r(0.0, 0.0, side as f32, side as f32);
+    let pixels = u64::from(side) * u64::from(side);
+    assert!(pixels <= MAX_MASK_PIXELS);
+    assert!(pixels * 17 > MAX_MASK_WORK);
+    let img = render(
+        &masked(b, (0..16).map(|_| image_layer(b)).collect()),
+        side,
+        side,
+    );
+    assert_eq!(px(&img, 100, 100), WHITE);
+}

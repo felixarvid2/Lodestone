@@ -14,15 +14,17 @@
 //!   region to that one tile on that axis (so, with a fractional tile edge, bilinear filtering
 //!   blends a half pixel of the opposite edge there: a known, tiny deviation).
 //! - `space` leaves gaps, so the tiles are painted one by one, each a clamped pattern, at most
-//!   [`crate::MAX_BACKGROUND_IMAGE_TILES`]; a layer that needs more paints only its first tile.
+//!   `max_tiles` (`MAX_BACKGROUND_IMAGE_TILES` for backgrounds, `MAX_MASK_TILES` for masks); a
+//!   layer that needs more paints only its first tile.
 
 use lode_image::DecodedImage;
 use tiny_skia::{FilterQuality, Paint, Pattern, Pixmap, PixmapRef, SpreadMode, Transform};
 
-use crate::{CornerRadii, MAX_BACKGROUND_IMAGE_TILES, Rect, Snap, Tiling, rounded_rect_path};
+use crate::{CornerRadii, Rect, Snap, Tiling, rounded_rect_path};
 
-/// Paints the layer; `flat` is the opacity of the flat layer it is in. Skips anything that is
-/// not finite or has no area (tiny-skia's rasterizer can panic on it).
+/// Paints the layer; `flat` is the opacity of the flat layer it is in, and `max_tiles` the most
+/// tiles one layer may paint (more paints only its first tile). Skips anything that is not
+/// finite or has no area (tiny-skia's rasterizer can panic on it).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw(
     pm: &mut Pixmap,
@@ -35,6 +37,7 @@ pub(crate) fn draw(
     flat: f32,
     // Whole-device-pixel snapping of each tile's area (the rasterizer passes the frame's).
     tile_snap: Option<Snap>,
+    max_tiles: usize,
 ) {
     let finite = [
         rect.x,
@@ -230,7 +233,7 @@ pub(crate) fn draw(
         rect.y,
         bottom,
     );
-    let (cols, rows) = if (c1 - c0) * (r1 - r0) <= MAX_BACKGROUND_IMAGE_TILES as f32 {
+    let (cols, rows) = if (c1 - c0) * (r1 - r0) <= max_tiles as f32 {
         ((c0, c1), (r0, r1))
     } else {
         ((0.0, 1.0), (0.0, 1.0))

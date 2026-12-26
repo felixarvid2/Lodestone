@@ -7099,7 +7099,7 @@ impl LayerStack {
         let work = pixels.saturating_mul(
             1 + layers
                 .iter()
-                .filter(|l| l.gradient.is_some() || l.border.is_some())
+                .filter(|l| l.gradient.is_some() || l.image.is_some() || l.border.is_some())
                 .count() as u64,
         );
         let fits = self.surfaces.len() < MAX_LAYER_DEPTH
@@ -10512,6 +10512,7 @@ fn rasterize_inner(
                         radii,
                         flat,
                         Some(snap),
+                        MAX_BACKGROUND_IMAGE_TILES,
                     );
                 };
                 match place(clip, d, surface) {
