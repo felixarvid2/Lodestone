@@ -1770,7 +1770,6 @@ fn grid_properties_on_non_grid_boxes_do_nothing() {
         "div",
         it(|s| {
             s.grid_template_columns = vec![px(10.0), px(10.0)];
-            s.justify_items = AlignItems::Center;
             s.height = LPA::Px(10.0);
         }),
     );

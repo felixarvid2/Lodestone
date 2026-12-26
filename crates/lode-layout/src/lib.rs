@@ -925,6 +925,7 @@ pub(crate) fn layout_images<T: TextSystem>(
             width: inner_width,
             height: Some(inner_height),
             rtl: false,
+            justify_items: lode_css::AlignItems::Stretch,
             trim_start: false,
             trim_end: false,
         };

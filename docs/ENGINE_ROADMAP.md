@@ -235,6 +235,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - CSS Box Alignment 3 `place-items`, `place-content`, `place-self`: **Implemented** as shorthands for
   the `align-*` and `justify-*` longhands (one value sets both and must be valid for both, so
   `place-items: auto` is invalid; `place-self` takes `auto`).
+- Block alignment (`justify-items`, `justify-self`): **Implemented** (CSS Box Alignment 3 §6.1).
+  Block containers apply `justify-items` to normal-flow block children whose `justify-self` is
+  `auto`; `left` and `right` are physical, `start` and `end` follow the containing block's
+  direction and `self-start` and `self-end` the item's. A non-`stretch` effective alignment makes
+  an `auto` width shrink to fit, auto margins take precedence, overflow follows `safe` / `unsafe`;
+  floats and out-of-flow boxes stay unaligned. Vertical writing modes are not tested.
 - Selectors: type, universal, id, class, attribute selectors (`[attr]`, `=`, `~=`, `|=`, `^=`, `$=`,
   `*=`, identifier or string values, `i`/`s` flags; empty values never match `^=`, `$=`, `*=`;
   names match ASCII case-insensitively except inert XML elements, which are case-sensitive;
@@ -3361,6 +3367,14 @@ Next, in order (the milestone each item serves in brackets):
 5. The remaining phase 6 gaps: clipboard and download handling in the shell.
 6. Ferrite integration (phase 8, D14) as an opt-in engine, once approved (M6).
 
+### Web platform part 29
+
+- Block containers apply `justify-items` to normal-flow block children whose `justify-self` is
+  `auto`, and `justify-self`'s `left`, `right`, `self-start` and `self-end` resolve against the
+  containing block's and the item's directions (CSS Box Alignment 3 §6.1). A non-`stretch`
+  effective alignment makes an `auto` width shrink to fit; auto margins take precedence and
+  overflow follows `safe` / `unsafe`; floats and out-of-flow boxes stay unaligned.
+
 ### Web platform part 28
 
 - Scripts have the SVG DOM: `node.transform.baseVal.consolidate()`, `svg.createSVGPoint()` with
@@ -3412,7 +3426,7 @@ Next, in order (the milestone each item serves in brackets):
   cut at the end side of the direction.
 - `justify-self` on a block in normal flow makes it as wide as its content and places it in the room
   its margins leave (CSS Box Alignment 3 §6.1), as in Chromium. `justify-items` on its container
-  does nothing yet, nor do `left`, `right`, `self-start` and `self-end`.
+  and the direction-aware `left`, `right`, `self-start` and `self-end` sides followed in part 29.
 - `safe` and `unsafe` in every alignment property and shorthand, in flex, grid and block
   containers. `safe end` and `safe center` start at the start when the content does not fit.
 - Bullets have the size and place of Chromium's: a disc or square of about a third of the ascent,

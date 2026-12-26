@@ -286,6 +286,11 @@ status = "supported"
 demo = "boxmodel"
 
 [[category.feature]]
+name = "Block alignment (`justify-items`, `justify-self`)"
+status = "supported"
+note = "Block containers apply `justify-items` to normal-flow block children whose `justify-self` is `auto`; `left` and `right` are physical and `self-start` / `self-end` follow the item's direction while `start` / `end` follow the container's (CSS Box Alignment 3 §6.1). A non-`stretch` effective alignment gives an `auto` width the shrink-to-fit size, auto margins take precedence, and overflow is aligned (`safe` falls back to the start edge, `unsafe` overflows). Floats and out-of-flow boxes stay unaligned; vertical writing modes are not tested."
+
+[[category.feature]]
 name = "`display: flow-root` and block formatting contexts"
 status = "supported"
 note = "`display: contents` (no box; children and pseudo-element text join the parent, also in flex containers; on SVG per CSS Display 3 Appendix B.2, with `<use>` shadow content and inline text content children), `display: run-in` (runs into the following block; CSS Display 3 §5), multi-keyword `display` (no `ruby` or `inline list-item`), `flow-root list-item`; `flow-root`, `overflow` other than `visible`/`clip`, `inline-block`, flex items and containers, table cells, and out-of-flow boxes establish a BFC: their margins do not collapse with their children's and they are not collapsed through, an auto height includes the floats they contain, and in flow they are narrowed beside the floats of the surrounding context (or moved below them); `contain: layout` and `contain: paint` establish an independent formatting context, a stacking context and a containing block for fixed and absolute descendants (see the `contain` property entry; `transform` and `filter` correctly do not establish one). Size query containers establish independent contexts. Vertical block flow roots use the column layout."

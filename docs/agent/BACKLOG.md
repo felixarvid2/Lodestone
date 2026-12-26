@@ -5963,13 +5963,20 @@ that grows past about 800 changed lines.
   keyword, with `+`/`#` lists and the existing caps unchanged; tests in `registered.rs`,
   `lode-css/tests/property_rule.rs` and `lodestone/tests/property_rule.rs`, plus roadmap,
   security model and `features.toml` notes.
-- [ ] Block containers: `justify-items` and direction-aware `justify-self` sides
+- [x] Block containers: `justify-items` and direction-aware `justify-self` sides
   In normal flow, apply the container's `justify-items` to block children whose `justify-self`
   is `auto`, and resolve `justify-self`'s `left`, `right`, `self-start` and `self-end` against
   the container's and item's directions (CSS Box Alignment 3 §6.1), including shrink-to-fit
   widths when the effective alignment is not `stretch`, auto margins and overflow; floats stay
   unaligned as before. Tests in `lode-layout` and `lodestone` for both directions, explicit and
   auto widths, auto margins and the initial value; update docs and the feature note.
+  Done: `ContainingBlock` carries the container's `justify-items`, and normal-flow block
+  children resolve `auto` `justify-self`, `left`/`right` and `self-start`/`self-end` against both
+  directions before placement; a non-`stretch` effective alignment gives an `auto` width the
+  shrink-to-fit size, auto margins take precedence, overflow follows `safe`/`unsafe`, floats and
+  out-of-flow boxes stay unaligned. Tests in `lode-layout` (`block_alignment.rs`) and `lodestone`
+  (`cssom.rs`) cover both directions, explicit and auto widths, auto margins, overflow and the
+  initial value, plus the `features.toml`, roadmap and README notes.
 - [ ] `::file-selector-button` for `<input type=file>`
   Support the `::file-selector-button` pseudo-element (CSS Pseudo-Elements 4): match it on file
   inputs, cascade the properties that apply to it (font, color, background, border, padding,

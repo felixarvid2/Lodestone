@@ -392,6 +392,7 @@ fn flow_extent(b: &LayoutBox, own: Point) -> Option<(f32, f32)> {
         width: c.width,
         height: Some(c.height),
         rtl: false,
+        justify_items: lode_css::AlignItems::Stretch,
         trim_start: false,
         trim_end: false,
     };

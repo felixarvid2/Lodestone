@@ -1089,6 +1089,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: cbw,
             height: cb_height,
             rtl: false,
+            justify_items: lode_css::AlignItems::Stretch,
             trim_start: false,
             trim_end: false,
         };
@@ -1369,6 +1370,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: cbw,
             height: area.height,
             rtl: false,
+            justify_items: lode_css::AlignItems::Stretch,
             trim_start: false,
             trim_end: false,
         };

@@ -59,6 +59,13 @@
 //! Tables (see [`crate::table`]) are formatting-context roots too: a block-level `table` gets its
 //! width from [`BlockLayout::child_flow`] ([`Flow::Table`], auto margins centre it) and its
 //! cells are laid out as [`Flow::Cell`] boxes by the table algorithm.
+//!
+//! Block-level boxes in normal flow use the effective `justify-self` of CSS Box Alignment 3 §6.1:
+//! their own, or the container's `justify-items` when it is `auto`, with `left`, `right`,
+//! `self-start` and `self-end` resolved against the item's and container's directions. A
+//! non-`stretch` alignment gives an `auto` width the shrink-to-fit size and places the box in
+//! the room its margins leave (auto margins take precedence and overflow is allowed unless the
+//! alignment is `safe`). Floats and out-of-flow boxes are not aligned.
 
 use lode_css::{
     AlignItems, AnchorScope, BlockSide, BoxSizing, Clear, ComputedStyle, Direction, Display, Float,
@@ -154,6 +161,9 @@ pub(crate) struct ContainingBlock {
     pub width: f32,
     pub height: Option<f32>,
     pub rtl: bool,
+    /// The containing block's `justify-items` (CSS Box Alignment 3 §6.1), used by its block
+    /// children in normal flow whose `justify-self` is `auto`.
+    pub justify_items: AlignItems,
     /// An ancestor asks to trim the block-start edge of the first formatted line in this box's
     /// subtree (see [`crate::block::trim_start`]).
     pub trim_start: bool,
@@ -2062,9 +2072,21 @@ fn self_alignment(a: Option<AlignItems>, table: bool) -> Option<f32> {
     }
 }
 
-/// The `justify-self` of a block in normal flow, unless it stretches it.
-fn in_flow_align(style: &ComputedStyle) -> Option<AlignItems> {
-    style.justify_self.filter(|&a| a != AlignItems::Stretch)
+/// The effective `justify-self` of a block-level box in normal flow: its own, or its containing
+/// block's `justify-items` when it is `auto`, with `left`, `right`, `self-start` and `self-end`
+/// resolved against the item's and the container's directions (CSS Box Alignment 3 §6.1).
+fn block_justify(style: &ComputedStyle, cb: ContainingBlock) -> AlignItems {
+    let item_rtl = style.direction == lode_css::Direction::Rtl;
+    style
+        .justify_self
+        .unwrap_or(cb.justify_items)
+        .in_direction(item_rtl, cb.rtl)
+}
+
+/// The effective `justify-self` of a block in normal flow, unless it stretches it.
+fn in_flow_align(style: &ComputedStyle, cb: ContainingBlock) -> Option<AlignItems> {
+    let align = block_justify(style, cb);
+    (align != AlignItems::Stretch).then_some(align)
 }
 
 /// Moves an out-of-flow box placed with a `bottom` offset or `auto` margins and an auto height
@@ -2974,7 +2996,7 @@ fn horizontal(
     let (width, mut l, mut r) = solved;
     // `justify-self` places the box in the room its margins leave, and lets it hang out when there
     // is none (CSS Box Alignment 3 §6.1). An auto margin takes the room first.
-    if let Some(align) = in_flow_align(style)
+    if let Some(align) = in_flow_align(style, cb)
         && let (Some(ml), Some(mr)) = (ml, mr)
     {
         let free = finite(cbw - edges - width - ml - mr);
@@ -3546,7 +3568,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             && !matches!(st.height, LengthPercentageAuto::Auto)
             && !st.overflow_x.is_scrollable()
             && !st.overflow_y.is_scrollable();
-        let fits = matches!(flow, Flow::Normal) && self.fits_content(b);
+        let fits = matches!(flow, Flow::Normal) && self.fits_content(b, cb);
         let intr = if ratio_min && matches!(flow, Flow::Normal) {
             // The cached width includes the ratio itself. Measure this box
             // without transfer, retaining normal caching on its descendants.
@@ -4093,6 +4115,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: g.h.width,
             height: self.percent_base(b, g),
             rtl: self.style_of(b).direction == lode_css::Direction::Rtl,
+            justify_items: self.style_of(b).justify_items,
             trim_start: false,
             trim_end: false,
         };
@@ -4541,7 +4564,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let sizes = width_sizes(style, Some(cb.width), edges, None, None);
         let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
         let own = || {
-            self.fits_content(child)
+            self.fits_content(child, cb)
                 .then(|| self.content_intrinsic(child).max)
         };
         let mut fixed = (sizes.width.or_else(own)).map(|w| clamp_size(w, limits));
@@ -4580,6 +4603,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     width: room + tl + tr,
                     height: cb.height,
                     rtl: cb.rtl,
+                    justify_items: cb.justify_items,
                     trim_start: cb.trim_start,
                     trim_end: cb.trim_end,
                 };
@@ -4740,6 +4764,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: g.h.width,
             height: self.percent_base(b, g),
             rtl: self.style_of(b).direction == lode_css::Direction::Rtl,
+            justify_items: AlignItems::Stretch,
             trim_start: false,
             trim_end: false,
         }
@@ -5294,11 +5319,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// Whether an `auto` width of the block-level box `b` is its `fit-content` width: that of a
     /// form control is, unlike that of other blocks (HTML §15.5.1), and that of a box which
     /// `justify-self` places.
-    pub(crate) fn fits_content(&self, b: &BoxNode) -> bool {
+    pub(crate) fn fits_content(&self, b: &BoxNode, cb: ContainingBlock) -> bool {
         let style = self.style_of(b);
         matches!(style.width, LengthPercentageAuto::Auto)
             && style.size_keywords.width == SizeKeyword::None
-            && (self.is_form_control(b) || in_flow_align(&style).is_some())
+            && (self.is_form_control(b) || in_flow_align(&style, cb).is_some())
     }
 
     /// Whether `b` scrolls, so that it has no automatic minimum size (CSS Flexbox 1 §4.5, CSS
@@ -6441,6 +6466,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: cbw,
             height: Some(cbh),
             rtl: false,
+            justify_items: AlignItems::Stretch,
             trim_start: false,
             trim_end: false,
         };
