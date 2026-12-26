@@ -6011,12 +6011,20 @@ that grows past about 800 changed lines.
   data), `lode-layout` (float exclusion and point budget) and `lodestone` (paint, hit testing,
   even-odd, arcs, float wrapping, hostile path data); roadmap, security model, README and feature
   notes updated.
-- [ ] `anchor-size()` inside `calc()`, `min()`, `max()` and `clamp()`
+- [x] `anchor-size()` inside `calc()`, `min()`, `max()` and `clamp()`
   Allow `anchor-size()` terms inside the math functions in the sizing, margin and inset
   properties CSS Anchor Positioning 1 §5.1 permits, resolving them against the chosen anchor
   box during layout with the existing anchor work budgets and a fallback when the anchor is
   missing or the work budget is spent. Tests in `lode-css`, `lode-layout` and `lodestone` for
   each function, missing anchors, cycles and caps; update docs and the feature note.
+  Done: `parse_math_with_anchor_size` accepts `anchor-size()` as a term inside `calc()`, `min()`,
+  `max()` and `clamp()` in the sizing, margin and inset properties (at most `MAX_CALC_ANCHORS`
+  8 terms per math function); the coefficients are carried in `Linear`/`Calc::anchors` and
+  layout resolves each term with the existing anchor lookup and work budget, using the term's
+  fallback (else `0`) when the anchor is missing, out of scope or the budget is spent.
+  `anchor-size()` as a fallback argument stays unsupported. Tests in `lode-css/tests/anchor.rs`,
+  `lode-layout/src/tests/anchor.rs` and `lodestone/tests/anchor_position.rs`; docs, security
+  model, README and `features.toml` updated.
 - [ ] `stretch` and `stretch()` on the inline-size properties
   Accept `stretch` and `stretch(<length-percentage>)` on `width`, `min-width`, `max-width`,
   `inline-size`, `min-inline-size` and `max-inline-size` (CSS Box Sizing 3 §3.2, Box Sizing 4

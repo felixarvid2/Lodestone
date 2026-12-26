@@ -229,8 +229,9 @@ pub(crate) fn white_space_trim_text(t: WhiteSpaceTrim) -> String {
     }
 }
 
-/// A computed [`crate::Linear`] as a sum of a percentage and px (CSS Values 4 §10.13).
-fn linear_text(l: crate::Linear) -> String {
+/// A computed [`crate::Linear`] as a sum of a percentage and px (CSS Values 4 §10.13), plus
+/// any `anchor-size()` terms from `anchors`.
+fn linear_text_with(l: crate::Linear, anchors: &[crate::AnchorSizeFunction]) -> String {
     let mut out = String::new();
     let mut first = true;
     if l.percent != 0.0 {
@@ -239,6 +240,18 @@ fn linear_text(l: crate::Linear) -> String {
     }
     if l.px != 0.0 {
         push_term(&mut out, first, l.px < 0.0, &px(l.px.abs()));
+        first = false;
+    }
+    for (i, k) in l.anchor.iter().enumerate() {
+        if *k == 0.0 {
+            continue;
+        }
+        let Some(a) = anchors.get(i) else {
+            continue;
+        };
+        let call = anchor_size_text(a);
+        push_term(&mut out, first, *k < 0.0, &times_text(f64::from(*k), call));
+        first = false;
     }
     if out.is_empty() { "0px".into() } else { out }
 }
@@ -306,13 +319,22 @@ fn math_text(op: crate::MathOp, args: Vec<String>) -> String {
 /// A computed `calc()` without a `calc()` around it, and whether it is one function call.
 fn calc_inner(c: &crate::Calc) -> (String, bool) {
     let v = c.value;
+    let anchors = &c.anchors[..];
     let mut terms: Vec<(f64, String)> = Vec::new();
     if let Some(n) = &c.nl {
-        let call = nl_text(n.op, &linear_text(n.a), &linear_text(n.b));
+        let call = nl_text(
+            n.op,
+            &linear_text_with(n.a, anchors),
+            &linear_text_with(n.b, anchors),
+        );
         terms.push((f64::from(n.k), call));
     }
     if let Some(h) = &c.hypot {
-        let args: Vec<String> = h.args.iter().map(|l| linear_text(*l)).collect();
+        let args: Vec<String> = h
+            .args
+            .iter()
+            .map(|l| linear_text_with(*l, anchors))
+            .collect();
         terms.push((f64::from(h.k), format!("hypot({})", args.join(", "))));
     }
     if let Some(t) = &c.term {
@@ -320,10 +342,11 @@ fn calc_inner(c: &crate::Calc) -> (String, bool) {
         terms.push((f64::from(t.k), term_text(t.op, args)));
     }
     terms.retain(|(k, _)| *k != 0.0);
-    let has_value = v.px != 0.0 || v.percent != 0.0 || terms.is_empty();
+    let has_anchor = v.anchor.iter().any(|k| *k != 0.0);
+    let has_value = v.px != 0.0 || v.percent != 0.0 || has_anchor || terms.is_empty();
     let mut call = !has_value && matches!(&terms[..], [(k, t)] if *k == 1.0 && !t.starts_with('('));
     let mut out = if has_value {
-        linear_text(v)
+        linear_text_with(v, anchors)
     } else {
         String::new()
     };
@@ -331,7 +354,10 @@ fn calc_inner(c: &crate::Calc) -> (String, bool) {
         push_term(&mut out, i == 0 && !has_value, k < 0.0, &times_text(k, t));
     }
     let bounds = |b: &[Option<crate::Linear>; 2]| -> Vec<String> {
-        b.iter().flatten().map(|l| linear_text(*l)).collect()
+        b.iter()
+            .flatten()
+            .map(|l| linear_text_with(*l, anchors))
+            .collect()
     };
     let (lo, hi) = (bounds(&c.lo), bounds(&c.hi));
     if let ([lo], [hi]) = (&lo[..], &hi[..]) {

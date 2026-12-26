@@ -1556,6 +1556,7 @@ fn get<T: Clone>(e: &Edges<T>, s: Side) -> T {
 }
 
 /// A `calc()` with units resolved.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Resolved {
     Px(f32),
     Percent(f32),
@@ -1591,13 +1592,18 @@ fn linear(l: &Lin, ctx: &Ctx) -> Linear {
     Linear {
         px: clamp_length(px as f32),
         percent: clamp_length(l.pct as f32),
+        anchor: std::array::from_fn(|i| clamp_length(l.anchor[i] as f32)),
     }
 }
 
 /// Drops the lines that cannot matter: for a `min` side (`keep_small`) any line that is at
 /// least as large as another in both coordinates, for a `max` side the reverse.
 fn reduce(items: &[Lin], ctx: &Ctx, keep_small: bool) -> Vec<Linear> {
-    let le = |a: &Linear, b: &Linear| a.px <= b.px && a.percent <= b.percent;
+    let le = |a: &Linear, b: &Linear| {
+        a.px <= b.px
+            && a.percent <= b.percent
+            && a.anchor.iter().zip(b.anchor.iter()).all(|(x, y)| x <= y)
+    };
     let mut kept: Vec<Linear> = Vec::new();
     for x in items.iter().map(|l| linear(l, ctx)) {
         let dominated = |a: &Linear, b: &Linear| if keep_small { le(a, b) } else { le(b, a) };
@@ -1612,6 +1618,22 @@ fn reduce(items: &[Lin], ctx: &Ctx, keep_small: bool) -> Vec<Linear> {
 
 /// The units of `c` in px; percentages stay.
 fn computed_calc(c: &SCalc, ctx: &Ctx) -> Calc {
+    let anchors: Vec<crate::AnchorSizeFunction> = if c.has_anchor() {
+        c.anchors
+            .iter()
+            .map(|a| crate::AnchorSizeFunction {
+                name: a.name.clone(),
+                size: a.size,
+                fallback: a.fallback.as_ref().map(|f| lpa_from_lp(resolve_lp(f, ctx))),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    computed_calc_with(c, ctx, &anchors)
+}
+
+fn computed_calc_with(c: &SCalc, ctx: &Ctx, anchors: &[crate::AnchorSizeFunction]) -> Calc {
     let lo = reduce(&c.lo, ctx, false);
     let hi = reduce(&c.hi, ctx, true);
     let pair = |v: &[Linear]| [v.first().copied(), v.get(1).copied()];
@@ -1635,15 +1657,22 @@ fn computed_calc(c: &SCalc, ctx: &Ctx) -> Calc {
             Box::new(crate::Term {
                 op: t.op,
                 k: clamp_length(t.k as f32),
-                args: t.args.iter().map(|a| computed_calc(a, ctx)).collect(),
+                args: t
+                    .args
+                    .iter()
+                    .map(|a| computed_calc_with(a, ctx, anchors))
+                    .collect(),
             })
         }),
+        anchors: anchors.to_vec(),
     }
 }
 
 pub(crate) fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
     let calc = computed_calc(c, ctx);
-    if !c.has_percent() {
+    if c.has_anchor() {
+        Resolved::Calc(calc)
+    } else if !c.has_percent() {
         Resolved::Px(calc.resolve(0.0))
     } else if calc.is_linear() && calc.value.px == 0.0 {
         Resolved::Percent(calc.value.percent)
@@ -2298,6 +2327,7 @@ fn resolve_units_scalc(c: &SCalc, ctx: &Ctx) -> SCalc {
             px: f64::from(v.px),
             pct: f64::from(v.percent),
             sz: l.sz,
+            anchor: l.anchor,
             pct_seen: l.pct_seen,
             ..Lin::default()
         }
@@ -2327,6 +2357,7 @@ fn resolve_units_scalc(c: &SCalc, ctx: &Ctx) -> SCalc {
                 args: t.args.iter().map(|a| resolve_units_scalc(a, ctx)).collect(),
             })
         }),
+        anchors: c.anchors.clone(),
     }
 }
 

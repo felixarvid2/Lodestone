@@ -1266,6 +1266,12 @@ fn relative_inset(style: &ComputedStyle, width: f32, height: f32) -> [f32; 4] {
         L::Auto => None,
         L::Px(p) => Some(p),
         L::Percent(p) => Some(p / 100.0 * base),
+        L::Calc(c) if c.has_anchors() => match c.resolve_with_fallbacks(Some(base)) {
+            L::Px(p) => Some(p),
+            L::Percent(p) => Some(p / 100.0 * base),
+            L::Calc(c) => Some(c.resolve(base)),
+            _ => None,
+        },
         L::Calc(c) => Some(c.resolve(base)),
         // A relatively positioned box is not absolutely positioned: `anchor()` and
         // `anchor-size()` use their fallback, or are `auto`.

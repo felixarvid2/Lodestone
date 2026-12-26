@@ -403,10 +403,13 @@ In place or being built:
     the declaration and bounded by allocation for the names stored. `position-anchor` takes one
     name (at most 256 bytes). `position-area` takes at most two keywords (the token count is
     checked before parsing) and no allocation. `anchor()` (in an inset property),
-    `anchor-size()` (in a sizing, margin or inset property) and `position-area` (on a positioned
-    box with a default anchor) are resolved by layout only for an absolutely or fixed
-    positioned box; each takes one optional name (at most 256 bytes) and a `<length-percentage>`
-    fallback. The anchor index of a containing block is built only when such a box is resolved,
+    `anchor-size()` (in a sizing, margin or inset property, directly or as a term in `calc()`,
+    `min()`, `max()` or `clamp()`) and `position-area` (on a positioned box with a default
+    anchor) are resolved by layout only for an absolutely or fixed positioned box; each takes
+    one optional name (at most 256 bytes) and a `<length-percentage>` fallback. A math function
+    takes at most `MAX_CALC_ANCHORS` (8) `anchor-size()` terms; each term is one lookup under
+    the same index, work and DOM budgets, so the work per value is at most 8 lookups and a
+    missing anchor or spent budget uses the term's fallback (else `0`). The anchor index of a containing block is built only when such a box is resolved,
     indexes at most `MAX_ANCHOR_BOXES` (16 384) element boxes and at most `MAX_ANCHOR_ENTRIES`
     (1 024) anchors, and one layout pass spends at most `MAX_ANCHOR_WORK` (1 048 576) box and
     ancestor steps across all anchor lookups; an exhausted budget makes the lookup use its

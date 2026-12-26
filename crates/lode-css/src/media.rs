@@ -917,6 +917,7 @@ fn eval_length_operand(o: &Operand, env: Env<'_>, depth: usize) -> Option<f64> {
 }
 
 /// One query of a list.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 enum Query {
     /// Malformed: always false (`not all`).

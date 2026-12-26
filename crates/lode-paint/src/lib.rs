@@ -13429,6 +13429,7 @@ mod tests {
             value: lode_css::Linear {
                 px: 10.0,
                 percent: 50.0,
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -13438,6 +13439,7 @@ mod tests {
                 value: lode_css::Linear {
                     px: -500.0,
                     percent: 0.0,
+                    ..Default::default()
                 },
                 ..Default::default()
             }),
