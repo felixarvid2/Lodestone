@@ -38,7 +38,8 @@ fn ops(v: &[(&str, i32)]) -> Vec<CounterOp> {
     v.iter()
         .map(|(n, x)| CounterOp {
             name: Arc::from(*n),
-            value: *x,
+            value: Some(*x),
+            reversed: false,
         })
         .collect()
 }
@@ -102,7 +103,6 @@ fn invalid_counter_properties_are_dropped() {
         "inherit a",
         "default",
         "a 'x'",
-        "a reversed(b)",
         "-5 a",
     ] {
         for prop in ["counter-reset", "counter-increment", "counter-set"] {
@@ -115,6 +115,60 @@ fn invalid_counter_properties_are_dropped() {
             };
             assert_eq!(got, ops(&[("z", 9)]), "{prop}: {bad}");
         }
+    }
+}
+
+#[test]
+fn reversed_counter_reset_parses_and_serializes() {
+    let s = p_style("counter-reset: reversed(a) reversed(b) 5 c");
+    assert_eq!(
+        s.counter_reset,
+        vec![
+            CounterOp {
+                name: name("a"),
+                value: None,
+                reversed: true,
+            },
+            CounterOp {
+                name: name("b"),
+                value: Some(5),
+                reversed: true,
+            },
+            CounterOp {
+                name: name("c"),
+                value: Some(0),
+                reversed: false,
+            },
+        ]
+    );
+    let (s, _, diags) = compute("p { counter-reset: reversed(a) reversed(b) 5 c }");
+    assert_eq!(diags, 0);
+    assert_eq!(
+        computed_property_value(&s, "counter-reset", None).as_deref(),
+        Some("reversed(a) reversed(b) 5 c 0")
+    );
+    for bad in [
+        "reversed()",
+        "reversed(a b)",
+        "reversed(none)",
+        "reversed(3)",
+        "reversed(a",
+        "reversed(a) none",
+        "reversed(a) 1.5",
+    ] {
+        let css = format!("p {{ counter-reset: z 9; counter-reset: {bad} }}");
+        let (p, _, _) = compute(&css);
+        assert_eq!(p.counter_reset, ops(&[("z", 9)]), "{bad}");
+    }
+    for prop in ["counter-increment", "counter-set"] {
+        let css = format!("p {{ {prop}: z 9; {prop}: reversed(a) }}");
+        let (p, _, _) = compute(&css);
+        let got = if prop == "counter-increment" {
+            p.counter_increment
+        } else {
+            p.counter_set
+        };
+        assert_eq!(got, ops(&[("z", 9)]), "{prop}");
     }
 }
 

@@ -397,7 +397,8 @@ fn a_line_break_with_a_counter_is_reused() {
         with(|s| {
             s.counter_increment = vec![lode_css::CounterOp {
                 name: "n".into(),
-                value: 3,
+                value: Some(3),
+                reversed: false,
             }]
             .into();
         }),
@@ -736,7 +737,8 @@ fn changed_generated_content_is_not_reused() {
             let mut s = generated(vec![string("Note: ")]);
             s.counter_increment = vec![lode_css::CounterOp {
                 name: "n".into(),
-                value: 1,
+                value: Some(1),
+                reversed: false,
             }]
             .into();
             d.styles.set_pseudo(p, PseudoElement::Before, s);
@@ -774,8 +776,57 @@ fn counter(name: &str) -> lode_css::ContentItem {
 fn op(name: &str, value: i32) -> Vec<lode_css::CounterOp> {
     vec![lode_css::CounterOp {
         name: name.into(),
-        value,
+        value: Some(value),
+        reversed: false,
     }]
+}
+
+#[test]
+fn a_reversed_counter_start_follows_later_siblings_and_is_not_reused() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.styles.set(
+        body,
+        ComputedStyle {
+            counter_reset: vec![lode_css::CounterOp {
+                name: "n".into(),
+                value: None,
+                reversed: true,
+            }]
+            .into(),
+            ..block()
+        },
+    );
+    let add_item = |d: &mut Doc| -> NodeId {
+        let p = d.el(
+            body,
+            "p",
+            ComputedStyle {
+                counter_increment: op("n", -1).into(),
+                ..block()
+            },
+        );
+        d.text(p, "x");
+        d.styles.set_pseudo(
+            p,
+            PseudoElement::Before,
+            generated(vec![counter("n"), string(" ")]),
+        );
+        p
+    };
+    let first = add_item(&mut d);
+    let second = add_item(&mut d);
+    let cache = LayoutCache::with_block_reuse();
+    assert!(layout_cached_at(&d, 200., &cache) == uncached_at(&d, 200.));
+    assert_eq!(block_text(&d, first), "2 x");
+    assert_eq!(block_text(&d, second), "1 x");
+    // A new following sibling changes the calculated starting value of the reversed counter,
+    // so the kept boxes must not be reused.
+    let third = add_item(&mut d);
+    assert!(layout_cached_at(&d, 200., &cache) == uncached_at(&d, 200.));
+    assert_eq!(block_text(&d, first), "3 x");
+    assert_eq!(block_text(&d, second), "2 x");
+    assert_eq!(block_text(&d, third), "1 x");
 }
 
 /// The text of `el`'s block, laid out from scratch: its fragments' texts, line after line.
@@ -890,11 +941,13 @@ fn generated_counters_out_of_scope_are_reused_while_they_are() {
             counter_reset: vec![
                 lode_css::CounterOp {
                     name: "n".into(),
-                    value: 0,
+                    value: Some(0),
+                    reversed: false,
                 },
                 lode_css::CounterOp {
                     name: "m".into(),
-                    value: 7,
+                    value: Some(7),
+                    reversed: false,
                 },
             ]
             .into(),
@@ -1283,7 +1336,8 @@ fn changed_images_are_not_reused() {
                     with(|s| {
                         s.counter_increment = vec![lode_css::CounterOp {
                             name: "n".into(),
-                            value: 1,
+                            value: Some(1),
+                            reversed: false,
                         }]
                         .into();
                     }),
@@ -1435,7 +1489,8 @@ fn changed_list_items_are_not_reused() {
                         s.display = Display::Block;
                         s.counter_reset = vec![lode_css::CounterOp {
                             name: "list-item".into(),
-                            value: 6,
+                            value: Some(6),
+                            reversed: false,
                         }]
                         .into();
                     }),

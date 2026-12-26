@@ -6127,12 +6127,24 @@ that grows past about 800 changed lines.
   `lodestone/tests/counters.rs` (parsing, formatting of every system, fallback, shorthand,
   `counter()`/`counters()`, malformed input and caps); roadmap, security model and `features.toml`
   updated.
-- [ ] `counter-reset: reversed(<counter-name>)` reversed counters
+- [x] `counter-reset: reversed(<counter-name>)` reversed counters
   Support the `reversed(<counter-name>)` entries of CSS Lists 3 §4.1 in `counter-reset`: parse
   and compute them, keep the counter's value descending from the reset value through
   `counter-increment`/`counter-set`, and interact with `counter()`, `counters()`, list markers
   and `ol reversed` as the spec requires, under the existing counter caps. Tests in `lode-css`,
   `lode-layout` and `lodestone`; update docs and the feature note.
+  Done: `CounterOp` keeps `value: Option<i32>` and `reversed: bool`; `parse_counter_ops` accepts
+  `reversed(<name>) <integer>?` in `counter-reset` only (WPT grammar), and computed serialization
+  writes it back. In `lode-layout` a reversed counter is instantiated with increment step -1
+  (the implicit `list-item` increment), and an omitted starting value is calculated per CSS Lists
+  3 §4.4.2: a recording box generation pass logs the counter operations and frames (at most
+  `MAX_REVERSED_LOG_EVENTS` 262 144 events and 1 048 576 operations), a linear replay computes
+  each starting value with `counter-set` stopping the sum and nested same-name counters and
+  style containment scopes shadowing it, and a second pass uses those values. Box reuse is off
+  for documents with a dynamic reversed counter, since its starting value depends on later
+  siblings. Tests in `lode-css/tests/counters.rs`, `lode-layout/src/counters.rs`,
+  `lode-layout/src/tests/box_reuse.rs` and `lodestone/tests/counters.rs`; roadmap, security model
+  and `features.toml` updated.
 - [ ] `font` shorthand system font keywords
   Accept the system font keywords `caption`, `icon`, `menu`, `message-box`, `small-caption` and
   `status-bar` as the whole `font` shorthand value (CSS Fonts 4 §7), mapping each to fixed

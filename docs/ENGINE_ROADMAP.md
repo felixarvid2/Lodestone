@@ -1276,8 +1276,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   and `letter-spacing` only take effect for `inside` markers); bullets scale with the marker's
   `font-size`; `::marker` has no pseudo-classes and no box properties.
 - CSS counters and quotes (CSS Lists 3 §4, CSS Content 3 §2): **Implemented**.
-  `counter-reset`, `counter-increment` and `counter-set` (`none | [<name> <integer>?]+`, at most
-  64 entries, integers saturate at the `i32` range, applied in that order), `counter()` /
+  `counter-reset` (`none | [<name> <integer>? | reversed(<name>) <integer>?]+`), `counter-increment`
+  and `counter-set` (`none | [<name> <integer>?]+`, at most 64 entries, integers saturate at the
+  `i32` range, applied in that order), `counter()` /
   `counters()` in `content` with any counter style (see "CSS Counter Styles 3" below; `none`
   gives nothing, an unknown name is decimal), `attr(<name>)` (string form: the
   originating element's attribute, empty when missing), `open-quote`, `close-quote`,
@@ -1289,9 +1290,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   pseudo-elements of `display: none` elements, neither reset nor increment), which the cascade
   does not know, and generation is already the single document-order walk. A counter lives in
   its parent's child list (the element, later siblings, their descendants, and the parent's
-  `::before` / `::after`); a reset by a sibling replaces it, a reset in a descendant nests. Not
-  supported: `reversed()`, and counters on elements deeper than the 256-level box
-  generation limit (they generate nothing). Caps: 64 counter entries per property, 64 `content`
+  `::before` / `::after`); a reset by a sibling replaces it, a reset in a descendant nests.
+  `reversed(<name>)` creates a reversed counter (CSS Lists 3 §4.1): it counts down on the
+  implicit `list-item` increment of `display: list-item` (including `ol reversed`), and without
+  an `<integer>` its starting value is calculated at layout time per §4.4.2 from the negated
+  increments of its whole scope up to the first `counter-set` (a document with such a counter is
+  generated twice: a recording pass and the pass using the calculated values; its boxes are not
+  reused across passes while it has one). Reversed counters without a starting value use a
+  lookahead log of at most `MAX_REVERSED_LOG_EVENTS` (262 144) events and
+  `MAX_REVERSED_LOG_OPS` (1 048 576) operations; beyond it later starting values are 0.
+  Not supported: counters on elements deeper than the 256-level box generation limit (they
+  generate nothing). Caps: 64 counter entries per property, 64 `content`
   items, 64 KiB per generated string, 65 536 counters in scope at once, `counters()` joins at
   most 256 nested counters (one per frame), 4 MiB of computed generated text per document
   (later computed items generate nothing).
