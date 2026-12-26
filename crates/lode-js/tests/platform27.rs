@@ -1573,7 +1573,8 @@ fn typed_lists_keep_top_level_components_and_check_the_receiver() {
  throws("TypeError",()=>StylePropertyMap.prototype.set.call(ro,"color","red"));
  throws("TypeError",()=>StylePropertyMap.prototype.clear.call(ro));
  throws("TypeError",()=>map.get.call({},"width"));
- throws("QuotaExceededError",()=>map.set("--raw","x".repeat(65534),"y"));
+ throws("TypeError",()=>map.set("--raw","x","y"));
+ throws("QuotaExceededError",()=>map.set("--raw","x".repeat(65535)));
  throws("QuotaExceededError",()=>CSSStyleValue.parse("font-family","a,".repeat(256)+"b"));
  throws("QuotaExceededError",()=>CSSStyleValue.parse("--raw","a".repeat(65537)));
  ok(String(map.get("--raw"))==="a,b,c","atomic");
@@ -1600,12 +1601,12 @@ fn typed_math_uses_live_magnitudes_and_private_unit_groups() {
  throws("TypeError",()=>nested.to("px"));
  throws("TypeError",()=>nested.toSum("in"));
  throws("TypeError",()=>CSS.em(3).div(CSS.px(2)).to("number"));
- throws("TypeError",()=>CSS.px(3).div(0).to("px"));
+ throws("RangeError",()=>CSS.px(3).div(0));
  throws("QuotaExceededError",()=>p.add(...Array(32).fill(p)));
  throws("QuotaExceededError",()=>p.toSum(...Array(33).fill("px")));
  const long=CSS.px(1);
  Object.defineProperty(long,"toString",{value:()=>"x".repeat(65536)});
- throws("QuotaExceededError",()=>String(long.add(p)));
+ ok(String(long.add(p))==="9px"&&String(long.add(CSS.em(2)))==="calc(1px + 2em)","own text");
 "###,
     );
 }

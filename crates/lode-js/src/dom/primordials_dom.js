@@ -40,6 +40,9 @@
     record.cut = base.uncurry(String.prototype.slice);
     record.sort = base.uncurry(Array.prototype.sort);
     record.arrayPrototype = Array.prototype;
+    // What an interface with indexes and an iterator has for these.
+    record.arrayMethods = {__proto__: null, entries: Array.prototype.entries, keys: Array.prototype.keys,
+        values: Array.prototype.values, forEach: Array.prototype.forEach};
     record.arrayShift = base.uncurry(Array.prototype.shift);
     record.isInteger = Number.isInteger;
     record.isSafeInteger = Number.isSafeInteger;
@@ -58,6 +61,7 @@
     // A private ensure function. Capturing the public class would install it.
     record.matrix = matrix;
     record.css=CSS;
+    record.escapeIdentifier=CSS.escape;
     record.arrayKeys = base.uncurry(Array.prototype.keys);
     record.arrayEntries = base.uncurry(Array.prototype.entries);
     record.computedStyle = getComputedStyle;

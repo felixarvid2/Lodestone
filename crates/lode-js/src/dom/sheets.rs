@@ -813,6 +813,7 @@ pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
         split_nested,
         nested_selector,
         register_property,
+        super::inline_style::style_map,
     ],
 };
 

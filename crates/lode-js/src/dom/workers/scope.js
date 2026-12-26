@@ -25,11 +25,19 @@
         "XMLHttpRequest", "XMLHttpRequestEventTarget", "XMLHttpRequestUpload",
         "PerformanceObserver", "PerformanceObserverEntryList", "PerformanceEntry", "PerformanceMark",
         "PerformanceMeasure", "PerformanceResourceTiming",
+        "CSS", "CSSStyleValue", "CSSKeywordValue", "CSSNumericValue", "CSSUnitValue", "CSSMathValue",
+        "CSSMathSum", "CSSMathProduct", "CSSMathNegate", "CSSMathInvert", "CSSMathMin", "CSSMathMax",
+        "CSSMathClamp", "CSSNumericArray", "CSSUnparsedValue", "CSSVariableReferenceValue",
+        "CSSImageValue", "CSSTransformValue", "CSSTransformComponent", "CSSMatrixComponent",
+        "CSSTranslate", "CSSScale", "CSSRotate", "CSSSkew", "CSSSkewX", "CSSSkewY", "CSSPerspective",
+        "StylePropertyMapReadOnly",
     ]) keep.add(name);
     const here = new URL(location.href), origin = g.__lodeOrigin, agent = navigator;
     delete g.__lodeOrigin;
     for (const name of O.getOwnPropertyNames(g))
         if (!keep.has(name) && !name.startsWith("__lode")) delete g[name];
+    // Of `CSS`, only the units of Typed OM are for workers.
+    for (const name of ["highlights", "supports", "escape", "registerProperty"]) delete CSS[name];
 
     const key = {};
     class WorkerGlobalScope extends target {

@@ -222,7 +222,7 @@ fn typed_om_converts_absolute_units_and_rejects_bad_values() {
  ok(CSSStyleValue.parse("width","55%").unit==="percent","percent");
  throws("TypeError",()=>CSS.em(1).to("px"));
  throws("TypeError",()=>a.attributeStyleMap.set("width","nonexistent"));
- throws("SyntaxError",()=>CSSStyleValue.parse("color","red; display:none"));
+ throws("TypeError",()=>CSSStyleValue.parse("color","red; display:none"));
  "#,
     );
 }

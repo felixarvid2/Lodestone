@@ -124,6 +124,9 @@ use super::{
 pub enum Pseudo {
     /// The element itself.
     None,
+    /// The element itself, and its computed values where script otherwise gets the used ones
+    /// (`computedStyleMap()`).
+    Computed,
     Before,
     After,
     Marker,
@@ -772,6 +775,13 @@ fn read_property(
         }
         host.computed_value(doc, id, pseudo, property)
     })
+}
+
+/// The computed value of `property` of the element `element`; empty when it has none.
+pub(super) fn computed_text(element: &JsValue, property: &str) -> JsResult<String> {
+    let (id, shared) = this_element(element)?;
+    let name = lode_css::standard_name(property);
+    Ok(read_property(id, &shared, Pseudo::Computed, name)?.unwrap_or_default())
 }
 
 fn js_str(s: &str) -> JsValue {

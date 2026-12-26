@@ -2566,6 +2566,36 @@ pub fn computed_property_value(
     })
 }
 
+/// The computed value of `name` for Typed OM: the resolved one of an element without a box, but the
+/// functions of a transform one by one.
+pub fn computed_property_text(style: &ComputedStyle, name: &str) -> Option<String> {
+    if name == "transform" && !style.transform.is_empty() {
+        return Some(transform_functions(&style.transform));
+    }
+    computed_property_value(style, name, None)
+}
+
+fn transform_functions(functions: &[TransformFunction]) -> String {
+    let list = |name: &str, values: &[f32]| {
+        let values: Vec<_> = values.iter().map(|v| scalar(*v)).collect();
+        format!("{name}({})", values.join(", "))
+    };
+    let parts: Vec<_> = functions
+        .iter()
+        .map(|function| match function {
+            TransformFunction::Matrix(v) => list("matrix", v),
+            TransformFunction::Matrix3d(v) => list("matrix3d", v),
+            TransformFunction::Translate(x, y) => {
+                format!("translate({}, {})", lp(x.clone()), lp(y.clone()))
+            }
+            TransformFunction::Scale(x, y) => list("scale", &[*x, *y]),
+            TransformFunction::Rotate(a) => format!("rotate({}deg)", scalar(*a)),
+            TransformFunction::Skew(x, y) => format!("skew({}deg, {}deg)", scalar(*x), scalar(*y)),
+        })
+        .collect();
+    parts.join(" ")
+}
+
 /// Whether the resolved value of `name` can be a used one, which takes a layout to know. True for
 /// some whose computed value is all there is, and never false for one that reads [`UsedValues`].
 pub fn resolves_with_layout(name: &str) -> bool {

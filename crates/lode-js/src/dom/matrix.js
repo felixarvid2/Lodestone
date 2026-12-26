@@ -164,6 +164,15 @@
         const row=i=>a[i]*x+a[i+4]*y+a[i+8]*z+a[i+12]*w;
         return makePoint(row(0),row(1),row(2),row(3));
     }
+    function text(o){
+        const a=get(o);let s=a[16]?"matrix3d(":"matrix(";
+        for(let i=0;i<(a[16]?16:6);i++){
+            const v=a[a[16]?i:aliases[i]];
+            if(!finite(v))throw new E("Non-finite matrix","InvalidStateError");
+            s+=(i?", ":"")+v;
+        }
+        return s+")";
+    }
     class DOMMatrixReadOnly{
         constructor(o){set(this,o===undefined?unit():typeof o==="string"?css(o):sequence(o))}
         static fromMatrix(o){return result(init(o),this)}
@@ -185,15 +194,7 @@
         transformPoint(p){return point(get(this),p)}
         toFloat32Array(){return copy(get(this),F32,16)}
         toFloat64Array(){return copy(get(this),F64,16)}
-        toString(){
-            const a=get(this);let s=a[16]?"matrix3d(":"matrix(";
-            for(let i=0;i<(a[16]?16:6);i++){
-                const v=a[a[16]?i:aliases[i]];
-                if(!finite(v))throw new E("Non-finite matrix","InvalidStateError");
-                s+=(i?", ":"")+v;
-            }
-            return s+")";
-        }
+        toString(){return text(this)}
         inverse(){return result(inverse(get(this)))}
         flipX(){return result(mul(get(this),scale(-1,1)))}
         flipY(){return result(mul(get(this),scale(1,-1)))}
@@ -285,6 +286,11 @@
     return P.freeze({__proto__:null,
         create:s=>result(s===undefined?unit():css(s)),
         from:o=>result(copy(data(o))),
+        is:o=>lookup(matrices,o)!==undefined,
+        is2D:o=>!get(o)[16],
+        // What is left of it in the plane.
+        flat:o=>{const a=get(o),m=unit();for(let i=0;i<6;i++)m[aliases[i]]=a[aliases[i]];return result(m)},
+        text,
         multiply:(a,b)=>result(mul(get(a),data(b)))
     });
 })

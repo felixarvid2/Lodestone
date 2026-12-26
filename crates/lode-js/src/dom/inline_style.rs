@@ -388,10 +388,73 @@ fn value_parts(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
     Ok(JsArray::from_iter(parts.into_iter().map(|s| JsString::from(s).into()), ctx).into())
 }
 
+/// Every token of a value as four entries: what it is, its name or unit in lower case, its value,
+/// and its text with the comments before it.
+fn value_tokens(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let source = args
+        .first()
+        .and_then(JsValue::as_string)
+        .filter(|s| s.len() <= MAX_ATTR_VALUE_BYTES)
+        .ok_or_else(illegal)?;
+    let tokens = InlineStyle::value_tokens(&source.to_std_string_lossy());
+    let entries = tokens.into_iter().flat_map(|token| {
+        [
+            JsString::from(token.kind).into(),
+            JsString::from(token.name).into(),
+            JsValue::from(token.value),
+            JsString::from(token.text).into(),
+        ]
+    });
+    Ok(JsArray::from_iter(entries, ctx).into())
+}
+
+fn longhands(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let name = args
+        .first()
+        .and_then(JsValue::as_string)
+        .ok_or_else(illegal)?;
+    let count = InlineStyle::longhands(&name.to_std_string_lossy());
+    Ok(JsValue::from(i32::try_from(count).unwrap_or(i32::MAX)))
+}
+
+/// The computed value of a property of an element, where `getComputedStyle` has the used one.
+fn computed(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (element, name) = (
+        args.first().ok_or_else(illegal)?,
+        args.get(1)
+            .and_then(JsValue::as_string)
+            .ok_or_else(illegal)?,
+    );
+    let value = super::cssom::computed_text(element, &name.to_std_string_lossy())?;
+    Ok(JsString::from(value).into())
+}
+
 pub(super) static TYPED: super::lazy::Binding = super::lazy::Binding {
     source: include_str!(concat!(env!("OUT_DIR"), "/typed.js")),
-    hooks: &[valid, value_parts],
+    hooks: &[accepted, value_parts, value_tokens, longhands, computed],
 };
+
+/// Per context: what installs Typed OM and gives its functions.
+struct TypedFactory(JsObject);
+
+/// `CSSStyleRule.styleMap`: the map of the rule with the declarations given.
+pub(super) fn style_map(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (Some(rule), Some(style)) = (args.first(), args.get(1)) else {
+        return Err(illegal());
+    };
+    let ensure = ctx.get_data::<Rc<TypedFactory>>().ok_or_else(illegal)?;
+    let functions = ensure
+        .0
+        .clone()
+        .call(&JsValue::undefined(), &[], ctx)?
+        .as_object()
+        .ok_or_else(illegal)?;
+    functions
+        .get(js_string!("declared"), ctx)?
+        .as_callable()
+        .ok_or_else(illegal)?
+        .call(&JsValue::undefined(), &[rule.clone(), style.clone()], ctx)
+}
 
 pub(super) fn install_typed(
     ctx: &mut Context,
@@ -417,34 +480,43 @@ pub(super) fn install_typed(
         "CSSMathMin",
         "CSSMathMax",
         "CSSMathClamp",
+        "CSSNumericArray",
         "CSSUnparsedValue",
+        "CSSVariableReferenceValue",
         "CSSImageValue",
         "CSSTransformValue",
+        "CSSTransformComponent",
         "CSSMatrixComponent",
         "CSSTranslate",
         "CSSScale",
         "CSSRotate",
+        "CSSSkew",
+        "CSSSkewX",
+        "CSSSkewY",
+        "CSSPerspective",
         "StylePropertyMap",
         "StylePropertyMapReadOnly",
     ];
     let units = [
         "px", "in", "cm", "mm", "Q", "pt", "pc", "deg", "grad", "turn", "rad", "s", "ms", "Hz",
-        "kHz", "dppx", "dpi", "dpcm", "number", "percent", "em", "rem", "ex", "rex", "ch", "rch",
-        "cap", "rcap", "ic", "ric", "lh", "rlh", "fr", "vw", "vh", "vi", "vb", "vmin", "vmax",
-        "svw", "svh", "svi", "svb", "svmin", "svmax", "lvw", "lvh", "lvi", "lvb", "lvmin", "lvmax",
-        "dvw", "dvh", "dvi", "dvb", "dvmin", "dvmax", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax",
+        "kHz", "dppx", "dpi", "dpcm", "em", "rem", "ex", "rex", "ch", "rch", "cap", "rcap", "ic",
+        "ric", "lh", "rlh", "vw", "vh", "vi", "vb", "vmin", "vmax", "svw", "svh", "svi", "svb",
+        "svmin", "svmax", "lvw", "lvh", "lvi", "lvb", "lvmin", "lvmax", "dvw", "dvh", "dvi", "dvb",
+        "dvmin", "dvmax", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "number", "percent", "fr",
     ];
     let mut surface: Vec<_> = classes.into_iter().map(|name| (&g, name, HIDDEN)).collect();
     surface.extend(units.into_iter().map(|name| (&css, name, ENUMERABLE)));
     surface.extend([
-        (&p.element, "attributeStyleMap", HIDDEN),
-        (&p.element, "computedStyleMap", METHOD),
+        (&p.element, "attributeStyleMap", ENUMERABLE),
+        (&p.element, "computedStyleMap", METHOD | ENUMERABLE),
     ]);
-    lazy.defer(ctx, &TYPED, &surface)?;
+    let ensure = lazy.defer(ctx, &TYPED, &surface)?;
+    ctx.insert_data(Rc::new(TypedFactory(ensure)));
     Ok(())
 }
 
-fn valid(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+/// The text of a value as a declaration keeps it; `null` for one that the property does not take.
+fn accepted(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     let arg = |i: usize| {
         args.get(i)
             .and_then(JsValue::as_string)
@@ -452,11 +524,13 @@ fn valid(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
             .map(|s| s.to_std_string_lossy())
             .ok_or_else(illegal)
     };
-    let name = arg(0)?;
-    let value = arg(1)?;
-    Ok(InlineStyle::parse("")
-        .is_some_and(|mut s| s.set(&name, &value, ""))
-        .into())
+    let (name, value) = (arg(0)?, arg(1)?);
+    let kept = InlineStyle::parse("").filter(|_| !value.is_empty());
+    let kept = kept.and_then(|mut style| {
+        let taken = style.set(&name, &value, "");
+        taken.then(|| style.value(&name).into_owned())
+    });
+    Ok(kept.map_or_else(JsValue::null, |text| JsString::from(text).into()))
 }
 /// Gives what makes the declarations of a CSS rule (see `inline_style.js`).
 pub(super) fn install(ctx: &mut Context) -> JsResult<JsValue> {

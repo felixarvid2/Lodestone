@@ -29,7 +29,7 @@ fn compile_all() {
         (
             "custom.js",
             format!(
-                "(function(...hooks){{const validation=({})(...hooks);return ({})(validation)}})",
+                "(function(accepted,parts,tokens,longhands,computed){{const validation=({})(accepted,parts,tokens,longhands,computed);return ({})(validation)}})",
                 dom("validation.js"),
                 dom("custom_core.js")
             ),
@@ -47,7 +47,7 @@ fn compile_all() {
         (
             "typed.js",
             format!(
-                "(function(P,share,valid,parts){{\n{}(P,share,valid,parts,{},{})}})",
+                "(function(P,share,accepted,parts,tokens,longhands,computed){{\nreturn ({})(P,share,accepted,parts,tokens,longhands,computed,{},{})}})",
                 dom("typed.js"),
                 dom("typed_numeric.js"),
                 dom("typed_extras.js")
