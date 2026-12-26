@@ -361,6 +361,7 @@ impl Snapshot<'_> {
                 (self.styles).pseudo(node, lode_css::PseudoElement::DetailsContent)
             }
             Pseudo::Placeholder => self.styles.placeholder_style(node),
+            Pseudo::FileSelectorButton => self.styles.file_selector_button_style(node),
             Pseudo::FirstLine | Pseudo::FirstLetter | Pseudo::Invalid => return None,
         };
         // No rule applies to it: what it inherits.

@@ -14,7 +14,7 @@ Progress page: <https://felixarvid2.github.io/Lodestone/> (backlog, tests, agent
 
 ## Status
 
-Last updated: 2026-12-24
+Last updated: 2026-12-26
 
 - Milestones: **M1 (minimal pipeline)** is functionally complete; most of **M2 (static web)** and
   **M3 (interactive static web)** is implemented; **M4 (scripted basics)** passes both
@@ -65,6 +65,11 @@ Last updated: 2026-12-24
   entry uses the image's laid-out width from the most recent layout (its last width when not
   rendered, otherwise the rest of the list or `100vw`), and the source is chosen again when a
   re-layout changes that width, in a bounded number of layout passes.
+- `<input type=file>` draws its button with `::file-selector-button` (CSS Pseudo-Elements 4
+  §3.5): author rules style its box, font, colour, background, border, padding, radius and
+  other properties, `:hover` / `:active` / `:focus` / `:focus-visible` / `:focus-within` after
+  the pseudo-element match the input's state, `display: none` hides the button, the UA sheet
+  keeps the default look and disabled colours, and `getComputedStyle` reads the style.
 - CSS `if()` (CSS Values 5) also substitutes in generated `content` (`::before` / `::after`):
   its `style()`, `media()` and `supports()` conditions select a content list at computed-value
   time, keeping untyped `attr()` lazy and the existing branch, nesting and token caps.
@@ -277,7 +282,7 @@ and highlighting does not change it.
   clipboard API (copy is an event, paste is `InputEvent::Text`), bidi-aware caret movement in
   fields, the select pop-up, built-in `date` / `time` /
   colour / file pickers (`date` and `time` are drawn as text, `color` as a swatch and `file` as a
-  disabled-looking button; with scripting, a click on a file input and `showPicker()` ask the
+  button styled by `::file-selector-button` with the text after it; with scripting, a click on a file input and `showPicker()` ask the
   host through `WebRequest::Picker`, and without a host nothing happens), vertical sliders and tick marks, `<datalist>`, `<dialog>`'s `showModal`, top layer and
   `::backdrop`. `<progress>` and `<meter>` are drawn as bars, `input type=range` as a slider (mouse and
   keys) and `<dialog open>` as a centred box. `accent-color` (inherited, `auto` or a colour) recolours the accent parts of checkboxes, radio
@@ -313,7 +318,8 @@ and highlighting does not change it.
   strings, matched against the element's content language (the nearest `lang` or `xml:lang`
   attribute) with the RFC 4647 extended filtering algorithm. `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, `:link` and `:any-link` are supported. Not supported: other pseudo-classes and pseudo-elements (only `::before` and
   `::after` with `content` made of strings, counters, `attr()`, quotes and a single `url()` / `image-set()`, `::marker`,
-  `::first-letter` and `::first-line` are supported).
+  `::first-letter`, `::first-line`, `::placeholder`, `::details-content` and `::file-selector-button`
+  (the last accepting user action pseudo-classes after it) are supported).
   `@import layer()`,
   `url()` border images and `url()` in `mask-image` (only gradient `border-image` and `mask-image` sources exist; `background-image: url()` is supported),
   `env()` and `attr()` outside `content` are not supported. `display: grid-lanes | inline-grid-lanes`,

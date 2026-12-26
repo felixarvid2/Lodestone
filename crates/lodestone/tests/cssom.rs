@@ -420,6 +420,40 @@ fn computed_values_of_placeholder() {
 }
 
 #[test]
+fn computed_values_of_file_selector_button() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>#f::file-selector-button{color:red;background:#010203;\
+             padding-left:7px;border-radius:5px}</style>\
+             <input id=f type=file><input id=x type=file disabled><input id=t><div id=d></div>",
+        );
+        let m = run(
+            &mut v,
+            "var p=getComputedStyle(document.getElementById('f'),'::file-selector-button');\
+             console.log('color='+p.color);\
+             console.log('background='+p.backgroundColor);\
+             console.log('padding='+p.paddingLeft);\
+             console.log('radius='+p.borderRadius);\
+             console.log('disabled='+getComputedStyle(document.getElementById('x'),'::file-selector-button').color);\
+             console.log('text='+getComputedStyle(document.getElementById('t'),'::file-selector-button').color);\
+             console.log('div='+getComputedStyle(document.getElementById('d'),'::file-selector-button').color);",
+        );
+        assert_eq!(
+            m,
+            [
+                "color=rgb(255, 0, 0)",
+                "background=rgb(1, 2, 3)",
+                "padding=7px",
+                "radius=5px",
+                "disabled=rgba(16, 16, 16, 0.3)",
+                "text=rgb(0, 0, 0)",
+                "div=rgb(0, 0, 0)"
+            ]
+        );
+    });
+}
+
+#[test]
 fn computed_values() {
     big_stack(|| {
         let (mut v, _) = load(

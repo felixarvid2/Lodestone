@@ -3400,8 +3400,13 @@ Next, in order (the milestone each item serves in brackets):
   A legend stays below a border thicker than its font size, where browsers center it on the border.
 - `<input type=image>` shows its image, or its `alt` text, and submits its form with `name.x` and
   `name.y`, which are 0. It was a text field before.
-- `<input type=file>` has a button and a text after it; `::file-selector-button` is not supported.
-  Date and time fields are still text fields for the value as it is submitted.
+- `<input type=file>` has a button styled by `::file-selector-button` (CSS Pseudo-Elements 4 §3.5)
+  and a text after it: author rules cascade font, colour, background, border, padding,
+  border-radius and the other supported properties from the input's `::file-selector-button`
+  style, `:hover` / `:active` / `:focus` / `:focus-visible` / `:focus-within` after it match the
+  input's state, `display: none` hides the button, the UA sheet keeps the default look and
+  disabled colours, and `getComputedStyle` reads it. Other `display` values keep it an atomic
+  inline box. Date and time fields are still text fields for the value as it is submitted.
 - An inline element without a box of its own shows `url()` images, `border-radius`, `box-shadow`,
   `background-clip: text`, `mask-image`, `clip-path` and `border-image` (`InlineLook`): cut over
   several lines it is one box in parts, or a whole one on each with `box-decoration-break: clone`.

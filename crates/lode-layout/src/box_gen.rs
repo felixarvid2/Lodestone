@@ -1145,7 +1145,9 @@ impl Builder<'_> {
     /// [`Self::list_box_children`]: one per shown `option` and `optgroup` label, each option
     /// marked selected when it is selected). A placeholder takes its style from `::placeholder`
     /// (color, font properties and opacity); without a matching rule it keeps the default grey.
-    /// Returns false for other elements, which lay out their children.
+    /// A file input's button takes its style from `::file-selector-button` (or the same default
+    /// look when a hand-built style has none); `display: none` hides the button. Returns false
+    /// for other elements, which lay out their children.
     #[inline(never)]
     fn control_children(&self, el: NodeId, style: &SharedStyle, out: &mut Vec<Child>) -> bool {
         if self.is_menu(el) {
@@ -1173,22 +1175,32 @@ impl Builder<'_> {
                 one
             };
             let disabled = lode_dom::forms::is_disabled(self.doc, el);
-            let key = derive::FILE_BUTTON | u64::from(disabled);
-            let button = SharedStyle::derived(style, key, |s| file_button_style(s, disabled));
-            let label = InlineItem::Text {
-                node: el,
-                style: shared_text_style(&button, 1.0),
-                generated: Some(Arc::from(text)),
-                first_line: None,
-                option_selected: false,
-            };
-            let mut node = anonymous_block(&button, vec![label]);
-            node.style = button;
-            out.push(Child::Inline(InlineItem::Atomic(Box::new(AtomicItem {
-                node,
-                wrap: false,
-                intrinsic: Cell::new(None),
-            }))));
+            let button =
+                match crate::zoom::pseudo(self.styles, el, PseudoElement::FileSelectorButton) {
+                    Some(pseudo) => pseudo,
+                    // A hand-built style document without the UA sheet's rule: the default look.
+                    None => SharedStyle::derived(
+                        style,
+                        derive::FILE_BUTTON | u64::from(disabled),
+                        |s| file_button_style(s, disabled),
+                    ),
+                };
+            if button.display != Display::None {
+                let label = InlineItem::Text {
+                    node: el,
+                    style: shared_text_style(&button, 1.0),
+                    generated: Some(Arc::from(text)),
+                    first_line: None,
+                    option_selected: false,
+                };
+                let mut node = anonymous_block(&button, vec![label]);
+                node.style = button;
+                out.push(Child::Inline(InlineItem::Atomic(Box::new(AtomicItem {
+                    node,
+                    wrap: false,
+                    intrinsic: Cell::new(None),
+                }))));
+            }
         }
         self.control_text_items(el, style, out)
     }
@@ -3952,7 +3964,9 @@ fn fieldset_frame(style: &SharedStyle) -> SharedStyle {
     })
 }
 
-/// The style of the button of the file input `s`: that of a `<button>`, with a gap after it.
+/// The default style of the button of the file input `s`: that of a `<button>`, with a gap
+/// after it. The UA sheet's `input[type=file]::file-selector-button` rule has the same values;
+/// this is the fallback for styles built without it.
 fn file_button_style(s: &ComputedStyle, disabled: bool) -> ComputedStyle {
     let mut b = anonymous_style(s);
     let px = |v: f32| lode_css::LengthPercentage::Px(v * s.effective_zoom);

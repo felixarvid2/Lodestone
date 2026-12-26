@@ -131,6 +131,8 @@ pub enum Pseudo {
     Placeholder,
     /// `::details-content` on a `details` element.
     DetailsContent,
+    /// `::file-selector-button` on a file input.
+    FileSelectorButton,
     /// `::first-line`, `::first-letter`: parsed, but the page does not expose their style.
     FirstLine,
     FirstLetter,
@@ -149,6 +151,7 @@ impl Pseudo {
             "::marker" => Pseudo::Marker,
             "::placeholder" => Pseudo::Placeholder,
             "::details-content" => Pseudo::DetailsContent,
+            "::file-selector-button" => Pseudo::FileSelectorButton,
             "::first-line" | ":first-line" => Pseudo::FirstLine,
             "::first-letter" | ":first-letter" => Pseudo::FirstLetter,
             _ => Pseudo::Invalid,

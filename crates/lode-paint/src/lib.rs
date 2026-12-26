@@ -15420,6 +15420,8 @@ mod clip_path_tests;
 mod mask_tests;
 
 #[cfg(test)]
+mod file_selector_button_tests;
+#[cfg(test)]
 mod layer_tests;
 #[cfg(test)]
 mod snap_tests;
