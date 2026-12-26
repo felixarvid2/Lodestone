@@ -276,3 +276,39 @@ console.log(r.join(","));
         assert_eq!(messages(&ev), ["ok,ok,ok,ok,QuotaExceededError"]);
     })
 }
+
+#[test]
+fn register_property_accepts_math_functions() {
+    big_stack(|| {
+        let (_, ev) = load(
+            r#"<div class=b id=box></div><script>
+const t = f => { try { f(); return "ok"; } catch (e) { return e.name; } };
+const cs = el => getComputedStyle(el);
+CSS.registerProperty({name:"--p", syntax:"<percentage>", inherits:false, initialValue:"calc(10% + 5%)"});
+CSS.registerProperty({name:"--lp", syntax:"<length-percentage>", inherits:false, initialValue:"calc(50% + 10px)"});
+CSS.registerProperty({name:"--a", syntax:"<angle>", inherits:false, initialValue:"calc(0.5turn + 10deg)"});
+CSS.registerProperty({name:"--i", syntax:"<integer>", inherits:false, initialValue:"calc(2.5)"});
+const box = document.getElementById("box");
+console.log(cs(box).getPropertyValue("--p"), cs(box).getPropertyValue("--lp"),
+            cs(box).getPropertyValue("--a"), cs(box).getPropertyValue("--i"));
+box.style.setProperty("--p", "calc(25% * 2)");
+console.log(cs(box).getPropertyValue("--p"));
+console.log([
+  t(() => CSS.registerProperty({name:"--bad", syntax:"<percentage>", inherits:true, initialValue:"calc(10% + 1px)"})),
+  t(() => CSS.registerProperty({name:"--bad2", syntax:"<percentage>", inherits:true, initialValue:"calc(1 + 2)"})),
+  t(() => CSS.registerProperty({name:"--bad3", syntax:"<length-percentage>", inherits:true, initialValue:"calc(50% + 1em)"})),
+  t(() => CSS.registerProperty({name:"--bad4", syntax:"<integer>", inherits:true, initialValue:"calc(1em / 1px)"})),
+  t(() => CSS.registerProperty({name:"--bad5", syntax:"<angle>", inherits:true, initialValue:"calc(10deg + 1px)"})),
+].join(","));
+</script>"#,
+        );
+        assert_eq!(
+            messages(&ev),
+            [
+                "15% calc(50% + 10px) 190deg 3",
+                "50%",
+                "SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError",
+            ]
+        );
+    })
+}

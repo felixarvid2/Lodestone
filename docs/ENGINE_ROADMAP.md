@@ -584,11 +584,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   inside `@media`. Unset properties take the initial value (found by `var()`), `inherits: false`
   resets children to it, declared values are computed (lengths in px, colours resolved) before they
   are inherited, and a value that does not match is invalid at computed-value time (`unset`). The
-  last rule wins, also inside `@media` and `@supports`. Not supported:
-  other syntax components such as `<url>`, `<image>` and `<transform-list>`, `calc()` in percentage,
-  angle and integer values, and a `font-size` set with `var()` for the `em` of registered values on
-  the same element. Caps: 256 rules per stylesheet and 256 registrations per document, 256-byte
-  name and syntax, 1024-token and 64 KiB initial value, 256 KiB of script registration source
+  last rule wins, also inside `@media` and `@supports`. Math functions are accepted for
+  `<percentage>` (pure percentage math folds to one percentage), `<angle>` (canonical degrees),
+  `<integer>` (rounded to the nearest integer, ties toward +infinity) and `<length-percentage>`
+  values that mix lengths and percentages (a canonical `calc()`, relative units resolved at
+  computed-value time); initial values must be computationally independent (absolute units only). Not supported:
+  other syntax components such as `<url>`, `<image>` and `<transform-list>`, and a `font-size` set
+  with `var()` for the `em` of registered values on the same element. Caps: 256 rules per
+  stylesheet and 256 registrations per document, 256-byte name and syntax, 1024-token and 64 KiB
+  initial value, 256 KiB of script registration source
   ([SECURITY_MODEL.md](SECURITY_MODEL.md)).- `@media`: **Implemented**. Media types `all`, `screen` and `print`, with `only` and `not`.
   Features: width, height and aspect-ratio (plain, `min-`, `max-`), orientation,
   `prefers-color-scheme` (light), `prefers-reduced-motion` (no-preference), `hover`, `any-hover`,
