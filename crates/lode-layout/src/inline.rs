@@ -842,6 +842,7 @@ fn layout_atomic<'b, T: TextSystem>(
         width: cbw,
         height: cb_height,
         rtl: false,
+        justify_items: lode_css::AlignItems::Stretch,
         trim_start: false,
         trim_end: false,
     };
@@ -3562,6 +3563,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             width: self.width,
             height: self.cb_height,
             rtl: false,
+            justify_items: lode_css::AlignItems::Stretch,
             trim_start: false,
             trim_end: false,
         };

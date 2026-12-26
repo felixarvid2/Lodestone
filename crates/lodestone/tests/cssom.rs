@@ -223,6 +223,129 @@ fn justify_self_places_a_block() {
     }
 }
 
+/// `justify-items` and the direction-aware `justify-self` sides place block children in normal
+/// flow; auto margins, overflow, floats and the initial value keep their documented behaviour.
+/// Measured in Chromium where the existing block cases were.
+#[test]
+fn justify_items_and_direction_aware_sides_place_block_children() {
+    let (mut v, _) = load(
+        "<!doctype html><style>body{margin:0}div{width:400px}p{margin:0;height:20px}\
+         i{display:block;width:30px;height:9px}</style><div id=d><p id=p><i></i></p></div>",
+    );
+    // (child style, container style, expected "x,width").
+    for (style, parent, expected) in [
+        // The container's `justify-items` applies when `justify-self` is `auto`.
+        ("", "justify-items:center", "185,30"),
+        ("", "justify-items:end", "370,30"),
+        ("", "justify-items:start", "0,30"),
+        ("", "justify-items:stretch", "0,400"),
+        ("", "justify-items:normal", "0,400"),
+        ("", "", "0,400"),
+        ("", "justify-items:left", "0,30"),
+        ("", "justify-items:right", "370,30"),
+        ("", "justify-items:center;direction:rtl", "185,30"),
+        ("", "justify-items:start;direction:rtl", "370,30"),
+        ("", "justify-items:end;direction:rtl", "0,30"),
+        ("", "justify-items:left;direction:rtl", "0,30"),
+        ("", "justify-items:right;direction:rtl", "370,30"),
+        // The child's own `justify-self` wins over the container.
+        ("justify-self:start", "justify-items:center", "0,30"),
+        ("justify-self:center", "justify-items:start", "185,30"),
+        // `left` and `right` are physical; `self-start` and `self-end` follow the item.
+        ("justify-self:left", "direction:rtl", "0,30"),
+        ("justify-self:right", "direction:rtl", "370,30"),
+        (
+            "justify-self:self-start;direction:ltr",
+            "direction:rtl",
+            "0,30",
+        ),
+        (
+            "justify-self:self-start;direction:rtl",
+            "direction:ltr",
+            "370,30",
+        ),
+        (
+            "justify-self:self-end;direction:ltr",
+            "direction:rtl",
+            "370,30",
+        ),
+        (
+            "justify-self:self-end;direction:rtl",
+            "direction:ltr",
+            "0,30",
+        ),
+        // `justify-items` with direction-dependent values uses the child's direction.
+        ("direction:rtl", "justify-items:self-start", "370,30"),
+        (
+            "direction:rtl",
+            "justify-items:self-start;direction:rtl",
+            "370,30",
+        ),
+        (
+            "direction:ltr",
+            "justify-items:self-start;direction:rtl",
+            "0,30",
+        ),
+        ("direction:ltr", "justify-items:self-end", "370,30"),
+        ("direction:rtl", "justify-items:self-end", "0,30"),
+        // Auto margins take the room before `justify-items`.
+        (
+            "width:100px;margin-left:auto",
+            "justify-items:center",
+            "300,100",
+        ),
+        (
+            "width:100px;margin-right:auto",
+            "justify-items:center",
+            "0,100",
+        ),
+        (
+            "width:100px;margin-left:auto;margin-right:auto",
+            "justify-items:center",
+            "150,100",
+        ),
+        ("margin-left:auto", "justify-items:center", "370,30"),
+        (
+            "width:100px;margin-left:auto",
+            "justify-items:center;direction:rtl",
+            "300,100",
+        ),
+        // Overflow: `center` and `end` overflow on the other side; `safe` falls back to the
+        // start edge.
+        ("width:500px", "justify-items:center", "-50,500"),
+        ("width:500px", "justify-items:safe center", "0,500"),
+        (
+            "width:500px",
+            "justify-items:start;direction:rtl",
+            "-100,500",
+        ),
+        (
+            "width:500px",
+            "justify-items:center;direction:rtl",
+            "-50,500",
+        ),
+        ("justify-self:center;width:500px", "", "-50,500"),
+        (
+            "justify-self:safe center;width:500px",
+            "direction:rtl",
+            "-100,500",
+        ),
+        ("justify-self:safe end;width:500px", "", "0,500"),
+        // Floats stay unaligned.
+        ("float:left", "justify-items:center", "0,30"),
+        ("float:right", "justify-items:center", "370,30"),
+    ] {
+        let got = one(
+            &mut v,
+            &format!(
+                "d.style.cssText='{parent}';p.style.cssText='{style}';\
+                 var r=p.getBoundingClientRect();console.log([r.x,r.width].join())"
+            ),
+        );
+        assert_eq!(got, expected, "{style} in {parent}");
+    }
+}
+
 /// A transform may leave a box without an area. It is then a point or a line, not the box that it
 /// was without the transform.
 #[test]

@@ -68,6 +68,11 @@ Last updated: 2026-12-24
 - CSS `if()` (CSS Values 5) also substitutes in generated `content` (`::before` / `::after`):
   its `style()`, `media()` and `supports()` conditions select a content list at computed-value
   time, keeping untyped `attr()` lazy and the existing branch, nesting and token caps.
+- Block containers apply `justify-items` to normal-flow block children whose `justify-self` is
+  `auto`, and resolve `justify-self`'s `left`, `right`, `self-start` and `self-end` against the
+  containing block's and item's directions (CSS Box Alignment 3 §6.1). A non-`stretch` effective
+  alignment makes an `auto` width shrink to fit; auto margins take precedence and overflow
+  follows `safe` / `unsafe`; floats and out-of-flow boxes stay unaligned.
 - Test results (2026-12-17, Linux x86_64, Rust 1.97, `cargo test --workspace` on `main` at `9eb3c29`): 6280 passed, 0 failed, 13 ignored. `cargo fmt --all --check` and
   `cargo clippy --workspace --all-targets -- -D warnings` pass; `cargo deny check bans licenses
   sources` passes in CI.

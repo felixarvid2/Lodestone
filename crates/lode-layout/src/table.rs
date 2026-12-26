@@ -1282,6 +1282,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: area.width,
             height: None,
             rtl: false,
+            justify_items: lode_css::AlignItems::Stretch,
             trim_start: false,
             trim_end: false,
         };
@@ -1407,6 +1408,7 @@ fn cell_cb((x, width): (f32, f32)) -> ContainingBlock {
         width,
         height: None,
         rtl: false,
+        justify_items: lode_css::AlignItems::Stretch,
         trim_start: false,
         trim_end: false,
     }
@@ -1734,6 +1736,7 @@ fn table_assemble<'b, T: TextSystem>(
         width: grid_w,
         height: None,
         rtl: false,
+        justify_items: lode_css::AlignItems::Stretch,
         trim_start: false,
         trim_end: false,
     };

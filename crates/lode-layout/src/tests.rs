@@ -44,6 +44,7 @@ fn layout_images<T: TextSystem>(
 mod anchor;
 mod aspect;
 mod bfc;
+mod block_alignment;
 mod block_reuse;
 mod box_reuse;
 mod contain_intrinsic;
