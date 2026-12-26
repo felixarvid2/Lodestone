@@ -5951,12 +5951,18 @@ that grows past about 800 changed lines.
   lazy, a missing branch is invalid at computed-value time, and `@supports (content: if(...))`
   holds. Tests in `lode-css/tests/if_function.rs`, `lodestone/tests/generated_content.rs` and
   `incremental_relayout.rs`; roadmap and `features.toml` updated.
-- [ ] `@property` literal keyword syntax components
+- [x] `@property` literal keyword syntax components
   Accept literal identifier components in `@property` `syntax` strings (`auto | <length>`,
   `none | auto`, with `+` and `#` multipliers) per CSS Properties and Values API 1 §2.1: match
   identifiers ASCII case-insensitively, validate initial values and computed values, reject
   malformed syntax and CSS-wide keyword components, and keep the existing rule and token caps.
   Tests in `lode-css` and through `lodestone`, updating the `@property` docs and feature note.
+  Done: `crates/lode-css/src/registered.rs` parses keyword components as lowercase keywords
+  (rejecting CSS-wide keywords and `default`, malformed identifiers and stray whitespace),
+  matches them ASCII case-insensitively in `compute`/`compute_one` and computes the lowercase
+  keyword, with `+`/`#` lists and the existing caps unchanged; tests in `registered.rs`,
+  `lode-css/tests/property_rule.rs` and `lodestone/tests/property_rule.rs`, plus roadmap,
+  security model and `features.toml` notes.
 - [ ] Block containers: `justify-items` and direction-aware `justify-self` sides
   In normal flow, apply the container's `justify-items` to block children whose `justify-self`
   is `auto`, and resolve `justify-self`'s `left`, `right`, `self-start` and `self-end` against

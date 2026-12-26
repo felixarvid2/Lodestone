@@ -10,11 +10,12 @@
 //!   computationally independent (relative units, `var()`) or does not match the syntax.
 //!   Unknown descriptors are ignored; a repeated descriptor is overridden by the later one.
 //! - Syntax strings: `"*"` (universal), or `|`-separated alternatives of `<length>`,
-//!   `<number>`, `<percentage>`, `<length-percentage>`, `<color>`, `<integer>`, `<angle>` and
-//!   `<custom-ident>`, each optionally followed by `+` (space-separated list) or `#`
-//!   (comma-separated list). Anything else (keyword components, `<url>`, `<image>`,
-//!   `<transform-function>`, `<string>`, ...) makes the rule invalid: it is never accepted and
-//!   ignored.
+//!   `<number>`, `<percentage>`, `<length-percentage>`, `<color>`, `<integer>`, `<angle>`,
+//!   `<custom-ident>` and literal keyword components (an `<ident>` that is not a CSS-wide
+//!   keyword or `default`), each optionally followed by `+` (space-separated list) or `#`
+//!   (comma-separated list). Keywords match identifiers ASCII case-insensitively and compute
+//!   to the lowercase keyword. Anything else (`<url>`, `<image>`, `<transform-function>`,
+//!   `<string>`, ...) makes the rule invalid: it is never accepted and ignored.
 //! - The registry of a document is built from all sheets in order (user agent first) and
 //!   skips rules in `@media` blocks that do not match; `@supports` and `@layer` are
 //!   transparent. The last rule for a name wins.
@@ -40,7 +41,7 @@
 //!
 //! # Not supported
 //!
-//! - Syntax components other than those above, including keywords and `<transform-list>`.
+//! - Syntax components other than those above, including `<transform-list>`.
 //! - `calc()` in `<percentage>`, `<angle>` and `<integer>` values, and `calc()` with a
 //!   percentage in `<length-percentage>`: such a value does not match.
 //! - `ch` / `ex` in a registered property use the parent's font family.
@@ -70,7 +71,7 @@ pub const MAX_SYNTAX_BYTES: usize = 256;
 /// Most tokens in an `initial-value`.
 pub const MAX_INITIAL_TOKENS: usize = 1024;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Type {
     Length,
     Number,
@@ -80,6 +81,8 @@ pub(crate) enum Type {
     Integer,
     Angle,
     CustomIdent,
+    /// A literal keyword component, stored lowercase so matching canonicalizes the value.
+    Keyword(Arc<str>),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -110,9 +113,15 @@ pub(crate) fn parse_syntax(s: &str) -> Result<Syntax, String> {
     let mut alts = Vec::new();
     for part in s.split('|') {
         let part = part.trim_matches(|c: char| c.is_ascii_whitespace());
-        let Some(rest) = part.strip_prefix('<') else {
-            return Err(format!("unsupported syntax component `{part}`"));
-        };
+        alts.push(parse_component(part)?);
+    }
+    Ok(Syntax::Alts(alts))
+}
+
+/// Parses one `|`-separated syntax component: a `<type>` or a literal keyword, optionally
+/// followed by `+` or `#` (CSS Properties and Values API 1 §2.1).
+fn parse_component(part: &str) -> Result<(Type, Mult), String> {
+    if let Some(rest) = part.strip_prefix('<') {
         let Some((name, tail)) = rest.split_once('>') else {
             return Err(format!("unsupported syntax component `{part}`"));
         };
@@ -133,9 +142,33 @@ pub(crate) fn parse_syntax(s: &str) -> Result<Syntax, String> {
             "#" => Mult::Comma,
             _ => return Err(format!("invalid syntax component `{part}`")),
         };
-        alts.push((ty, mult));
+        return Ok((ty, mult));
     }
-    Ok(Syntax::Alts(alts))
+    let toks = tokenize(part);
+    let (keyword, mult) = match toks.as_slice() {
+        [Token::Ident(k)] => (k.as_str(), Mult::One),
+        [Token::Ident(k), Token::Delim(op @ ('+' | '#'))] => (
+            k.as_str(),
+            if *op == '+' { Mult::Space } else { Mult::Comma },
+        ),
+        _ => return Err(format!("unsupported syntax component `{part}`")),
+    };
+    if [
+        "initial",
+        "inherit",
+        "unset",
+        "revert",
+        "revert-layer",
+        "default",
+    ]
+    .iter()
+    .any(|k| keyword.eq_ignore_ascii_case(k))
+    {
+        return Err(format!(
+            "syntax keyword `{keyword}` must not be a CSS-wide keyword or `default`"
+        ));
+    }
+    Ok((Type::Keyword(Arc::from(keyword.to_ascii_lowercase())), mult))
 }
 
 /// A registered custom property.
@@ -344,15 +377,15 @@ pub(crate) fn compute(syntax: &Syntax, toks: &[Token], ctx: Option<&Ctx>) -> Opt
         return Some(toks.to_vec());
     };
     let comps = components(toks)?;
-    for &(ty, mult) in alts {
-        if let Some(v) = match_alt(ty, mult, &comps, ctx) {
+    for (ty, mult) in alts {
+        if let Some(v) = match_alt(ty, *mult, &comps, ctx) {
             return Some(v);
         }
     }
     None
 }
 
-fn match_alt(ty: Type, mult: Mult, comps: &[&[Token]], ctx: Option<&Ctx>) -> Option<Vec<Token>> {
+fn match_alt(ty: &Type, mult: Mult, comps: &[&[Token]], ctx: Option<&Ctx>) -> Option<Vec<Token>> {
     match mult {
         Mult::One => match comps {
             [c] => compute_one(ty, c, ctx),
@@ -418,7 +451,7 @@ fn length_px(c: &[Token], ctx: Option<&Ctx>) -> Option<f32> {
     }
 }
 
-fn compute_one(ty: Type, c: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> {
+fn compute_one(ty: &Type, c: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> {
     let single = match c {
         [t] => Some(t),
         _ => None,
@@ -492,6 +525,12 @@ fn compute_one(ty: Type, c: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> {
             }
             _ => None,
         },
+        Type::Keyword(kw) => match single? {
+            Token::Ident(i) if i.eq_ignore_ascii_case(kw) => {
+                Some(vec![Token::Ident(kw.as_ref().to_string())])
+            }
+            _ => None,
+        },
     }
 }
 
@@ -528,6 +567,28 @@ mod tests {
         ] {
             assert!(syn(&format!("<{ty}>")).is_ok(), "{ty}");
         }
+        let kw = |k: &str| Type::Keyword(Arc::from(k));
+        assert_eq!(
+            syn("auto | <length>"),
+            Ok(Syntax::Alts(vec![
+                (kw("auto"), Mult::One),
+                (Type::Length, Mult::One),
+            ]))
+        );
+        assert_eq!(
+            syn("NONE | AUTO"),
+            Ok(Syntax::Alts(vec![
+                (kw("none"), Mult::One),
+                (kw("auto"), Mult::One),
+            ]))
+        );
+        assert_eq!(
+            syn("foo+ | bar#"),
+            Ok(Syntax::Alts(vec![
+                (kw("foo"), Mult::Space),
+                (kw("bar"), Mult::Comma),
+            ]))
+        );
     }
 
     #[test]
@@ -541,9 +602,6 @@ mod tests {
             "<time>",
             "<resolution>",
             "<length",
-            "length",
-            "auto | <length>",
-            "auto",
             "* | <length>",
             "<length>++",
             "<length> +",
@@ -552,6 +610,22 @@ mod tests {
             "<length> |",
             "| <length>",
             "<length> <color>",
+            "auto auto",
+            "auto +",
+            "auto foo",
+            "auto#+",
+            "auto+baz",
+            "123",
+            "1foo",
+            "\"x\"",
+            "initial",
+            "inherit",
+            "unset",
+            "revert",
+            "revert-layer",
+            "default",
+            "initial | auto",
+            "auto | default",
         ] {
             assert!(syn(s).is_err(), "{s:?} must be rejected");
         }
@@ -596,6 +670,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r.initial.map(|v| v.tokens.len()), Some(3));
+        let (_, r) = rule(
+            "--k",
+            "syntax: 'AUTO | <length>'; inherits: false; initial-value: Auto",
+        )
+        .unwrap();
+        assert_eq!(
+            r.initial.map(|v| v.tokens.to_vec()),
+            Some(vec![Token::Ident("auto".into())])
+        );
     }
 
     #[test]
@@ -661,6 +744,36 @@ mod tests {
             )
             .is_some()
         );
+        assert!(
+            rule(
+                "--a",
+                "syntax: 'auto auto'; inherits: true; initial-value: auto"
+            )
+            .is_none()
+        );
+        assert!(
+            rule(
+                "--a",
+                "syntax: 'initial'; inherits: true; initial-value: initial"
+            )
+            .is_none(),
+            "a CSS-wide keyword is not a keyword component"
+        );
+        assert!(
+            rule(
+                "--a",
+                "syntax: 'default | auto'; inherits: true; initial-value: auto"
+            )
+            .is_none()
+        );
+        assert!(
+            rule(
+                "--a",
+                "syntax: 'auto | <length>'; inherits: true; initial-value: none"
+            )
+            .is_none(),
+            "the initial value must match the syntax"
+        );
     }
 
     #[test]
@@ -704,6 +817,25 @@ mod tests {
         assert_eq!(val("<length>#", "1px,"), None);
         assert_eq!(val("<length>#", ""), None);
         assert_eq!(val("<length>", "1px 2px"), None);
+        assert_eq!(
+            val("auto | <length>", "auto"),
+            Some(format!("{:?}", vec![Token::Ident("auto".to_string())]))
+        );
+        assert_eq!(
+            val("AUTO", "Auto"),
+            Some(format!("{:?}", vec![Token::Ident("auto".to_string())])),
+            "keywords match ASCII case-insensitively and compute to the lowercase keyword"
+        );
+        assert_eq!(val("auto", "none"), None);
+        assert_eq!(val("auto | <length>", "10px"), val("<length>", "10px"));
+        assert_eq!(val("auto", "auto px"), None);
+        assert_eq!(val("auto+", "auto px"), None);
+        assert_eq!(val("auto+", ""), None);
+        assert_eq!(val("auto#", "auto,"), None);
+        assert_eq!(val("auto#", "auto auto"), None);
+        assert!(val("auto+", "AUTO auto").is_some());
+        assert!(val("auto#", "AUTO, auto").is_some());
+        assert_eq!(val("none | auto", "initial"), None);
         assert!(val("*", "anything { goes }").is_some());
     }
 }

@@ -21,8 +21,8 @@ pub(crate) enum Kind {
 pub(crate) fn kind(reg: &Registry, name: &str) -> Kind {
     match reg.get(name).map(|r| &r.syntax) {
         Some(Syntax::Alts(types))
-            if types.iter().any(|(t, _)| *t == Type::Integer)
-                && !types.iter().any(|(t, _)| *t == Type::Number) =>
+            if types.iter().any(|(t, _)| matches!(t, Type::Integer))
+                && !types.iter().any(|(t, _)| matches!(t, Type::Number)) =>
         {
             Kind::Integer
         }
