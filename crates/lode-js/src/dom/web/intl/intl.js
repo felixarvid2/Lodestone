@@ -1,5 +1,5 @@
-// Reads what a page asks of `Intl`. The formatting and the locale data are native (mod.rs); no
-// answer depends on the machine's locale or time zone.
+// Reads what a page asks of `Intl`. The formatting and the locale data are native (mod.rs). No
+// answer depends on the machine's locale; its time zone is the one that `Date` has.
 (function(P,share,segments,zone,available,data,openNumber,formatNumber,openDate,formatDate,openCollator,collate){
     "use strict";
     const str=P.String,cut=P.stringSlice,def=P.defineProperty,abs=P.abs,lower=P.toLower;
@@ -241,7 +241,7 @@
     function shown(s){
         const out={};
         const keys=P.keys(s);
-        for(let i=0;i<keys.length;i++)if(keys[i]!=="tag"&&keys[i]!=="handle"&&s[keys[i]]!==undefined)
+        for(let i=0;i<keys.length;i++)if(keys[i]!=="tag"&&keys[i]!=="handle"&&keys[i]!=="machine"&&s[keys[i]]!==undefined)
             def(out,keys[i],{__proto__:null,value:s[keys[i]],writable:true,configurable:true,enumerable:true});
         return out;
     }
@@ -282,7 +282,7 @@
             if(cycle===undefined&&h12===undefined)cycle=hc;
             if(cycle===hc&&h12===undefined)where.suffix="-u-hc-"+hc+(where.suffix?cut(where.suffix,2):"");
         }
-        const name=o.timeZone,timeZone=name===undefined?"UTC":zone(text(name));
+        const name=o.timeZone,here=machine(),timeZone=name===undefined?here:zone(text(name));
         if(timeZone===undefined)throw new P.RangeError("Invalid time zone: "+cut(text(name),0,64));
         const num=/^(numeric|2-digit)$/,word=/^(long|short|narrow)$/,styles=/^(full|long|medium|short)$/;
         const weekday=choice(o.weekday,word),era=choice(o.era,word),year=choice(o.year,num);
@@ -296,7 +296,9 @@
         if((dateStyle||timeStyle)&&(date||time||era||zoneName))illegal();
         if(usage==="date"&&timeStyle||usage==="time"&&dateStyle)illegal();
         const s={__proto__:null,locale:where.tag+(where.suffix??""),calendar:"gregory",numberingSystem:nu,timeZone,
-            hourCycle:undefined,hour12:undefined,tag:where.tag};
+            hourCycle:undefined,hour12:undefined,tag:where.tag,
+            // An offset that a page names is just that, also in summer.
+            machine:name===undefined||timeZone===here&&!P.regexpExec(/^[+-]/,here)};
         const ask={__proto__:null,numberingSystem:nu,timeZone,cycle:letters[cycle],hour12:h12,dateStyle,timeStyle};
         if(!dateStyle&&!timeStyle){
             const wantsDate=!(usage==="time"?time:date||(usage!=="date"&&time))&&usage!=="time";
@@ -327,24 +329,29 @@
         if(!P.isFinite(v))invalid();
         return v;
     }
+    // How far the machine's clock is from UTC, in seconds.
+    const offset=ms=>-60*P.dateOffset(new P.Date(ms));
+    const machine=()=>{const now=P.dateTime(new P.Date());return zone(offset(now),now)};
+    const write=(s,a,what,b)=>s.machine?
+        formatDate(s.handle,a,what,b,offset(a),b===undefined?b:offset(b)):formatDate(s.handle,a,what,b);
     function DateTimeFormat(l=undefined,o){
         if(!new.target)return new DateTimeFormat(l,o);
         const s=dateOptions(l,o);
-        put(this,DateTimeFormat,s,x=>formatDate(s.handle,moment(x),0));
+        put(this,DateTimeFormat,s,x=>write(s,moment(x),0));
     }
     method(DateTimeFormat.prototype,"formatToParts",function formatToParts(value){
-        return flat(formatDate(get(this,DateTimeFormat).options.handle,moment(value),1));
+        return flat(write(get(this,DateTimeFormat).options,moment(value),1));
     });
     function dateRange(self,a,b,what){
-        const {handle}=get(self,DateTimeFormat).options;
+        const s=get(self,DateTimeFormat).options;
         if(a===undefined||b===undefined)illegal();
-        return formatDate(handle,moment(a),what,moment(b));
+        return write(s,moment(a),what,moment(b));
     }
     method(DateTimeFormat.prototype,"formatRange",function formatRange(a,b){return dateRange(this,a,b,4)});
     method(DateTimeFormat.prototype,"formatRangeToParts",function formatRangeToParts(a,b){return flatRange(dateRange(this,a,b,5))});
     function dateString(self,l,o,usage){
         const value=P.dateTime(self);
-        return P.isFinite(value)?formatDate(dateOptions(l,o,usage).handle,value,0):"Invalid Date";
+        return P.isFinite(value)?write(dateOptions(l,o,usage),value,0):"Invalid Date";
     }
 
     function collatorOptions(l,o={__proto__:null}){

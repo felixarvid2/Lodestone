@@ -52,12 +52,12 @@ ok(!matrix.is2D&&matrix.m41===7&&matrix.f===8,"aliases");
 fn web35_datetime_format_parts() {
     check(
         r###"
-const f=new Intl.DateTimeFormat("en",{dateStyle:"full",timeStyle:"long"});
+const f=new Intl.DateTimeFormat("en",{dateStyle:"full",timeStyle:"long",timeZone:"UTC"});
 const parts=f.formatToParts(0);
 ok(parts.map(x=>x.value).join("")===f.format(0),"roundtrip");
 const field=k=>parts.find(x=>x.type===k).value;
 ok(field("weekday")==="Thursday"&&field("month")==="January"&&field("dayPeriod")==="AM"&&field("timeZoneName")==="UTC","fields");
-const y=new Intl.DateTimeFormat("en",{year:"numeric"});
+const y=new Intl.DateTimeFormat("en",{year:"numeric",timeZone:"UTC"});
 ok(y.formatToParts(0)[0].value==="1970","year");
 throws("RangeError",()=>f.formatToParts(NaN));
 throws("TypeError",()=>f.formatToParts.call({}));
@@ -380,7 +380,7 @@ fn intl_uses_fixed_locale_and_utf16_breaks() {
     check(
         r###"
  ok(new Intl.NumberFormat().format(12345.25)==="12,345.25","decimal");
- ok(new Intl.DateTimeFormat("en-US").format(0)==="1/1/1970","date");
+ ok(new Intl.DateTimeFormat("en-US",{timeZone:"UTC"}).format(0)==="1/1/1970","date");
  ok(new Intl.RelativeTimeFormat("en",{numeric:"auto"}).format(-1,"day")==="yesterday","relative");
  ok(new Intl.ListFormat().format(["a","b","c"])==="a, b, and c","list");
  ok(new Intl.Collator("en",{numeric:true}).compare("2","10")<0,"numeric");
@@ -1370,8 +1370,8 @@ fn intl_utc_and_prototype_helpers_ignore_replaced_formatters() {
         r###"
  const f=Intl.DateTimeFormat("en-US",{dateStyle:"full",timeZone:"UTC"});
  ok(f.format===f.format&&f.format(0)==="Thursday, January 1, 1970","weekday");
- ok(new Intl.DateTimeFormat("en",{timeStyle:"short",hour12:false}).format(0)==="00:00","time");
- ok(new Intl.DateTimeFormat("en",{dateStyle:"short"}).format(0)==="1/1/70","short");
+ ok(new Intl.DateTimeFormat("en",{timeStyle:"short",hour12:false,timeZone:"UTC"}).format(0)==="00:00","time");
+ ok(new Intl.DateTimeFormat("en",{dateStyle:"short",timeZone:"UTC"}).format(0)==="1/1/70","short");
  throws("TypeError",()=>Intl.DateTimeFormat("en",{dateStyle:"short",year:"numeric"}));
  throws("RangeError",()=>Intl.DateTimeFormat("en",{timeZone:"Europe/Nowhere"}));
  const z=(timeZone,o,t=1798000000000)=>new Date(t).toLocaleString("en",{timeZone,...o});
@@ -1382,7 +1382,6 @@ fn intl_utc_and_prototype_helpers_ignore_replaced_formatters() {
  ok(z("Asia/Kolkata",{timeStyle:"full"})==="9:56:40 AM India Standard Time","zone in full");
  ok(z("UTC",{timeZoneName:"long",hour:"numeric"})==="4 AM Coordinated Universal Time","UTC");
  ok(Intl.DateTimeFormat("en",{timeZone:"asia/tokyo"}).resolvedOptions().timeZone==="Asia/Tokyo","canonical");
- ok(Intl.DateTimeFormat().resolvedOptions().timeZone==="UTC","default zone");
  throws("TypeError",()=>Intl.DateTimeFormat("en",{dateStyle:"short",timeZoneName:"short"}));
  throws("RangeError",()=>f.format(NaN));
  const bad=()=>{throw Error("replaced")};
@@ -1392,9 +1391,9 @@ fn intl_utc_and_prototype_helpers_ignore_replaced_formatters() {
  }
  String.prototype.toUpperCase=Date.prototype.getUTCDay=Number.prototype.toFixed=bad;
  ok((1234.5).toLocaleString()==="1,234.5","number helper");
- ok(new Date(0).toLocaleDateString("en",{weekday:"short"})==="Thu","date helper");
- ok(new Date(0).toLocaleTimeString()==="12:00:00 AM","time helper");
- ok(new Date(0).toLocaleString()==="1/1/1970, 12:00:00 AM","date and time");
+ ok(new Date(0).toLocaleDateString("en",{weekday:"short",timeZone:"UTC"})==="Thu","date helper");
+ ok(new Date(0).toLocaleTimeString(undefined,{timeZone:"UTC"})==="12:00:00 AM","time helper");
+ ok(new Date(0).toLocaleString(undefined,{timeZone:"UTC"})==="1/1/1970, 12:00:00 AM","date and time");
  ok(new Date(NaN).toLocaleString()==="Invalid Date","invalid date");
  ok("p2".localeCompare("p12","en",{numeric:true})<0,"independent compare");
 "###,
@@ -1431,7 +1430,7 @@ fn intl_first_use_keeps_the_original_builtins() {
  String.prototype.toLowerCase=WeakMap.prototype.get=WeakMap.prototype.set=bad;
  Object.defineProperty(Array.prototype,"0",{set:bad,configurable:true});
  Array.prototype[Symbol.iterator]=bad;
- const s=new Date(0).toLocaleDateString("EN-us",{weekday:"long"});
+ const s=new Date(0).toLocaleDateString("EN-us",{weekday:"long",timeZone:"UTC"});
  ok(s==="Thursday","first use");
  ok(new Intl.NumberFormat("en",{style:"currency",currency:"eur"}).format(9)==="€9.00","captured currency");
  ok(Intl.Collator("en",{sensitivity:"base"}).compare("ABC","abc")===0,"case");
