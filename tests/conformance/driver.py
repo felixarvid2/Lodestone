@@ -8,6 +8,8 @@ import resource
 import secrets
 import signal
 import subprocess
+import sys
+import tempfile
 import time
 
 ELEMENTS = Path(__file__).with_name("elements.js").read_text(encoding="utf-8")
@@ -36,16 +38,20 @@ def alarm(*_):
 
 
 class Session:
-    def __init__(self, binary, port):
+    def __init__(self, binary, port, server=()):
         self.id = secrets.token_hex(16)
         self.element_slot = "__wdElements" + secrets.token_hex(16)
         self.timeout = {"implicit": 0, "pageLoad": 15000, "script": 10000}
         self.command = [binary, str(port)]
+        if server:
+            self.command += ["--server", *server]
         self.proc = None
+        self.errors = None
 
     def start(self):
         self.close()
-        self.proc = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.errors = tempfile.TemporaryFile()
+        self.proc = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors)
 
     def close(self):
         if self.proc is not None:
@@ -54,6 +60,12 @@ class Session:
             self.proc.stdin.close()
             self.proc.stdout.close()
             self.proc = None
+            self.errors.seek(0)
+            text = self.errors.read(MAX_BODY).decode(errors="replace")
+            self.errors.close()
+            sys.stderr.write(text)
+            return text
+        return ""
 
     def call(self, op, **args):
         # Keep the Classic session and timeouts, never a previous WPT realm,
@@ -70,10 +82,10 @@ class Session:
                 raise BrokenPipeError()
             reply = json.loads(line)
         except (BrokenPipeError, TimeoutError, ValueError) as exc:
-            self.close()
+            text = self.close()
             if isinstance(exc, TimeoutError):
                 raise Error(500, "timeout", "page host timed out") from exc
-            raise Error(500, "unknown error", "page host failed") from exc
+            raise Error(500, "unknown error", "page host failed\n" + text[-600:]) from exc
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
         if "error" in reply:
@@ -229,7 +241,7 @@ class Handler(BaseHTTPRequestHandler):
                 invalid("expected capabilities")
             if caps.get("alwaysMatch", {}).get("browserName", "lodestone") != "lodestone":
                 raise Error(500, "session not created", "unsupported browser")
-            server.session = Session(server.binary, server.wpt_port)
+            server.session = Session(server.binary, server.wpt_port, server.wpt_server)
             return {"sessionId": server.session.id, "capabilities": {
                 "browserName": "lodestone", "platformName": "linux",
                 "browserVersion": "0.1.0", "setWindowRect": False,
@@ -331,6 +343,8 @@ def main():
     parser.add_argument("--binary", required=True)
     parser.add_argument("--port", required=True, type=int)
     parser.add_argument("--wpt-port", type=int, default=8000)
+    parser.add_argument("--wpt-server", nargs=2, default=(), metavar=("PLAIN", "SECURE"),
+                        help="all ports of the WPT server, comma separated; the system must know its names")
     args = parser.parse_args()
     if args.port == args.wpt_port or not 0 < args.wpt_port <= 65535:
         parser.error("provide separate driver and WPT ports")
@@ -340,6 +354,7 @@ def main():
     with HTTPServer(("127.0.0.1", args.port), Handler) as server:
         server.session = None
         server.binary, server.wpt_port = args.binary, args.wpt_port
+        server.wpt_server = args.wpt_server
         try:
             server.serve_forever()
         finally:
