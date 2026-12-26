@@ -290,10 +290,10 @@ pub(crate) fn parse_with_quirks(
     match crate::logical::expand(name, &rest) {
         Some(_) if quirk => diags.push(format!("declaration `{written}`: unknown property")),
         None => {
-            let mut parsed = physical_declarations(name, &rest, important, None);
+            let mut parsed = physical_declarations(name, &rest, important);
             if parsed.is_err()
                 && let Some(plain) = crate::quirks::plain_value(name, &rest)
-                && let Ok(decls) = physical_declarations(name, &plain, important, None)
+                && let Ok(decls) = physical_declarations(name, &plain, important)
             {
                 diags.push(format!("declaration `{name}`: valid in quirks mode only"));
                 quirk = true;
@@ -312,13 +312,11 @@ pub(crate) fn parse_with_quirks(
     }
 }
 
-/// The declarations of the physical (or shorthand) property `name`. `size_axis` is the
-/// logical axis for a logical size (see [`parse_property`]).
+/// The declarations of the physical (or shorthand) property `name`.
 fn physical_declarations(
     name: &str,
     rest: &[Token],
     important: bool,
-    size_axis: Option<bool>,
 ) -> Result<Vec<Declaration>, String> {
     // Preserve lazy generated-content attribute reads for simple attr(name).
     // For a type or fallback expand the entire value at computed-value time,
@@ -346,7 +344,6 @@ fn physical_declarations(
                 let pending = Arc::new(PendingValue {
                     property: name.into(),
                     pair_end: None,
-                    size_axis,
                     template,
                 });
                 Ok(props
@@ -363,7 +360,7 @@ fn physical_declarations(
         };
     }
     let mut longhands = Vec::new();
-    parse_property(name, rest, &mut longhands, size_axis)?;
+    parse_property(name, rest, &mut longhands)?;
     Ok(longhands
         .into_iter()
         .map(|(prop, value)| Declaration {
@@ -390,7 +387,7 @@ fn logical_declarations(
                 parsed[i] = parsed[j].clone();
                 continue;
             }
-            let mut decls = physical_declarations(name, &sub.toks, important, sub.size_axis)?;
+            let mut decls = physical_declarations(name, &sub.toks, important)?;
             if let Some(end) = sub.pair_end {
                 for decl in &mut decls {
                     if let DeclKind::Pending(_, value) = &mut decl.kind {

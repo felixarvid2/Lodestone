@@ -852,8 +852,14 @@ fn plan_item(it: &mut Item, f: &Frame, offset: f32) -> Placement {
                 // A column item's stretched width was decided with its cross size, except in a
                 // wrapping column, where the line decides it.
                 if it.stretch_pending {
-                    let sizes =
-                        width_sizes(st, Some(f.area.width), it.cross_pb, None, it.intrinsic);
+                    let sizes = width_sizes(
+                        st,
+                        Some(f.area.width),
+                        it.cross_pb,
+                        None,
+                        it.intrinsic,
+                        it.cross_margins(),
+                    );
                     let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
                     it.cross = clamp_size(f.line_cross - it.cross_margins() - it.cross_pb, limits);
                 }
@@ -1716,7 +1722,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             // An intrinsic size keyword needs the item's content measure (memoized).
             let kw_intr = st.size_keywords.any().then(|| self.content_intrinsic(node));
             intrinsic = kw_intr;
-            let sizes = width_sizes(st, Some(cbw), ph, Some(avail), kw_intr);
+            let sizes = width_sizes(
+                st,
+                Some(cbw),
+                ph,
+                Some(avail),
+                kw_intr,
+                margins.cs.unwrap_or(0.0) + margins.ce.unwrap_or(0.0),
+            );
             let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
             let wants_stretch =
                 align == AlignItems::Stretch && margins.cs.is_some() && margins.ce.is_some();
@@ -1794,25 +1807,23 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if kw && it.intrinsic.is_none() {
             it.intrinsic = Some(self.content_intrinsic(it.node));
         }
+        let main_margins = it.margins.ms.unwrap_or(0.0) + it.margins.me.unwrap_or(0.0);
         let ws = kw.then(|| {
-            let avail = non_negative(
-                area.width
-                    - it.main_pb
-                    - it.margins.ms.unwrap_or(0.0)
-                    - it.margins.me.unwrap_or(0.0),
-            );
-            width_sizes(st, main_base, it.main_pb, Some(avail), it.intrinsic)
+            let avail = non_negative(area.width - it.main_pb - main_margins);
+            width_sizes(
+                st,
+                main_base,
+                it.main_pb,
+                Some(avail),
+                it.intrinsic,
+                main_margins,
+            )
         });
         let main_size = ws.as_ref().map_or_else(|| size(main_prop), |w| w.width);
         let basis = match &st.flex_basis {
             FlexBasis::Content => None,
             FlexBasis::Intrinsic(k) if axis.row => {
-                let avail = non_negative(
-                    area.width
-                        - it.main_pb
-                        - it.margins.ms.unwrap_or(0.0)
-                        - it.margins.me.unwrap_or(0.0),
-                );
+                let avail = non_negative(area.width - it.main_pb - main_margins);
                 it.intrinsic.and_then(|c| {
                     crate::block::keyword_width(
                         k,
@@ -1820,6 +1831,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                         Some(avail),
                         main_base,
                         it.main_pb,
+                        main_margins,
                         st.box_sizing,
                     )
                 })

@@ -850,6 +850,274 @@ fn stretch_robustness() {
     }
 }
 
+// ---------- `stretch` and `stretch()` on the inline axis ----------
+
+#[test]
+fn stretch_fits_the_containing_block_width() {
+    // `stretch` is the containing block's width, less the margins, border and padding.
+    let f = |s: &mut ComputedStyle| {
+        s.size_keywords.width = K::Stretch;
+        s.margin = Edges::all(LPA::Px(5.0));
+        s.padding = Edges::all(LP::Px(2.0));
+        s.border_width = Edges::all(3.0);
+    };
+    // 200 - 10 margins - 4 padding - 6 border = 180.
+    assert_eq!(width_in(200.0, SHORT, f), 180.0);
+    // The keyword overrides a specified width rather than adding to it.
+    let g = |s: &mut ComputedStyle| {
+        s.size_keywords.width = K::Stretch;
+        s.width = LPA::Px(500.0);
+    };
+    assert_eq!(width_in(200.0, SHORT, g), 200.0);
+}
+
+#[test]
+fn stretch_function_width_takes_its_argument_less_margins_and_edges() {
+    // A percentage margin resolves against the containing block width (10% of 200 = 20).
+    let f = |s: &mut ComputedStyle| {
+        s.size_keywords.width = K::StretchLp(LP::Px(140.0));
+        s.margin.right = LPA::Percent(10.0);
+    };
+    assert_eq!(width_in(200.0, SHORT, f), 120.0);
+    // A negative margin adds space; the content box is not shrunk below zero.
+    let g = |s: &mut ComputedStyle| {
+        s.size_keywords.width = K::StretchLp(LP::Px(50.0));
+        s.margin.left = LPA::Px(-50.0);
+        s.border_width.left = 100.0;
+    };
+    assert_eq!(width_in(200.0, SHORT, g), 0.0);
+    // `box-sizing` does not change the stretch-fit size.
+    for sizing in [BoxSizing::ContentBox, BoxSizing::BorderBox] {
+        let h = |s: &mut ComputedStyle| {
+            s.size_keywords.width = K::StretchLp(LP::Px(100.0));
+            s.padding.right = LP::Px(20.0);
+            s.box_sizing = sizing;
+        };
+        assert_eq!(width_in(200.0, SHORT, h), 80.0, "{sizing:?}");
+    }
+    // A percentage argument is of the containing block width.
+    let i = |s: &mut ComputedStyle| {
+        s.size_keywords.width = K::StretchLp(LP::Percent(25.0));
+    };
+    assert_eq!(width_in(200.0, SHORT, i), 50.0);
+}
+
+#[test]
+fn min_and_max_stretch_width_clamp() {
+    // `max-width: stretch` caps a 500px width at the wrapper width.
+    let f = |s: &mut ComputedStyle| {
+        s.width = LPA::Px(500.0);
+        s.size_keywords.max_width = K::Stretch;
+    };
+    assert_eq!(width_in(100.0, SHORT, f), 100.0);
+    // `min-width: stretch(150px)` floors a short box.
+    let g = |s: &mut ComputedStyle| {
+        s.width = LPA::Px(10.0);
+        s.size_keywords.min_width = K::StretchLp(LP::Px(150.0));
+    };
+    assert_eq!(width_in(200.0, SHORT, g), 150.0);
+    // A cap with percentage: 25% of the 200px containing block.
+    let h = |s: &mut ComputedStyle| {
+        s.width = LPA::Px(500.0);
+        s.size_keywords.max_width = K::StretchLp(LP::Percent(25.0));
+    };
+    assert_eq!(width_in(200.0, SHORT, h), 50.0);
+}
+
+#[test]
+fn stretch_width_is_auto_in_an_intrinsic_contribution() {
+    // A shrink-to-fit inline-block has no definite containing block width for its child: the
+    // child's `stretch` (and a percentage `stretch()`) acts as `auto`, so the inline-block is
+    // as wide as the child's content.
+    for (kw, want) in [
+        (K::Stretch, 72.0),
+        (K::StretchLp(LP::Percent(50.0)), 72.0),
+        // A length argument needs no containing block width.
+        (K::StretchLp(LP::Px(90.0)), 90.0),
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let ib = d.el(
+            body,
+            "span",
+            ComputedStyle {
+                display: Display::InlineBlock,
+                ..ComputedStyle::default()
+            },
+        );
+        let child = d.el(
+            ib,
+            "div",
+            ComputedStyle {
+                size_keywords: lode_css::SizeKeywords {
+                    width: kw.clone(),
+                    ..Default::default()
+                }
+                .into(),
+                ..block()
+            },
+        );
+        d.text(child, SHORT);
+        let t = d.layout();
+        let w = get_any(&t, ib).dimensions.content.width;
+        assert_eq!(w, want, "{kw:?}");
+    }
+}
+
+#[test]
+fn stretch_width_on_an_inline_block_and_a_table() {
+    // An inline-block in a 200px line: `stretch(50%)` is 100px.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let wrap = d.el(
+        body,
+        "section",
+        ComputedStyle {
+            width: LPA::Px(200.0),
+            ..block()
+        },
+    );
+    let ib = d.el(
+        wrap,
+        "span",
+        ComputedStyle {
+            display: Display::InlineBlock,
+            size_keywords: lode_css::SizeKeywords {
+                width: K::StretchLp(LP::Percent(50.0)),
+                min_width: K::StretchLp(LP::Px(20.0)),
+                ..Default::default()
+            }
+            .into(),
+            ..ComputedStyle::default()
+        },
+    );
+    d.text(ib, SHORT);
+    let table = d.el(
+        wrap,
+        "table",
+        ComputedStyle {
+            display: Display::Table,
+            size_keywords: lode_css::SizeKeywords {
+                width: K::StretchLp(LP::Px(120.0)),
+                ..Default::default()
+            }
+            .into(),
+            ..block()
+        },
+    );
+    let row = d.el(
+        table,
+        "tr",
+        ComputedStyle {
+            display: Display::TableRow,
+            ..ComputedStyle::default()
+        },
+    );
+    let cell = d.el(
+        row,
+        "td",
+        ComputedStyle {
+            display: Display::TableCell,
+            ..ComputedStyle::default()
+        },
+    );
+    d.text(cell, SHORT);
+    let t = d.layout();
+    assert_eq!(get_any(&t, ib).dimensions.content.width, 100.0);
+    assert_eq!(get(&t, table).dimensions.content.width, 120.0);
+}
+
+#[test]
+fn stretch_width_on_flex_and_grid_items_and_out_of_flow_boxes() {
+    // A flex item and a grid item: `stretch` fills the 200px container less its margins.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let flex = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            display: Display::Flex,
+            width: LPA::Px(200.0),
+            ..block()
+        },
+    );
+    let item = d.el(
+        flex,
+        "div",
+        ComputedStyle {
+            flex_shrink: 0.0,
+            margin: Edges {
+                left: LPA::Px(10.0),
+                right: LPA::Px(10.0),
+                ..Edges::all(LPA::Px(0.0))
+            },
+            size_keywords: lode_css::SizeKeywords {
+                width: K::Stretch,
+                ..Default::default()
+            }
+            .into(),
+            ..block()
+        },
+    );
+    d.text(item, SHORT);
+    let grid = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            display: Display::Grid,
+            width: LPA::Px(200.0),
+            ..block()
+        },
+    );
+    let cell = d.el(
+        grid,
+        "div",
+        ComputedStyle {
+            justify_self: Some(lode_css::AlignItems::Stretch),
+            margin: Edges {
+                left: LPA::Px(10.0),
+                right: LPA::Px(10.0),
+                ..Edges::all(LPA::Px(0.0))
+            },
+            size_keywords: lode_css::SizeKeywords {
+                width: K::StretchLp(LP::Percent(50.0)),
+                ..Default::default()
+            }
+            .into(),
+            ..block()
+        },
+    );
+    d.text(cell, SHORT);
+    let t = d.layout();
+    assert_eq!(get(&t, item).dimensions.content.width, 180.0);
+    assert_eq!(get(&t, cell).dimensions.content.width, 80.0);
+    // Absolutely positioned in a 300px containing block: `stretch(50%)` is 150px.
+    let f = |s: &mut ComputedStyle| s.size_keywords.width = K::StretchLp(LP::Percent(50.0));
+    assert_eq!(abs_width_in(300.0, 80.0, f), 150.0);
+}
+
+#[test]
+fn stretch_width_robustness() {
+    // Hostile values resolve without panicking and stay finite.
+    for f in [
+        K::Stretch,
+        K::StretchLp(LP::Px(0.0)),
+        K::StretchLp(LP::Px(1e30)),
+        K::StretchLp(LP::Px(-1e30)),
+        K::StretchLp(LP::Percent(1e30)),
+    ] {
+        let h = |s: &mut ComputedStyle| {
+            s.size_keywords.width = f.clone();
+            s.size_keywords.min_width = f.clone();
+            s.size_keywords.max_width = f.clone();
+            s.margin.left = LPA::Px(1e30);
+            s.margin.right = LPA::Px(1e30);
+        };
+        let w = width_in(200.0, SHORT, h);
+        assert!(w.is_finite() && w >= 0.0);
+    }
+}
+
 #[test]
 fn grid_min_content_width_counts_a_definite_item_width() {
     // A grid item's content-based minimum size is its specified size suggestion when it has

@@ -95,6 +95,7 @@ pub(crate) fn outer(style: &ComputedStyle, content: impl Fn() -> Intrinsic) -> I
         edges,
         None,
         style.size_keywords.any().then(&content),
+        margins,
     );
     let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
     let inner = match sizes.width {

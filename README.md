@@ -345,9 +345,10 @@ and highlighting does not change it.
   item's percentage height, `justify-content` and stacking-axis `stretch` and `last baseline`
   there, and lane sizing from the final placement, are not supported; a `grid-lanes` row subgrid (`grid-template-rows: subgrid`) takes the parent's rows as
   its lanes, at the parent's gap and merged line names, its items contributing per track and its
-  auto inline size stretched over its lane run). `stretch` and `stretch()` size the
-  block axis (`height`, `min-height`, `max-height`, also through `block-size`) but not the inline
-  axis (`width: stretch` and `width: stretch()` are invalid). `@media` has `update` (fast),
+  auto inline size stretched over its lane run). `stretch` and `stretch()` size both axes
+  (`width`, `min-width`, `max-width` and the logical inline forms, and `height`, `min-height`,
+  `max-height` and the logical block forms); in a vertical writing mode a box with a size keyword
+  is laid out horizontally. `@media` has `update` (fast),
   `display-mode` (browser), `prefers-reduced-transparency` (no-preference) and `scripting`
   (`enabled` or `none` from the document's scripting flag, including each frame's sandbox;
   `initial-only` never matches). See the roadmap for the full list.

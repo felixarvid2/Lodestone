@@ -6025,7 +6025,7 @@ that grows past about 800 changed lines.
   `anchor-size()` as a fallback argument stays unsupported. Tests in `lode-css/tests/anchor.rs`,
   `lode-layout/src/tests/anchor.rs` and `lodestone/tests/anchor_position.rs`; docs, security
   model, README and `features.toml` updated.
-- [ ] `stretch` and `stretch()` on the inline-size properties
+- [x] `stretch` and `stretch()` on the inline-size properties
   Accept `stretch` and `stretch(<length-percentage>)` on `width`, `min-width`, `max-width`,
   `inline-size`, `min-inline-size` and `max-inline-size` (CSS Box Sizing 3 §3.2, Box Sizing 4
   §4.2): the stretch-fit size is the containing block's width minus margins and box edges, a
@@ -6033,6 +6033,16 @@ that grows past about 800 changed lines.
   and boxes without a definite containing block width keep `auto`; vertical writing modes stay
   documented. Tests in `lode-css`, `lode-layout` and `lodestone`; update docs and the feature
   note.
+  Done (wave 62): `stretch()` now parses on both axes (the axis-only `size_axis` plumbing is
+  gone), and layout resolves it as the argument (a percentage of the containing block width)
+  minus margins and box edges, floored at zero, in `keyword_width` and `replaced`, `table`,
+  `inline-block`, flex, grid, out-of-flow and intrinsic paths; `stretch` and percentage
+  `stretch()` stay `auto` without a definite containing block width, length arguments resolve,
+  and min/max width floors and caps work as on the block axis. Tests in `lode-css/tests/css.rs`,
+  `lode-css/tests/logical.rs`, `lode-layout/src/tests/size_keywords.rs`,
+  `lode-layout/src/tests/replaced.rs` and `lodestone/tests/size_keywords.rs`; README, roadmap,
+  security model and `features.toml` updated. Vertical writing modes with a size keyword are
+  still laid out horizontally (documented).
 - [ ] `url()` image sources in `mask-image`
   Support `url()` sources in `mask-image` and the `mask` shorthand (CSS Masking 1 §6), loaded
   through the existing image loader, policy checks and decode limits and painted with

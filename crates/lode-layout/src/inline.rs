@@ -967,6 +967,7 @@ pub(crate) fn atomic_width<T: TextSystem>(
         edges,
         Some(available),
         style.size_keywords.any().then(|| engine.atomic_content(a)),
+        margins,
     );
     let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
     // With `aspect-ratio` and a definite height an auto width follows from the height (CSS Box
