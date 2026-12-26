@@ -54,7 +54,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use lode_css::{ComputedStyle, ImageOrientation, SizeKeyword};
+use lode_css::{BoxSizing, ComputedStyle, ImageOrientation, SizeKeyword};
 use lode_image::DecodedImage;
 
 use crate::block::{content_size, horizontal_edges, size_limits};
@@ -494,10 +494,18 @@ pub(crate) fn used_size_in(
     let hedges = horizontal_edges(style, pct_base);
     let vedges = crate::aspect::vertical_edges(style, pct_base);
     let k = &style.size_keywords;
-    // `stretch`: what the containing block has room for.
+    let hm = margins(style, pct_base);
+    // `stretch` / `stretch(L)`: the containing block's width (or the argument) minus the
+    // margins and box edges (CSS Box Sizing 4 §4.2).
     let stretch = |kw: &SizeKeyword| {
-        let room = cbw.filter(|_| *kw == SizeKeyword::Stretch)?;
-        Some(crate::block::stretch_width(style, room))
+        let base = match *kw {
+            SizeKeyword::Stretch => cbw?,
+            SizeKeyword::StretchLp(ref l) => {
+                content_size(&crate::block::lp_to_lpa(l), cbw, 0.0, BoxSizing::ContentBox)?
+            }
+            _ => return None,
+        };
+        Some(non_negative(finite(base - hm - hedges)))
     };
     let w_spec =
         stretch(&k.width).or_else(|| content_size(&style.width, cbw, hedges, style.box_sizing));

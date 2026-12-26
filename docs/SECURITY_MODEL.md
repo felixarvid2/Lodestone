@@ -339,6 +339,8 @@ In place or being built:
     Division by zero is invalid. Inside `calc-size()` the `<calc-sum>` has the same 16-level and
     64-term caps, a nested `calc-size()` basis is at most 8 deep (`MAX_CALC_SIZE_DEPTH`, also
     checked while layout resolves a basis), and resolved values are clamped to ±1e7 px.
+    `stretch(<length-percentage>)` parses its argument with the same length and `calc()` caps; the
+    resolved stretch-fit size is floored at zero and clamped to `MAX_COORD` (1e9 px).
   - Custom properties and `var()`:
     - 65 536 tokens per substituted value;
     - `var()` nested in fallbacks: 32;

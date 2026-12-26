@@ -273,9 +273,6 @@ pub(crate) struct PendingValue {
     pub(crate) property: Box<str>,
     /// Side of a logical pair to extract after validating the whole substituted value.
     pub(crate) pair_end: Option<bool>,
-    /// For a logical size whose physical name does not say which axis it maps to (a
-    /// `vertical-rl` `block-size` maps to `width`): whether the value is on the block axis.
-    pub(crate) size_axis: Option<bool>,
     pub(crate) template: VarTemplate,
 }
 
@@ -2224,7 +2221,7 @@ fn substitute_and_parse(
                 // CSS-wide keywords must stand alone. One invalid side invalidates both.
                 if [a,b].iter().any(|side|matches!(side, [token] if crate::properties::wide_keyword(token).is_some())){return None;}
                 let (selected, other) = if end { (*b, *a) } else { (*a, *b) };
-                parse_property(&pending.property, other, &mut longhands, pending.size_axis).ok()?;
+                parse_property(&pending.property, other, &mut longhands).ok()?;
                 longhands.clear();
                 selected
             }
@@ -2233,13 +2230,7 @@ fn substitute_and_parse(
     } else {
         out.as_slice()
     };
-    parse_property(
-        &pending.property,
-        selected,
-        &mut longhands,
-        pending.size_axis,
-    )
-    .ok()?;
+    parse_property(&pending.property, selected, &mut longhands).ok()?;
     Some(longhands)
 }
 

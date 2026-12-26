@@ -150,21 +150,13 @@ pub(crate) fn flow_index(mode: WritingMode, dir: Direction) -> usize {
 pub(crate) struct Sub {
     pub names: [String; FLOWS],
     pub toks: Vec<Token>,
-    /// For a logical size: whether its value is on the block axis (`stretch` is valid only
-    /// there, whichever physical property it maps to).
-    pub size_axis: Option<bool>,
     pub pair_end: Option<bool>,
 }
 
-fn map<F: Fn(WritingMode, Direction) -> String>(
-    f: F,
-    toks: &[Token],
-    size_axis: Option<bool>,
-) -> Sub {
+fn map<F: Fn(WritingMode, Direction) -> String>(f: F, toks: &[Token]) -> Sub {
     Sub {
         names: FLOW_ORDER.map(|(m, d)| f(m, d)),
         toks: toks.to_vec(),
-        size_axis,
         pair_end: None,
     }
 }
@@ -232,7 +224,6 @@ pub(crate) fn expand(name: &str, toks: &[Token]) -> Option<Result<Vec<Sub>, Stri
                 format!("{prefix}{axis}")
             },
             toks,
-            Some(!inline),
         )]));
     }
     // `overflow-inline` / `overflow-block` name the axes: x/y under a horizontal writing mode
@@ -253,7 +244,6 @@ pub(crate) fn expand(name: &str, toks: &[Token]) -> Option<Result<Vec<Sub>, Stri
                 format!("overflow-{axis}")
             },
             toks,
-            None,
         )]));
     }
     // `overscroll-behavior-inline` / `overscroll-behavior-block` name the axes like
@@ -274,7 +264,6 @@ pub(crate) fn expand(name: &str, toks: &[Token]) -> Option<Result<Vec<Sub>, Stri
                 format!("overscroll-behavior-{axis}")
             },
             toks,
-            None,
         )]));
     }
     // A corner (`border-start-start-radius`, ...): the first keyword is the block side and the
@@ -302,7 +291,6 @@ pub(crate) fn expand(name: &str, toks: &[Token]) -> Option<Result<Vec<Sub>, Stri
                 format!("border-{vertical}-{horizontal}-radius")
             },
             toks,
-            None,
         )]));
     }
     let (base, rest) = [
@@ -341,7 +329,6 @@ pub(crate) fn expand(name: &str, toks: &[Token]) -> Option<Result<Vec<Sub>, Stri
                 physical(base, side, suffix)
             },
             toks,
-            None,
         )
     };
     if let Some(end) = pos {

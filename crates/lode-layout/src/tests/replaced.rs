@@ -70,6 +70,33 @@ fn rotated_image() -> Arc<DecodedImage> {
 }
 
 #[test]
+fn stretch_width_sizes_a_replaced_box() {
+    let image = image(10, 10);
+    // `stretch(25%)` of the 400px paragraph, with the margins off the argument.
+    let b = image_box(Arc::clone(&image), |s| {
+        s.size_keywords.width = lode_css::SizeKeyword::StretchLp(LP::Percent(25.0));
+        s.margin.left = LPA::Px(10.0);
+        s.margin.right = LPA::Px(10.0);
+    });
+    assert_eq!(size_of(&b), (80.0, 80.0));
+    // `stretch` fills the paragraph less the horizontal margins and edges.
+    let b = image_box(Arc::clone(&image), |s| {
+        s.size_keywords.width = lode_css::SizeKeyword::Stretch;
+        s.padding.left = LP::Px(10.0);
+        s.padding.right = LP::Px(10.0);
+        s.margin.left = LPA::Px(20.0);
+        s.margin.right = LPA::Px(20.0);
+    });
+    assert_eq!(size_of(&b), (340.0, 340.0));
+    // `max-width: stretch(50%)` caps a wider width at half the paragraph.
+    let b = image_box(Arc::clone(&image), |s| {
+        s.size_keywords.max_width = lode_css::SizeKeyword::StretchLp(LP::Percent(50.0));
+        s.width = LPA::Px(300.0);
+    });
+    assert_eq!(size_of(&b), (200.0, 200.0));
+}
+
+#[test]
 fn image_orientation_none_uses_the_pixels_and_size_as_stored() {
     let image = rotated_image();
     // `from-image` is the initial value: the upright image, 2 x 4.

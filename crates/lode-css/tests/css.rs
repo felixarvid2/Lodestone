@@ -6546,27 +6546,45 @@ fn stretch_parses_on_the_block_axis() {
 }
 
 #[test]
-fn stretch_on_the_inline_axis_and_its_invalid_forms() {
-    assert_eq!(
-        one("width: stretch").size_keywords.width,
-        SizeKeyword::Stretch
-    );
-    // The inline axis has no `stretch()`.
-    for p in ["width", "min-width", "max-width", "inline-size"] {
-        for v in ["stretch(10px)", "stretch(25%)"] {
-            let s = one(&format!("{p}: 7px; {p}: {v}"));
-            let stored = match p {
-                "width" | "inline-size" => (s.width, s.size_keywords.width.clone()),
-                "min-width" => (s.min_width, s.size_keywords.min_width.clone()),
-                _ => (s.max_width, s.size_keywords.max_width.clone()),
-            };
-            assert_eq!(
-                stored,
-                (LengthPercentageAuto::Px(7.0), SizeKeyword::None),
-                "{p}: {v}"
-            );
+fn stretch_parses_on_the_inline_axis_and_its_invalid_forms() {
+    let k = |p: &str, v: &str| {
+        let s = one(&format!("{p}: {v}"));
+        match p {
+            "width" | "inline-size" => (s.width, s.size_keywords.width.clone()),
+            "min-width" | "min-inline-size" => (s.min_width, s.size_keywords.min_width.clone()),
+            _ => (s.max_width, s.size_keywords.max_width.clone()),
         }
+    };
+    for p in [
+        "width",
+        "min-width",
+        "max-width",
+        "inline-size",
+        "min-inline-size",
+        "max-inline-size",
+    ] {
+        assert_eq!(
+            k(p, "stretch"),
+            (LengthPercentageAuto::Auto, SizeKeyword::Stretch),
+            "{p}"
+        );
+        assert_eq!(
+            k(p, "STRETCH( 25% )"),
+            (
+                LengthPercentageAuto::Auto,
+                SizeKeyword::StretchLp(LengthPercentage::Percent(25.0))
+            ),
+            "{p}"
+        );
+        assert!(matches!(
+            k(p, "stretch(calc(10px + 5%))").1,
+            SizeKeyword::StretchLp(LengthPercentage::Calc(_))
+        ));
     }
+    // A later value replaces the keyword.
+    let s = one("width: stretch; width: 10px");
+    assert_eq!(s.size_keywords.width, SizeKeyword::None);
+    assert_eq!(s.width, LengthPercentageAuto::Px(10.0));
     for bad in [
         "stretch()",
         "stretch(auto)",
@@ -6576,13 +6594,12 @@ fn stretch_on_the_inline_axis_and_its_invalid_forms() {
         "stretch(1px, 2px)",
         "stretch, 10px",
         "-webkit-stretch",
-        "stretch()",
     ] {
-        assert_eq!(
-            one(&format!("height: 3px; height: {bad}")).height,
-            LengthPercentageAuto::Px(3.0),
-            "{bad}"
-        );
+        let s = one(&format!(
+            "height: 3px; width: 4px; height: {bad}; width: {bad}"
+        ));
+        assert_eq!(s.height, LengthPercentageAuto::Px(3.0), "{bad}");
+        assert_eq!(s.width, LengthPercentageAuto::Px(4.0), "{bad}");
     }
 }
 
@@ -6593,6 +6610,11 @@ fn stretch_serializes_as_computed() {
     assert_eq!(get("height"), "stretch");
     assert_eq!(get("min-height"), "stretch(32px)");
     assert_eq!(get("max-height"), "stretch(10%)");
+    let s = one("width: stretch; min-width: stretch(2em); max-width: stretch(10%)");
+    let get = |name| computed_property_value(&s, name, None).unwrap();
+    assert_eq!(get("width"), "stretch");
+    assert_eq!(get("min-width"), "stretch(32px)");
+    assert_eq!(get("max-width"), "stretch(10%)");
 }
 
 #[test]
@@ -8876,20 +8898,30 @@ fn stretch_robustness() {
         "stretch(calc(1px +",
         "stretch(\u{0})",
     ] {
-        let s = one(&format!("height: 3px; height: {bad}"));
+        let s = one(&format!(
+            "height: 3px; width: 4px; height: {bad}; width: {bad}"
+        ));
         assert_eq!(s.height, LengthPercentageAuto::Px(3.0), "{bad:?}");
+        assert_eq!(s.width, LengthPercentageAuto::Px(4.0), "{bad:?}");
     }
     // Deeply nested `calc()` is bounded, not a stack overflow.
-    let deep = format!(
-        "height: stretch({}1px{})",
-        "calc(".repeat(10_000),
-        ")".repeat(10_000)
-    );
-    let s = one(&deep);
-    if let SizeKeyword::StretchLp(LengthPercentage::Px(px)) = s.size_keywords.height {
-        assert!(px.is_finite());
+    for p in ["height", "width"] {
+        let deep = format!(
+            "{p}: stretch({}1px{})",
+            "calc(".repeat(10_000),
+            ")".repeat(10_000)
+        );
+        let s = one(&deep);
+        let got = match p {
+            "height" => s.size_keywords.height.clone(),
+            _ => s.size_keywords.width.clone(),
+        };
+        if let SizeKeyword::StretchLp(LengthPercentage::Px(px)) = got {
+            assert!(px.is_finite());
+        }
+        assert!(matches!(s.height, LengthPercentageAuto::Auto));
+        assert!(matches!(s.width, LengthPercentageAuto::Auto));
     }
-    assert!(matches!(s.height, LengthPercentageAuto::Auto));
 }
 
 // ---------- hanging-punctuation ----------

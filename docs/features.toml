@@ -308,7 +308,7 @@ note = "`none | strict | content | [ [size | inline-size] || layout || style || 
 [[category.feature]]
 name = "`width`, `height`, `min-*`, `max-*`, `box-sizing`"
 status = "supported"
-note = "For block boxes; `stretch` and `stretch()` size the block axis (`height`, `min-height`, `max-height`, also through `block-size`) but are invalid on `width` / `inline-size`"
+note = "For block boxes; `stretch` and `stretch()` size both axes (`width`, `min-width`, `max-width`, `height`, `min-height`, `max-height`, and the logical `inline-size` / `block-size` forms): the containing block's size in the axis (or the argument) minus margins, border and padding, with percentages of the containing block; in a vertical writing mode a box with a size keyword is laid out horizontally"
 demo = "boxmodel"
 
 [[category.feature]]

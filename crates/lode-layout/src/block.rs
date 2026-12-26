@@ -2705,14 +2705,17 @@ pub(crate) fn lp_to_lpa(v: &LengthPercentage) -> LengthPercentageAuto {
 /// An intrinsic size keyword as a content-box width (CSS Box Sizing 3 §2.1; `c` is the content
 /// box's min-/max-content width, which already excludes padding and border, so `box-sizing` only
 /// matters for the `L` of `fit-content(L)`). `avail` is the space left in the containing block
-/// for `fit-content`; without one (intrinsic contributions) it and `fit-content(%)` against an
-/// unknown `base` act as `auto` (`None`).
+/// for `fit-content` and `stretch`; without one (intrinsic contributions) they and percentages
+/// against an unknown `base` act as `auto` (`None`). `margins` is the resolved left and right
+/// margin of the box, taken off the `stretch(L)` argument (CSS Box Sizing 4 §4.2: `box-sizing`
+/// does not change the stretch-fit size).
 pub(crate) fn keyword_width(
     kw: &SizeKeyword,
     c: Intrinsic,
     avail: Option<f32>,
     base: Option<f32>,
     edges: f32,
+    margins: f32,
     sizing: BoxSizing,
 ) -> Option<f32> {
     let fit = |limit: f32| finite(c.max.min(c.min.max(limit)));
@@ -2727,10 +2730,23 @@ pub(crate) fn keyword_width(
             content_size(&lp_to_lpa(l), base, edges, sizing).unwrap_or(0.0)
         )),
         SizeKeyword::Stretch => avail.map(|a| non_negative(finite(a))),
-        // The parser rejects it on this axis.
-        SizeKeyword::StretchLp(_) => None,
+        SizeKeyword::StretchLp(l) => stretch_lp_width(l, base, edges, margins),
         SizeKeyword::CalcSize(cs) => calc_size_width(cs, c, avail, base, edges, sizing, 0),
     }
+}
+
+/// `stretch(<length-percentage>)` as a content-box width: the argument (a percentage of the
+/// containing block width `base`), less the resolved `margins` and box `edges`, floored at
+/// zero (CSS Box Sizing 4 §4.2). `None` when a percentage has no containing block width to
+/// resolve against.
+pub(crate) fn stretch_lp_width(
+    l: &LengthPercentage,
+    cbw: Option<f32>,
+    edges: f32,
+    margins: f32,
+) -> Option<f32> {
+    let size = content_size(&lp_to_lpa(l), cbw, 0.0, BoxSizing::ContentBox)?;
+    Some(non_negative(finite(size - margins - edges)))
 }
 
 /// A `calc-size()` as a content-box width (CSS Values 5 §10.5): the basis is the keyword
@@ -2784,10 +2800,11 @@ pub(crate) fn width_sizes(
     edges: f32,
     avail: Option<f32>,
     c: Option<Intrinsic>,
+    margins: f32,
 ) -> WidthSizes {
     let one = |v: LengthPercentageAuto, kw: &SizeKeyword| match (kw, c) {
         (SizeKeyword::None, _) => content_size(&v, base, edges, style.box_sizing),
-        (kw, Some(c)) => keyword_width(kw, c, avail, base, edges, style.box_sizing),
+        (kw, Some(c)) => keyword_width(kw, c, avail, base, edges, margins, style.box_sizing),
         (_, None) => None,
     };
     let k = &style.size_keywords;
@@ -2965,7 +2982,8 @@ fn horizontal(
     let edges = pl + pr + bl + br;
     // `fit-content` fills the space left by the margins (auto ones count 0).
     let avail = non_negative(cbw - edges - ml.unwrap_or(0.0) - mr.unwrap_or(0.0));
-    let mut sizes = width_sizes(style, Some(cbw), edges, Some(avail), intr);
+    let margins = ml.unwrap_or(0.0) + mr.unwrap_or(0.0);
+    let mut sizes = width_sizes(style, Some(cbw), edges, Some(avail), intr, margins);
     // `aspect-ratio` with an auto width and a definite height: the width follows from the ratio
     // (CSS Box Sizing 4 §5.1), also for a block-level box in normal flow.
     if sizes.width.is_none()
@@ -3246,6 +3264,7 @@ fn float_width<T: TextSystem>(
             .size_keywords
             .any()
             .then(|| engine.box_intrinsic(child)),
+        margins,
     );
     // A replaced element's width follows the replaced sizing rules (CSS 2.2 §10.3.2).
     if let Some(r) = child.replaced() {
@@ -4575,7 +4594,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             resolve_margin(&style.margin.right, cb.width).unwrap_or(0.0),
         );
         let margins = ml + mr;
-        let sizes = width_sizes(style, Some(cb.width), edges, None, None);
+        let sizes = width_sizes(style, Some(cb.width), edges, None, None, margins);
         let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
         let own = || {
             self.fits_content(child, cb)
@@ -6310,17 +6329,22 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 (None, None) => static_room.unwrap_or(cbw - static_left) - rest,
             })
         };
+        let abs_margins = ml.unwrap_or(0.0) + mr.unwrap_or(0.0);
         let keyword = |kw: &SizeKeyword| {
-            intrinsic.and_then(|c| {
-                keyword_width(
-                    kw,
-                    c,
-                    Some(keyword_avail()),
-                    Some(cbw),
-                    hedges,
-                    style.box_sizing,
-                )
-            })
+            // The stretch-fit keywords do not use the content measure.
+            let c = match kw {
+                SizeKeyword::Stretch | SizeKeyword::StretchLp(_) => Intrinsic::default(),
+                _ => intrinsic?,
+            };
+            keyword_width(
+                kw,
+                c,
+                Some(keyword_avail()),
+                Some(cbw),
+                hedges,
+                abs_margins,
+                style.box_sizing,
+            )
         };
         let width_value = wsz(&style.width).or_else(|| keyword(&k.width));
         let shrink = |available: f32| {

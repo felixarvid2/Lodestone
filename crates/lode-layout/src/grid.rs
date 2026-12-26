@@ -2701,7 +2701,14 @@ fn used_width(it: &GItem, area_w: f32) -> f32 {
         return avail;
     }
     let keywords = st.size_keywords.any().then_some(it.intr);
-    let sizes = width_sizes(st, Some(area_w), it.ph, Some(avail), keywords);
+    let sizes = width_sizes(
+        st,
+        Some(area_w),
+        it.ph,
+        Some(avail),
+        keywords,
+        it.margin_sum(1, 3),
+    );
     let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
     let w = match sizes.width {
         Some(w) => w,

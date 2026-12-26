@@ -505,7 +505,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   with `stretch` available on both axes in block layout. `interpolate-size: numeric-only | allow-keywords` is
   inherited, parsed, computed and serialized. Transitions (`lode_css::transition`, CSS Transitions
   1 / CSS Box Sizing 4 §7.2, §7.3) interpolate sizing values: a `<length-percentage>` and a sizing
-  keyword (`auto`, `min-content`, `max-content`, `fit-content`; `stretch` on the block axis) go
+  keyword (`auto`, `min-content`, `max-content`, `fit-content`, `stretch`) go
   through `calc-size()` when the after-change style has `interpolate-size: allow-keywords`, while
   `numeric-only` keeps them discrete (a half-way flip with `transition-behavior: allow-discrete`).
   A `calc-size()` interpolates with a `<length-percentage>` or a compatible keyword /
@@ -2438,22 +2438,24 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   height resolves against the height before these keywords clamp it (there is no second layout).
   `flex-basis` and `flex` accept the intrinsic keywords and `fit-content(L)`. Rows use
   the measured inline widths and columns use the measured block content size.
-- `stretch` and `stretch(<length-percentage>)` on `height`, `min-height` and `max-height` (and
-  through the logical `block-size` forms; CSS Box Sizing 3 §3.2, Box Sizing 4 §4.2):
-  **Implemented for block boxes in normal flow.** The stretch-fit size is the argument (or the
-  containing block's height) minus the margins, border and padding, floored at zero (the inner
-  size is never negative); `box-sizing` does not change it, a percentage is of the containing
-  block's height, and a margin that would be adjoining to the parent's if its sizing properties
-  were initial is treated as zero (a box in a block formatting context subtracts all of them).
-  On `min-height` the size is a floor and on `max-height` a cap; an indefinite containing block
-  height leaves the property `auto`. It applies to the block axis of a box in normal flow, the
-  root, a float and a block-level table (as that table's minimum height). Flex items, grid items,
-  table cells, out-of-flow boxes and `inline-block` boxes treat it as `auto` / `0` / `none` (their
-  own layout algorithm decides the size). **Not
-  supported:** `width`, `min-width`, `max-width` and `inline-size` (`stretch` and `stretch()`
-  are invalid there; for a block in normal flow `auto` is already the stretch-fit inline size).
-  `stretch()` in a vertical writing mode is not supported (a vertical box with a size keyword is
-  laid out horizontally).
+- `stretch` and `stretch(<length-percentage>)` on `width`, `min-width`, `max-width`, `height`,
+  `min-height`, `max-height` and their logical `inline-size` / `block-size` forms (CSS Box Sizing 3
+  §3.2, Box Sizing 4 §4.2): **Implemented on both axes.** The stretch-fit size is the argument
+  (or the containing block's size in the axis) minus the margins, border and padding, floored at
+  zero (the inner size is never negative); `box-sizing` does not change it, a percentage is of the
+  containing block's size in the axis, and a block-axis margin that would be adjoining to the
+  parent's if its sizing properties were initial is treated as zero (a box in a block formatting
+  context subtracts all of them). On `min-*` the size is a floor and on `max-*` a cap; an
+  indefinite containing block size leaves `stretch` and percentage `stretch()` `auto` (a length
+  argument still resolves; an intrinsic contribution treats `stretch` the same way). On the block
+  axis it applies to a box in normal flow, the root, a float and a block-level table (as that
+  table's minimum height); flex items, grid items, table cells, out-of-flow boxes and
+  `inline-block` boxes treat it as `auto` / `0` / `none` (their own algorithm decides the size).
+  On the inline axis it applies to width and the width limits through the ordinary box sizing of
+  block boxes, floats, `inline-block` and other atomic inlines, flex and grid items, out-of-flow
+  boxes, replaced elements and block-level tables (table cells size through the table algorithm).
+  **Not supported:** a vertical writing mode with a size keyword (the vertical box is laid out
+  horizontally).
 - `visibility: visible | hidden | collapse`: **Implemented**. Inherited;
   `collapse` computes to `collapse`, paints like `hidden`, and on flex items (CSS Flexbox 1 §4.4)
   removes the item from the main axis and from rendering (including descendants with
