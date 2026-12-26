@@ -10,7 +10,7 @@
 // arrays, the adoptedStyleSheets target, a rule's inner style declaration)
 // reach only built-ins from `P`: state records and internal arrays have no
 // prototype, and no method is called on them (see JS_BINDINGS.md).
-installFeatures=>(function (P, share, split, adopt, linkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText,importFields,scopeParts,styleStamp,changeStyle,joinTexts,linkRules,cssomText,mediaList,counterFields,pageStyle,featureFields,splitNestedBody,nestedSelector) {
+installFeatures=>(function (P, share, split, adopt, linkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText,importFields,scopeParts,styleStamp,changeStyle,joinTexts,linkRules,cssomText,mediaList,counterFields,pageStyle,featureFields,splitNestedBody,nestedSelector,registerPropertyHook) {
     "use strict";
     const sheetsByObject=new P.WeakMap(),rulesByObject=new P.WeakMap();
     const mediaByObject=new P.WeakMap(),ruleLists=new P.WeakMap(),sheetLists=new P.WeakMap();
@@ -928,13 +928,27 @@ installFeatures=>(function (P, share, split, adopt, linkText, pageParts,property
                     CSSRule,CSSRuleList,StyleSheetList,StyleSheet,CSSStyleSheet,CSSStyleRule,CSSMediaRule,
                     CSSImportRule,CSSNamespaceRule,CSSCounterStyleRule,CSSFontFeatureValuesRule,CSSFontFaceRule,CSSKeyframesRule,CSSKeyframeRule,MediaList];
     for(let i=0;i<exposed.length;i++)expose(exposed[i].name,exposed[i]);
+    // Web IDL CSSOMString conversion: Symbols are a TypeError, not "Symbol(...)".
+    function cssString(v,label){
+        if(typeof v==="symbol")throw new Invalid("Failed to convert property descriptor "+label+" to a string");
+        return cap(str(v));
+    }
+    // CSS Properties and Values API 1 §4: the members are read and converted in IDL order,
+    // `name` and `inherits` are required, and the validation itself is the stylesheet parser's.
     share(P.css,"registerProperty",{__proto__:null,configurable:true,writable:true,value:function registerProperty(definition){
-        const {name,syntax="*",inherits,initialValue}=definition;
-        if(name===undefined||inherits===undefined)throw new P.TypeError("Required property descriptor");
-        const n=str(name),s=str(syntax),v=initialValue===undefined?null:str(initialValue);
-        if(!P.regexpExec(/^--[-_a-zA-Z0-9\u0080-\uffff]+$/,n)||P.regexpExec(/["\\;{}]/,s)||v!==null&&P.regexpExec(/[;{}\\]/,v))fail("SyntaxError");
-        const body='syntax:"'+s+'";inherits:'+!!inherits+';'+(v===null?"":"initial-value:"+v+";");
-        if(!property(n,body,true))fail("SyntaxError");
+        if(definition===null||definition===undefined)
+            throw new Invalid("Failed to execute 'registerProperty' on 'CSS': a property descriptor is required");
+        const name=definition.name;
+        if(name===undefined)throw new Invalid("'name' is a required member of the property descriptor");
+        const n=cssString(name,"name");
+        const syntax=definition.syntax;
+        const s=syntax===undefined?"*":cssString(syntax,"syntax");
+        const inherits=definition.inherits;
+        if(inherits===undefined)throw new Invalid("'inherits' is a required member of the property descriptor");
+        const b=!!inherits;
+        const initialValue=definition.initialValue;
+        const v=initialValue===undefined||initialValue===null?undefined:cssString(initialValue,"initialValue");
+        registerPropertyHook(n,s,b,v);
     }});
     const kinds=["STYLE_RULE",1,"IMPORT_RULE",3,"MEDIA_RULE",4,"FONT_FACE_RULE",5,"KEYFRAMES_RULE",7,"KEYFRAME_RULE",8,"PAGE_RULE",6,"NAMESPACE_RULE",10,"SUPPORTS_RULE",12,"MARGIN_RULE",9,"COUNTER_STYLE_RULE",11,"FONT_FEATURE_VALUES_RULE",14];
     for(let i=0;i<kinds.length;i+=2){

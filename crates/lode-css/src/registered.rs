@@ -36,6 +36,9 @@
 //! | [`MAX_REGISTRATIONS`] | 256 per document | rules naming a further property are ignored |
 //! | [`MAX_SYNTAX_BYTES`] | 256 | the rule is invalid |
 //! | [`MAX_INITIAL_TOKENS`] | 1024 | the rule is invalid |
+//! | [`MAX_PROPERTY_NAME_BYTES`] | 256 | `registerProperty` rejects the name (`SyntaxError`) |
+//! | [`MAX_INITIAL_BYTES`] | 64 KiB | `registerProperty` rejects the initial value (`SyntaxError`) |
+//! | [`MAX_REGISTERED_SOURCE_BYTES`] | 256 KiB per document | `registerProperty` throws `QuotaExceededError` |
 //!
 //! Typed computation is charged to the `var()` substitution budgets (one unit per token).
 //!
@@ -48,7 +51,7 @@
 //! - A registered property in `em` that the element's own `font-size` depends on makes the
 //!   `font-size` invalid, as it should be, but keeps a value of its own (in the parent's `em`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::cascade::{Resolved, resolve_calc};
@@ -70,6 +73,56 @@ pub const MAX_REGISTRATIONS: usize = 256;
 pub const MAX_SYNTAX_BYTES: usize = 256;
 /// Most tokens in an `initial-value`.
 pub const MAX_INITIAL_TOKENS: usize = 1024;
+/// Longest `name` accepted by [`register_property`] in bytes.
+pub const MAX_PROPERTY_NAME_BYTES: usize = 256;
+/// Longest `initialValue` accepted by [`register_property`] in bytes.
+pub const MAX_INITIAL_BYTES: usize = 64 * 1024;
+/// Most bytes of `@property` source that script registrations may add to one document.
+pub const MAX_REGISTERED_SOURCE_BYTES: usize = 262_144;
+
+/// Why [`register_property`] rejected a descriptor (CSS Properties and Values API 1 §4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegistrationError {
+    /// `name` is not a custom property name.
+    Name,
+    /// `syntax` is not a syntax definition this engine supports.
+    Syntax,
+    /// `initialValue` is absent while the syntax is not universal (`*`).
+    MissingInitialValue,
+    /// `initialValue` does not parse, is not computationally independent, does not match the
+    /// syntax, or is over a cap.
+    InitialValue,
+}
+
+impl std::fmt::Display for RegistrationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Name => "the name is not a valid custom property name",
+            Self::Syntax => "the syntax is not a supported syntax definition",
+            Self::MissingInitialValue => "initialValue is required when syntax is not \"*\"",
+            Self::InitialValue => {
+                "initialValue is not computationally independent or does not match the syntax"
+            }
+        })
+    }
+}
+
+impl std::error::Error for RegistrationError {}
+
+/// A validated `CSS.registerProperty()` descriptor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegisteredProperty {
+    /// The custom property name with CSS escapes resolved.
+    pub name: String,
+    /// The canonical syntax definition.
+    pub syntax: String,
+    /// Whether the property inherits.
+    pub inherits: bool,
+    /// The initial value as canonical CSS text, if there is one.
+    pub initial_value: Option<String>,
+    /// The equivalent `@property` rule for a document's stylesheet list.
+    pub source: String,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Type {
@@ -169,6 +222,313 @@ fn parse_component(part: &str) -> Result<(Type, Mult), String> {
         ));
     }
     Ok((Type::Keyword(Arc::from(keyword.to_ascii_lowercase())), mult))
+}
+
+impl Syntax {
+    /// The canonical syntax definition string.
+    fn text(&self) -> String {
+        match self {
+            Syntax::Universal => "*".to_string(),
+            Syntax::Alts(alts) => alts
+                .iter()
+                .map(|(ty, mult)| {
+                    let mut one = match ty {
+                        Type::Length => "<length>".to_string(),
+                        Type::Number => "<number>".to_string(),
+                        Type::Percentage => "<percentage>".to_string(),
+                        Type::LengthPercentage => "<length-percentage>".to_string(),
+                        Type::Color => "<color>".to_string(),
+                        Type::Integer => "<integer>".to_string(),
+                        Type::Angle => "<angle>".to_string(),
+                        Type::CustomIdent => "<custom-ident>".to_string(),
+                        Type::Keyword(k) => ident_text(k),
+                    };
+                    match mult {
+                        Mult::One => {}
+                        Mult::Space => one.push('+'),
+                        Mult::Comma => one.push('#'),
+                    }
+                    one
+                })
+                .collect::<Vec<_>>()
+                .join(" | "),
+        }
+    }
+}
+
+/// Whether `s` can be written as a CSS identifier without escapes.
+fn is_ident_safe(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    let second = chars.clone().next();
+    let start = match first {
+        'a'..='z' | 'A'..='Z' | '_' => true,
+        c if (c as u32) >= 0x80 => true,
+        '-' => match second {
+            Some('-' | '_') => true,
+            Some(c) if c.is_ascii_alphabetic() || (c as u32) >= 0x80 => true,
+            _ => false,
+        },
+        _ => false,
+    };
+    start
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-') || (c as u32) >= 0x80)
+}
+
+/// Writes `s` as one CSS identifier that tokenizes back to `s`: unchanged when it is already a
+/// plain identifier, otherwise every character as a CSS hex escape.
+pub(crate) fn ident_text(s: &str) -> String {
+    if is_ident_safe(s) {
+        return s.to_string();
+    }
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(s.len() * 8);
+    for c in s.chars() {
+        let v = c as u32;
+        out.push('\\');
+        for shift in [20, 16, 12, 8, 4, 0] {
+            out.push(char::from(HEX[((v >> shift) & 0xf) as usize]));
+        }
+        out.push(' ');
+    }
+    out
+}
+
+/// Quotes and escapes `s` as a CSS string.
+fn string_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        if c == '"' || c == '\\' || (c as u32) < 0x20 || c == '\u{7f}' {
+            out.push_str(&ident_text(&c.to_string()));
+        } else {
+            out.push(c);
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Serializes a `url()` token so its value tokenizes back unchanged.
+fn url_text(s: &str) -> String {
+    let mut out = String::from("url(");
+    for c in s.chars() {
+        if matches!(c, '"' | '\'' | '(' | ')' | '\\' | ' ' | '\t' | '\u{7f}') || (c as u32) < 0x20 {
+            out.push_str(&ident_text(&c.to_string()));
+        } else {
+            out.push(c);
+        }
+    }
+    out.push(')');
+    out
+}
+
+/// Formats a numeric token so that tokenizing it gives the same value and integer flag.
+fn serialize_number(value: f64, is_int: bool) -> String {
+    if !value.is_finite() {
+        return if is_int { "0".into() } else { "0.0".into() };
+    }
+    if is_int {
+        return format!("{value:.0}");
+    }
+    let mut s = value.to_string();
+    if !s.contains(['.', 'e', 'E']) {
+        s.push_str(".0");
+    }
+    s
+}
+
+/// Serializes tokens so that the stylesheet tokenizer reads the same tokens back.
+fn serialize_tokens(tokens: &[Token]) -> String {
+    let mut s = String::new();
+    for t in tokens {
+        match t {
+            Token::Ident(v) => s.push_str(&ident_text(v)),
+            Token::Function(v) => {
+                s.push_str(&ident_text(v));
+                s.push('(');
+            }
+            Token::AtKeyword(v) => {
+                s.push('@');
+                s.push_str(&ident_text(v));
+            }
+            Token::Hash { value, .. } => {
+                s.push('#');
+                s.push_str(&ident_text(value));
+            }
+            Token::String(v) => s.push_str(&string_text(v)),
+            Token::Url(v) => s.push_str(&url_text(v)),
+            Token::BadString | Token::BadUrl => {}
+            Token::Delim(c) => {
+                if *c == '\\' {
+                    s.push_str("\\\n");
+                } else {
+                    s.push(*c);
+                }
+            }
+            Token::Number { value, is_int } => s.push_str(&serialize_number(*value, *is_int)),
+            Token::Percentage(v) => {
+                s.push_str(&serialize_number(*v, v.fract() == 0.0));
+                s.push('%');
+            }
+            Token::Dimension {
+                value,
+                is_int,
+                unit,
+            } => {
+                s.push_str(&serialize_number(*value, *is_int));
+                s.push_str(&ident_text(unit));
+            }
+            Token::Whitespace => s.push(' '),
+            Token::Cdo => s.push_str("<!--"),
+            Token::Cdc => s.push_str("-->"),
+            Token::Colon => s.push(':'),
+            Token::Semicolon => s.push(';'),
+            Token::Comma => s.push(','),
+            Token::LBracket => s.push('['),
+            Token::RBracket => s.push(']'),
+            Token::LParen => s.push('('),
+            Token::RParen => s.push(')'),
+            Token::LBrace => s.push('{'),
+            Token::RBrace => s.push('}'),
+        }
+    }
+    s
+}
+
+/// Validates a `CSS.registerProperty()` definition (CSS Properties and Values API 1 §4).
+///
+/// The returned [`RegisteredProperty::source`] is an equivalent `@property` rule with every
+/// descriptor safely serialized, for the document's stylesheet list. `name` must be a single
+/// custom property identifier of at most [`MAX_PROPERTY_NAME_BYTES`] bytes; `syntax` follows
+/// [`parse_syntax`]; `initial` is parsed as a CSS value and must be computationally independent,
+/// match the syntax, and have at most [`MAX_INITIAL_TOKENS`] tokens and
+/// [`MAX_INITIAL_BYTES`] bytes. Without an initial value the syntax must be `*`.
+/// Resolves a `CSS.registerProperty()` name to its custom property name, rejecting names that
+/// are not one identifier, do not start with `--`, or are over [`MAX_PROPERTY_NAME_BYTES`].
+pub fn canonical_property_name(name: &str) -> Result<String, RegistrationError> {
+    if name.len() > MAX_PROPERTY_NAME_BYTES {
+        return Err(RegistrationError::Name);
+    }
+    match tokenize(name).as_slice() {
+        [Token::Ident(n)] if is_custom_property_name(n) => Ok(n.clone()),
+        _ => Err(RegistrationError::Name),
+    }
+}
+
+pub fn register_property(
+    name: &str,
+    syntax: &str,
+    inherits: bool,
+    initial: Option<&str>,
+) -> Result<RegisteredProperty, RegistrationError> {
+    let canonical_name = canonical_property_name(name)?;
+    let syn = parse_syntax(syntax).map_err(|_| RegistrationError::Syntax)?;
+    let initial_value = match initial {
+        None => {
+            if syn != Syntax::Universal {
+                return Err(RegistrationError::MissingInitialValue);
+            }
+            None
+        }
+        Some(text) => {
+            if text.len() > MAX_INITIAL_BYTES {
+                return Err(RegistrationError::InitialValue);
+            }
+            let toks = tokenize(text);
+            let v = trim_whitespace(&toks);
+            if v.len() > MAX_INITIAL_TOKENS
+                || contains_substitution(v)
+                || !matches!(crate::custom::parse_template(v), Ok(None))
+            {
+                return Err(RegistrationError::InitialValue);
+            }
+            if syn != Syntax::Universal {
+                let stripped: Vec<Token> = v
+                    .iter()
+                    .filter(|t| **t != Token::Whitespace)
+                    .cloned()
+                    .collect();
+                if compute(&syn, &stripped, None).is_none() {
+                    return Err(RegistrationError::InitialValue);
+                }
+            }
+            Some(serialize_tokens(v))
+        }
+    };
+    let syntax_text = syn.text();
+    let mut body = String::from("syntax:");
+    body.push_str(&string_text(&syntax_text));
+    body.push_str(";inherits:");
+    body.push_str(if inherits { "true" } else { "false" });
+    if let Some(v) = &initial_value {
+        body.push_str(";initial-value:");
+        body.push_str(v);
+    }
+    body.push(';');
+    // The rule that later stylesheet collections parse must be valid and register the same
+    // property, whatever escapes the descriptor strings held.
+    let parsed = parse_property_rule(
+        &[Token::Ident(canonical_name.clone())],
+        &tokenize(&body),
+        &mut Vec::new(),
+    );
+    let valid = matches!(
+        parsed,
+        Some((ref n, ref reg)) if **n == *canonical_name && reg.inherits == inherits && reg.syntax == syn
+    );
+    if !valid {
+        return Err(RegistrationError::InitialValue);
+    }
+    let mut source = String::from("@property ");
+    source.push_str(&ident_text(&canonical_name));
+    source.push('{');
+    source.push_str(&body);
+    source.push('}');
+    Ok(RegisteredProperty {
+        name: canonical_name,
+        syntax: syntax_text,
+        inherits,
+        initial_value,
+        source,
+    })
+}
+
+/// What a set of stylesheets registers, for `CSS.registerProperty()` duplicate and cap checks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PropertyRegistrations {
+    /// The queried name is registered by a valid `@property` rule within the document cap.
+    pub registered: bool,
+    /// Distinct registered names, capped at [`MAX_REGISTRATIONS`].
+    pub count: usize,
+}
+
+/// Summarizes the valid `@property` rules of `sheets` for `name` (CSS Properties and Values
+/// API 1 §4). Rules in `@media` blocks count whether or not the media matches.
+pub fn property_registrations<'a, I>(sheets: I, name: &str) -> PropertyRegistrations
+where
+    I: IntoIterator<Item = &'a Stylesheet>,
+{
+    let mut names: HashSet<&str> = HashSet::new();
+    let mut registered = false;
+    for sheet in sheets {
+        for n in sheet.property_names() {
+            if names.len() >= MAX_REGISTRATIONS && !names.contains(n) {
+                continue;
+            }
+            names.insert(n);
+            if n == name {
+                registered = true;
+            }
+        }
+    }
+    PropertyRegistrations {
+        registered,
+        count: names.len(),
+    }
 }
 
 /// A registered custom property.

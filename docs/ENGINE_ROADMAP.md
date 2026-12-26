@@ -568,20 +568,26 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   index and count can supply counters displayed in generated content. Bare numbers are
   invalid as content items. Tree-dependent expressions require an element and cannot
   supply a computationally independent registered initial value.
-- `@property`: **Implemented** (Properties and Values API 1 §2 and §3, no script). `syntax` is `*` or
+- `@property`: **Implemented** (Properties and Values API 1 §2, §3 and §4). `syntax` is `*` or
   `|`-separated `<length>`, `<number>`, `<percentage>`, `<length-percentage>`, `<color>`, `<integer>`,
   `<angle>`, `<custom-ident>` and literal keyword components (an `<ident>` that is not a CSS-wide
   keyword or `default`) with `+` and `#`; keywords match identifiers ASCII case-insensitively and
   compute to the lowercase keyword. Any other syntax string, a missing `syntax` or
   `inherits`, a missing `initial-value` (unless `*`) and a non-absolute or `var()` initial value make
-  the rule invalid. Unset properties take the initial value (found by `var()`), `inherits: false`
+  the rule invalid. `CSS.registerProperty({name, syntax, inherits, initialValue})` validates the
+  descriptor through the same parser into an `@property` rule of the document's registry: missing
+  required members and symbol conversions throw `TypeError`, an invalid name, syntax or initial
+  value (or a missing one when the syntax is not `*`) `SyntaxError`, a name already registered by
+  script or an `@property` rule `InvalidModificationError`, and the caps `QuotaExceededError`. Any
+  valid `@property` rule in the document's sheets counts as registered for duplicate checks, also
+  inside `@media`. Unset properties take the initial value (found by `var()`), `inherits: false`
   resets children to it, declared values are computed (lengths in px, colours resolved) before they
   are inherited, and a value that does not match is invalid at computed-value time (`unset`). The
-  last rule wins, also inside `@media` and `@supports`. Not supported: `CSS.registerProperty`,
+  last rule wins, also inside `@media` and `@supports`. Not supported:
   other syntax components such as `<url>`, `<image>` and `<transform-list>`, `calc()` in percentage,
   angle and integer values, and a `font-size` set with `var()` for the `em` of registered values on
-  the same element. Caps: 256
-  rules per stylesheet and per document, 256-byte syntax, 1024-token initial value
+  the same element. Caps: 256 rules per stylesheet and 256 registrations per document, 256-byte
+  name and syntax, 1024-token and 64 KiB initial value, 256 KiB of script registration source
   ([SECURITY_MODEL.md](SECURITY_MODEL.md)).- `@media`: **Implemented**. Media types `all`, `screen` and `print`, with `only` and `not`.
   Features: width, height and aspect-ratio (plain, `min-`, `max-`), orientation,
   `prefers-color-scheme` (light), `prefers-reduced-motion` (no-preference), `hover`, `any-hover`,

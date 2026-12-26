@@ -334,6 +334,16 @@ pub trait LayoutHost {
         pseudo: Pseudo,
         property: &str,
     ) -> Result<Option<String>, LayoutError>;
+
+    /// The `@property` registrations of the document's style sheets for `name`, for
+    /// `CSS.registerProperty()` duplicate and cap checks. The default registers nothing.
+    fn property_registration(
+        &mut self,
+        _: &mut Document,
+        _: &str,
+    ) -> Result<lode_css::PropertyRegistrations, LayoutError> {
+        Ok(lode_css::PropertyRegistrations::default())
+    }
 }
 
 /// What [`LayoutHost::focus_shown`] answers without styles: no `hidden` attribute in the way.
@@ -390,6 +400,26 @@ pub(super) fn query<R>(
     let host = guard.as_mut().ok_or_else(|| unavailable(shared))?;
     let mut doc = shared.doc_mut()?;
     f(&mut **host, &mut doc).map_err(|e| match e {
+        LayoutError::Unavailable(m) => shared.exc("InvalidStateError", m),
+        LayoutError::Quota(m) => shared.exc("QuotaExceededError", m),
+    })
+}
+
+/// Runs `f` with the host and the real document when a host is in the slot and not busy;
+/// `None` when no host is attached (a document without styles or layout).
+pub(super) fn try_query<R>(
+    shared: &Rc<Shared>,
+    f: impl FnOnce(&mut dyn LayoutHost, &mut Document) -> Result<R, LayoutError>,
+) -> JsResult<Option<R>> {
+    let Some(slot) = shared.layout.borrow().clone() else {
+        return Ok(None);
+    };
+    let mut guard = slot.try_borrow_mut().map_err(|_| shared.busy())?;
+    let Some(host) = guard.as_mut() else {
+        return Ok(None);
+    };
+    let mut doc = shared.doc_mut()?;
+    f(&mut **host, &mut doc).map(Some).map_err(|e| match e {
         LayoutError::Unavailable(m) => shared.exc("InvalidStateError", m),
         LayoutError::Quota(m) => shared.exc("QuotaExceededError", m),
     })

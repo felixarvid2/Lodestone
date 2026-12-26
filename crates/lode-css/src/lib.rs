@@ -166,7 +166,12 @@ pub use properties::{
     Declaration, MAX_BOX_SHADOWS, MAX_CONTAINER_NAMES, MAX_CONTENT_BYTES, MAX_WILL_CHANGE_FEATURES,
 };
 pub use query::{QUERY_BUDGET_BASE, QUERY_BUDGET_PER_NODE, QueryError, SelectorList};
-pub use registered::{MAX_INITIAL_TOKENS, MAX_PROPERTY_RULES, MAX_REGISTRATIONS, MAX_SYNTAX_BYTES};
+pub use registered::{
+    MAX_INITIAL_BYTES, MAX_INITIAL_TOKENS, MAX_PROPERTY_NAME_BYTES, MAX_PROPERTY_RULES,
+    MAX_REGISTERED_SOURCE_BYTES, MAX_REGISTRATIONS, MAX_SYNTAX_BYTES, PropertyRegistrations,
+    RegisteredProperty, RegistrationError, canonical_property_name, property_registrations,
+    register_property,
+};
 pub use restyle::{
     DirtyKind, DirtyRoot, MAX_RESTYLE_ROOTS, RestyleOutcome, changes_form_state,
     form_controls_torn_out, restyle, restyle_animated, restyle_animated_with_environment,
@@ -7405,6 +7410,11 @@ impl Stylesheet {
     /// Whether the two have the same (shared) content, wherever they are.
     pub(crate) fn same_content(&self, other: &Stylesheet) -> bool {
         std::sync::Arc::ptr_eq(&self.content, &other.content)
+    }
+    /// The names of the valid `@property` rules in this sheet, in source order (including rules
+    /// in `@media` blocks): what `CSS.registerProperty()` treats as already registered.
+    pub fn property_names(&self) -> impl Iterator<Item = &str> + '_ {
+        self.properties.iter().map(|p| &*p.name)
     }
 }
 

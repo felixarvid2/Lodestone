@@ -538,3 +538,255 @@ fn robustness() {
     );
     assert_eq!(s.property_rule_count(), 0, "over the byte cap");
 }
+
+// ---- CSS.registerProperty() descriptor validation (CSS Properties and Values API 1 §4) ----
+
+#[test]
+fn register_property_validates_and_builds_an_at_property_rule() {
+    let r = register_property("--w", "<length>", false, Some("5px")).unwrap();
+    assert_eq!(r.name, "--w");
+    assert_eq!(r.syntax, "<length>");
+    assert!(!r.inherits);
+    let css = format!("{} div, p {{ width: var(--w) }}", r.source);
+    let (d, p) = dp(&css);
+    assert_eq!(d.width, w(5.0));
+    assert_eq!(p.width, w(5.0));
+    // The initial value is computed like @property: 1in is 96px.
+    let r = register_property("--w", "<length>", true, Some("1in")).unwrap();
+    assert_eq!(
+        dp(&format!("{} p {{ width: var(--w) }}", r.source)).1.width,
+        w(96.0)
+    );
+
+    // Escaped names are custom properties, canonicalized.
+    let r = register_property("--\\66 oo", "<color>", true, Some("red")).unwrap();
+    assert_eq!(r.name, "--foo");
+    assert_eq!(
+        parse_stylesheet(&r.source, Origin::Author)
+            .property_names()
+            .collect::<Vec<_>>(),
+        ["--foo"]
+    );
+
+    // Universal syntax needs no initial value and accepts arbitrary value tokens.
+    let r = register_property("--any", "*", true, None).unwrap();
+    assert_eq!(r.initial_value, None);
+    let s = parse_stylesheet(&r.source, Origin::Author);
+    assert_eq!(s.property_names().collect::<Vec<_>>(), ["--any"]);
+    // Strings (with a quote, a semicolon and a comment start), urls and escapes survive.
+    for value in [
+        "\"a;}\\/*\"",
+        "url(a.png)",
+        "red/*",
+        "\\",
+        "1e3px",
+        "--a",
+        "\\20 ",
+        "a\\;b",
+    ] {
+        let r = register_property("--v", "*", true, Some(value)).unwrap();
+        assert_eq!(
+            parse_stylesheet(&r.source, Origin::Author).property_rule_count(),
+            1,
+            "{value:?}"
+        );
+    }
+
+    // Keyword and list syntaxes round-trip through the canonical syntax string.
+    for (syn, init) in [
+        ("auto | <length>", "auto"),
+        ("<length>+", "1px 2px"),
+        ("<color>#", "red, blue"),
+        (
+            "<number> | <percentage> | <angle> | <integer> | <custom-ident>",
+            "1",
+        ),
+    ] {
+        let r = register_property("--k", syn, true, Some(init)).unwrap();
+        assert_eq!(
+            parse_stylesheet(&r.source, Origin::Author).property_rule_count(),
+            1,
+            "{syn}"
+        );
+    }
+    let r = register_property("--k", "\\61 uto | none", true, Some("auto")).unwrap();
+    assert_eq!(r.syntax, "auto | none");
+    assert_eq!(
+        parse_stylesheet(&r.source, Origin::Author).property_rule_count(),
+        1
+    );
+}
+
+#[test]
+fn register_property_reports_each_invalid_descriptor() {
+    for name in [
+        "", "--", "w", "-w", " --w", "--w ", "--w x", "--w;", "--w{}", "--1",
+    ] {
+        let expected = if name == "--1" {
+            Ok(())
+        } else {
+            Err(RegistrationError::Name)
+        };
+        assert_eq!(
+            register_property(name, "<length>", true, Some("1px")).map(|_| ()),
+            expected,
+            "{name:?}"
+        );
+    }
+    for syntax in ["", "<url>", "<length", "<length> |", "auto auto", "\"x\""] {
+        assert_eq!(
+            register_property("--w", syntax, true, Some("1px")),
+            Err(RegistrationError::Syntax),
+            "{syntax:?}"
+        );
+    }
+    assert_eq!(
+        register_property("--w", "<length>", true, None),
+        Err(RegistrationError::MissingInitialValue)
+    );
+    for initial in [
+        "red",
+        "1em",
+        "var(--x)",
+        "attr(data-w)",
+        "1px !important",
+        "1px;",
+        "calc(1px + 1em)",
+        "1px 2px",
+        ")",
+        "(",
+        "1px !",
+    ] {
+        assert_eq!(
+            register_property("--w", "<length>", true, Some(initial)),
+            Err(RegistrationError::InitialValue),
+            "{initial:?}"
+        );
+    }
+    // Universal syntax still rejects substitution functions and malformed values.
+    for initial in ["var(--x)", "1px !", "]", "url(a b)"] {
+        assert_eq!(
+            register_property("--u", "*", true, Some(initial)),
+            Err(RegistrationError::InitialValue),
+            "{initial:?}"
+        );
+    }
+}
+
+#[test]
+fn register_property_caps_descriptor_sizes() {
+    let long_name = format!("--{}", "a".repeat(MAX_PROPERTY_NAME_BYTES));
+    assert!(long_name.len() > MAX_PROPERTY_NAME_BYTES);
+    assert_eq!(
+        register_property(&long_name, "<length>", true, Some("1px")),
+        Err(RegistrationError::Name)
+    );
+    let long_syntax = format!("{}<length>", "<length> | ".repeat(30));
+    assert!(long_syntax.len() > MAX_SYNTAX_BYTES);
+    assert_eq!(
+        register_property("--w", &long_syntax, true, Some("1px")),
+        Err(RegistrationError::Syntax)
+    );
+    let many = vec!["a"; MAX_INITIAL_TOKENS + 1].join(" ");
+    assert_eq!(
+        register_property("--w", "*", true, Some(&many)),
+        Err(RegistrationError::InitialValue)
+    );
+    let long = "a".repeat(MAX_INITIAL_BYTES + 1);
+    assert_eq!(
+        register_property("--w", "*", true, Some(&long)),
+        Err(RegistrationError::InitialValue)
+    );
+}
+
+#[test]
+fn register_property_robustness() {
+    let pieces = [
+        "",
+        "--",
+        "a",
+        " ",
+        "\\",
+        "\\0",
+        "\\10ffff",
+        "\\ffffff",
+        "--x",
+        "--\\7d",
+        "\u{0}",
+        "\u{1}",
+        "\u{7f}",
+        "\u{fffd}",
+        "\u{10ffff}",
+        "é",
+        "😀",
+        "\"",
+        "'",
+        "/*",
+        "*/",
+        ";",
+        "{",
+        "}",
+        "(",
+        ")",
+        "[",
+        "]",
+        "!",
+        ",",
+        ":",
+        "@",
+        "#",
+        "url(",
+        "calc(",
+        "\\a ",
+        "1e309",
+        "0.0",
+        "-0",
+        "+5",
+        "a.png",
+    ];
+    for a in pieces {
+        for b in pieces {
+            let _ = register_property(a, b, a.len() % 2 == 0, Some(b));
+            let _ = register_property(a, "*", true, Some(&format!("{a}{b}")));
+            if let Ok(r) = register_property("--p", "*", false, Some(&format!("{a}{b}"))) {
+                assert_eq!(
+                    parse_stylesheet(&r.source, Origin::Author).property_rule_count(),
+                    1,
+                    "{a:?} {b:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn property_registrations_summarizes_sheets_and_the_cap() {
+    let sheet = parse_stylesheet(
+        &format!(
+            "{} {} {}",
+            reg("--a", "<length>", true, "1px"),
+            reg("--a", "<length>", true, "2px"),
+            reg("--b", "<length>", true, "1px")
+        ),
+        Origin::Author,
+    );
+    let a = property_registrations([&sheet], "--a");
+    assert!(a.registered);
+    assert_eq!(a.count, 2);
+    let c = property_registrations([&sheet], "--c");
+    assert!(!c.registered);
+    assert_eq!(c.count, 2);
+
+    let mut css = String::new();
+    for i in 0..MAX_PROPERTY_RULES {
+        css.push_str(&reg(&format!("--p{i}"), "<length>", true, "1px"));
+    }
+    let full = parse_stylesheet(&css, Origin::Author);
+    assert_eq!(full.property_rule_count(), MAX_PROPERTY_RULES);
+    let over = parse_stylesheet(&reg("--z", "<length>", true, "1px"), Origin::Author);
+    let s = property_registrations([&full, &over], "--z");
+    assert!(!s.registered, "a rule past the registration cap is ignored");
+    assert_eq!(s.count, lode_css::MAX_REGISTRATIONS);
+    let s = property_registrations([&full, &over], "--p255");
+    assert!(s.registered);
+}

@@ -1455,6 +1455,17 @@ impl Snapshot<'_> {
 }
 
 impl LayoutHost for PageLease {
+    fn property_registration(
+        &mut self,
+        doc: &mut Document,
+        name: &str,
+    ) -> Result<lode_css::PropertyRegistrations, LayoutError> {
+        let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
+        let host = slot.as_mut().ok_or_else(gone)?;
+        Ok(host.with_fresh_styles(doc, None, |h| {
+            lode_css::property_registrations(h.page.author.iter(), name)
+        }))
+    }
     fn css_animations(
         &mut self,
         doc: &mut Document,
@@ -2044,6 +2055,9 @@ pub(crate) struct ParseHost {
     /// The sheets of the last layout: the next one uses most of them again.
     known: lode_css::KnownSheets,
     sheets: Vec<lode_css::Stylesheet>,
+    /// Distinct `@property` names registered by the sheets seen so far (at most
+    /// `MAX_REGISTRATIONS`), for `CSS.registerProperty()` duplicate and cap checks.
+    property_names: Vec<String>,
     /// What changed since `cache` was made.
     dirty: crate::dirty::DirtySet,
     /// Whether `cache` was made with the `style` attributes, which the policy can forbid.
@@ -2125,6 +2139,7 @@ impl ParseHost {
             nodes: 0,
             known: lode_css::KnownSheets::default(),
             sheets: Vec::new(),
+            property_names: Vec::new(),
             dirty: crate::dirty::DirtySet::default(),
             inline_styles: true,
             cache: None,
@@ -2198,6 +2213,16 @@ impl ParseHost {
         };
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
+        let mut seen = std::collections::HashSet::new();
+        self.property_names.clear();
+        for n in sheets.iter().flat_map(|s| s.property_names()) {
+            if self.property_names.len() >= lode_css::MAX_REGISTRATIONS && !seen.contains(n) {
+                continue;
+            }
+            if seen.insert(n.to_string()) {
+                self.property_names.push(n.to_string());
+            }
+        }
         self.blocks.forget_nodes(&self.dirty.take_text());
         // What the scripts of a page change between two questions is little next to the page.
         let before = (self.cache.take()).filter(|_| inline_styles == self.inline_styles);
@@ -2420,6 +2445,17 @@ impl ScrollState {
 }
 
 impl LayoutHost for ParseHost {
+    fn property_registration(
+        &mut self,
+        doc: &mut Document,
+        name: &str,
+    ) -> Result<lode_css::PropertyRegistrations, LayoutError> {
+        self.refresh_styles(doc, false)?;
+        Ok(lode_css::PropertyRegistrations {
+            registered: self.property_names.iter().any(|n| n == name),
+            count: self.property_names.len(),
+        })
+    }
     fn font_rules(
         &mut self,
         doc: &mut Document,
