@@ -171,12 +171,16 @@ fn push_text(items: &mut Vec<ContentItem>, used: &mut usize, s: &str) {
     }
 }
 
-/// The optional `, <counter-style>` of `counter()` / `counters()`: `none` or a counter style name
-/// (`decimal` when absent; an unknown name renders as `decimal`).
+/// The optional `, <counter-style>` of `counter()` / `counters()`: `none`, a counter style
+/// name or a `symbols()` function (`decimal` when absent; an unknown name renders as
+/// `decimal`).
 fn style_arg(arg: &[Token]) -> Option<ListStyleType> {
     match arg {
         [] => Some(ListStyleType::Decimal),
         [Token::Comma, t @ Token::Ident(_)] => parse_list_style_type_token(t, false),
+        [Token::Comma, Token::Function(f), ..] if f.eq_ignore_ascii_case("symbols") => {
+            crate::counter_style::parse_symbols_function(&arg[1..])
+        }
         _ => None,
     }
 }

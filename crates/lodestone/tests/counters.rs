@@ -263,6 +263,22 @@ fn list_markers_use_the_list_item_counter() {
 }
 
 #[test]
+fn list_markers_and_content_take_symbols_styles() {
+    let t = texts(
+        "ol{list-style-type:symbols(cyclic '*' '†')}",
+        "<ol><li>a</li><li>b</li><li>c</li></ol>",
+    );
+    assert_eq!(t, ["*", "a", "†", "b", "*", "c"]);
+    let t = texts(
+        "div{display:block;counter-reset:c 0}p{counter-increment:c}\
+         p::before{content:counter(c, symbols(symbolic '*' '†')) ' ' \
+         counter(c, symbols(numeric '0' '1')) ' '}",
+        "<div><p>a</p><p>b</p><p>c</p></div>",
+    );
+    assert_eq!(t, ["* 1 a", "† 10 b", "** 11 c"]);
+}
+
+#[test]
 fn list_item_counter_can_be_read_and_reset() {
     let t = texts(
         "li::after{content:' ' counter(list-item) '/' counters(list-item,'.')}",

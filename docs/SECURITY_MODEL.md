@@ -927,7 +927,10 @@ In place or being built:
   separator per group (under 32 characters), also constant work. A representation is at most 512 x 64 bytes plus 64 x 64 bytes of
   padding and counts towards the existing 64 KiB per generated string and 4 MiB computed text
   budgets. `url()` and other non-string, non-identifier symbols are invalid, so no resource is
-  ever requested.
+  ever requested. An inline `symbols()` style is parsed per declaration and capped by the same
+  `MAX_COUNTER_SYMBOLS` and `MAX_SYMBOL_BYTES` limits (a longer symbol or list makes the
+  declaration invalid); only `<string>` symbols are accepted, and formatting one does the same
+  bounded work as an `@counter-style` rule.
 - Font fallback: a shaped text is split into at most 64 face runs (`lode_text::MAX_FALLBACK_RUNS`);
   past that the rest is shaped with the requested face, so a string that alternates faces every
   character costs at most 64 shaping calls plus one linear grapheme and coverage scan (binary

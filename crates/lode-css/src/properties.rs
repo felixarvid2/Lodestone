@@ -8,7 +8,7 @@ use crate::background::{self, SpecBgSize};
 use crate::border_image::{self, SpecOutset, SpecSlice, SpecWidth};
 use crate::calc::SCalc;
 use crate::clip_path::{SpecClipPath, SpecShapeOutside, parse_clip_path, parse_shape_outside};
-use crate::counter_style::parse_list_style_type_token;
+use crate::counter_style::{parse_list_style_type, parse_list_style_type_token};
 use crate::custom::{CustomValue, PendingValue};
 use crate::filter::{SpecFilter, parse_backdrop_filter, parse_filter};
 use crate::gradient::{SpecAxis, SpecPoint, split_commas};
@@ -3377,6 +3377,22 @@ fn parse_list_style(
             continue;
         }
         let t = &toks[i];
+        if let Token::Function(f) = t
+            && f.eq_ignore_ascii_case("symbols")
+        {
+            let (end, closed) = crate::parser::skip_block(toks, i);
+            if !closed {
+                return None;
+            }
+            if ty
+                .replace(crate::counter_style::parse_symbols_function(&toks[i..end])?)
+                .is_some()
+            {
+                return None;
+            }
+            i = end;
+            continue;
+        }
         i += 1;
         if let Some(k) = kw(t) {
             if k == "none" {
@@ -7528,7 +7544,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             spec(out, Prop::DominantBaseline, Value::DominantBaseline(v));
         }
         "list-style-type" => {
-            let t = parse_list_style_type_token(one()?, true)?;
+            let t = parse_list_style_type(toks, true)?;
             spec(out, Prop::ListStyleType, Value::ListStyleType(t));
         }
         "list-style-image" => {

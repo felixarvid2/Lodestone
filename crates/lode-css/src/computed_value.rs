@@ -960,6 +960,21 @@ fn list_style_type(t: &ListStyleType) -> String {
         ListStyleType::UpperRoman => "upper-roman".into(),
         ListStyleType::Named(n) => family_name(n),
         ListStyleType::Str(s) => format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")),
+        ListStyleType::Symbols(s) => {
+            let mut out = String::from("symbols(");
+            if let Some(sy) = s.system {
+                out.push_str(sy.keyword());
+                out.push(' ');
+            }
+            for (i, sym) in s.symbols.iter().enumerate() {
+                if i > 0 {
+                    out.push(' ');
+                }
+                out.push_str(&string(sym));
+            }
+            out.push(')');
+            out
+        }
     }
 }
 
