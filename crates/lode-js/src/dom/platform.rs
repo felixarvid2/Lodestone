@@ -114,11 +114,8 @@ pub(super) static RANGES: lazy::Binding = lazy::Binding {
 // Ranges, traversal, ARIA and XPath share these original operations in one realm.
 const RANGE_CAPTURE: &str = include_str!("range_capture.js");
 
-pub(super) fn install(
-    ctx: &mut Context,
-    lazy: &lazy::Lazy,
-    p: &Protos,
-) -> JsResult<(JsValue, JsObject)> {
+/// `navigator`, which the primordials of the DOM hold.
+pub(super) fn navigator(ctx: &mut Context) -> JsResult<()> {
     factory(
         ctx,
         include_str!("navigator.js"),
@@ -133,6 +130,14 @@ pub(super) fn install(
             super::storage::cookies_work,
         ],
     )?;
+    Ok(())
+}
+
+pub(super) fn install(
+    ctx: &mut Context,
+    lazy: &lazy::Lazy,
+    p: &Protos,
+) -> JsResult<(JsValue, JsObject)> {
     let nodes = lazy::capture(ctx, RANGE_CAPTURE)?;
     let global = ctx.global_object();
     let method = lazy::METHOD | lazy::ENUMERABLE;

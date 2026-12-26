@@ -808,6 +808,93 @@ ok(CSS.in(1).add(CSS.px(4)).toSum("px").values[0].value===100,"sum");"###,
     );
 }
 #[test]
+fn typed_references_to_variables_keep_their_name_and_fallback() {
+    check(
+        r###"
+const list=CSSStyleValue.parse("--x","a var(--one, 1px) b");
+ok(list instanceof CSSUnparsedValue&&list.length===3,"parts");
+const ref=list[1];
+ok(ref instanceof CSSVariableReferenceValue&&ref.variable==="--one","reference");
+ok(ref.fallback instanceof CSSUnparsedValue&&ref.fallback.length===1,"fallback");
+ref.variable="--two";ok(ref.variable==="--two","rename");
+throws("TypeError",()=>{ref.variable="two"});
+throws("TypeError",()=>new CSSVariableReferenceValue("two"));
+ok(new CSSVariableReferenceValue("--a").fallback===null,"no fallback");
+const value=new CSSUnparsedValue(["1px ",new CSSVariableReferenceValue("--b",new CSSUnparsedValue(["2px"]))]);
+a.attributeStyleMap.set("margin",value);
+ok(a.style.margin.replace(/\s/g,"")==="1pxvar(--b,2px)",a.style.margin);
+"###,
+    );
+}
+#[test]
+fn a_rule_has_a_map_of_its_declarations() {
+    check(
+        r###"
+const style=d.createElement("style");style.textContent="p { width: 10px; color: red }";d.head.append(style);
+const rule=style.sheet.cssRules[0],map=rule.styleMap;
+ok(map instanceof StylePropertyMap&&map===rule.styleMap,"same map");
+ok(map.get("width").value===10&&map.has("color")&&map.size===2,"read");
+map.set("width",CSS.px(20));ok(rule.style.width==="20px","write");
+map.delete("color");ok(rule.style.color===""&&map.size===1,"delete");
+throws("TypeError",()=>Object.getOwnPropertyDescriptor(CSSStyleRule.prototype,"styleMap").get.call({}));
+"###,
+    );
+}
+#[test]
+fn members_are_on_the_prototypes_and_ask_who_calls() {
+    check(
+        r###"
+const own=o=>Object.getOwnPropertyNames(o).join();
+const cases=[
+    [new CompositionEvent("x",{data:"d"}),CompositionEvent,"data","d"],
+    [new SubmitEvent("submit"),SubmitEvent,"submitter",null],
+    [new CloseEvent("close",{code:7}),CloseEvent,"code",7],
+    [new StorageEvent("storage",{key:"k"}),StorageEvent,"key","k"],
+    [new PopStateEvent("popstate",{state:3}),PopStateEvent,"state",3],
+    [new HashChangeEvent("hashchange",{oldURL:"o"}),HashChangeEvent,"oldURL","o"],
+    [new ImageData(2,1),ImageData,"width",2],
+    [new DOMQuad({x:4}),DOMQuad,"p1",undefined],
+    [navigator,Navigator,"permissions",undefined],
+    [navigator,Navigator,"userAgent",navigator.userAgent],
+    [crypto,Crypto,"subtle",crypto.subtle],
+    [d,Document,"fonts",d.fonts],
+    [d,Document,"fullscreenElement",null],
+    [a,HTMLElement,"style",a.style],
+    [a,HTMLElement,"attributeStyleMap",a.attributeStyleMap],
+    [new TransformStream(),TransformStream,"readable",undefined],
+    [new CompressionStream("gzip"),CompressionStream,"writable",undefined],
+];
+for(const [o,C,k,value] of cases){
+    ok(!Object.hasOwn(o,k),"own "+C.name+"."+k+": "+own(o));
+    // The first read installs a binding that waits for it.
+    ok(value===undefined?o[k]!==undefined:o[k]===value,"value of "+C.name+"."+k);
+    const desc=Object.getOwnPropertyDescriptor(C.prototype,k);
+    ok(desc&&desc.enumerable&&desc.configurable&&desc.get.name==="get "+k,C.name+"."+k);
+    throws("TypeError",()=>desc.get.call({}));
+    throws("TypeError",()=>C.prototype[k]);
+}
+ok(!("style" in Element.prototype)&&!Object.hasOwn(HTMLElement.prototype,"onfullscreenchange"),"element");
+const other=d.implementation.createHTMLDocument("");
+ok(other.fullscreenElement===null&&other.fullscreenEnabled===false,"another document");
+ok(!(new OffscreenCanvas(1,1).getContext("2d") instanceof CanvasRenderingContext2D),"offscreen context");
+"###,
+    );
+}
+#[test]
+fn mutation_records_read_their_values_through_getters() {
+    check(
+        r###"
+const watch=new MutationObserver(()=>{});watch.observe(a,{attributes:true,attributeOldValue:true});
+a.setAttribute("title","1");a.setAttribute("title","2");
+const [first,second]=watch.takeRecords();
+ok(first instanceof MutationRecord&&!Object.getOwnPropertyNames(first).length,"own");
+ok(first.type==="attributes"&&first.target===a&&first.attributeName==="title"&&first.oldValue===null,"first");
+ok(second.oldValue==="1"&&second.addedNodes.length===0&&second.nextSibling===null,"second");
+throws("TypeError",()=>MutationRecord.prototype.type);
+"###,
+    );
+}
+#[test]
 fn web36_gamepad_event_brand() {
     check(
         r###"

@@ -6,7 +6,7 @@ use boa_engine::{
     Context, JsData, JsObject, JsResult, JsString, JsSymbol, JsValue, NativeFunction,
     job::{Job, PromiseJob},
     js_string,
-    object::{ConstructorBuilder, ObjectInitializer, builtins::JsArray},
+    object::{ConstructorBuilder, builtins::JsArray},
     property::Attribute,
 };
 use boa_gc::{Finalize, Trace};
@@ -241,6 +241,36 @@ fn take_records(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<Js
     Ok(JsArray::from_iter(take(&state, &object), ctx).into())
 }
 
+/// The attributes of `MutationRecord`.
+const MEMBERS: [&str; 9] = [
+    "type",
+    "target",
+    "addedNodes",
+    "removedNodes",
+    "previousSibling",
+    "nextSibling",
+    "attributeName",
+    "attributeNamespace",
+    "oldValue",
+];
+
+/// What a `MutationRecord` keeps: the values of [`MEMBERS`].
+#[derive(Trace, Finalize, JsData)]
+struct Record([JsValue; MEMBERS.len()]);
+
+fn record_members(b: &mut ConstructorBuilder<'_>) {
+    for (i, name) in MEMBERS.into_iter().enumerate() {
+        let get = NativeFunction::from_copy_closure(move |this, _, _| {
+            let record = this.as_object().ok_or_else(illegal)?;
+            let record = record.downcast_ref::<Record>().ok_or_else(illegal)?;
+            Ok(record.0[i].clone())
+        });
+        let get = super::half(b.context(), get, "get", name);
+        let flags = Attribute::CONFIGURABLE | Attribute::ENUMERABLE;
+        b.accessor(JsString::from(name), Some(get), None, flags);
+    }
+}
+
 fn record(
     ctx: &mut Context,
     proto: &JsObject,
@@ -258,36 +288,20 @@ fn record(
     };
     let added = collections::new_static_list(ctx, doc, added)?;
     let removed = collections::new_static_list(ctx, doc, removed)?;
-    let attr = Attribute::ENUMERABLE;
-    let item = ObjectInitializer::new(ctx)
-        .property(js_string!("type"), JsString::from(kind), attr)
-        .property(js_string!("target"), wrap(doc, r.target())?, attr)
-        .property(js_string!("attributeName"), string_or_null(name), attr)
-        .property(js_string!("attributeNamespace"), JsValue::null(), attr)
-        .property(
-            js_string!("oldValue"),
-            if old {
-                string_or_null(r.old_value.clone())
-            } else {
-                JsValue::null()
-            },
-            attr,
-        )
-        .property(
-            js_string!("previousSibling"),
-            wrap_opt(doc, r.previous_sibling)?,
-            attr,
-        )
-        .property(
-            js_string!("nextSibling"),
-            wrap_opt(doc, r.next_sibling)?,
-            attr,
-        )
-        .property(js_string!("addedNodes"), added, attr)
-        .property(js_string!("removedNodes"), removed, attr)
-        .build();
-    item.set_prototype_of(Some(proto.clone()), ctx)?;
-    Ok(item.into())
+    let old = r.old_value.clone().filter(|_| old);
+    // In the order of `MEMBERS`.
+    let values = [
+        JsString::from(kind).into(),
+        wrap(doc, r.target())?,
+        added,
+        removed,
+        wrap_opt(doc, r.previous_sibling)?,
+        wrap_opt(doc, r.next_sibling)?,
+        string_or_null(name),
+        JsValue::null(),
+        string_or_null(old),
+    ];
+    Ok(JsObject::from_proto_and_data(proto.clone(), Record(values)).into())
 }
 
 /// Called after a native DOM operation has dropped its document borrow.
@@ -473,7 +487,7 @@ pub(crate) fn checkpoint(ctx: &mut Context) -> JsResult<()> {
 }
 
 pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
-    let proto = interfaces::define(ctx, "MutationRecord", None, |_| {})?.proto;
+    let proto = interfaces::define(ctx, "MutationRecord", None, record_members)?.proto;
     ctx.insert_data(Rc::new(State {
         realm: ctx.realm_handle(),
         proto,

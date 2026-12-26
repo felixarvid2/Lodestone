@@ -4,15 +4,14 @@
     const records=new P.WeakMap(),arr=()=>P.setPrototypeOf([],null),observers=arr(),history=arr();
     const read=o=>P.weakMapGet(records,o),save=(o,r)=>P.weakMapSet(records,o,r);
     const fields=P.setPrototypeOf(["documentURI","referrer","blockedURI","violatedDirective","effectiveDirective","originalPolicy","sourceFile","sample","disposition"],null);
-    const prop=(target,key,value)=>P.defineProperty(target,key,{__proto__:null,value,enumerable:true});
+    const numbers=P.setPrototypeOf(["statusCode","lineNumber","columnNumber"],null);
     function fill(event,init){
+        const row={__proto__:null};
         for(let i=0;i<fields.length;i++){
-            const k=fields[i];prop(event,k,P.String(init?.[k]??(k==="disposition"?"enforce":"")));
+            const k=fields[i];row[k]=P.String(init?.[k]??(k==="disposition"?"enforce":""));
         }
-        prop(event,"statusCode",init?.statusCode>>>0);
-        prop(event,"lineNumber",init?.lineNumber>>>0);
-        prop(event,"columnNumber",init?.columnNumber>>>0);
-        return event;
+        for(let i=0;i<numbers.length;i++)row[numbers[i]]=init?.[numbers[i]]>>>0;
+        return violations(event,row);
     }
     class SecurityPolicyViolationEvent extends P.Event{
         constructor(type,init={__proto__:null}){
@@ -20,6 +19,9 @@
             fill(this,init);
         }
     }
+    const violations=P.fields(SecurityPolicyViolationEvent.prototype,["documentURI","referrer","blockedURI",
+        "violatedDirective","effectiveDirective","originalPolicy","sourceFile","sample","disposition","statusCode",
+        "lineNumber","columnNumber"]);
     function add(r,report){
         if((!r.types||r.types[report.type])&&r.q.length<64)r.q[r.q.length]=report;
     }

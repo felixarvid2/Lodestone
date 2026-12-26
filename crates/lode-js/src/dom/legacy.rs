@@ -290,6 +290,14 @@ pub(super) fn html_members(b: &mut ConstructorBuilder<'_>, name: &str) {
             );
         }
         "HTMLScriptElement" => {
+            // Its own, since they take a `TrustedScript` (HTML §4.12.1.1).
+            accessor(b, "innerText", inner_text, set_inner_text);
+            accessor(
+                b,
+                "textContent",
+                node::get_text_content,
+                super::tree::set_text_content,
+            );
             let supports = boa_engine::NativeFunction::from_fn_ptr(|_, args, ctx| {
                 let kind = args
                     .first()

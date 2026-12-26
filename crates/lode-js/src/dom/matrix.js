@@ -250,7 +250,6 @@
         constructor(a,b,c,d){
             const list=[fromPoint(a),fromPoint(b),fromPoint(c),fromPoint(d)];
             store(quads,this,list);
-            for(let i=0;i<4;i++)def(this,"p"+(i+1),{__proto__:null,value:list[i],enumerable:true});
         }
         static fromQuad(q=empty){return new DOMQuad(q.p1,q.p2,q.p3,q.p4)}
         static fromRect(r=empty){
@@ -274,6 +273,7 @@
             return {p1:pointJSON(a[0]),p2:pointJSON(a[1]),p3:pointJSON(a[2]),p4:pointJSON(a[3])};
         }
     }
+    for(let i=0;i<4;i++)def(DOMQuad.prototype,"p"+(i+1),P.accessor("p"+(i+1),o=>fields(quads,o)[i]));
     const api=[DOMMatrixReadOnly,DOMMatrix,DOMPointReadOnly,DOMPoint,DOMQuad];
     for(let i=0;i<api.length;i++)
         share(P.global,api[i].name,{__proto__:null,value:api[i],writable:true,configurable:true});

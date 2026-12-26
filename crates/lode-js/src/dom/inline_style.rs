@@ -461,7 +461,7 @@ pub(super) fn install_typed(
     lazy: &super::lazy::Lazy,
     p: &super::Protos,
 ) -> JsResult<()> {
-    use super::lazy::{ENUMERABLE, HIDDEN, METHOD};
+    use super::lazy::{ENUMERABLE, HIDDEN, METHOD, READ_ONLY};
     let g = ctx.global_object();
     let css = g
         .get(boa_engine::js_string!("CSS"), ctx)?
@@ -506,10 +506,13 @@ pub(super) fn install_typed(
     ];
     let mut surface: Vec<_> = classes.into_iter().map(|name| (&g, name, HIDDEN)).collect();
     surface.extend(units.into_iter().map(|name| (&css, name, ENUMERABLE)));
-    surface.extend([
-        (&p.element, "attributeStyleMap", ENUMERABLE),
-        (&p.element, "computedStyleMap", METHOD | ENUMERABLE),
-    ]);
+    let styled = [
+        super::prototype(ctx, "HTMLElement")?,
+        super::prototype(ctx, "SVGElement")?,
+        super::prototype(ctx, "MathMLElement")?,
+    ];
+    surface.extend((styled.iter()).map(|p| (p, "attributeStyleMap", READ_ONLY | ENUMERABLE)));
+    surface.extend([(&p.element, "computedStyleMap", METHOD | ENUMERABLE)]);
     let ensure = lazy.defer(ctx, &TYPED, &surface)?;
     ctx.insert_data(Rc::new(TypedFactory(ensure)));
     Ok(())
@@ -556,13 +559,10 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<JsValue> {
     let get_style = quick_function(NativeFunction::from_fn_ptr(get_style), |node, _, reply| {
         reply.object(node.parts.as_ref()?.style.as_ref()?)
     });
-    for function in [
-        observer::native(operation),
-        get_style,
-        observer::native(set_style),
-    ] {
-        arguments.push(function.to_js_function(ctx.realm()).into());
-    }
+    let operation = observer::native(operation).to_js_function(ctx.realm());
+    let get_style = super::half(ctx, get_style, "get", "style");
+    let set_style = super::half(ctx, observer::native(set_style), "set", "style");
+    arguments.extend([operation, get_style, set_style].map(JsValue::from));
     let made = factory
         .as_callable()
         .ok_or_else(illegal)?

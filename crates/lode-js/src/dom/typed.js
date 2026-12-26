@@ -234,8 +234,8 @@
     }
     const declared=(key,style)=>map(inline,key,StylePropertyMap,()=>({__proto__:null,d:typeof style==="function"?style(key):style}));
     expose(StylePropertyMap);expose(StylePropertyMapReadOnly);
-    share(P.ElementPrototype,"attributeStyleMap",{__proto__:null,configurable:true,enumerable:true,
-        get:P.getOwnPropertyDescriptor({get attributeStyleMap(){return declared(this,P.styleOf)}},"attributeStyleMap").get});
+    for(let i=0;i<P.styled.length;i++)
+        share(P.styled[i],"attributeStyleMap",P.accessor("attributeStyleMap",o=>declared(o,P.styleOf)));
     share(P.ElementPrototype,"computedStyleMap",{__proto__:null,configurable:true,writable:true,enumerable:true,
         value:({computedStyleMap(){
             const d=P.computedStyle(this);

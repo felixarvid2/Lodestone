@@ -21,10 +21,10 @@
                 scroll(this, i === 4 ? n : g[4], i === 5 ? n : g[5]);
             });
         } else {
-            property(proto, names[i], function () { return round(metrics(this, i)); });
+            property(i < 8 ? proto : P.HTMLElementPrototype, names[i], function () { return round(metrics(this, i)); });
         }
     }
-    property(proto, "offsetParent", function () { return metrics(this)[16]; });
+    property(P.HTMLElementPrototype, "offsetParent", function () { return metrics(this)[16]; });
     property(proto, "currentCSSZoom", function () { return metrics(this)[20]; });
     const computed=P.computedStyle, read=P.computedGet;
     method(proto,"checkVisibility",function(options){

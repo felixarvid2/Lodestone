@@ -327,12 +327,10 @@ fn run(pipe: &Arc<Pipe>, source: Source, setup: Setup) -> bool {
         let Some(mut ran) = worker.imports() else {
             return true;
         };
-        if !pipe.closing() {
-            if worker.el.js().pending_fonts() {
-                ran = true;
-                if !worker.fonts_changed() {
-                    return true;
-                }
+        if !pipe.closing() && worker.el.js().pending_fonts() {
+            ran = true;
+            if !worker.fonts_changed() {
+                return true;
             }
         }
         if !pipe.closing()

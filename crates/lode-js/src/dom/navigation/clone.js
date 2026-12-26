@@ -22,7 +22,7 @@
     const M=Map,S=Set,R=RegExp,D=Date,O=Object,Exception=DOMException,define=Object.defineProperty;
     const names=errors.map(e=>e.name),isError=Error.isError,stack=getter(Error.prototype,"stack");
     const domName=getter(Exception.prototype,"name"),domMessage=getter(Exception.prototype,"message");
-    const typeName=getter(arrays,Symbol.toStringTag),instance=bind(Function.prototype[Symbol.hasInstance]);
+    const typeName=getter(arrays,Symbol.toStringTag);
     // Each throws for an object without the data that makes it one of the kind.
     const sized=getter(M.prototype,"size"),counted=getter(S.prototype,"size");
     const brands=[["Map",sized],["Set",counted],["Date",time],["RegExp",source],
@@ -41,10 +41,8 @@
             const module=lent?.handleOf?.(o);
             if(module)return ["Module",module];
             if(module===null)throw new Exception("A WebAssembly object cannot be cloned","DataCloneError");
-            const Image=lent?.ImageData;
-            if(!Image||!instance(Image,o))return null;
-            const d=desc(o,"data")?.value;
-            return d?["ImageData",buffer(d),offset(d),length(d),desc(o,"width").value,desc(o,"height").value]:null;
+            const r=lent?.imageOf?.(o),d=r?.data;
+            return d?["ImageData",buffer(d),offset(d),length(d),r.width,r.height]:null;
         }
         // The record handed back to the writer has no prototype, so that no index accessor on
         // Array.prototype sees it while it grows.

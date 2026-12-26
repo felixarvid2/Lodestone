@@ -212,7 +212,6 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, p: &Protos) -> JsRes
         ctx,
         &BINDING,
         &[
-            (&global, "SubmitEvent", HIDDEN),
             (&global, "ToggleEvent", HIDDEN),
             (&global, "CommandEvent", HIDDEN),
             (&p.html_element, "popover", ENUMERABLE),

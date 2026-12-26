@@ -701,10 +701,7 @@ pub(super) fn install_signals(ctx: &mut Context) -> JsResult<()> {
     let signals = Signals::install(ctx)?;
     ctx.insert_data(signals);
     let global = ctx.global_object();
-    let nav = global
-        .get(js_string!("navigator"), ctx)?
-        .as_object()
-        .ok_or_else(illegal)?;
+    let nav = super::prototype(ctx, "Navigator")?;
     let mut surface = vec![];
     if global.get(js_string!("setTimeout"), ctx)?.is_callable() {
         for name in ["TaskController", "TaskSignal", "Scheduler", "scheduler"] {
@@ -875,10 +872,7 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
         ctx,
     )?;
     let global = ctx.global_object();
-    let nav = global
-        .get(js_string!("navigator"), ctx)?
-        .as_object()
-        .ok_or_else(illegal)?;
+    let nav = super::prototype(ctx, "Navigator")?;
     let lazy = lazy::Lazy::of(ctx)?;
     let ensure = lazy.defer_with(
         ctx,

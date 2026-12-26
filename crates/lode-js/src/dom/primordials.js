@@ -79,6 +79,42 @@
         iterator: Symbol.iterator,
         asyncIterator: Symbol.asyncIterator,
     };
+    // An accessor of an interface: `get(this)`, `set(this, value)`, with the names Web IDL gives.
+    record.accessor = function (name, get, set) {
+        const d = record.setPrototypeOf(record.getOwnPropertyDescriptor({
+            __proto__: null, get [name]() { return get(this); }, set [name](v) { set(this, v); },
+        }, name), null);
+        if (set === undefined) d.set = undefined;
+        return d;
+    };
+    // Read-only attributes that keep the values their object was made with. Defines them on
+    // `proto`. Returns a function that gives an object its values (a record without prototype), or
+    // without a second argument reads them.
+    record.fields = function (proto, names) {
+        const slots = new record.WeakMap();
+        for (let i = 0; i < names.length; i++) {
+            const name = names[i];
+            record.defineProperty(proto, name, record.accessor(name, o => {
+                const values = record.weakMapGet(slots, o);
+                if (values === undefined) throw new record.TypeError("Illegal invocation");
+                return values[name];
+            }));
+        }
+        return function (o, values) {
+            if (values === undefined) return record.weakMapGet(slots, o);
+            record.weakMapSet(slots, o, values);
+            return o;
+        };
+    };
+    // The members of a mixin, on an interface that includes it. What `proto` has already stays.
+    record.include = function (proto, mixin) {
+        const keys = record.reflectOwnKeys(mixin);
+        for (let i = 0; i < keys.length; i++) {
+            if (record.hasOwn(proto, keys[i])) continue;
+            const d = record.setPrototypeOf(record.getOwnPropertyDescriptor(mixin, keys[i]), null);
+            record.defineProperty(proto, keys[i], d);
+        }
+    };
     // What structured clones need of the lazy bindings: how to install them, and their classes
     // once they are.
     record.clones = {__proto__: null};

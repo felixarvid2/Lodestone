@@ -11,7 +11,7 @@
 //!
 //! The host creates trusted events with [`HostEvent`] ([`crate::JsContext::dispatch_event`]).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -159,6 +159,10 @@ pub(super) struct EventData {
     pub related: GcRefCell<Option<JsObject>>,
     /// `CustomEvent.detail`.
     pub detail: GcRefCell<JsValue>,
+    /// For an event of [`RECORDS`]: which one, and the values of its members.
+    #[unsafe_ignore_trace]
+    record: Cell<Option<usize>>,
+    values: GcRefCell<Vec<JsValue>>,
 }
 
 impl Finalize for EventData {}
@@ -171,7 +175,14 @@ impl EventData {
             current: GcRefCell::new(None),
             related: GcRefCell::new(None),
             detail: GcRefCell::new(JsValue::null()),
+            record: Cell::new(None),
+            values: GcRefCell::new(Vec::new()),
         }
+    }
+
+    fn keep(&self, record: usize, values: Vec<JsValue>) {
+        self.record.set(Some(record));
+        *self.values.borrow_mut() = values;
     }
 
     /// `preventDefault()`: sets the canceled flag if the event is cancelable and not in a passive
@@ -230,8 +241,8 @@ enum Member {
 }
 
 /// An event interface that only adds members to `Event`: the interface, the type of the trusted
-/// events the host makes with it (or `""`) and its dictionary, in WebIDL order. The members are
-/// own data properties of the event, for a trusted event as well (see [`host_event`]).
+/// events the host makes with it (or `""`) and its dictionary, in WebIDL order. The event keeps
+/// their values in that order ([`EventData::record`]) for the getters of the interface.
 type Record = (
     &'static str,
     &'static str,
@@ -277,19 +288,37 @@ const RECORDS: &[Record] = &[
         ],
     ),
     ("TrackEvent", "", &[("track", Member::Any)]),
+    ("SubmitEvent", "submit", &[("submitter", Member::Any)]),
 ];
+
+/// The getters of the interface `RECORDS[index]`.
+fn record_members(b: &mut ConstructorBuilder<'_>, index: usize) {
+    for (i, (name, _)) in RECORDS[index].2.iter().enumerate() {
+        let get = NativeFunction::from_copy_closure(move |this, _, _| {
+            with_event(this, |e| {
+                let values = e.values.borrow();
+                let value = values.get(i).filter(|_| e.record.get() == Some(index));
+                value.cloned().ok_or_else(illegal)
+            })?
+        });
+        let get = super::half(b.context(), get, "get", name);
+        let flags = Attribute::CONFIGURABLE | Attribute::ENUMERABLE;
+        b.accessor(JsString::from(*name), Some(get), None, flags);
+    }
+}
 
 /// `new PopStateEvent(type, init)` and the other interfaces of [`RECORDS`].
 fn construct_record(
-    (iface, _, members): &Record,
+    index: usize,
     new_target: &JsValue,
     args: &[JsValue],
     ctx: &mut Context,
 ) -> JsResult<JsValue> {
+    let (iface, _, members) = RECORDS[index];
     let event = construct(Kind::Event, iface, new_target, args, ctx)?;
-    let object = event.as_object().ok_or_else(illegal)?;
     let init = dict_arg(args, 1, iface)?;
-    for &(name, kind) in *members {
+    let mut values = Vec::with_capacity(members.len());
+    for &(name, kind) in members {
         let given = member(&init, name, ctx)?;
         let value = match (kind, given) {
             (Member::Any, v) => v.unwrap_or_else(JsValue::null),
@@ -300,8 +329,9 @@ fn construct_record(
             (Member::Bool, v) => v.is_some_and(|v| v.to_boolean()).into(),
             (Member::Number, v) => v.map_or(Ok(0), |v| v.to_u32(ctx))?.into(),
         };
-        object.create_data_property_or_throw(JsString::from(name), value, ctx)?;
+        values.push(value);
     }
+    with_event(&event, |e| e.keep(index, values))?;
     Ok(event)
 }
 
@@ -565,42 +595,33 @@ pub(super) fn create_host_event(
     };
     let proto = proto.unwrap_or_else(|| protos.of(kind)).clone();
     let obj = JsObject::from_proto_and_data(proto, data);
-    if matches!(h.type_.as_str(), "pageshow" | "pagehide") {
-        obj.create_data_property_or_throw(boa_engine::js_string!("persisted"), false, ctx)?;
-    }
-    if h.type_ == "popstate" {
-        let state = super::navigation::current_state(ctx)?;
-        obj.create_data_property_or_throw(boa_engine::js_string!("state"), state, ctx)?;
-        obj.create_data_property_or_throw(
-            boa_engine::js_string!("hasUAVisualTransition"),
-            false,
-            ctx,
-        )?;
-    }
-    if let Some((old, new)) = &h.hash_urls {
-        obj.create_data_property_or_throw(
-            boa_engine::js_string!("oldURL"),
-            JsString::from(old.as_str()),
-            ctx,
-        )?;
-        obj.create_data_property_or_throw(
-            boa_engine::js_string!("newURL"),
-            JsString::from(new.as_str()),
-            ctx,
-        )?;
+    let ty = if h.type_ == "pagehide" {
+        "pageshow"
+    } else {
+        h.type_.as_str()
+    };
+    let record = RECORDS
+        .iter()
+        .position(|r| r.1 == ty && kind == Kind::Event);
+    if let Some(record) = record {
+        // In the order of the dictionary in `RECORDS`.
+        let values = match ty {
+            "pageshow" => vec![false.into()],
+            "popstate" => vec![false.into(), super::navigation::current_state(ctx)?],
+            "hashchange" => {
+                let (old, new) = h.hash_urls.clone().unwrap_or_default();
+                vec![JsString::from(new).into(), JsString::from(old).into()]
+            }
+            "storage" => super::storage::event_members(h.storage.as_deref(), ctx)?,
+            _ => vec![super::wrap_opt(shared, h.submitter)?],
+        };
+        with_event(&obj.clone().into(), |e| e.keep(record, values))?;
     }
     if let Some((points, delta)) = &h.contacts {
         super::touch::populate(shared, &obj, points, delta, ctx)?;
     }
     if let Some(init) = &h.message {
         super::windows::message_members(shared, &obj, init, ctx)?;
-    }
-    if let Some(news) = &h.storage {
-        super::storage::event_members(&obj, news, ctx)?;
-    }
-    if h.type_ == "submit" {
-        let value = super::wrap_opt(shared, h.submitter)?;
-        obj.create_data_property_or_throw(boa_engine::js_string!("submitter"), value, ctx)?;
     }
     Ok(obj)
 }
@@ -1806,7 +1827,7 @@ fn define(
     ctor: NativeFunction,
     length: usize,
     parent: Option<(&JsObject, &JsObject)>,
-    members: fn(&mut ConstructorBuilder<'_>),
+    members: impl FnOnce(&mut ConstructorBuilder<'_>),
 ) -> JsResult<(JsObject, JsObject)> {
     let mut b = ConstructorBuilder::new(ctx, ctor);
     b.name(name).length(length);
@@ -1929,12 +1950,14 @@ pub(super) fn install(ctx: &mut Context, dispatch: JsObject) -> JsResult<EventPr
         animation_event_members,
     )?;
     let mut records = HashMap::new();
-    for record in RECORDS {
+    for (index, record) in RECORDS.iter().enumerate() {
         let ctor = NativeFunction::from_copy_closure(move |nt, args, ctx| {
-            construct_record(record, nt, args, ctx)
+            construct_record(index, nt, args, ctx)
         });
         let parent = Some((&event_c, &event_p));
-        let (_, proto) = define(ctx, record.0, ctor, 1, parent, |_| {})?;
+        let (_, proto) = define(ctx, record.0, ctor, 1, parent, |b| {
+            record_members(b, index);
+        })?;
         if !record.1.is_empty() {
             records.insert(record.1, proto);
         }

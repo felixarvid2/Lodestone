@@ -364,16 +364,13 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
         ctx.insert_data(Registry::new(256, 0, 0));
     }
     let global = ctx.global_object();
-    let page = global
-        .get(boa_engine::js_string!("document"), ctx)?
-        .as_object()
-        .ok_or_else(illegal)?;
+    let document = super::prototype(ctx, "Document")?;
     let captured = lazy::capture(ctx, include_str!("fonts_capture.js"))?;
     let ensure = lazy.defer_with(
         ctx,
         &BINDING,
         &[
-            (&page, "fonts", lazy::READ_ONLY),
+            (&document, "fonts", lazy::READ_ONLY),
             (&global, "FontFace", lazy::HIDDEN),
             (&global, "FontFaceSet", lazy::HIDDEN),
             (&global, "FontFaceSetLoadEvent", lazy::HIDDEN),

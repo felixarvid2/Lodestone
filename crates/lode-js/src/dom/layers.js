@@ -17,10 +17,6 @@
     function prop(p,k,get,set){share(p,k,{__proto__:null,get,set,configurable:true,enumerable:true})}
     function invalid(name="InvalidStateError"){throw new Exception("Invalid top layer state",name)}
     const setProto=P.setPrototypeOf;
-    class SubmitEvent extends E {
-        constructor(type,init){super(type,init);setProto(this,new.target.prototype);
-            def(this,"submitter",{__proto__:null,value:init?.submitter??null,enumerable:true})}
-    }
     class ToggleEvent extends E {
         constructor(type,init){super(type,init);setProto(this,new.target.prototype);
             save(toggles,this,{__proto__:null,oldState:str(init?.oldState??""),newState:str(init?.newState??""),
@@ -46,9 +42,7 @@
         save(toggles,e,{__proto__:null,oldState:init.oldState,newState:init.newState,source:init.source??null});
         return e;
     }
-    method(P.global,"SubmitEvent",SubmitEvent);
     method(P.global,"ToggleEvent",ToggleEvent);
-    const submitEvent=e=>setProto(e,SubmitEvent.prototype);
     function details(){
         const batch=layer(8);
         for(let i=0;i<batch.length;i+=3)
@@ -206,13 +200,13 @@
         if(!new.target)throw new Invalid("Expected new");
         const e=construct(E,[type,init],new.target);
         setProto(e,new.target.prototype);
-        def(e,"command",{__proto__:null,value:str(init?.command??"")});
+        const name=str(init?.command??"");
         const source=init?.source??null;
         if(source!==null)local(source);
-        def(e,"source",{__proto__:null,value:source});
-        return e;
+        return commanded(e,{__proto__:null,command:name,source});
     }
     setProto(CommandEvent.prototype,E.prototype);
+    const commanded=P.fields(CommandEvent.prototype,["command","source"]);
     method(P.global,"CommandEvent",CommandEvent);
     function invoke(button){
         const el=invoker(button,false),k=command(button);
@@ -327,5 +321,5 @@
         }
         return true;
     }
-    return P.freeze({__proto__:null,details,submitEvent,handle,activation});
+    return P.freeze({__proto__:null,details,handle,activation});
 })

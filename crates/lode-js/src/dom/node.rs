@@ -106,6 +106,19 @@ impl Texts {
     }
 }
 
+/// `Node.textContent`.
+pub(super) fn get_text_content(
+    this: &JsValue,
+    _: &[JsValue],
+    _: &mut Context,
+) -> JsResult<JsValue> {
+    if let Some(attr) = AttrNode::from_value(this) {
+        return Ok(JsString::from(attr.value()?).into());
+    }
+    let (id, shared) = this_wrapper(this)?;
+    shared.texts.get(&shared, id)
+}
+
 pub(super) fn text_content(doc: &Document, id: NodeId) -> Option<String> {
     match doc.data(id) {
         NodeData::Document | NodeData::Doctype { .. } => None,
@@ -267,18 +280,7 @@ pub(super) fn node_members(b: &mut Builder<'_>) {
     link_getter(b, "nextSibling", node_link, |d, id| {
         parent(d, id).and_then(|_| d.node(id).next_sibling())
     });
-    super::accessor(
-        b,
-        "textContent",
-        |this, _, _| {
-            if let Some(attr) = AttrNode::from_value(this) {
-                return Ok(JsString::from(attr.value()?).into());
-            }
-            let (id, shared) = this_wrapper(this)?;
-            shared.texts.get(&shared, id)
-        },
-        tree::set_text_content,
-    );
+    super::accessor(b, "textContent", get_text_content, tree::set_text_content);
     relation::members(b);
     tree::node_members(b);
 }

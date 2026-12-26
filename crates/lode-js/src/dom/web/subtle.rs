@@ -3,7 +3,8 @@
 use super::{encoding, errors, exception_proto, illegal};
 use base64::{Engine as _, prelude::BASE64_URL_SAFE_NO_PAD};
 use boa_engine::{
-    Context, JsData, JsObject, JsResult, JsString, JsValue, object::builtins::JsUint8Array,
+    Context, JsData, JsObject, JsResult, JsString, JsValue, NativeFunction,
+    object::{FunctionObjectBuilder, builtins::JsUint8Array},
 };
 use boa_gc::{Finalize, Trace};
 use ring::{aead, digest, hkdf, hmac, pbkdf2};
@@ -216,9 +217,8 @@ pub(in crate::dom) static SUBTLE: super::lazy::Binding = super::lazy::Binding {
     hooks: &[run],
 };
 
-/// Called only for a secure document. Keep the enumerable, permanent,
-/// read-only property on the original crypto object even if the global is
-/// later replaced. The getter and both constructors share a single install.
+/// Called only for a secure document. `subtle` answers for the original crypto object, even if the
+/// global is later replaced. The getter and both constructors share a single install.
 pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     use boa_engine::{js_string, property::PropertyDescriptor};
 
@@ -236,12 +236,28 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
             (&global, "SubtleCrypto", super::lazy::HIDDEN),
         ],
     )?;
-    crypto.define_property_or_throw(
+    let captured = (crypto, ensure);
+    let get = NativeFunction::from_copy_closure_with_captures(
+        |this, _, (crypto, ensure): &(JsObject, JsObject), ctx| {
+            if !this
+                .as_object()
+                .is_some_and(|o| JsObject::equals(&o, crypto))
+            {
+                return Err(illegal());
+            }
+            ensure.call(&JsValue::undefined(), &[], ctx)
+        },
+        captured,
+    );
+    let get = FunctionObjectBuilder::new(ctx.realm(), get)
+        .name(js_string!("get subtle"))
+        .build();
+    super::super::prototype(ctx, "Crypto")?.define_property_or_throw(
         js_string!("subtle"),
         PropertyDescriptor::builder()
-            .get(ensure)
+            .get(get)
             .enumerable(true)
-            .configurable(false),
+            .configurable(true),
         ctx,
     )?;
     Ok(())
