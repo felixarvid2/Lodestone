@@ -75,6 +75,13 @@ class Protocol(WebDriverProtocol):
         pass
 
 
+def without_scripts(test, exc):
+    """Whether the page is an XML document. They run no scripts here (docs/DECISIONS.md), so nothing
+    in the page can answer, and the navigation has already waited for every subresource."""
+    path = test.url.split("?")[0].split("#")[0]
+    return path.endswith((".xht", ".xhtml", ".xml", ".svg")) and "script produced no string" in str(exc)
+
+
 def failed(test, exc):
     """The result of a page whose process ended, or that could not be loaded."""
     status = "CRASH" if "page host failed" in str(exc) else "ERROR"
@@ -123,7 +130,12 @@ class Reference(WebDriverRefTestExecutor):
         try:
             wd.url = self.test_url(test)
             # Use upstream's load, fonts, two frames and reftest-wait handshake.
-            message = wd.execute_async_script(self.wait_script, args=[test.url])
+            try:
+                message = wd.execute_async_script(self.wait_script, args=[test.url])
+            except error.JavascriptErrorException as exc:
+                if not without_scripts(test, exc):
+                    raise
+                message = [test.url, "complete", []]
             if message != [test.url, "complete", []]:
                 return False, ("ERROR", "invalid reftest completion")
             return True, wd.screenshot()
@@ -133,6 +145,16 @@ class Reference(WebDriverRefTestExecutor):
             return False, ("ERROR", str(exc))
         except error.UnknownErrorException as exc:
             return False, ("CRASH" if "page host failed" in str(exc) else "ERROR", str(exc))
+
+
+CRASHTEST_WAIT = """
+const done = arguments[arguments.length - 1], root = document.documentElement;
+const ready = () => root && root.classList.contains("test-wait")
+    ? setTimeout(ready, 20)
+    : requestAnimationFrame(() => requestAnimationFrame(() => done(true)));
+if (document.readyState === "complete") ready();
+else addEventListener("load", ready);
+"""
 
 
 class Crash(CrashtestExecutor):
@@ -148,14 +170,11 @@ class Crash(CrashtestExecutor):
         wd = self.protocol.webdriver
         try:
             wd.url = self.test_url(test)
-            wd.execute_async_script("""
-                const done = arguments[arguments.length - 1], root = document.documentElement;
-                const ready = () => root && root.classList.contains("test-wait")
-                    ? setTimeout(ready, 20)
-                    : requestAnimationFrame(() => requestAnimationFrame(() => done(true)));
-                if (document.readyState === "complete") ready();
-                else addEventListener("load", ready);
-            """)
+            try:
+                wd.execute_async_script(CRASHTEST_WAIT)
+            except error.JavascriptErrorException as exc:
+                if not without_scripts(test, exc):
+                    raise
             wd.screenshot()
         except (error.TimeoutException, error.ScriptTimeoutException) as exc:
             return test.make_result("TIMEOUT", str(exc)), []

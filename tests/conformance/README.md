@@ -50,7 +50,7 @@ enforces the CI baseline. Use a separate `--output` path per shard.
 
 `--server` with `--explore` uses the whole WPT server: every WPT name, both ports of each
 scheme, HTTPS with WPT's certificates, WebSockets and cookies, and crashtests as well. CI does
-not use it. The system must then know the WPT names. A mount namespace gives them to this
+not use it. [The results so far](../../docs/WPT_RESULTS.md) say what fails most. The system must then know the WPT names. A mount namespace gives them to this
 run alone, without a change to the hosts file of the machine (as root, or with `unshare -r`):
 
 ```sh

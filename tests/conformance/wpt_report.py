@@ -38,6 +38,9 @@ def alike(message):
     # Which name is missing is the point of these.
     if re.search(r"is not defined|not a function|of undefined|of null|not a constructor|must have a property|own property", text):
         return re.sub(r"\d+", "#", text)[:160]
+    # The error a promise was rejected with is quoted too, and is the reason.
+    if m := re.search(r'with value: object "((?:[^"\\]|\\.)*)', text):
+        return "rejected: " + re.sub(r"\d+", "#", m[1])[:140]
     text = re.sub(r'"(?:[^"\\]|\\.)*"', '"…"', text)
     text = re.sub(r"\d+(\.\d+)?", "#", text)
     return text[:160]
