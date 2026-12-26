@@ -65,7 +65,7 @@
         typedLength: uncurry(desc(typed, "byteLength").get),
         dataViewOffset: uncurry(desc(DataView.prototype, "byteOffset").get),
         dataViewLength: uncurry(desc(DataView.prototype, "byteLength").get),
-        typedSet: uncurry(typed.set),
+        typedSet: uncurry(typed.set), typedName: uncurry(desc(typed, Symbol.toStringTag).get),
         Map,
         mapGet: uncurry(Map.prototype.get),
         mapSet: uncurry(Map.prototype.set),

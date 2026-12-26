@@ -204,6 +204,11 @@ pub trait FetchHost {
     fn close_socket(&self, _id: u64, _code: Option<(u16, String)>) {}
     /// End the connection as failed.
     fn fail_socket(&self, _id: u64) {}
+    /// Keep the events of the socket until this is called with `false`: who gets them has to catch
+    /// up first.
+    fn hold_socket(&self, _id: u64, _on: bool) {}
+    /// The same for an EventSource.
+    fn hold_source(&self, _id: u64, _on: bool) {}
     /// The network host owns the CORS safelist. Unknown hosts use CORS.
     fn safelisted(&self, _request: &Request) -> bool {
         false

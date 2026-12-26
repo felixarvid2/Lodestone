@@ -158,7 +158,8 @@ pub(super) enum Out {
     Abort(u64),
     /// An EventSource, whose number is one of the requests', with its credentials flag.
     Source(u64, Url, bool),
-    Socket(u64, SocketOp),
+    /// What a message to send weighs is charged until the page has it.
+    Socket(u64, SocketOp, Option<Packet>),
     Import(u64, Url),
     /// A module of the worker's graphs, which it does not block for.
     Module(u64, Url),
@@ -228,6 +229,18 @@ impl Pipe {
         drop(q);
         (self.wake)();
         true
+    }
+
+    /// To the page, however much waits: the end of something that it already has. The caller sends
+    /// each end once.
+    pub(super) fn end(&self, out: Out) {
+        let mut q = lock(&self.queue);
+        if q.cancelled || q.finished {
+            return;
+        }
+        q.replies.push_back(out);
+        drop(q);
+        (self.wake)();
     }
 
     pub(super) fn take(&self, id: u32) -> Option<Delivery> {

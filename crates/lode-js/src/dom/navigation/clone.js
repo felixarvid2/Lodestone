@@ -41,6 +41,8 @@
             const module=lent?.handleOf?.(o);
             if(module)return ["Module",module];
             if(module===null)throw new Exception("A WebAssembly object cannot be cloned","DataCloneError");
+            const key=lent?.keyOf?.(o);
+            if(key)return key;
             const r=lent?.imageOf?.(o),d=r?.data;
             return d?["ImageData",buffer(d),offset(d),length(d),r.width,r.height]:null;
         }
@@ -93,6 +95,10 @@
                     if(!lent)throw new Exception("No ImageData here","DataCloneError");
                     lent.canvas();
                     return new lent.ImageData(new types[2](a[0],a[1],a[2]),a[3],a[4]);
+                case "CryptoKey":
+                    if(!lent?.crypto)throw new Exception("No Web Crypto here","DataCloneError");
+                    lent.crypto();
+                    return lent.keyFrom(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7]);
                 case "Module":
                     if(!lent?.wasm)throw new Exception("No WebAssembly here","DataCloneError");
                     lent.wasm();

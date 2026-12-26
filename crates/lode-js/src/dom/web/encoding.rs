@@ -157,7 +157,16 @@ pub(super) fn bytes(value: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
     bytes_up_to(value, MAX_BYTES, ctx)?.ok_or_else(limit)
 }
 
-/// File API and Encoding copy the bytes available after argument conversion.
+/// Whether `value` is a buffer or a view of one, and not of shared memory.
+pub(super) fn is_buffer(value: &JsValue) -> bool {
+    value.as_object().is_some_and(|o| {
+        JsTypedArray::from_object(o.clone()).is_ok()
+            || JsDataView::from_object(o.clone()).is_ok()
+            || JsArrayBuffer::from_object(o).is_ok()
+    })
+}
+
+/// File API, Encoding and Web Crypto copy the bytes available after argument conversion.
 /// A detached source contributes zero bytes. Transfer callers still reject it.
 pub(super) fn available_bytes(value: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
     copy_bytes(value, MAX_BYTES, Detached::Empty, ctx)?.ok_or_else(limit)
@@ -240,14 +249,8 @@ fn decode(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     let input = args.first().unwrap_or(&empty);
     // Web IDL checks the BufferSource before the options dictionary. The
     // getter may mutate its bytes or reenter this decoder before the copy.
-    if !input.is_undefined() {
-        let o = input.as_object().ok_or_else(illegal)?;
-        if JsTypedArray::from_object(o.clone()).is_err()
-            && JsDataView::from_object(o.clone()).is_err()
-            && JsArrayBuffer::from_object(o).is_err()
-        {
-            return Err(illegal());
-        }
+    if !input.is_undefined() && !is_buffer(input) {
+        return Err(illegal());
     }
     let stream = option(args.get(1), "stream", ctx)?;
     // A BufferSource detached during dictionary conversion contributes

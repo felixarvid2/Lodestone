@@ -3907,6 +3907,8 @@ fn performance_entries_answer_through_accessors_of_their_interfaces() {
 fn a_worker_draws_with_a_font_it_loaded() {
     big_stack(|| {
         let (mut v, mock) = font_page("<!doctype html>");
+        let small = include_bytes!("../../lode-text/fonts/SbixTest.ttf");
+        mock.respond("https://a.test/dir/small.ttf", 200, &[], small);
         let js = ("Content-Type", "text/javascript");
         mock.respond("https://a.test/dir/w.js", 200, &[js], br#"(async () => {
             const g = new OffscreenCanvas(100, 50).getContext("2d");
@@ -3923,9 +3925,13 @@ fn a_worker_draws_with_a_font_it_loaded() {
                 const gone = width() === before;
                 const bytes = await (await fetch("binary.ttf")).arrayBuffer();
                 const own = await new FontFace("Own", bytes).load();
+                let text = "";
+                const small = await (await fetch("small.ttf")).arrayBuffer();
+                for (const byte of new Uint8Array(small)) text += String.fromCharCode(byte);
+                const inline = await new FontFace("Inline", `url(data:font/ttf;base64,${btoa(text)})`).load();
                 const foreign = await new FontFace("No", "url(https://b.test/a.ttf)").load().catch(e => e.name);
                 const next = await new FontFace("Next", "url(missing.ttf), url(https://b.test/b.ttf)").load();
-                postMessage([gone, own.status, foreign, next.status, typeof document].join());
+                postMessage([gone, own.status, inline.status, foreign, next.status, typeof document].join());
             }, 0);
         })().catch(e => postMessage(String(e)))"#);
         assert!(v.evaluate_script(
@@ -3935,7 +3941,7 @@ fn a_worker_draws_with_a_font_it_loaded() {
             wait(&mut v, 2),
             [
                 "loading,true,loaded,true,1,true",
-                "true,loaded,NetworkError,loaded,undefined"
+                "true,loaded,loaded,NetworkError,loaded,undefined"
             ]
         );
         let calls = mock.calls();

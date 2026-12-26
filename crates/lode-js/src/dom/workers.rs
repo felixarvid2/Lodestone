@@ -78,6 +78,8 @@ struct Owner {
     requests: RefCell<HashMap<u64, (u32, Use)>>,
     /// The page's WebSockets that are for a worker, with the number of each there.
     sockets: RefCell<HashMap<u64, (u32, u64)>>,
+    /// Their events, and those of EventSources, that a worker had no room for.
+    waiting: RefCell<VecDeque<(u32, realm::Held, realm::Event)>>,
     /// The page's ports that a worker holds, with the key of each there.
     ports: RefCell<HashMap<u64, (u32, u64)>>,
 }
@@ -113,6 +115,12 @@ impl Owner {
 
     /// Ends the requests and closes the ports of a worker that is gone.
     fn retire(&self, id: u32, ctx: &Context) {
+        self.waiting.borrow_mut().retain(|(worker, from, _)| {
+            if *worker == id {
+                realm::hold(ctx, *from, false)
+            }
+            *worker != id
+        });
         let requests: Vec<_> = self
             .requests
             .borrow_mut()
@@ -278,7 +286,11 @@ fn request(s: &Shared, ctx: &Context, id: u32, mut request: fetch::Request, purp
     let Ok(owner) = owner(ctx) else { return };
     let started = (|| {
         let host = fetch::host_of(ctx)?;
-        host.normalize(&mut request).ok()?;
+        // Only a font of ours can be at a `data:` URL, and there is nothing to normalize in one.
+        let font = request.script == Some(fetch::WorkerScript::Font);
+        if !(font && request.url.scheme() == "data") {
+            host.normalize(&mut request).ok()?;
+        }
         let source = navigation::document_url(s)?;
         host.start(&*s.doc().ok()?, &source, request).ok()
     })();
@@ -376,7 +388,7 @@ fn take(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             realm::source(&s, ctx, id, number, url, with_credentials);
             return Ok(JsValue::undefined());
         }
-        Delivery::Out(id, Out::Socket(number, op)) => {
+        Delivery::Out(id, Out::Socket(number, op, _charge)) => {
             realm::socket(&s, ctx, id, number, op);
             return Ok(JsValue::undefined());
         }
@@ -520,6 +532,7 @@ impl crate::JsCtx<'_> {
                 delivery: RefCell::default(),
                 requests: RefCell::default(),
                 sockets: RefCell::default(),
+                waiting: RefCell::default(),
                 ports: RefCell::default(),
             }));
             let global = ctx.global_object();
@@ -561,7 +574,7 @@ impl crate::JsCtx<'_> {
         }
         routes
             .iter()
-            .any(|r| r.start.is_none() && r.pipe.pending())
+            .any(|r| r.start.is_none() && r.pipe.pending() || !o.waiting.borrow().is_empty())
             .then_some(Duration::from_millis(5))
     }
 
@@ -571,6 +584,7 @@ impl crate::JsCtx<'_> {
         let Ok(o) = owner(&self.ctx) else {
             return Step::Idle;
         };
+        o.pass_waiting(&self.ctx);
         let count = o.routes.borrow().len();
         for _ in 0..count {
             let Some(mut r) = o.routes.borrow_mut().pop_front() else {

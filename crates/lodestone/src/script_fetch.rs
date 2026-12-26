@@ -653,6 +653,18 @@ impl FetchHost for ScriptFetch {
         self.wake_sockets();
     }
 
+    fn hold_socket(&self, id: u64, on: bool) {
+        self.sockets.borrow_mut().hold(id, on);
+        self.wake_sockets();
+    }
+
+    fn hold_source(&self, id: u64, on: bool) {
+        self.sources.borrow_mut().hold(id, on);
+        if !on {
+            self.hub.wake();
+        }
+    }
+
     fn abort(&self, id: u64) {
         self.sources.borrow_mut().close(id);
         self.waiting.borrow_mut().retain(|v| v.id != id);

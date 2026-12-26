@@ -15,6 +15,7 @@ members = [
     "crates/lode-image",
     "crates/lode-svg",
     "crates/lode-wasm",
+    "crates/lode-crypto",
     "crates/lode-js",
     "crates/lode-paint",
     "crates/lode-gpu",
@@ -43,6 +44,7 @@ lode-av1 = { path = "crates/lode-av1" }
 lode-image = { path = "crates/lode-image" }
 lode-svg = { path = "crates/lode-svg" }
 lode-wasm = { path = "crates/lode-wasm" }
+lode-crypto = { path = "crates/lode-crypto" }
 lode-js = { path = "crates/lode-js" }
 lode-paint = { path = "crates/lode-paint" }
 lode-gpu = { path = "crates/lode-gpu" }
@@ -107,6 +109,40 @@ opt-level = 3
 [profile.dev.package.tiny-skia]
 opt-level = 3
 [profile.dev.package.tiny-skia-path]
+opt-level = 3
+
+# The arithmetic of Web Crypto: an RSA key takes minutes to find without optimization.
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+[profile.dev.package.crypto-primes]
+opt-level = 3
+[profile.dev.package.rsa]
+opt-level = 3
+[profile.dev.package.p256]
+opt-level = 3
+[profile.dev.package.p384]
+opt-level = 3
+[profile.dev.package.p521]
+opt-level = 3
+[profile.dev.package.primeorder]
+opt-level = 3
+[profile.dev.package.primefield]
+opt-level = 3
+[profile.dev.package.elliptic-curve]
+opt-level = 3
+[profile.dev.package.ecdsa]
+opt-level = 3
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+[profile.dev.package.aes]
+opt-level = 3
+[profile.dev.package.polyval]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.sha1]
+opt-level = 3
+[profile.dev.package.ring]
 opt-level = 3
 
 # Our own engine behind Boa's API (D21): see third_party/javascript-lodestone/lodestone/boa.

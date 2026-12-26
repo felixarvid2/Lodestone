@@ -465,6 +465,60 @@ fn a_worker_has_sockets_of_its_own() {
 }
 
 #[test]
+fn a_busy_worker_holds_its_socket_back_and_loses_nothing() {
+    big_stack(|| {
+        let (mut v, net) = page(PAGE, "<!doctype html>", None);
+        let lines = run(
+            &mut v,
+            r#"
+            const code = `const s = new WebSocket("wss://b.test/"); let bytes = 0, next = 0, inOrder = true;
+                s.binaryType = "arraybuffer";
+                s.onopen = () => { postMessage("busy"); const end = performance.now() + 300; while (performance.now() < end); };
+                s.onmessage = e => { bytes += e.data.byteLength; inOrder &&= new Uint8Array(e.data)[0] === next++ };
+                s.onclose = e => postMessage([bytes / 1048576, inOrder, e.code].join());
+                postMessage("made")`;
+            var w = new Worker(URL.createObjectURL(new Blob([code], {type: "text/javascript"})));
+            w.onmessage = e => console.log(e.data);
+            w.onerror = e => console.log(e.message);
+        "#,
+        );
+        assert_eq!(lines, ["made"]);
+        quiet(&mut v);
+        let link = net.link(0);
+        link.open("");
+        assert_eq!(wait(&mut v, 1), ["busy"]);
+        for i in 0..12 {
+            let data = vec![i; 8 << 20];
+            link.event(SocketEvent::Message(SocketMessage::Binary(data)));
+        }
+        link.close(1000, "", true);
+        assert_eq!(wait(&mut v, 1), ["96,true,1000"]);
+    });
+}
+
+#[test]
+fn a_worker_cannot_queue_more_to_send_than_its_messages_may_hold() {
+    big_stack(|| {
+        let (mut v, net) = page(PAGE, "<!doctype html>", None);
+        run(
+            &mut v,
+            r#"
+            const code = `const s = new WebSocket("wss://b.test/"), data = new ArrayBuffer(16 << 20);
+                s.onopen = () => { for (let i = 0; i < 40; i++) s.send(data) };
+                s.onclose = e => postMessage([e.code, e.wasClean].join());
+                postMessage("made")`;
+            var w = new Worker(URL.createObjectURL(new Blob([code], {type: "text/javascript"})));
+            w.onmessage = e => console.log(e.data);
+            w.onerror = e => console.log(e.message);
+        "#,
+        );
+        quiet(&mut v);
+        net.link(0).open("");
+        assert_eq!(wait(&mut v, 1), ["1006,false"]);
+    });
+}
+
+#[test]
 fn a_workers_socket_is_under_the_pages_policy() {
     big_stack(|| {
         let html = r#"<!doctype html>

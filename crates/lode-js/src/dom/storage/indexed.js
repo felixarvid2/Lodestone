@@ -861,6 +861,8 @@
                 const begun=v===oldVersion?null:store("begin",name,true,true,waited>=10000);
                 // Another document upgrades it, or writes: look at it again after that.
                 if(begun===true){waited+=2;queue(attempt,2);return}
+                // A worker changed it since the question above.
+                if(begun&&begun[1]!==oldVersion){store("end",begun[0]);queue(attempt);return}
                 const current=begun?begun[2]:schema;
                 const db=make(IDBDatabase,{__proto__:null,name,version:v,schema:current,active:0,closed:false},new Target());
                 if(v===oldVersion){push(connections,db);finish(req,db);next();return}

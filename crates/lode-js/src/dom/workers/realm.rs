@@ -9,7 +9,7 @@ use crate::dom::fetch::{
 };
 use crate::dom::windows::{TargetOrigin, WindowId, WindowsHost};
 use lode_dom::{Document, NodeId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Messages that wait in the ports of one worker; more are dropped, as in windows.
 const MAX_QUEUED: usize = 4096;
@@ -40,6 +40,8 @@ pub(super) struct Link {
     next_request: Cell<u64>,
     pending: RefCell<Vec<u64>>,
     next_socket: Cell<u64>,
+    /// The sockets that failed here. Their `close` event is on its way.
+    failed: RefCell<HashSet<u64>>,
 }
 
 impl Link {
@@ -52,6 +54,7 @@ impl Link {
             next_request: Cell::new(0),
             pending: RefCell::default(),
             next_socket: Cell::new(0),
+            failed: RefCell::default(),
         }
     }
 
@@ -264,27 +267,37 @@ impl FetchHost for Host {
     }
     fn open_socket(&self, _: &Url, url: Url, protocols: Vec<String>) -> Result<u64, SourceError> {
         let id = self.0.next_socket.get();
-        if !(self.0.pipe).send(Out::Socket(id, SocketOp::Open(url, protocols))) {
+        if !(self.0.pipe).send(Out::Socket(id, SocketOp::Open(url, protocols), None)) {
             return Err(SourceError::Quota);
         }
         self.0.next_socket.set(id + 1);
         Ok(id)
     }
     fn send_socket(&self, id: u64, data: SocketData) {
-        // What waits for the page is bounded by count, and each message by its size.
-        if !self.0.pipe.send(Out::Socket(id, SocketOp::Send(data))) {
+        if self.0.failed.borrow().contains(&id) {
+            return;
+        }
+        let pipe = &self.0.pipe;
+        let sent = Packet::charge(&pipe.budget, data.len())
+            .is_some_and(|packet| pipe.send(Out::Socket(id, SocketOp::Send(data), Some(packet))));
+        if !sent {
             self.fail_socket(id)
         }
     }
     fn close_socket(&self, id: u64, code: Option<(u16, String)>) {
-        self.0.pipe.send(Out::Socket(id, SocketOp::Close(code)));
+        // Script closes a socket once: after that it is no longer open.
+        self.0
+            .pipe
+            .end(Out::Socket(id, SocketOp::Close(code), None));
     }
     fn fail_socket(&self, id: u64) {
-        self.0.pipe.send(Out::Socket(id, SocketOp::Fail));
+        if self.0.failed.borrow_mut().insert(id) {
+            self.0.pipe.end(Out::Socket(id, SocketOp::Fail, None));
+        }
     }
     fn abort(&self, id: u64) {
         if self.0.settle(id) {
-            self.0.pipe.send(Out::Abort(id));
+            self.0.pipe.end(Out::Abort(id));
         }
     }
 }
@@ -397,27 +410,103 @@ pub(in crate::dom) fn socket_event(ctx: &Context, mut task: SocketTask) -> Optio
         return Some(task);
     };
     task.id = number;
-    let size = match &task.event {
-        SocketEvent::Closed { .. } => {
-            o.sockets.borrow_mut().remove(&id);
-            None
+    if matches!(task.event, SocketEvent::Closed { .. }) {
+        o.sockets.borrow_mut().remove(&id);
+    }
+    o.pass(ctx, worker, Held::Socket(id), Event::Socket(task));
+    None
+}
+
+/// What the page's host holds for a worker, by the host's number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Held {
+    Socket(u64),
+    Source(u64),
+}
+
+pub(super) enum Event {
+    Socket(SocketTask),
+    Source(SourceTask),
+}
+
+impl Event {
+    /// The bytes to charge for it. An end always gets through.
+    fn size(&self) -> Option<usize> {
+        match self {
+            Self::Socket(task) => match &task.event {
+                SocketEvent::Closed { .. } => None,
+                SocketEvent::Message(data) => Some(data.len()),
+                SocketEvent::Open { .. } | SocketEvent::Sent(_) => Some(0),
+            },
+            Self::Source(task) => match &task.event {
+                SourceEvent::Closed => None,
+                SourceEvent::Message { data, .. } => Some(data.len()),
+                _ => Some(0),
+            },
         }
-        SocketEvent::Message(data) => Some(data.len()),
-        SocketEvent::Open { .. } | SocketEvent::Sent(_) => Some(0),
-    };
-    let pipe = o.pipe(worker)?;
-    let packet = size.map(|bytes| Packet::charge(&o.budget, bytes));
-    match packet {
-        // The worker does not take what it is sent.
-        Some(None) => {
-            if let Some(host) = fetch::host_of(ctx) {
-                host.fail_socket(id)
+    }
+
+    fn item(self, packet: Option<Packet>) -> Item {
+        match self {
+            Self::Socket(task) => Item::Socket(task, packet),
+            Self::Source(task) => Item::Source(task, packet),
+        }
+    }
+}
+
+impl Owner {
+    /// Hands an event to its worker. When that has more to take than the budget allows, the event
+    /// waits here and the host keeps the following ones, so that the server has to wait too.
+    fn pass(&self, ctx: &Context, worker: u32, from: Held, event: Event) {
+        let mut waiting = self.waiting.borrow_mut();
+        if !waiting.iter().any(|(_, of, _)| *of == from) {
+            let Some(event) = self.push(worker, event) else {
+                return;
+            };
+            hold(ctx, from, true);
+            waiting.push_back((worker, from, event));
+            return;
+        }
+        waiting.push_back((worker, from, event));
+    }
+
+    /// Gives back the event if there is no room for it now.
+    fn push(&self, worker: u32, event: Event) -> Option<Event> {
+        let pipe = self.pipe(worker)?;
+        let packet = match event.size() {
+            Some(bytes) => match Packet::charge(&self.budget, bytes) {
+                None => return Some(event),
+                packet => packet,
+            },
+            None => None,
+        };
+        pipe.push(event.item(packet));
+        None
+    }
+
+    /// Hands over the events that there is room for now.
+    pub(super) fn pass_waiting(&self, ctx: &Context) {
+        let mut waiting = self.waiting.borrow_mut();
+        while let Some((worker, from, event)) = waiting.pop_front() {
+            if let Some(event) = self.push(worker, event) {
+                waiting.push_front((worker, from, event));
+                return;
+            }
+            if !waiting.iter().any(|(_, of, _)| *of == from) {
+                hold(ctx, from, false);
             }
         }
-        Some(packet) => pipe.push(Item::Socket(task, packet)),
-        None => pipe.push(Item::Socket(task, None)),
     }
-    None
+}
+
+/// Whether the host keeps the events of `what` to itself.
+pub(super) fn hold(ctx: &Context, what: Held, on: bool) {
+    if let Some(host) = fetch::host_of(ctx) {
+        match what {
+            Held::Socket(id) => host.hold_socket(id, on),
+            Held::Source(id) => host.hold_source(id, on),
+        }
+    }
 }
 
 /// Opens an EventSource for the worker `worker`, which knows it as `number`.
@@ -447,23 +536,9 @@ pub(in crate::dom) fn source_event(ctx: &Context, mut task: SourceTask) -> Optio
         _ => return Some(task),
     };
     task.id = number;
-    let pipe = o.pipe(worker)?;
-    let size = match &task.event {
-        SourceEvent::Message { data, .. } => data.len(),
-        _ => 0,
-    };
-    let packet = Packet::charge(&o.budget, size);
-    let ended = matches!(task.event, SourceEvent::Closed) || packet.is_none();
-    if ended {
+    if matches!(task.event, SourceEvent::Closed) {
         o.requests.borrow_mut().remove(&id);
     }
-    if packet.is_none() {
-        // The worker does not take what it is sent.
-        if let Some(host) = fetch::host_of(ctx) {
-            host.abort(id)
-        }
-        task.event = SourceEvent::Closed;
-    }
-    pipe.push(Item::Source(task, packet));
+    o.pass(ctx, worker, Held::Source(id), Event::Source(task));
     None
 }
