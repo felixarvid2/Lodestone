@@ -1,11 +1,12 @@
 """External wptrunner product for Lodestone's single-window Classic driver."""
+import os
 import sys
 from pathlib import Path
 
 from webdriver import error
 from wptrunner.browsers.base import WebDriverBrowser, get_timeout_multiplier, require_arg
 from wptrunner.executors import executor_kwargs as common_kwargs
-from wptrunner.executors.base import TestharnessExecutor
+from wptrunner.executors.base import CrashtestExecutor, TestharnessExecutor
 from wptrunner.executors.executorwebdriver import (
     WebDriverBaseProtocolPart, WebDriverProtocol, WebDriverRefTestExecutor,
 )
@@ -20,7 +21,7 @@ __wptrunner__ = {
     "env_options": "env_options",
     "env_extras": "env_extras",
     "timeout_multiplier": "get_timeout_multiplier",
-    "executor": {"testharness": "Harness", "reftest": "Reference"},
+    "executor": {"testharness": "Harness", "reftest": "Reference", "crashtest": "Crash"},
 }
 
 
@@ -34,8 +35,15 @@ def check_args(**kwargs):
 
 
 def browser_kwargs(logger, test_type, run_info_data, config, **kwargs):
+    ports = config["ports"]
+    args = ["--wpt-port", str(ports["http"][0])]
+    if os.environ.get("LODESTONE_WPT_SERVER"):
+        args.append("--wpt-server")
+        for kinds in (("http", "http-local", "http-public", "ws"),
+                      ("https", "https-local", "https-public", "wss", "h2")):
+            args.append(",".join(str(p) for kind in kinds for p in ports.get(kind, [])))
     return dict(binary=kwargs["binary"], webdriver_binary=kwargs["webdriver_binary"],
-                supports_pac=False, webdriver_args=[str(config["ports"]["http"][0])])
+                supports_pac=False, webdriver_args=args)
 
 
 def executor_kwargs(logger, test_type, test_environment, run_info_data, **kwargs):
@@ -56,7 +64,7 @@ def env_extras(**kwargs):
 class Browser(WebDriverBrowser):
     def make_command(self):
         return [sys.executable, "-B", self.webdriver_binary, "--port", str(self.port),
-                "--binary", self.binary, "--wpt-port", self.webdriver_args[0]]
+                "--binary", self.binary, *self.webdriver_args]
 
 
 class Protocol(WebDriverProtocol):
@@ -65,6 +73,12 @@ class Protocol(WebDriverProtocol):
     def after_connect(self):
         # The default protocol opens a second window for testdriver actions.
         pass
+
+
+def failed(test, exc):
+    """The result of a page whose process ended, or that could not be loaded."""
+    status = "CRASH" if "page host failed" in str(exc) else "ERROR"
+    return test.make_result(status, str(exc))
 
 
 class Harness(TestharnessExecutor):
@@ -90,6 +104,8 @@ class Harness(TestharnessExecutor):
             return test.make_result("TIMEOUT", str(exc)), []
         except error.JavascriptErrorException as exc:
             return test.make_result("ERROR", str(exc)), []
+        except error.UnknownErrorException as exc:
+            return failed(test, exc), []
         return self.convert_result(test, [test.url, *result])
 
 
@@ -115,3 +131,36 @@ class Reference(WebDriverRefTestExecutor):
             return False, ("TIMEOUT", str(exc))
         except error.JavascriptErrorException as exc:
             return False, ("ERROR", str(exc))
+        except error.UnknownErrorException as exc:
+            return False, ("CRASH" if "page host failed" in str(exc) else "ERROR", str(exc))
+
+
+class Crash(CrashtestExecutor):
+    """Passes when the page loads, drops `test-wait` and leaves its process alive."""
+    protocol_cls = Protocol
+    supports_testdriver = False
+
+    def __init__(self, logger, browser, server_config, **kwargs):
+        super().__init__(logger, browser, server_config, **kwargs)
+        self.protocol = Protocol(self, browser, capabilities={})
+
+    def do_test(self, test):
+        wd = self.protocol.webdriver
+        try:
+            wd.url = self.test_url(test)
+            wd.execute_async_script("""
+                const done = arguments[arguments.length - 1], root = document.documentElement;
+                const ready = () => root && root.classList.contains("test-wait")
+                    ? setTimeout(ready, 20)
+                    : requestAnimationFrame(() => requestAnimationFrame(() => done(true)));
+                if (document.readyState === "complete") ready();
+                else addEventListener("load", ready);
+            """)
+            wd.screenshot()
+        except (error.TimeoutException, error.ScriptTimeoutException) as exc:
+            return test.make_result("TIMEOUT", str(exc)), []
+        except error.JavascriptErrorException as exc:
+            return test.make_result("ERROR", str(exc)), []
+        except error.UnknownErrorException as exc:
+            return failed(test, exc), []
+        return test.make_result("PASS", None), []

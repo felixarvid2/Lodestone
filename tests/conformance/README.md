@@ -46,6 +46,35 @@ command. In exploration mode, selection and sharding belong to upstream
 (`--total-chunks 10 --this-chunk 1`, for example). This mode never updates or
 enforces the CI baseline. Use a separate `--output` path per shard.
 
+### The whole suite
+
+`--server` with `--explore` uses the whole WPT server: every WPT name, both ports of each
+scheme, HTTPS with WPT's certificates, WebSockets and cookies, and crashtests as well. CI does
+not use it. The system must then know the WPT names. A mount namespace gives them to this
+run alone, without a change to the hosts file of the machine (as root, or with `unshare -r`):
+
+```sh
+(cat /etc/hosts; cd "$work/wpt" && python wpt make-hosts-file) > "$work/hosts"
+unshare -m sh -c 'mount --make-rprivate / && mount --bind "$1" /etc/hosts && shift && exec "$@"' sh "$work/hosts" \
+  python tests/conformance/run_wpt.py "$work/wpt" target/release/lode-webdriver --explore --server \
+  --processes 20 --test-types testharness --total-chunks 24 --this-chunk 1 --output "$work/part-1.json"
+python tests/conformance/wpt_report.py "$work"/part-*.json --reasons 60
+```
+
+Most of the time goes to pages that wait for their time limit, so far more processes than
+cores are fine for testharness pages. Reference tests compute all the time. `wpt_report.py`
+gives the pages and subtests that pass per directory and the most common reasons for failure,
+counted once per page. Pages that need `testdriver.js` are skipped. In this mode a WebSocket
+handshake names the server's own origin as `Origin`: the fetcher keeps pages of a public name
+from this machine, and the test host asks for the page's own origin instead.
+
+### APIs that Chromium has
+
+`python tests/conformance/api_gaps.py target/release/lode-webdriver` lists the globals, members
+and CSS properties that Chromium, Firefox and Safari have and Lodestone lacks, and those
+that work on an object while its interface lacks them. `--all` adds what only some browsers
+have. The names come from `chromium-api.txt`. A name that is there may still not work.
+
 ### URL constructor and setter checks
 
 The pinned WPT checkout contains 987 constructor cases in
