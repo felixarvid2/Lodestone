@@ -5116,7 +5116,8 @@ fn parse_flex_basis(toks: &[Token]) -> Option<Value> {
     {
         return Some(Value::FlexBasis(None));
     }
-    if let Some(size @ Value::Size(_)) = parse_size(toks, false) {
+    // `calc-size()` (CSS Values 5 §10.5) resolves against the flex item's main size.
+    if let Some(size @ (Value::Size(_) | Value::CalcSize(_))) = parse_size(toks, false) {
         return Some(size);
     }
     Some(Value::FlexBasis(Some(parse_lpa(toks, false)?)))

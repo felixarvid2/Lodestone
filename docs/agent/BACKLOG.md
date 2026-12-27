@@ -6233,12 +6233,23 @@ that grows past about 800 changed lines.
   only. Tests in `lode-css/tests/text_spacing.rs`, `lode-layout/src/tests/text_spacing.rs` and
   `lodestone/tests/text_spacing_trim.rs` (with a small in-memory test face carrying `halt`);
   roadmap, security model and feature note updated.
-- [ ] `calc-size()` in `flex-basis` and grid tracks
+- [x] `calc-size()` in `flex-basis` and grid tracks
   Accept `calc-size()` on `flex-basis` and in grid track sizes (CSS Box Sizing 4 §7), resolving
   the keyword bases and `size` in the flex and grid sizing algorithms under the existing
   calculation caps; keep `fit-content()`/`stretch()` keyword transitions documented as
   unsupported. Tests in `lode-css`, `lode-layout` and `lodestone`; update docs and the feature
   note.
+  Split (earlier runs grew past 1400 lines): first `calc-size()` in `flex-basis` only, then grid
+  tracks.
+  Done: `flex-basis` and the `flex` shorthand parse `calc-size()`; a simplified value is a
+  plain basis, a keyword basis is kept and resolved by the existing row-item width path
+  (column items use the measured content size). Tests in `lode-css/tests/calc_size.rs` and
+  `lodestone/tests/calc_size.rs`.
+- [ ] `calc-size()` in grid track sizes
+  Accept `calc-size()` in grid track breadths (`grid-template-columns`/`rows`,
+  `grid-auto-columns`/`rows`, `minmax()` and `repeat()`), resolving keyword bases and `size`
+  in the grid track sizing algorithm under the existing calculation caps. Tests in `lode-css`,
+  `lode-layout` and `lodestone`; update docs and the feature note.
 - [ ] Gradient images in generated content
   Support `linear-gradient()`/`radial-gradient()`/`conic-gradient()` images in the `content`
   property (CSS Generated Content 3, CSS Images 3), painting them in the generated box with

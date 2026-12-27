@@ -544,3 +544,39 @@ fn intrinsic_fallback_height_in_item_and_positioned_layout() {
         }
     }
 }
+
+/// A 200px wide row flex container holding a red item (`style` on it) of two 40x10
+/// inline-blocks (min-content 40px, max-content 80px).
+fn flex_basis_width(style: &str) -> u32 {
+    let html = format!(
+        "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+         .b{{background:red;font-size:0;line-height:0}}\
+         .i{{display:inline-block;width:40px;height:10px;vertical-align:top}}</style>\
+         <div style='display:flex;width:200px'><div class=b style='{style}'>\
+         <span class=i></span><span class=i></span></div></div>"
+    );
+    let f = render(&html);
+    (0..f.width).take_while(|&x| px(&f, x, 1) == RED).count() as u32
+}
+
+#[test]
+fn flex_basis_calc_size_on_a_row_item() {
+    assert_eq!(
+        flex_basis_width("flex-basis:calc-size(min-content, size + 10px)"),
+        50
+    );
+    assert_eq!(
+        flex_basis_width("flex-basis:calc-size(max-content, size * 2)"),
+        160
+    );
+    assert_eq!(
+        flex_basis_width("flex-basis:calc-size(100px, size + 20px)"),
+        120
+    );
+    assert_eq!(
+        flex_basis_width("flex:0 0 calc-size(max-content, size - 30px)"),
+        50
+    );
+    // Invalid values are dropped: the item keeps its max-content width.
+    assert_eq!(flex_basis_width("flex-basis:calc-size(max-content)"), 80);
+}

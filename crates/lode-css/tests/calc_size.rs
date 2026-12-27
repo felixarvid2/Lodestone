@@ -450,3 +450,55 @@ fn deep_and_long_calc_size_inputs_do_not_panic() {
         auto()
     );
 }
+
+// ---------- flex-basis ----------
+
+#[test]
+fn flex_basis_accepts_calc_size() {
+    // A keyword basis stays a `calc-size()` for layout to resolve on the main axis.
+    let s = one("flex-basis: calc-size(min-content, size + 10px)");
+    match &s.flex_basis {
+        FlexBasis::Intrinsic(k) => {
+            assert_eq!(calc_size(k).basis, CalcSizeBasis::MinContent);
+        }
+        other => panic!("expected an intrinsic basis, got {other:?}"),
+    }
+    assert_eq!(
+        computed_property_value(&s, "flex-basis", None).as_deref(),
+        Some("calc-size(min-content, size + 10px)")
+    );
+    // A calc-size() that simplifies is a plain length-percentage or keyword.
+    let s = one("flex-basis: calc-size(10px, size * 2)");
+    assert_eq!(s.flex_basis, FlexBasis::Size(LengthPercentage::Px(20.0)));
+    let s = one("flex-basis: calc-size(auto, size)");
+    assert_eq!(s.flex_basis, FlexBasis::Auto);
+    // It works in the `flex` shorthand too.
+    let s = one("flex: 1 1 calc-size(max-content, size / 2)");
+    assert_eq!(s.flex_grow, 1.0);
+    assert!(matches!(
+        s.flex_basis,
+        FlexBasis::Intrinsic(SizeKeyword::CalcSize(_))
+    ));
+}
+
+#[test]
+fn flex_basis_rejects_invalid_calc_size() {
+    for bad in [
+        "flex-basis: calc-size(min-content)",
+        "flex-basis: calc-size(foo, size)",
+        "flex-basis: calc-size(any, size)",
+        "flex-basis: calc-size(auto, size +)",
+    ] {
+        assert_eq!(one(bad).flex_basis, FlexBasis::Auto, "{bad}");
+    }
+    // Deep nesting stays bounded and does not panic.
+    let deep = format!(
+        "{}auto, size{}",
+        "calc-size(".repeat(200),
+        ", size)".repeat(200)
+    );
+    assert_eq!(
+        one(&format!("flex-basis: {deep}")).flex_basis,
+        FlexBasis::Auto
+    );
+}
