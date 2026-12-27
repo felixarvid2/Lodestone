@@ -35,6 +35,9 @@ boa_gc = "0.22.0"
 lode-dom.workspace = true
 # `WebAssembly` (src/dom/web/wasm).
 lode-wasm.workspace = true
+# The algorithms of `crypto.subtle` (src/dom/web/subtle.rs).
+lode-crypto.workspace = true
+zeroize = "1"
 # Inert fragment parsing for script-driven changes to the DOM.
 lode-html.workspace = true
 # Selector parsing and matching for `querySelector` (the cascade's own matcher).

@@ -69,6 +69,8 @@ struct Connection {
     inbox: Arc<Inbox>,
     /// The sizes of messages on their way out.
     unsent: VecDeque<usize>,
+    /// Its worker has no room for its events.
+    held: bool,
 }
 
 impl Connection {
@@ -85,6 +87,9 @@ impl Connection {
 
     fn next(&mut self) -> Option<SocketEvent> {
         use websocket::SocketEvent as Event;
+        if self.held {
+            return None;
+        }
         let event = self.inbox.lock().pop_front()?;
         Some(match event {
             Event::Opened { protocol, .. } => SocketEvent::Open { protocol },
@@ -126,7 +131,15 @@ impl Sockets {
     }
 
     pub(super) fn has_ready(&self) -> bool {
-        self.list.iter().any(|c| !c.inbox.lock().is_empty())
+        self.list
+            .iter()
+            .any(|c| !c.held && !c.inbox.lock().is_empty())
+    }
+
+    pub(super) fn hold(&mut self, id: u64, on: bool) {
+        if let Some(connection) = self.find(id) {
+            connection.held = on;
+        }
     }
 
     pub(super) fn send(&mut self, id: u64, data: SocketData) {
@@ -187,6 +200,7 @@ impl ScriptFetch {
             link: None,
             inbox: Arc::default(),
             unsent: VecDeque::new(),
+            held: false,
         };
         if id < MAX_OPENED {
             connection.link = self.link(source, &url, protocols, &connection.inbox);

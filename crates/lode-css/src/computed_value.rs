@@ -1197,6 +1197,36 @@ fn svg(s: &ComputedStyle, p: Prop) -> String {
     crate::svg::value(p, style, own, Some(s.color)).unwrap_or_default()
 }
 
+/// Serializes a `<text-edge>` value canonically (CSS Inline Layout 3 §5.2): one keyword when
+/// one suffices (`text`, `ideographic`, `ideographic-ink`, `cap`, `ex`), else the over and
+/// under keywords (a lone `alphabetic` is not valid, so `text alphabetic` stays two words).
+fn text_edge(over: crate::TextBoxOver, under: crate::TextBoxUnder) -> String {
+    use crate::{TextBoxOver as O, TextBoxUnder as U};
+    match (over, under) {
+        (O::Text, U::Text) => "text".into(),
+        (O::Ideographic, U::Ideographic) => "ideographic".into(),
+        (O::IdeographicInk, U::IdeographicInk) => "ideographic-ink".into(),
+        (O::Cap, U::Text) => "cap".into(),
+        (O::Ex, U::Text) => "ex".into(),
+        _ => {
+            let over = match over {
+                O::Text => "text",
+                O::Cap => "cap",
+                O::Ex => "ex",
+                O::Ideographic => "ideographic",
+                O::IdeographicInk => "ideographic-ink",
+            };
+            let under = match under {
+                U::Text => "text",
+                U::Alphabetic => "alphabetic",
+                U::Ideographic => "ideographic",
+                U::IdeographicInk => "ideographic-ink",
+            };
+            format!("{over} {under}")
+        }
+    }
+}
+
 /// The serialized properties. One row per property: the name (a longhand, lower case) and the
 /// function that writes its resolved value. [`UsedValues`] is `Some` only for an element with a
 /// box of its own.
@@ -1855,6 +1885,10 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             TextOverflowSide::String(s) => format!("{limit} {}", string(s)),
         }
     }),
+    ("line-fit-edge", |s, _| match s.line_fit_edge {
+        crate::LineFitEdge::Leading => "leading".into(),
+        crate::LineFitEdge::Edges { over, under } => text_edge(over, under),
+    }),
     ("line-height", |s, _| match s.line_height {
         LineHeight::Normal => "normal".into(),
         LineHeight::Px(v) => px(v),
@@ -2200,18 +2234,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     }),
     ("text-box-edge", |s, _| match s.text_box_edge {
         crate::TextBoxEdge::Auto => "auto".into(),
-        crate::TextBoxEdge::Edges { over, under } => {
-            let over = match over {
-                crate::TextBoxOver::Text => "text",
-                crate::TextBoxOver::Cap => "cap",
-                crate::TextBoxOver::Ex => "ex",
-            };
-            let under = match under {
-                crate::TextBoxUnder::Text => "text",
-                crate::TextBoxUnder::Alphabetic => "alphabetic",
-            };
-            format!("{over} {under}")
-        }
+        crate::TextBoxEdge::Edges { over, under } => text_edge(over, under),
     }),
     ("text-box-trim", |s, _| {
         match s.text_box_trim {
@@ -2566,6 +2589,36 @@ pub fn computed_property_value(
     })
 }
 
+/// The computed value of `name` for Typed OM: the resolved one of an element without a box, but the
+/// functions of a transform one by one.
+pub fn computed_property_text(style: &ComputedStyle, name: &str) -> Option<String> {
+    if name == "transform" && !style.transform.is_empty() {
+        return Some(transform_functions(&style.transform));
+    }
+    computed_property_value(style, name, None)
+}
+
+fn transform_functions(functions: &[TransformFunction]) -> String {
+    let list = |name: &str, values: &[f32]| {
+        let values: Vec<_> = values.iter().map(|v| scalar(*v)).collect();
+        format!("{name}({})", values.join(", "))
+    };
+    let parts: Vec<_> = functions
+        .iter()
+        .map(|function| match function {
+            TransformFunction::Matrix(v) => list("matrix", v),
+            TransformFunction::Matrix3d(v) => list("matrix3d", v),
+            TransformFunction::Translate(x, y) => {
+                format!("translate({}, {})", lp(x.clone()), lp(y.clone()))
+            }
+            TransformFunction::Scale(x, y) => list("scale", &[*x, *y]),
+            TransformFunction::Rotate(a) => format!("rotate({}deg)", scalar(*a)),
+            TransformFunction::Skew(x, y) => format!("skew({}deg, {}deg)", scalar(*x), scalar(*y)),
+        })
+        .collect();
+    parts.join(" ")
+}
+
 /// Whether the resolved value of `name` can be a used one, which takes a layout to know. True for
 /// some whose computed value is all there is, and never false for one that reads [`UsedValues`].
 pub fn resolves_with_layout(name: &str) -> bool {
@@ -2916,6 +2969,7 @@ mod tests {
             ("justify-self", "auto"),
             ("line-break", "auto"),
             ("line-clamp", "none"),
+            ("line-fit-edge", "leading"),
             ("mask-border-mode", "alpha"),
             ("mask-border-outset", "0"),
             ("mask-border-repeat", "stretch"),

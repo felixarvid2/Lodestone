@@ -24,6 +24,21 @@
         o.configurable = has(d, "configurable") ? !!d.configurable : false;
         return o;
     }
+    // Web IDL names the functions of a member after it. Those that a binding made without a name
+    // have what the syntax gave them. Functions of the language keep theirs.
+    function title(f, prefix, key) {
+        if (typeof f !== "function" || typeof key !== "string") return;
+        const d = own(f, "name");
+        if (d === undefined || !has(d, "value") || !d.configurable) return;
+        const v = d.value;
+        if (v !== "" && v !== "get" && v !== "set" && v !== "value") return;
+        def(f, "name", { __proto__: null, value: prefix + key, configurable: true });
+    }
+    function titles(d, key) {
+        if (has(d, "value")) return title(d.value, "", key);
+        title(d.get, "get ", key);
+        title(d.set, "set ", key);
+    }
     // The members of an interface are enumerable (Web IDL section 3.7), a class makes them not.
     function show(o) {
         const keys = P.reflectOwnKeys(o);
@@ -31,6 +46,7 @@
             const k = keys[i];
             if (typeof k !== "string" || k === "constructor") continue;
             const d = own(o, k);
+            titles(d, k);
             if (!has(d, "enumerable") || d.enumerable || !d.configurable) continue;
             if (typeof o === "function" && (k === "name" || k === "length")) continue;
             def(o, k, { __proto__: null, enumerable: true });
@@ -118,6 +134,7 @@
             let c = 0;
             const result = run(id, record, function expose(target, key, desc) {
                 t[c] = target; k[c] = key; d[c] = full(desc);
+                titles(d[c], key);
                 if (member(target)) d[c].enumerable = true;
                 c++;
             }, hasExtra, extra);

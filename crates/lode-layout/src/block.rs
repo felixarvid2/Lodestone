@@ -3134,20 +3134,43 @@ fn trim_inline_lines<T: TextSystem>(
         return;
     }
     let m = vertical_metrics(text, style);
+    // `text-box-edge: auto` uses the `line-fit-edge` of the affected line box, with `leading`
+    // read as `text` (CSS Inline Layout 3 §6.3).
     let (over, under) = match style.text_box_edge {
-        lode_css::TextBoxEdge::Auto => (m.ascent, m.descent),
-        lode_css::TextBoxEdge::Edges { over, under } => {
-            let over = match over {
-                lode_css::TextBoxOver::Text => m.ascent,
-                lode_css::TextBoxOver::Cap => crate::inline::edge_metrics(text, style).1,
-                lode_css::TextBoxOver::Ex => crate::inline::edge_metrics(text, style).0,
-            };
-            let under = match under {
-                lode_css::TextBoxUnder::Text => m.descent,
-                lode_css::TextBoxUnder::Alphabetic => 0.0,
-            };
-            (over, under)
-        }
+        lode_css::TextBoxEdge::Auto => match style.line_fit_edge {
+            lode_css::LineFitEdge::Leading => {
+                (lode_css::TextBoxOver::Text, lode_css::TextBoxUnder::Text)
+            }
+            lode_css::LineFitEdge::Edges { over, under } => (over, under),
+        },
+        lode_css::TextBoxEdge::Edges { over, under } => (over, under),
+    };
+    let need_ideographic = matches!(
+        over,
+        lode_css::TextBoxOver::Ideographic | lode_css::TextBoxOver::IdeographicInk
+    ) || matches!(
+        under,
+        lode_css::TextBoxUnder::Ideographic | lode_css::TextBoxUnder::IdeographicInk
+    );
+    let (ideo_over, ideo_under, ink_over, ink_under) = if need_ideographic {
+        let ((over, under), (ink_over, ink_under)) =
+            crate::inline::ideographic_edges(text, style, &m);
+        (over, under, ink_over, ink_under)
+    } else {
+        (m.ascent, m.descent, m.ascent, m.descent)
+    };
+    let over = match over {
+        lode_css::TextBoxOver::Text => m.ascent,
+        lode_css::TextBoxOver::Cap => crate::inline::edge_metrics(text, style).1,
+        lode_css::TextBoxOver::Ex => crate::inline::edge_metrics(text, style).0,
+        lode_css::TextBoxOver::Ideographic => ideo_over,
+        lode_css::TextBoxOver::IdeographicInk => ink_over,
+    };
+    let under = match under {
+        lode_css::TextBoxUnder::Text => m.descent,
+        lode_css::TextBoxUnder::Alphabetic => 0.0,
+        lode_css::TextBoxUnder::Ideographic => ideo_under,
+        lode_css::TextBoxUnder::IdeographicInk => ink_under,
     };
     let original: Vec<(f32, f32)> = lines.iter().map(|l| (l.rect.y, l.rect.height)).collect();
     let mut shift = 0.0;

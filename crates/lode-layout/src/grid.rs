@@ -3375,6 +3375,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 Axis::Definite { .. }
             ) {
                 lanes = lanes.max(a.row + a.rows.max(1));
+            } else if row_axis.is_none() {
+                // The implicit grid holds the largest span; a subgrid has no implicit rows.
+                lanes = lanes.max(a.rows);
             }
         }
         let mut lanes = lanes.clamp(1, MAX_GRID_TRACKS);
@@ -3390,11 +3393,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             );
         }
         for (&a, it) in plan.areas.iter().zip(&mut items) {
+            // Where an item without a definite row goes is decided below; its contribution counts
+            // here, in lanes that exist.
+            let rows = a.rows.clamp(1, lanes);
             it.area = Area {
                 col: 0,
                 cols: 1,
-                row: a.row,
-                rows: a.rows.max(1),
+                row: a.row.min(lanes - rows),
+                rows,
             };
         }
         let mut work = 0usize;

@@ -11,8 +11,8 @@ A worker runs on a thread of its own, in an event loop with its own microtask qu
 clock. Its context has the same bindings as a page's, installed over an empty private document,
 and then `workers/scope.js` deletes every global that is not on its list, before the worker's
 script. So `EventTarget`, `fetch`, `XMLHttpRequest`, `AbortSignal`, streams, `Blob`, `URL`, `crypto`,
-`performance`, `MessageChannel` and `Intl` are the code that pages use, and no DOM, CSS, storage,
-IndexedDB, `BroadcastChannel`, `WebSocket`, `EventSource` or nested `Worker` is left. What remains is
+`performance`, `MessageChannel`, `Intl`, `indexedDB`, `WebSocket`, `EventSource` and `FontFace` are
+the code that pages use, and no DOM, CSS, web storage, `BroadcastChannel` or nested `Worker` is left. What remains is
 bound to the empty document. The global object inherits from `DedicatedWorkerGlobalScope`,
 `WorkerGlobalScope` and `EventTarget`, and has `self`, `name`, `origin`, a read-only `location`,
 `navigator` (identity, languages, `onLine`), `postMessage`, `close` and `importScripts`.
@@ -30,6 +30,8 @@ context: only owned data crosses. The page takes one item per task and does the 
 | a message | dispatches it at the `Worker` object |
 | a message on a port, a closed port | the same on its own port, in the window tree |
 | a `fetch()` or `XMLHttpRequest`, an abort | makes the request as its own |
+| a `WebSocket` or an `EventSource`: opened, sent on, closed | holds the connection and sends its events back |
+| a font of a `FontFace` with a `url()` | fetches it as a font and sends the bytes back |
 | a script for `importScripts`, a module | fetches it and sends the text back |
 | an uncaught error | an `error` event with `message` and `filename`; logged unless cancelled |
 | a console message | hands it to the page's console |
@@ -110,6 +112,10 @@ posted. The worker releases its reservation after dropping the context, includin
   port messages included. The sender reserves space before following getters and returns unused
   space immediately. Delivery, cancellation and errors return the charge. The existing clone graph
   limits are 16 MiB per message, 262,144 entries and 64 levels, as between windows.
+- 256 `FontFace` objects per worker, 16 MiB a font and 64 MiB together. What a socket sends or
+  receives counts as messages do.
+- When a worker is behind and its queue is full, the events of its sockets and event sources wait, and
+  the host stops reading those connections until the worker has caught up.
 - 1024 items of any kind waiting for the page per worker, 128 requests without an answer, 128
   ports with 256 waiting messages, and 1024 UTF-16 units of name.
 

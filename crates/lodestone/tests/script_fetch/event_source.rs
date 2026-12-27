@@ -423,3 +423,44 @@ fn source_handler_replacement_follows_the_assigning_scripts_error_policy() {
         assert_eq!(wait(&mut v, 2), ["Script error. true 0 0 true", "done"]);
     })
 }
+
+#[test]
+fn a_worker_reads_a_stream_through_its_page() {
+    big_stack(|| {
+        let (mut v, mock) = setup("<base href='/'>");
+        mock.respond(
+            STREAM,
+            200,
+            &[MIME],
+            b"id: 7\nevent: news\ndata: a\ndata: b\n\n",
+        )
+        .respond(
+            "https://a.test/w.js",
+            200,
+            &[("Content-Type", "text/javascript")],
+            br#"const s = new EventSource("stream", {withCredentials: true});
+                    s.onopen = () => postMessage([s.url, s.readyState, s.withCredentials].join());
+                    s.addEventListener("news", e => {
+                        postMessage([e.data, e.lastEventId, e.origin].join());
+                        s.close();
+                        const bad = new EventSource("w.js");
+                        bad.onerror = () => postMessage("error " + bad.readyState);
+                    })"#,
+        );
+        assert!(v.evaluate_script(
+            "const w = new Worker('/w.js'); w.onmessage = e => console.log(e.data); w.onerror = e => console.log(e.message)"
+        ));
+        assert_eq!(
+            wait(&mut v, 3),
+            [
+                "https://a.test/stream,1,true",
+                "a\nb,7,https://a.test",
+                "error 2"
+            ]
+        );
+        let calls = mock.calls();
+        let stream = calls.iter().find(|r| r.url.as_str() == STREAM).unwrap();
+        assert_eq!(stream.credentials, CredentialsMode::Include);
+        assert_eq!(stream.destination, Destination::Connect);
+    });
+}

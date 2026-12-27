@@ -38,6 +38,19 @@ impl Entry {
     }
 }
 
+/// A token of a value, see [`InlineStyle::value_tokens`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ValueToken {
+    /// `ident`, `function`, `number`, `percent`, `dimension`, `delim`, `space`, `other`, or a comma
+    /// or bracket itself.
+    pub kind: &'static str,
+    /// The name, the unit or the delimiter, in lower case.
+    pub name: String,
+    pub value: f64,
+    /// Its spelling, with the comments before it.
+    pub text: String,
+}
+
 /// An editable, ordered list of specified declarations, and whether they are those of a document
 /// in quirks mode.
 #[derive(Clone, Debug, Default)]
@@ -159,6 +172,52 @@ impl InlineStyle {
             add(start, chars.len())?;
         }
         Some(parts)
+    }
+
+    /// The tokens of an already accepted value, for Typed OM.
+    pub fn value_tokens(source: &str) -> Vec<ValueToken> {
+        let mut ends = Vec::new();
+        let (tokens, chars) = tokenizer::tokenize_with_ends(source, |end| ends.push(end));
+        let mut start = 0;
+        let mut out = Vec::with_capacity(tokens.len());
+        for (token, end) in tokens.into_iter().zip(ends) {
+            let text = chars.get(start..end).unwrap_or_default().iter().collect();
+            start = end;
+            let (kind, name, value) = match token {
+                Token::Ident(name) => ("ident", name, 0.0),
+                Token::Function(name) => ("function", name, 0.0),
+                Token::Number { value, .. } => ("number", String::new(), value),
+                Token::Percentage(value) => ("percent", String::new(), value),
+                Token::Dimension { value, unit, .. } => ("dimension", unit, value),
+                Token::Delim(c) => ("delim", c.into(), 0.0),
+                Token::Whitespace => ("space", String::new(), 0.0),
+                Token::Comma => (",", String::new(), 0.0),
+                Token::LParen => ("(", String::new(), 0.0),
+                Token::RParen => (")", String::new(), 0.0),
+                Token::LBracket => ("[", String::new(), 0.0),
+                Token::RBracket => ("]", String::new(), 0.0),
+                Token::LBrace => ("{", String::new(), 0.0),
+                Token::RBrace => ("}", String::new(), 0.0),
+                _ => ("other", String::new(), 0.0),
+            };
+            out.push(ValueToken {
+                kind,
+                name: name.to_ascii_lowercase(),
+                value,
+                text,
+            });
+        }
+        out
+    }
+
+    /// How many properties a declaration of `name` sets.
+    pub fn longhands(name: &str) -> usize {
+        let name = canonical(name);
+        // The style has some longhands, such as `display`, in more than one part.
+        if (crate::COMPUTED_PROPERTIES.iter()).any(|(longhand, _)| *longhand == name) {
+            return 1;
+        }
+        shorthand::properties(&name).len()
     }
 
     /// Ignore invalid declarations and keep the last declaration of a name

@@ -231,10 +231,10 @@ const EXERCISE: &str = r#"(() => {
         ["localStorage", () => storage(localStorage)],
         ["sessionStorage", () => storage(sessionStorage)],
         ["ImageData", () => {
-            const d = new ImageData(2, 1), w = Object.getOwnPropertyDescriptor(d, "width");
-            const data = Object.getOwnPropertyDescriptor(d, "data");
-            return [d.width, d.height, d.data.length, w.writable, w.enumerable, w.configurable,
-                Object.hasOwn(w, "get"), data.writable, Object.hasOwn(data, "set"),
+            const d = new ImageData(2, 1), of = Object.getOwnPropertyDescriptor;
+            const w = of(ImageData.prototype, "width"), data = of(ImageData.prototype, "data");
+            return [d.width, d.height, d.data.length, w.enumerable, w.configurable, typeof w.set,
+                Object.keys(d).length, typeof data.get, typeof data.set,
                 new ImageData(new Uint8ClampedArray(8), 2).height].join();
         }],
     ];

@@ -112,7 +112,7 @@ fn text(c: &mut Page, src: &str) -> String {
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
     const lazy = ["BarProp","External","webkitURL","WebKitMutationObserver","Animation","KeyframeEffect","AnimationEffect","CSSAnimation","CSSTransition","AnimationTimeline","DocumentTimeline","AnimationPlaybackEvent","HTMLOptionsCollection","RadioNodeList","HTMLFormControlsCollection","Option",
-        "DOMTokenList","DOMStringMap","Image","Audio","MediaError","TimeRanges","DOMImplementation","XMLSerializer","ValidityState","CompositionEvent","SubmitEvent","ToggleEvent","CommandEvent","PromiseRejectionEvent", "Touch","TouchList","TouchEvent",
+        "DOMTokenList","DOMStringMap","Image","Audio","MediaError","TimeRanges","DOMImplementation","XMLSerializer","ValidityState","CompositionEvent","ToggleEvent","CommandEvent","PromiseRejectionEvent", "Touch","TouchList","TouchEvent",
         "DragEvent","ClipboardEvent","DataTransfer","DataTransferItem","DataTransferItemList",
         "FileList","Notification",
         "Headers","FormData","FormDataEvent","Request","Response","fetch",
@@ -120,7 +120,7 @@ const NAMES: &str = r#"(() => {
         "PerformanceObserver","PerformanceObserverEntryList","PerformanceEntry","PerformanceMark","PerformanceMeasure","PerformanceResourceTiming",
         "PerformanceNavigationTiming","PerformancePaintTiming","VisualViewport","scroll","scrollTo","scrollBy","DOMMatrix","DOMMatrixReadOnly","DOMPoint","DOMPointReadOnly","DOMQuad",
         "FontFace","FontFaceSet","FontFaceSetLoadEvent","IdleDeadline", "FragmentDirective",
-        "requestIdleCallback","cancelIdleCallback","CanvasRenderingContext2D", "Gamepad", "GamepadEvent", "GamepadButton", "GamepadHapticActuator", "SpeechSynthesis", "SpeechSynthesisVoice", "SpeechSynthesisUtterance", "SpeechSynthesisEvent", "SpeechSynthesisErrorEvent", "CSSStyleValue", "CSSKeywordValue", "CSSNumericValue", "CSSUnitValue", "CSSMathValue", "CSSMathSum", "CSSMathProduct", "CSSMathNegate", "CSSMathInvert", "CSSMathMin", "CSSMathMax", "CSSMathClamp", "CSSUnparsedValue", "CSSImageValue", "CSSTransformValue", "CSSMatrixComponent", "CSSTranslate", "CSSScale", "CSSRotate", "StylePropertyMap", "StylePropertyMapReadOnly", "CSSPropertyRule", "TrustedHTML", "TrustedScript", "TrustedScriptURL", "TrustedTypePolicy", "TrustedTypePolicyFactory", "SecurityPolicyViolationEvent", "ReportingObserver", "Sanitizer", "TextMetrics", "TextTrack", "TextTrackList", "VTTCue", "TextTrackCueList", "ImageData", "CanvasGradient", "Path2D", "CanvasPattern",
+        "requestIdleCallback","cancelIdleCallback","CanvasRenderingContext2D", "Gamepad", "GamepadEvent", "GamepadButton", "GamepadHapticActuator", "SpeechSynthesis", "SpeechSynthesisVoice", "SpeechSynthesisUtterance", "SpeechSynthesisEvent", "SpeechSynthesisErrorEvent", "CSSStyleValue", "CSSKeywordValue", "CSSNumericValue", "CSSUnitValue", "CSSMathValue", "CSSMathSum", "CSSMathProduct", "CSSMathNegate", "CSSMathInvert", "CSSMathMin", "CSSMathMax", "CSSMathClamp", "CSSNumericArray", "CSSUnparsedValue", "CSSVariableReferenceValue", "CSSImageValue", "CSSTransformValue", "CSSTransformComponent", "CSSMatrixComponent", "CSSTranslate", "CSSScale", "CSSRotate", "CSSSkew", "CSSSkewX", "CSSSkewY", "CSSPerspective", "StylePropertyMap", "StylePropertyMapReadOnly", "CSSPropertyRule", "TrustedHTML", "TrustedScript", "TrustedScriptURL", "TrustedTypePolicy", "TrustedTypePolicyFactory", "SecurityPolicyViolationEvent", "ReportingObserver", "Sanitizer", "TextMetrics", "TextTrack", "TextTrackList", "VTTCue", "TextTrackCueList", "ImageData", "CanvasGradient", "Path2D", "CanvasPattern",
         "ImageBitmap", "OffscreenCanvas", "OffscreenCanvasRenderingContext2D", "CSSGroupingRule", "CSSConditionRule",
         "CSSSupportsRule", "CSSLayerBlockRule", "CSSLayerStatementRule", "CSSContainerRule",
         "CSSPageRule", "CSSMarginRule", "CSSStartingStyleRule", "CSSScopeRule", "CSSNestedDeclarations", "CSSRule", "CSSRuleList",
@@ -1154,8 +1154,8 @@ fn typed_factories_keep_their_names_order_and_units() {
         let before = text(&mut eager, names);
         assert_eq!(text(&mut lazy, names), before);
         let use_units = r#"Object.keys(CSS).filter(k=>!/^(highlights|supports|escape|registerProperty)$/.test(k)).map(k=>CSS[k](1).unit).join(',')"#;
-        assert_eq!(text(&mut eager, use_units), before);
-        assert_eq!(text(&mut lazy, use_units), before);
+        assert_eq!(text(&mut eager, use_units), before.to_lowercase());
+        assert_eq!(text(&mut lazy, use_units), before.to_lowercase());
         assert_eq!(text(&mut lazy, names), before);
     });
 }
@@ -1395,17 +1395,18 @@ fn web_crypto_is_secure_only_and_remains_on_the_original_crypto_object() {
                 Object.defineProperty(globalThis,"crypto",{get(){throw Error("replaced global")}});
                 const service=secureCrypto.subtle;
                 [service===secureCrypto.subtle,service instanceof SubtleCrypto,typeof CryptoKey,
-                    Reflect.deleteProperty(secureCrypto,"subtle"),Reflect.set(secureCrypto,"subtle",3)].join()
+                    Reflect.deleteProperty(secureCrypto,"subtle"),typeof secureCrypto.subtle,
+                    Reflect.set(secureCrypto,"subtle",3)].join()
             "#
                 ),
-                "true,true,function,false,false"
+                "true,true,function,true,object,false"
             );
         }
     })
 }
 
 #[test]
-fn permanent_host_accessors_survive_freezing_and_reject_writes_before_first_use() {
+fn host_accessors_survive_freezing_and_reject_writes_before_first_use() {
     on_big_stack(|| {
         for eager in [false, true] {
             let mut c = context(eager, Limits::default());
@@ -1417,13 +1418,14 @@ fn permanent_host_accessors_survive_freezing_and_reject_writes_before_first_use(
                 const keys=["clipboard","permissions","userActivation"];
                 let protectedCount=0;
                 for (const k of keys) {
-                    if(!Reflect.deleteProperty(nav,k) && !Reflect.set(nav,k,null))protectedCount++;
+                    if(!Object.hasOwn(nav,k) && !Reflect.set(nav,k,null))protectedCount++;
                 }
                 Object.freeze(nav);
+                Object.freeze(Navigator.prototype);
                 Object.defineProperty(globalThis,"navigator",{get(){throw Error("replaced navigator")}});
                 [protectedCount,typeof nav.clipboard.readText,typeof nav.permissions.query,
                     nav.userActivation.isActive,document.fullscreenElement===null,
-                    Reflect.deleteProperty(document,"fullscreenEnabled"),
+                    Object.hasOwn(document,"fullscreenEnabled"),
                     Reflect.set(document,"fullscreenElement",42)].join()
             "#
                 ),

@@ -8,6 +8,7 @@
 use std::{
     cell::{OnceCell, RefCell},
     rc::Rc,
+    sync::Arc,
 };
 
 use lode_dom::Document;
@@ -42,13 +43,13 @@ fn on_big_stack<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) ->
 
 /// An in-memory database area, no web storage, and a cookie jar with one value per name.
 #[derive(Default)]
-struct Jar(RefCell<Vec<(String, String)>>, OnceCell<Rc<DatabaseArea>>);
+struct Jar(RefCell<Vec<(String, String)>>, OnceCell<Arc<DatabaseArea>>);
 
 impl StorageHost for Jar {
-    fn databases(&self) -> Result<Rc<DatabaseArea>, StorageError> {
+    fn databases(&self) -> Result<Arc<DatabaseArea>, StorageError> {
         Ok(self
             .1
-            .get_or_init(|| Rc::new(DatabaseArea::new(65536)))
+            .get_or_init(|| Arc::new(DatabaseArea::new(65536)))
             .clone())
     }
     fn allowed(&self) -> bool {

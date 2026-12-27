@@ -28,9 +28,10 @@
         constructor(type,options={__proto__:null}){
             super(type,options);
             bare(this,new.target.prototype);
-            def(this,"data",{__proto__:null,value:str(options?.data??""),enumerable:true});
+            compose(this,{__proto__:null,data:str(options?.data??"")});
         }
     }
+    const compose=P.fields(CompositionEvent.prototype,["data"]);
     share(P.global,"CompositionEvent",{__proto__:null,value:CompositionEvent,writable:true,configurable:true});
     // Text, or a CDATA section (which is one).
     function isText(n,K){const t=K.type(n);return t===3||t===4;}
@@ -151,7 +152,7 @@
             const send=kind=>{
                 const e=C.construct(UI,[kind,{__proto__:null,bubbles:true}],CompositionEvent);
                 bare(e,CompositionEvent.prototype);
-                def(e,"data",{__proto__:null,value:str(data??""),enumerable:true});
+                compose(e,{__proto__:null,data:str(data??"")});
                 return dispatch(el,e);
             };
             if(cmd==="compositionstart"||cmd==="compositionend")return send(cmd);

@@ -24,7 +24,7 @@ use std::{
 use lode_dom::Document;
 use lode_js::dom::fetch::{
     Completion, Failure, FetchHost, FetchProgress, MAX_REQUEST_BODY_BYTES, ObjectUrlError, Request,
-    Response,
+    Response, WorkerScript,
 };
 use lode_net::blob::{BlobError, BlobStore, SharedBlobStore};
 use lode_net::limits::MAX_PENDING_BODY_BYTES;
@@ -241,6 +241,21 @@ impl ScriptFetch {
     /// The `blob:` fetch `id` of `url`, resolved now: the store's entry for this document's
     /// origin, or a network error (revoked, unknown, foreign, over the response cap).
     fn deliver_blob(&self, id: u64, url: &Url, script: bool) -> Completion {
+        if url.scheme() == "data" {
+            let font = lode_net::data_url::decode_data_url(url, MAX_RESPONSE_BYTES);
+            return Completion {
+                id,
+                result: font.map_err(|_| Failure::Network).map(|font| Response {
+                    url: String::new(),
+                    status: 200,
+                    kind: "basic",
+                    redirected: false,
+                    headers: vec![],
+                    body: font.body,
+                }),
+                timing: None,
+            };
+        }
         let entry = self
             .blobs
             .lock()
@@ -271,8 +286,8 @@ impl ScriptFetch {
         }
     }
 
-    /// Accepts a `blob:` fetch: GET only (checked in `normalize`), this document's own
-    /// non-opaque origin, the request caps, CSP `connect-src` and the embedder's policy. The
+    /// Accepts a `blob:` fetch, or a worker's font at a `data:` URL: GET only (checked in `normalize`), this document's own
+    /// non-opaque origin, the request caps, the CSP directive and the embedder's policy. The
     /// store is consulted at delivery.
     fn start_blob(&self, source: &Url, request: &Request) -> Result<u64, Failure> {
         let id = self.next_id.get();
@@ -318,9 +333,11 @@ impl ScriptFetch {
         }) {
             return Err(Failure::Network);
         }
-        self.blob_queue
-            .borrow_mut()
-            .push_back((id, url, request.script.is_some()));
+        let script = matches!(
+            request.script,
+            Some(WorkerScript::Main | WorkerScript::Import)
+        );
+        self.blob_queue.borrow_mut().push_back((id, url, script));
         self.next_id.set(id + 1);
         self.hub.wake();
         Ok(id)
@@ -636,6 +653,18 @@ impl FetchHost for ScriptFetch {
         self.wake_sockets();
     }
 
+    fn hold_socket(&self, id: u64, on: bool) {
+        self.sockets.borrow_mut().hold(id, on);
+        self.wake_sockets();
+    }
+
+    fn hold_source(&self, id: u64, on: bool) {
+        self.sources.borrow_mut().hold(id, on);
+        if !on {
+            self.hub.wake();
+        }
+    }
+
     fn abort(&self, id: u64) {
         self.sources.borrow_mut().close(id);
         self.waiting.borrow_mut().retain(|v| v.id != id);
@@ -676,7 +705,8 @@ impl FetchHost for ScriptFetch {
     }
 
     fn start(&self, doc: &Document, source: &Url, request: Request) -> Result<u64, Failure> {
-        if request.url.scheme() == "blob" {
+        let font = request.script == Some(WorkerScript::Font);
+        if request.url.scheme() == "blob" || font && request.url.scheme() == "data" {
             return self.start_blob(source, &request);
         }
         let id = self.next_id.get();

@@ -2201,26 +2201,34 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `allow-end`. Fitting and alignment discount the measured glyph advances. For mixed
   and right-to-left lines the paragraph level identifies the visual edge. Borders, padding
   or a separate embedding level can prevent a character from hanging.
-- `text-box-trim: none | trim-start | trim-end | trim-both`, `text-box-edge: auto | [text |
-  cap | ex] [text | alphabetic]?` (a single keyword implies `text` for the under edge) and the
-  `text-box` shorthand (CSS Inline Layout 3 §6): **Implemented**. `text-box-trim` is not inherited
-  and `text-box-edge` is inherited; the shorthand sets an omitted trim to `trim-both`, an
-  omitted edge to `auto`, and `normal` to both initial values. An ordinary block container trims
-  the block-start edge of its first formatted line and the block-end edge of its last formatted
-  line to the `text-box-edge` metric of its root inline box: `text` is the font's ascent
-  (descent), `cap` its cap height (`OS/2` `sCapHeight` when usable, else the uppercase `H`
-  outline, else 0.7 em), `ex` its x-height, and `alphabetic` the baseline. Trimming removes
-  the half-leading and the space above or below the metric, moving the text and baselines up
-  (on the start edge) and shrinking the box; out-of-flow static positions follow the trimmed
-  lines. A trim propagates to the first / last in-flow descendant block that holds the line
-  (the start trim skips an empty child); non-zero padding or a border on the way blocks an
-  ancestor's trim, while the block's own padding does not. Vertical columns trim
-  the logical block dimension before physical placement. Deviations: inline boxes, multi-column
-  columns, fragmentation, `ideographic`/`ideographic-ink` edges and
-  `line-fit-edge` are not supported (`auto` is `text`); trimming does not apply to or propagate
-  through flex, grid or table formatting contexts, flex items or table cells; a propagated
-  end trim goes to the last in-flow child that may contain a line (a nested empty block is
-  not skipped); a trim on a box that is not an ordinary block container does nothing.
+- `text-box-trim: none | trim-start | trim-end | trim-both`, `text-box-edge: auto | <text-edge>`,
+  `line-fit-edge: leading | <text-edge>` and the `text-box` shorthand (CSS Inline Layout 3
+  §§5.2, 6.3): **Implemented**. `<text-edge>` accepts an over keyword (`text`, `cap`, `ex`,
+  `ideographic`, `ideographic-ink`), an under keyword (`text`, `alphabetic`, `ideographic`,
+  `ideographic-ink`) or one keyword (a single `text`, `ideographic` or `ideographic-ink` sets
+  both edges; `cap`/`ex` imply `text` under; a lone `alphabetic` is invalid), and serializes
+  to the canonical single keyword when one suffices. `text-box-trim` is not inherited;
+  `text-box-edge` and `line-fit-edge` are inherited. The shorthand sets an omitted trim to
+  `trim-both`, an omitted edge to `auto`, and `normal` to both initial values. An ordinary block
+  container trims the block-start edge of its first formatted line and the block-end edge of
+  its last formatted line to the `text-box-edge` metric of its root inline box: `text` is the
+  font's ascent (descent), `cap` its cap height (`OS/2` `sCapHeight` when usable, else the
+  uppercase `H` outline, else 0.7 em), `ex` its x-height, `alphabetic` the baseline,
+  `ideographic` the ideographic em-box edges (OpenType BASE `idtp`/`ideo`, one derived 1 em
+  from the other, else the ascent/descent), and `ideographic-ink` the face ink edges (BASE
+  `icft`/`icfb`, else the U+6C38 永 outline, else the em box); metrics outside 0..=2 em are
+  ignored. `text-box-edge: auto` uses `line-fit-edge`, interpreting `leading` as `text`. Trimming
+  removes the half-leading and the space above or below the metric, moving the text and
+  baselines up (on the start edge) and shrinking the box; out-of-flow static positions follow
+  the trimmed lines. A trim propagates to the first / last in-flow descendant block that holds
+  the line (the start trim skips an empty child); non-zero padding or a border on the way blocks
+  an ancestor's trim, while the block's own padding does not. Vertical columns trim
+  the logical block dimension before physical placement. Deviations: `line-fit-edge` does not
+  yet change inline box layout bounds or line box sizing; inline boxes, multi-column columns,
+  fragmentation are not supported; trimming does not apply to or propagate through flex, grid
+  or table formatting contexts, flex items or table cells; a propagated end trim goes to the
+  last in-flow child that may contain a line (a nested empty block is not skipped); a trim on
+  a box that is not an ordinary block container does nothing.
 - `text-decoration-skip-ink` (`auto`, `none`, `all`): **Implemented**, inherited, and the
   decoration uses the value of the element that declared it. A line is cut into segments
   between the ink of the glyphs it crosses (`auto`: underlines and overlines; `all`:

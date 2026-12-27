@@ -289,8 +289,7 @@
     const Exception=P.DOMException;
     function setEventData(event,data){
         bare(event,FormDataEvent.prototype);
-        define(event,"formData",{__proto__:null,value:data,enumerable:true});
-        return event;
+        return edited(event,{__proto__:null,formData:data});
     }
     class FormDataEvent extends P.Event {
         constructor(type,init){
@@ -300,6 +299,7 @@
             setEventData(this,data);
         }
     }
+    const edited=P.fields(FormDataEvent.prototype,["formData"]);
     function populate(fd,form,submitter){
         const items=formControls(form,submitter), data=get(formData,fd);
         function append(k,v){data.size=appendPair(data.list,data.size,tuple(k,v))}
@@ -756,7 +756,8 @@
         // Response.prototype.then. Public fetch still resolves with the Response.
         return arguments[2]===xhrToken?{__proto__:null,response}:response;
     }
-    expose(C.navigator,"sendBeacon",{__proto__:null,configurable:true,writable:true,value:function sendBeacon(url,data=null){
+    expose(P.NavigatorPrototype,"sendBeacon",{__proto__:null,configurable:true,writable:true,value:function sendBeacon(url,data=null){
+        if(this!==P.navigator)throw new Type("Illegal invocation");
         if(!arguments.length)throw new Type("Missing beacon URL");
         try{
             const r=new Request(url,{__proto__:null,method:"POST",mode:"cors",credentials:"include",body:data,keepalive:true});

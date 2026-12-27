@@ -1630,12 +1630,17 @@ uses the existing window task pump.
 ### Compression, keys, URL patterns, XML, ARIA and Typed OM
 
 gzip, deflate and deflate-raw transform streams use flate2. The secure context gate considers
-each window ancestor. SubtleCrypto uses ring for SHA-1/256/384/512, HMAC (raw and symmetric
-JWK keys), PBKDF2, HKDF and AES-GCM. AES accepts 128- and 256-bit raw keys, 96-bit IVs, additional
-authenticated data and a 128-bit tag. Other tag lengths are rejected. Numeric key lengths
-and derived outputs use whole bytes. PBKDF2 runs synchronously under its work cap.
-The binding reads each JWK member once and checks a bounded copy of `key_ops`.
-Algorithm and usage snapshots are frozen. JWK export returns its own usage array.
+each window ancestor. SubtleCrypto has the operations and algorithms of the Web Cryptography
+Level 2 draft: SHA-1/256/384/512, HMAC, AES-CBC, AES-CTR, AES-GCM and AES-KW,
+RSASSA-PKCS1-v1_5, RSA-PSS and RSA-OAEP, ECDSA and ECDH on P-256, P-384 and P-521, Ed25519, X25519,
+HKDF and PBKDF2, with raw, SPKI, PKCS #8 and JWK keys. The algorithms of the "modern algorithms"
+proposal (ML-KEM, ML-DSA, ChaCha20-Poly1305, Argon2, `getPublicKey` and others), Ed448 and X448 are not there.
+`subtle.js` has what Web IDL and the specification say of parameters: each member of a dictionary
+is read once, in order, before the data is copied. `subtle.rs` keeps the key material and calls
+`lode-crypto` (D35), or ring for digests, HMAC, HKDF and PBKDF2. Everything runs synchronously, under
+the limits in docs/SECURITY_MODEL.md; the promises settle as if it had not.
+Algorithm and usage objects are frozen. JWK export returns its own usage array.
+A structured clone carries the native handle and what describes it (`navigation/clone.js`).
 
 URLPattern supports URL and dictionary inputs, Unicode identifier names, optional
 and repeated parts, IPv6 patterns and opaque paths. Parsing distinguishes separators

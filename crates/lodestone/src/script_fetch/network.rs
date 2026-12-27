@@ -90,7 +90,11 @@ pub(crate) fn valid_url(url: &Url) -> bool {
 }
 
 pub(super) fn destination(script: Option<WorkerScript>) -> Destination {
-    script.map_or(Destination::Connect, |_| Destination::Script)
+    match script {
+        None => Destination::Connect,
+        Some(WorkerScript::Font) => Destination::Font,
+        Some(_) => Destination::Script,
+    }
 }
 
 pub(super) fn build(
@@ -286,7 +290,8 @@ impl Client {
             .any(|url| Origin::of(url) != self.origin);
         if self.script.is_some()
             && !((200..=299).contains(&result.response.status)
-                && javascript(result.response.header("content-type").unwrap_or_default()))
+                && (self.script == Some(WorkerScript::Font)
+                    || javascript(result.response.header("content-type").unwrap_or_default())))
         {
             return Err(FetchError::Blocked(BlockReason::Embedder));
         }

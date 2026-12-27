@@ -6184,11 +6184,18 @@ that grows past about 800 changed lines.
   `lode-css/tests/css.rs`, `lode-css/tests/specified_values.rs`,
   `lodestone/tests/font_shorthand_keywords.rs` and `lode-fuzz/tests/regressions.rs`; roadmap,
   README and the feature note updated.
-- [ ] `text-box-edge: ideographic | ideographic-ink` and `line-fit-edge`
+- [x] `text-box-edge: ideographic | ideographic-ink` and `line-fit-edge`
   Add the `ideographic` and `ideographic-ink` edges of CSS Inline Layout 3 §6 and the
   `line-fit-edge` property of CSS Text 5 to `text-box-trim`/`text-box-edge`/`text-box` and line
   trimming, using fallback ideographic metrics where a face has none and keeping the existing
   trim propagation rules. Tests in `lode-css` and `lodestone`; update docs and the feature note.
+  Done: `<text-edge>` parsing and canonical serialization for all over/under keywords (including
+  the single-keyword forms), inherited `line-fit-edge` (`leading | <text-edge>`) used as the
+  default edge for `text-box-edge: auto`, and OpenType BASE `idtp`/`ideo`/`icft`/`icfb` plus
+  永-outline and ascent/descent ideographic fallbacks in `lode-text`; trimming uses the metrics
+  with the previous propagation rules. Tests in `crates/lode-css/tests/text_box.rs`,
+  `crates/lode-layout/src/tests.rs` (`text_box`), `crates/lode-text/src/lib.rs` and
+  `crates/lodestone/tests/text_box_trim.rs`; roadmap, security model and feature note updated.
 - [ ] `@font-face` ranged `font-feature-settings` entries
   Accept `[<string> [<integer> | on | off]? [<start> <end>]?]` entries in the `@font-face`
   `font-feature-settings` descriptor (CSS Fonts 4) and apply the face's default features only

@@ -6,7 +6,7 @@ use std::{
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
     ops::Bound,
-    rc::Rc,
+    sync::Arc,
 };
 
 use super::keys::{Bytes, after};
@@ -45,7 +45,7 @@ impl Row {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct Store {
-    rows: BTreeMap<Bytes, Rc<Row>>,
+    rows: BTreeMap<Bytes, Arc<Row>>,
     indexes: BTreeMap<u64, Entries>,
     bytes: usize,
 }
@@ -68,7 +68,7 @@ impl Database {
 /// What a transaction changed in one object store.
 #[derive(Debug, Default)]
 struct Changes {
-    rows: BTreeMap<Bytes, Option<Rc<Row>>>,
+    rows: BTreeMap<Bytes, Option<Arc<Row>>>,
     indexes: BTreeMap<u64, BTreeMap<Pair, Option<()>>>,
     cleared: bool,
     /// Records and bytes of the store as the transaction sees it.
@@ -186,7 +186,7 @@ fn primary(p: &Pair) -> Bytes {
 pub(super) struct Hit<'a> {
     pub(super) key: &'a Bytes,
     pub(super) primary: &'a Bytes,
-    pub(super) row: &'a Rc<Row>,
+    pub(super) row: &'a Arc<Row>,
 }
 
 /// One object store as a transaction sees it.
@@ -197,7 +197,7 @@ pub(super) struct View<'a> {
 }
 
 impl<'a> View<'a> {
-    pub(super) fn get(self, primary: &[u8]) -> Option<&'a Rc<Row>> {
+    pub(super) fn get(self, primary: &[u8]) -> Option<&'a Arc<Row>> {
         match self.changes.and_then(|c| c.rows.get(primary)) {
             Some(changed) => changed.as_ref(),
             None => self.base?.rows.get(primary),
@@ -209,13 +209,13 @@ impl<'a> View<'a> {
         from: &Bytes,
         to: Option<&Bytes>,
         rev: bool,
-    ) -> impl Iterator<Item = (&'a Bytes, &'a Rc<Row>)> + use<'a> {
+    ) -> impl Iterator<Item = (&'a Bytes, &'a Arc<Row>)> + use<'a> {
         let base = self.base.map(|s| &s.rows);
         merge(base, self.changes.map(|c| &c.rows), from, to, rev)
     }
 
     /// The first row whose primary key is `from` or greater.
-    pub(super) fn first(self, from: &Bytes) -> Option<(&'a Bytes, &'a Rc<Row>)> {
+    pub(super) fn first(self, from: &Bytes) -> Option<(&'a Bytes, &'a Arc<Row>)> {
         self.rows(from, None, false).next()
     }
 
@@ -347,7 +347,7 @@ impl Transaction {
     }
 
     /// Set or delete the row at `primary`, with its index entries.
-    fn set(&mut self, shared: Option<&Database>, id: u64, primary: &Bytes, row: Option<Rc<Row>>) {
+    fn set(&mut self, shared: Option<&Database>, id: u64, primary: &Bytes, row: Option<Arc<Row>>) {
         let old = self.view(shared, id).get(primary).cloned();
         let changes = self.changed(shared, id);
         if let Some(old) = old {
@@ -388,7 +388,7 @@ impl Transaction {
         if old.is_none() && count >= records || size > bytes {
             return Err(Failure::Quota);
         }
-        self.set(shared, id, primary, Some(Rc::new(row)));
+        self.set(shared, id, primary, Some(Arc::new(row)));
         Ok(())
     }
 
@@ -446,7 +446,7 @@ impl Transaction {
             };
             let mut row = Row::clone(row);
             row.entries.retain(|(i, _)| *i != index);
-            self.set(shared, id, &primary, Some(Rc::new(row)));
+            self.set(shared, id, &primary, Some(Arc::new(row)));
         }
     }
 

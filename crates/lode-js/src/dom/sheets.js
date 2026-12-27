@@ -10,7 +10,7 @@
 // arrays, the adoptedStyleSheets target, a rule's inner style declaration)
 // reach only built-ins from `P`: state records and internal arrays have no
 // prototype, and no method is called on them (see JS_BINDINGS.md).
-installFeatures=>(function (P, share, split, adopt, linkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText,importFields,scopeParts,styleStamp,changeStyle,joinTexts,linkRules,cssomText,mediaList,counterFields,pageStyle,featureFields,splitNestedBody,nestedSelector,registerPropertyHook) {
+installFeatures=>(function (P, share, split, adopt, linkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText,importFields,scopeParts,styleStamp,changeStyle,joinTexts,linkRules,cssomText,mediaList,counterFields,pageStyle,featureFields,splitNestedBody,nestedSelector,registerPropertyHook,styleMap) {
     "use strict";
     const sheetsByObject=new P.WeakMap(),rulesByObject=new P.WeakMap();
     const mediaByObject=new P.WeakMap(),ruleLists=new P.WeakMap(),sheetLists=new P.WeakMap();
@@ -523,6 +523,7 @@ installFeatures=>(function (P, share, split, adopt, linkText, pageParts,property
         }
         get style(){return declaration(this,CSSStyleRule);}
         set style(value){declaration(this,CSSStyleRule).cssText=value;}
+        get styleMap(){return styleMap(this,declaration(this,CSSStyleRule));}
     }
     const features=installFeatures(P,CSSRule,state,edit,featureFields,cap,fail);
     const CSSFontFeatureValuesRule=features.CSSFontFeatureValuesRule;

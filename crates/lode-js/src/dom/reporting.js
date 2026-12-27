@@ -2,10 +2,9 @@
 // through a superclass that page code can replace.
 (function(P,expose,batch,cancel){
     "use strict";
-    const E=P.Event, define=P.defineProperty, setProto=P.setPrototypeOf;
+    const E=P.Event, setProto=P.setPrototypeOf;
     function fields(event,promise,reason){
-        define(event,"promise",{__proto__:null,value:promise,enumerable:true});
-        define(event,"reason",{__proto__:null,value:reason,enumerable:true});
+        rejections(event,{__proto__:null,promise,reason});
     }
     class PromiseRejectionEvent extends E {
         constructor(type,init){
@@ -17,6 +16,7 @@
             fields(this,promise,init.reason);
         }
     }
+    const rejections=P.fields(PromiseRejectionEvent.prototype,["promise","reason"]);
     expose(P.global,"PromiseRejectionEvent",{__proto__:null,value:PromiseRejectionEvent,configurable:true,writable:true});
     return function(){
         const rows=batch();

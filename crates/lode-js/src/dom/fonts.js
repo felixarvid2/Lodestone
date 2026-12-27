@@ -96,9 +96,10 @@
                     append(faces,face);
                 }
             }
-            def(this,"fontfaces",{__proto__:null,value:P.freeze(faces)});
+            loads(this,{__proto__:null,fontfaces:P.freeze(faces)});
         }
     }
+    const loads=P.fields(FontFaceSetLoadEvent.prototype,["fontfaces"]);
     let ready=deferred(),loading=false,settled=false;
     // Faces that finished loading, for the next loadingdone and loadingerror events; without
     // prototype, like every array handed to fire, so that the event's conversion reads them by index.
@@ -111,8 +112,7 @@
         for(let i=0;i<fontfaces.length;i++)
             def(list,i,{__proto__:null,value:fontfaces[i],writable:true,enumerable:true,configurable:true});
         const event=construct(EventCtor,[type],FontFaceSetLoadEvent);
-        def(event,"fontfaces",{__proto__:null,value:freezeList(list)});
-        dispatch(set,event);
+        dispatch(set,loads(event,{__proto__:null,fontfaces:freezeList(list)}));
     }
     function start(){
         if(loading)return;
@@ -301,7 +301,7 @@
             if(handler)listen(this,type,handler);
         }});
     }
-    expose(P.page,"fonts",{__proto__:null,get(){sync();return set},configurable:true});
+    expose(P.DocumentPrototype,"fonts",P.accessor("fonts",o=>{P.ownerDocument(o);sync();return set}));
     const api=[FontFace,FontFaceSet,FontFaceSetLoadEvent];
     for(let i=0;i<api.length;i++)
         expose(P.global,api[i].name,{__proto__:null,value:api[i],writable:true,configurable:true});

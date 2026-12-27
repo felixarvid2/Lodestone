@@ -244,8 +244,8 @@ const PRIMITIVE: &str = "x y width height result";
 /// have several rows.
 #[rustfmt::skip]
 const MEMBERS: &[(&str, &str, &str)] = &[
-    ("SVGElement", "className ownerSVGElement", "getBBox"),
-    ("SVGGraphicsElement", "transform", "getCTM getScreenCTM"),
+    ("SVGElement", "className ownerSVGElement", ""),
+    ("SVGGraphicsElement", "transform", "getBBox getCTM getScreenCTM"),
     ("SVGGraphicsElement", "nearestViewportElement farthestViewportElement requiredExtensions systemLanguage", ""),
     ("SVGAnimationElement", "requiredExtensions systemLanguage", ""),
     ("SVGGeometryElement", "pathLength", "getTotalLength getPointAtLength"),

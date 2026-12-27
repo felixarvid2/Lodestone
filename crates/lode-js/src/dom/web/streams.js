@@ -847,7 +847,7 @@
     class TransformStream{
         constructor(transformer={__proto__:null},writeStrategy={__proto__:null},readStrategy={__proto__:null}){
             transformer=algorithms(transformer,["cancel","flush","start","transform"]);
-            const s={__proto__:null},control=new TransformStreamDefaultController(token,s);
+            const s={__proto__:null,readable:null,writable:null},control=new TransformStreamDefaultController(token,s);
             function resume(){s.gate?.yes();s.gate=null}
             function pause(){if(desired(s.out)<=0&&!state(s.out,ReadableStreamDefaultController).reads.length&&!s.gate)s.gate=deferred()}
             const readable=new ReadableStream({__proto__:null,
@@ -875,8 +875,11 @@
                 }),
                 abort(reason){failDefault(s.out,reason);resume();return transformer.cancel?.(reason)}
             },writeStrategy);
-            define(this,"readable",{__proto__:null,value:readable});define(this,"writable",{__proto__:null,value:writable});
+            s.readable=readable;s.writable=writable;
+            remember(this,TransformStream,s);
         }
+        get readable(){return state(this,TransformStream).readable}
+        get writable(){return state(this,TransformStream).writable}
     }
     // Never pass a private transformer to a page-replaced superclass.
     const Encoder=C.TextEncoder,Decoder=C.TextDecoder,string=C.String;
@@ -898,8 +901,8 @@
             remember(this,TextEncoderStream,stream);
         }
         get encoding(){state(this,TextEncoderStream);return "utf-8"}
-        get readable(){return state(this,TextEncoderStream).readable}
-        get writable(){return state(this,TextEncoderStream).writable}
+        get readable(){return state(state(this,TextEncoderStream),TransformStream).readable}
+        get writable(){return state(state(this,TextEncoderStream),TransformStream).writable}
     }
     class TextDecoderStream {
         constructor(label=undefined,options=undefined){
@@ -919,8 +922,8 @@
         get encoding(){return encoding(state(this,TextDecoderStream).decoder)}
         get fatal(){return fatal(state(this,TextDecoderStream).decoder)}
         get ignoreBOM(){return bom(state(this,TextDecoderStream).decoder)}
-        get readable(){return state(this,TextDecoderStream).stream.readable}
-        get writable(){return state(this,TextDecoderStream).stream.writable}
+        get readable(){return state(state(this,TextDecoderStream).stream,TransformStream).readable}
+        get writable(){return state(state(this,TextDecoderStream).stream,TransformStream).writable}
     }
     function exposeAttributes(proto,names){
         for(let i=0;i<names.length;++i){
@@ -987,7 +990,7 @@
     const lockedGet=C.getOwnPropertyDescriptor(ReadableStream.prototype,"locked").get;
     const tee=ReadableStream.prototype.tee,reader=ReadableStream.prototype.getReader,read=ReadableStreamDefaultReader.prototype.read,
           stopUpload=ReadableStreamDefaultReader.prototype.cancel,releaseUpload=ReadableStreamDefaultReader.prototype.releaseLock;
-    return {__proto__:null,ReadableStream,TransformStream,locked:s=>C.reflectApply(lockedGet,s,[]),
+    return {__proto__:null,ReadableStream,TransformStream,sides:s=>state(s,TransformStream),locked:s=>C.reflectApply(lockedGet,s,[]),
         readable:s=>!!lookup(s,ReadableStream),disturbed:s=>!!state(s,ReadableStream).disturbed,
         tee:(s,copy)=>C.reflectApply(tee,s,[token,copy]),reader(s){
             const r=C.reflectApply(reader,s,[]);

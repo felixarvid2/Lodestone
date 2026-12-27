@@ -147,6 +147,8 @@ mod text_spacing;
 mod text_stroke;
 #[path = "text_wrap.rs"]
 mod text_wrap;
+#[path = "typed_om.rs"]
+mod typed_om;
 #[path = "viewport_units.rs"]
 mod viewport_units;
 #[path = "writing_mode.rs"]

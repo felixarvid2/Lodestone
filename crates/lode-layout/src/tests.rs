@@ -12467,7 +12467,7 @@ fn content_visibility_hidden_preserves_the_principal_box_across_formatting_conte
 
 mod text_box {
     use super::*;
-    use lode_css::{TextBoxEdge, TextBoxOver, TextBoxTrim, TextBoxUnder};
+    use lode_css::{LineFitEdge, TextBoxEdge, TextBoxOver, TextBoxTrim, TextBoxUnder};
 
     fn trim(trim: TextBoxTrim, edge: TextBoxEdge) -> ComputedStyle {
         ComputedStyle {
@@ -12481,6 +12481,40 @@ mod text_box {
         TextBoxEdge::Edges {
             over: TextBoxOver::Cap,
             under: TextBoxUnder::Alphabetic,
+        }
+    }
+
+    /// `FakeText` with distinct ideographic metrics: at 16px, em-box 10 above / 3 below the
+    /// baseline and ink 9 / 2.
+    struct IdeoText;
+
+    impl TextSystem for IdeoText {
+        fn select(&self, q: &FontQuery) -> FontId {
+            FakeText.select(q)
+        }
+        fn metrics(&self, f: FontId, size: f32) -> FontMetrics {
+            FakeText.metrics(f, size)
+        }
+        fn decoration_metrics(&self, f: FontId, size: f32) -> DecorationMetrics {
+            FakeText.decoration_metrics(f, size)
+        }
+        fn shape(&self, f: FontId, size: f32, text: &str) -> ShapedRun {
+            FakeText.shape(f, size, text)
+        }
+        fn break_opportunities(&self, text: &str) -> Vec<BreakOpportunity> {
+            FakeText.break_opportunities(text)
+        }
+        fn ideographic_metrics(
+            &self,
+            _font: FontId,
+            size: f32,
+        ) -> Option<lode_text::IdeographicMetrics> {
+            Some(lode_text::IdeographicMetrics {
+                over: 10.0 / 16.0 * size,
+                under: 3.0 / 16.0 * size,
+                ink_over: 9.0 / 16.0 * size,
+                ink_under: 2.0 / 16.0 * size,
+            })
         }
     }
 
@@ -12774,6 +12808,149 @@ mod text_box {
         );
         let tree = d.layout();
         assert!(approx(get(&tree, item).dimensions.content.height, 19.2));
+    }
+
+    #[test]
+    fn ideographic_and_ink_edges_trim_to_their_metrics() {
+        let cases = [
+            (
+                TextBoxEdge::Edges {
+                    over: TextBoxOver::Ideographic,
+                    under: TextBoxUnder::Ideographic,
+                },
+                13.0,
+                10.0,
+            ),
+            (
+                TextBoxEdge::Edges {
+                    over: TextBoxOver::IdeographicInk,
+                    under: TextBoxUnder::IdeographicInk,
+                },
+                11.0,
+                9.0,
+            ),
+            (
+                TextBoxEdge::Edges {
+                    over: TextBoxOver::Ideographic,
+                    under: TextBoxUnder::Alphabetic,
+                },
+                10.0,
+                10.0,
+            ),
+            (
+                TextBoxEdge::Edges {
+                    over: TextBoxOver::IdeographicInk,
+                    under: TextBoxUnder::Text,
+                },
+                12.2,
+                9.0,
+            ),
+            (
+                TextBoxEdge::Edges {
+                    over: TextBoxOver::Text,
+                    under: TextBoxUnder::IdeographicInk,
+                },
+                14.8,
+                12.8,
+            ),
+        ];
+        for (edge, height, baseline) in cases {
+            let mut d = Doc::new();
+            let (_, body) = d.html_body();
+            let p = paragraph(&mut d, body, trim(TextBoxTrim::TrimBoth, edge), "x");
+            let tree = layout_with(&d.doc, &d.styles, &IdeoText, VIEWPORT, None);
+            let pb = get(&tree, p);
+            assert!(
+                approx(pb.dimensions.content.height, height),
+                "{edge:?}: got {} want {height}",
+                pb.dimensions.content.height
+            );
+            assert!(approx(pb.lines[0].baseline, baseline), "{edge:?}");
+        }
+    }
+
+    #[test]
+    fn line_fit_edge_is_the_default_edge_for_auto_trimming() {
+        // With no `line-fit-edge`, auto reads as text (the existing behavior).
+        let plain = trim(TextBoxTrim::TrimBoth, TextBoxEdge::Auto);
+        // `line-fit-edge: cap alphabetic` makes auto trim to cap height and the baseline.
+        let cap = ComputedStyle {
+            line_fit_edge: LineFitEdge::Edges {
+                over: TextBoxOver::Cap,
+                under: TextBoxUnder::Alphabetic,
+            },
+            ..trim(TextBoxTrim::TrimBoth, TextBoxEdge::Auto)
+        };
+        // An explicit text-box-edge wins over line-fit-edge.
+        let explicit = ComputedStyle {
+            line_fit_edge: LineFitEdge::Edges {
+                over: TextBoxOver::Cap,
+                under: TextBoxUnder::Alphabetic,
+            },
+            ..trim(
+                TextBoxTrim::TrimBoth,
+                TextBoxEdge::Edges {
+                    over: TextBoxOver::Cap,
+                    under: TextBoxUnder::Text,
+                },
+            )
+        };
+        // `leading` reads as text for trimming.
+        let leading = ComputedStyle {
+            line_fit_edge: LineFitEdge::Leading,
+            ..trim(TextBoxTrim::TrimBoth, TextBoxEdge::Auto)
+        };
+        for (style, height, baseline) in [
+            (plain, 16.0, 12.8),
+            (cap, 11.2, 11.2),
+            (explicit, 14.4, 11.2),
+            (leading, 16.0, 12.8),
+        ] {
+            let mut d = Doc::new();
+            let (_, body) = d.html_body();
+            let p = paragraph(&mut d, body, style, "x");
+            let tree = d.layout();
+            let pb = get(&tree, p);
+            assert!(
+                approx(pb.dimensions.content.height, height),
+                "got {} want {height}",
+                pb.dimensions.content.height
+            );
+            assert!(approx(pb.lines[0].baseline, baseline));
+        }
+    }
+
+    #[test]
+    fn line_fit_edge_ideographic_trims_through_inherited_children() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let parent = d.el(
+            body,
+            "div",
+            ComputedStyle {
+                line_fit_edge: LineFitEdge::Edges {
+                    over: TextBoxOver::IdeographicInk,
+                    under: TextBoxUnder::IdeographicInk,
+                },
+                ..trim(TextBoxTrim::TrimBoth, TextBoxEdge::Auto)
+            },
+        );
+        let p = paragraph(
+            &mut d,
+            parent,
+            ComputedStyle {
+                line_fit_edge: LineFitEdge::Edges {
+                    over: TextBoxOver::IdeographicInk,
+                    under: TextBoxUnder::IdeographicInk,
+                },
+                ..block()
+            },
+            "x",
+        );
+        let tree = layout_with(&d.doc, &d.styles, &IdeoText, VIEWPORT, None);
+        let pb = get(&tree, p);
+        assert!(approx(pb.dimensions.content.height, 11.0));
+        assert!(approx(pb.lines[0].baseline, 9.0));
     }
 }
 

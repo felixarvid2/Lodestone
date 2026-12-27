@@ -104,6 +104,9 @@ impl crate::Loop<'_> {
         &mut self,
         task: SourceTask,
     ) -> Result<crate::TaskReport, crate::QueueError> {
+        let Some(task) = crate::dom::workers::source_event(&self.js_mut().ctx, task) else {
+            return Ok(crate::TaskReport::idle());
+        };
         if let Some(b) = self.js_mut().ctx.get_data::<super::Bridge>() {
             *b.source_task.borrow_mut() = Some(task);
         }

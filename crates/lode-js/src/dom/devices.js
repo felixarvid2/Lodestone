@@ -33,10 +33,7 @@
             if(t.length+body.length+tag.length>8192||size(notices)>=16)fail("QuotaExceededError");
             const data=raw===undefined?null:P.structuredClone(raw);
             const id=next++;
-            def(this,"data",{__proto__:null,value:data});
-            def(this,"title",{__proto__:null,value:t});
-            def(this,"body",{__proto__:null,value:body});
-            def(this,"tag",{__proto__:null,value:tag});
+            contents(this,{__proto__:null,data,title:t,body,tag});
             if(ask("permission")!=="granted"||!ask("show",id,t,body,tag)){
                 later(()=>fire(this,"error"));return;
             }
@@ -48,6 +45,7 @@
             if(del(notices,id)){ask("close",id);later(()=>fire(this,"close"))}
         }
     }
+    const contents=P.fields(Notification.prototype,["data","title","body","tag"]);
     const names=["show","click","close","error"];
     for(let i=0;i<names.length;i++){
         const name=names[i], handlers=new P.WeakMap();
@@ -102,11 +100,12 @@
         }
         later(poll);return id;
     }
-    publish(C.nav,"geolocation",{
+    const place={
         getCurrentPosition(ok,err,options){position(ok,err,options,false)},
         watchPosition(ok,err,options){return position(ok,err,options,true)},
         clearWatch
-    });
+    };
+    expose(P.NavigatorPrototype,"geolocation",P.ofNavigator("geolocation",()=>place));
     function share(op,data){
         const title=str(data?.title??""),text=str(data?.text??""),link=str(data?.url??"");
         if(!(title||text||link)||data?.files?.length)return false;
@@ -114,10 +113,10 @@
         if(link)try{url=C.href(new C.URL(link,C.base(P.page)))}catch{return false}
         return ask(op,title,text,url);
     }
-    publish(C.nav,"canShare",data=>share("canShare",data));
-    publish(C.nav,"share",async data=>{if(!share("share",data))fail("AbortError")});
+    publish(P.NavigatorPrototype,"canShare",data=>share("canShare",data));
+    publish(P.NavigatorPrototype,"share",async data=>{if(!share("share",data))fail("AbortError")});
     const apply=P.reflectApply,push=P.arrayPush;
-    publish(C.nav,"vibrate",pattern=>{
+    publish(P.NavigatorPrototype,"vibrate",pattern=>{
         const args=P.setPrototypeOf(["vibrate"],null);
         if(typeof pattern==="number")push(args,clamp(pattern));
         else for(const n of pattern){if(args.length>=100)break;push(args,clamp(n))}
