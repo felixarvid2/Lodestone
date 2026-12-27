@@ -6220,11 +6220,19 @@ that grows past about 800 changed lines.
   term inside math functions in inset properties. Tests in `lode-css/tests/anchor.rs`,
   `lode-layout/src/tests/anchor.rs`, `lodestone/tests/anchor_position.rs` and
   `lode-fuzz/tests/regressions.rs`; roadmap, security model, README and the feature note updated.
-- [ ] `text-spacing-trim: punctuation | trim-both | trim-all`
+- [x] `text-spacing-trim: punctuation | trim-both | trim-all`
   Add the remaining `text-spacing-trim` values of CSS Text 4 (`punctuation`, `trim-both`,
   `trim-all`), including trimming at inline element boundaries and across forced breaks under
   the existing shaped-run caps. Tests in `lode-css` and `lodestone`; update docs and the feature
   note.
+  Done: `lode-css` parses, inherits and serializes all seven values and accepts them in
+  `@supports`; layout trims adjacent pairs across inline element boundaries and edges of lines
+  separated by forced breaks when finishing a line, `trim-both` trims opening punctuation at
+  line starts and closing punctuation at line ends, `trim-all` halves every fullwidth opening,
+  closing and middle dot punctuation in a linear pass, and `punctuation` trims adjacent pairs
+  only. Tests in `lode-css/tests/text_spacing.rs`, `lode-layout/src/tests/text_spacing.rs` and
+  `lodestone/tests/text_spacing_trim.rs` (with a small in-memory test face carrying `halt`);
+  roadmap, security model and feature note updated.
 - [ ] `calc-size()` in `flex-basis` and grid tracks
   Accept `calc-size()` on `flex-basis` and in grid track sizes (CSS Box Sizing 4 §7), resolving
   the keyword bases and `size` in the flex and grid sizing algorithms under the existing

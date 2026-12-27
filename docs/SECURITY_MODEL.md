@@ -805,8 +805,12 @@ In place or being built:
   of text; a longer run is left uncombined, so the scale factor stays finite and non-zero and
   the painted transform stays bounded. The pass is linear in the run's glyphs. `text-autospace`
   and `text-spacing-trim` make one linear pass over the shaped run's glyphs (bounded by the
-  layout text caps and the vertical `MAX_VERTICAL_TEXT` budget of 100 000 bytes), changing at
-  most one advance per character boundary; they create no caches or display items of their own.
+  layout text caps and the vertical `MAX_VERTICAL_TEXT` budget of 100 000 bytes); `trim-all`
+  trims every fullwidth punctuation glyph, and the other values change at most one advance per
+  character boundary. When a line is finished, `text-spacing-trim` makes one linear pass over
+  its pieces for pairs split across inline element boundaries and for line-start/line-end
+  trimming, bounded by the line's pieces and glyphs, and takes at most one glyph per piece
+  boundary; it creates no caches or display items of its own.
 - `white-space-trim`: one linear pass over the inline items and text of a block container (plus
   sorting at most one range per open element or trimmed edge), building one skip list per text
   item; the ranges are only whitespace characters, so the pass allocates at most linear memory

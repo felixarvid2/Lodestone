@@ -2367,6 +2367,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             TextSpacingTrim::SpaceAll => "space-all",
             TextSpacingTrim::SpaceFirst => "space-first",
             TextSpacingTrim::TrimStart => "trim-start",
+            TextSpacingTrim::TrimBoth => "trim-both",
+            TextSpacingTrim::TrimAll => "trim-all",
+            TextSpacingTrim::Punctuation => "punctuation",
         }
         .into()
     }),
