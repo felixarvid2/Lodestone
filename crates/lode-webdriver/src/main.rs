@@ -1,8 +1,15 @@
 //! Page side of the loopback-only Classic driver in tests/conformance.
-//! One process owns one session. Only the test server port chosen at startup
+//! One process owns one session. Only the test server ports chosen at startup
 //! can receive traffic, including redirects and subresource requests.
+//!
+//! `lode-webdriver PORT` serves pages from one HTTP port and connects every WPT
+//! name to 127.0.0.1 itself. `lode-webdriver PORT --server PLAIN,.. SECURE,..`
+//! uses the whole WPT server: its HTTP and WebSocket ports, the same with TLS,
+//! and cookies. The system then resolves the WPT names, so the server sees the
+//! real `Host`, and checks the certificates (`SSL_CERT_FILE` names WPT's own).
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use lode_net::{Destination, HttpFetcher};
+use lode_net::websocket::{Socket, SocketSink};
+use lode_net::{CookieJar, Destination, HttpFetcher, Origin};
 use lodestone::{
     AllowAll, CancelToken, Engine, EngineConfig, FetchError, FetchRequest, FetchResponse, Fetcher,
     InputEvent, Key, Modifiers, PointerButton, ScriptLimits, Url, View, ViewConfig, ViewEvent,
@@ -14,34 +21,106 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 struct Local {
-    port: u16,
+    ports: Ports,
     http: HttpFetcher,
 }
 
-fn allowed(url: &Url, port: u16) -> bool {
-    url.scheme() == "http"
-        && url.port_or_known_default() == Some(port)
+/// Where the test server listens.
+struct Ports {
+    plain: Vec<u16>,
+    /// With TLS.
+    secure: Vec<u16>,
+    /// Whether the system knows the names of the test server.
+    named: bool,
+}
+
+impl Ports {
+    fn one(port: u16) -> Ports {
+        Ports {
+            plain: vec![port],
+            secure: vec![],
+            named: false,
+        }
+    }
+
+    /// The arguments after the program's name.
+    fn parse(args: &[String]) -> Option<Ports> {
+        let port = |s: &str| s.parse::<u16>().ok().filter(|p| *p > 0);
+        let list = |s: &str| s.split(',').map(port).collect::<Option<Vec<u16>>>();
+        match args {
+            [first] => Some(Ports::one(port(first)?)),
+            [first, flag, plain, secure] if flag == "--server" => {
+                let (first, plain, secure) = (port(first)?, list(plain)?, list(secure)?);
+                plain.contains(&first).then_some(Ports {
+                    plain,
+                    secure,
+                    named: true,
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+fn allowed(url: &Url, ports: &Ports) -> bool {
+    let list = match url.scheme() {
+        "http" => &ports.plain,
+        "https" => &ports.secure,
+        _ => return false,
+    };
+    url.port_or_known_default()
+        .is_some_and(|p| list.contains(&p))
         && url.username().is_empty()
         && url.password().is_none()
         && url.host_str().is_some_and(|h| {
-            matches!(h, "127.0.0.1" | "localhost" | "web-platform.test")
-                || h.ends_with(".web-platform.test")
+            let site = |name: &str| {
+                h.strip_suffix(name)
+                    .is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))
+            };
+            matches!(h, "127.0.0.1" | "localhost")
+                || site("web-platform.test")
+                || ports.named && site("not-web-platform.test")
         })
 }
 
 impl Fetcher for Local {
+    fn cookie_jar(&self) -> Option<&CookieJar> {
+        self.http.cookie_jar()
+    }
+
+    /// A page of the test server may connect to its other ports, which are on this machine. The
+    /// fetcher keeps pages of a public name from that, so it is asked for the page's own origin.
+    /// The server sees that as `Origin` too.
+    fn open_socket(
+        &self,
+        req: &FetchRequest,
+        protocols: &[String],
+        sink: SocketSink,
+    ) -> Option<Box<dyn Socket>> {
+        if !self.ports.named || !allowed(&req.url, &self.ports) {
+            return None;
+        }
+        let mut local = req.clone();
+        local.initiator = Some(Origin::of(&req.url));
+        self.http.open_socket(&local, protocols, sink)
+    }
+
     fn fetch(&self, req: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError> {
-        if !allowed(&req.url, self.port) {
+        if !allowed(&req.url, &self.ports) {
             return Err(FetchError::Network("outside local WPT origin set".into()));
         }
-        // Only the transport address changes. The engine retains the logical
-        // origin for the request, redirects, CSP and CORS.
-        let mut local = req.clone();
-        local
-            .url
-            .set_host(Some("127.0.0.1"))
-            .map_err(|_| FetchError::Network("bad address".into()))?;
-        let response = self.http.fetch(&local, cancel)?;
+        let response = if self.ports.named {
+            self.http.fetch(req, cancel)?
+        } else {
+            // Only the transport address changes. The engine retains the logical
+            // origin for the request, redirects, CSP and CORS.
+            let mut local = req.clone();
+            local
+                .url
+                .set_host(Some("127.0.0.1"))
+                .map_err(|_| FetchError::Network("bad address".into()))?;
+            self.http.fetch(&local, cancel)?
+        };
         // A pair of identical error pages is not a successful reftest.
         if req.destination == Destination::Document && response.status >= 400 {
             return Err(FetchError::Network(format!("HTTP {}", response.status)));
@@ -131,7 +210,7 @@ fn command(
         "navigate" => {
             let url =
                 Url::parse(req["url"].as_str().ok_or("missing URL")?).map_err(|_| "invalid URL")?;
-            if !allowed(&url, local.port) && url.as_str() != "about:blank" {
+            if !allowed(&url, &local.ports) && url.as_str() != "about:blank" {
                 return Err("only local WPT URLs are allowed".into());
             }
             *view = page(engine, local.clone());
@@ -287,7 +366,7 @@ fn command(
     }
 }
 
-fn serve(port: u16) -> io::Result<()> {
+fn serve(ports: Ports) -> io::Result<()> {
     let engine = Engine::new(EngineConfig {
         scripting: true,
         // A task may run as long as in the browser's own renderer. The driver discards this
@@ -298,10 +377,11 @@ fn serve(port: u16) -> io::Result<()> {
         },
         ..Default::default()
     });
-    let local = Arc::new(Local {
-        port,
-        http: HttpFetcher::new(),
-    });
+    let mut http = HttpFetcher::new();
+    if ports.named {
+        http = http.with_cookie_jar(CookieJar::new());
+    }
+    let local = Arc::new(Local { ports, http });
     let mut view = page(&engine, local.clone());
     view.load_html("<!doctype html>", Url::parse("about:blank").unwrap());
     for line in io::stdin().lock().lines() {
@@ -317,14 +397,11 @@ fn serve(port: u16) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-    let port = std::env::args()
-        .nth(1)
-        .and_then(|s| s.parse::<u16>().ok())
-        .filter(|p| *p > 0)
-        .expect("WPT port");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let ports = Ports::parse(&args).expect("PORT [--server PLAIN,.. SECURE,..]");
     std::thread::Builder::new()
         .stack_size(256 << 20)
-        .spawn(move || serve(port))?
+        .spawn(move || serve(ports))?
         .join()
         .expect("driver thread")
 }
@@ -358,12 +435,13 @@ mod tests {
 
     #[test]
     fn restrict_transport() {
+        let ports = Ports::one(8000);
         for s in [
             "http://web-platform.test:8000/a",
             "http://www.web-platform.test:8000/",
             "http://127.0.0.1:8000/",
         ] {
-            assert!(allowed(&Url::parse(s).unwrap(), 8000));
+            assert!(allowed(&Url::parse(s).unwrap(), &ports));
         }
         for s in [
             "file:///etc/hosts",
@@ -373,7 +451,33 @@ mod tests {
             "http://user@localhost:8000/",
             "https://localhost:8000/",
         ] {
-            assert!(!allowed(&Url::parse(s).unwrap(), 8000));
+            assert!(!allowed(&Url::parse(s).unwrap(), &ports));
+        }
+    }
+
+    #[test]
+    fn whole_server_adds_its_ports_and_names() {
+        let args = |s: &str| s.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        for bad in [
+            "",
+            "0",
+            "8000 --server 8001 8443",
+            "8000 8001",
+            "8000 --server 8000 x",
+        ] {
+            assert!(Ports::parse(&args(bad)).is_none(), "{bad}");
+        }
+        let ports = Ports::parse(&args("8000 --server 8000,8001 8443")).unwrap();
+        for (s, ok) in [
+            ("http://web-platform.test:8001/", true),
+            ("https://www1.web-platform.test:8443/", true),
+            ("https://www.not-web-platform.test:8443/", true),
+            ("https://web-platform.test:8000/", false),
+            ("http://web-platform.test:8443/", false),
+            ("https://xnot-web-platform.test:8443/", false),
+            ("https://example.com:8443/", false),
+        ] {
+            assert_eq!(allowed(&Url::parse(s).unwrap(), &ports), ok, "{s}");
         }
     }
 }

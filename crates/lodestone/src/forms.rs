@@ -18,7 +18,8 @@
 //!   Delete remove one extended grapheme cluster; ArrowLeft and ArrowRight move the caret by a
 //!   grapheme cluster; Home and End go to the start and end of the line (the value of a field,
 //!   a newline-separated line of a `textarea`); ArrowUp and ArrowDown move a `textarea` caret
-//!   between newline-separated lines and a field's caret to its start and end. Enter inserts a
+//!   along its laid-out visual lines (soft wraps and newlines alike), keeping the preferred
+//!   column across consecutive presses, and a field's caret to its start and end. Enter inserts a
 //!   newline in a `textarea` only. Space is sent as [`Key::Space`] (not as text) and inserts a
 //!   space. `maxlength` counts characters (not UTF-16 units) and cuts what is typed, not a value
 //!   set with [`View::set_form_value`]. A `number` field accepts only `0-9 + - . e E`.
@@ -28,8 +29,8 @@
 //!   goes to the last, past the end of a line to its end), as `selection` maps x to offsets.
 //! - **Selection in a field**: the control has an anchor next to the caret (the caret is the
 //!   focus, [`lode_dom::Document::control_selection`]). Shift + ArrowLeft, ArrowRight, Home and
-//!   End extend it, and Shift + ArrowUp / ArrowDown in a `textarea` (between newline-separated
-//!   lines, like the unshifted keys; Left or Right without Shift collapses a selection to its
+//!   End extend it, and Shift + ArrowUp / ArrowDown in a `textarea` (along its visual lines,
+//!   like the unshifted keys; Left or Right without Shift collapses a selection to its
 //!   start or end); a drag with the primary button selects; a double click selects the word
 //!   (UAX #29), a triple click the line of a `textarea` or the whole field; Ctrl or Meta + A
 //!   selects the text of the focused field (not the document). Typing, Backspace and Delete
@@ -39,8 +40,8 @@
 //!   clears the other ([`View::selected_text`] and [`View::has_selection`] report the
 //!   focused field's selection). Shift + click in a field that already has focus extends the
 //!   selection from its anchor to the pressed boundary (a press that moves focus places the
-//!   caret only). A read-only field can select (Shift + keys, Shift + click, drag, double
-//!   click, Ctrl + A) and copy.
+//!   caret only). Drag selection and its scrolling work in page and frame documents. A read-only
+//!   field can select (Shift + keys, Shift + click, drag, double click, Ctrl + A) and copy.
 //! - **Clipboard**: Ctrl or Meta + C in a focused field with a selection queues
 //!   [`ViewEvent::CopyRequested`] with its text (nothing for a `password` field, in which
 //!   nothing is copied or cut); without a field selection the key falls through to the document
@@ -66,8 +67,13 @@
 //!   changes by the least that puts the caret inside the content box, horizontally for a field
 //!   (a caret at the end of a long value is at the right edge of the content box; Home goes
 //!   back) and vertically for a `textarea` that is a scroll container, so the caret is always
-//!   painted in the box. Text outside the content box is clipped by the container. Dragging
-//!   beyond the box does not auto-scroll on its own: each pointer move reveals the caret.
+//!   painted in the box. Text outside the content box is clipped by the container. While a
+//!   primary drag is outside the content box, the caret stays at the nearest visible grapheme
+//!   boundary and the scroll container auto-scrolls toward the pointer: at most one step per
+//!   frame (`FRAME_INTERVAL`), by the distance outside the box clamped to 1..=[`MAX_FIELD_SCROLL_STEP`]
+//!   CSS px, with no catch-up on late ticks. Releasing, pointer leave, hiding, focus loss or
+//!   reaching the scroll end stops it; page and frame controls behave alike (a frame drag maps
+//!   the pointer through the frame origin at the press).
 //! - **Range** (`input type=range`): the value is the sanitized one of
 //!   [`lode_dom::forms::range_value`] (`min` 0, `max` 100, `step` 1 or `any`, default the midpoint,
 //!   snapped to the step). A primary press on the track or the thumb sets the value from the
@@ -92,19 +98,20 @@
 //!   focused control (PageUp, PageDown, ...) still scroll.
 //! - **Caret**: a 1 CSS px wide line in the text colour, as high as the line, painted over the
 //!   focused editable control at the caret (it does not blink), not while a selection exists.
-//!   Not done: wrapped-line (visual) caret movement in a `textarea` (ArrowUp / ArrowDown move
-//!   between newline-separated lines), bidi-aware caret movement and selection (arrows move in
-//!   logical order, a mixed-direction value highlights in logical order), IME,
+//!   Not done: bidi-aware caret movement and selection (arrows move in logical order, a mixed-
+//!   direction value highlights in logical order), IME,
 //!   spellcheck, drag and drop of text, `input` / `change` events for scripts.
 
 mod frame;
+use std::time::Instant;
+
 use lode_dom::{Document, NodeId, forms as f};
 use lode_js::dom::{HostEvent, HostEventKind, HostTarget};
 use lode_layout::{LayoutBox, LayoutTree, Point, Rect, TextFragment, TextSelection};
 use lode_paint::DisplayItem;
 
 use crate::keyboard::Key;
-use crate::pointer::Modifiers;
+use crate::pointer::{FieldAutoScroll, FieldDrag, Modifiers};
 use crate::selection::{boundaries, char_at, nearest_boundary, word_range};
 use crate::{NodeHandle, Page, View, ViewEvent};
 
@@ -123,6 +130,15 @@ enum Control {
     Select,
     /// A `button` or an `input` push button (`submit`, `reset`, `button`).
     Button,
+}
+
+/// The preferred x of consecutive ArrowUp / ArrowDown moves in one `textarea`: the control,
+/// the caret the move left behind, and the x (in document px) to aim for on the next line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct VerticalGoal {
+    pub(crate) node: NodeId,
+    pub(crate) caret: usize,
+    pub(crate) x: f32,
 }
 
 /// A step of text editing.
@@ -439,7 +455,13 @@ fn edit_date(doc: &mut Document, node: NodeId, edit: &Edit) -> Edited {
     }
 }
 
-fn edit_field(doc: &mut Document, node: NodeId, edit: &Edit, extend: bool) -> Edited {
+fn edit_field(
+    doc: &mut Document,
+    node: NodeId,
+    edit: &Edit,
+    extend: bool,
+    visual: Option<usize>,
+) -> Edited {
     if is_date(doc, node) {
         return edit_date(doc, node, edit);
     }
@@ -462,7 +484,12 @@ fn edit_field(doc: &mut Document, node: NodeId, edit: &Edit, extend: bool) -> Ed
         }
         Some((s, _)) if !extend && *edit == Edit::Left => (value.clone(), s),
         Some((_, e)) if !extend && *edit == Edit::Right => (value.clone(), e),
-        _ => apply_edit(&value, caret, edit, limit),
+        _ => match (visual, edit) {
+            (Some(target), Edit::Up | Edit::Down) => {
+                (value.clone(), target.min(value.chars().count()))
+            }
+            _ => apply_edit(&value, caret, edit, limit),
+        },
     };
     let new_anchor = extend.then_some(anchor);
     if new != value {
@@ -613,6 +640,7 @@ impl View {
             false
         };
         if ok {
+            page.vertical_goal = None;
             page.reveal = Some(id);
             self.state_changed();
         }
@@ -843,10 +871,35 @@ impl View {
         }
     }
 
+    /// The caret target of ArrowUp / ArrowDown in the textarea `node` for `edit`: flushes the
+    /// rendering so the layout matches the value, then moves one visual line, keeping the
+    /// preferred x of a previous vertical move. `None` for another edit, a one-line field or a
+    /// control without a box.
+    fn page_vertical_move(&mut self, node: NodeId, edit: &Edit) -> Option<(usize, Option<f32>)> {
+        if !matches!(edit, Edit::Up | Edit::Down) {
+            return None;
+        }
+        self.flush_rendering(false);
+        let page = self.page.as_ref()?;
+        if f::text_control(&page.document, node) != Some(true) {
+            return None;
+        }
+        let caret = page.document.control_caret(node);
+        let goal = page
+            .vertical_goal
+            .filter(|g| g.node == node && g.caret == caret)
+            .map(|g| g.x);
+        visual_target(&page.document, &page.layout, node, *edit == Edit::Up, goal)
+    }
+
     /// Applies `edit` to the control. `extend` (Shift) keeps the anchor, so the move selects;
     /// otherwise a selection is replaced by an insertion, removed by Backspace or Delete,
     /// collapsed by Left and Right, and dropped by the other moves.
     fn edit_text(&mut self, node: NodeId, edit: &Edit, extend: bool, kind: &str) {
+        let vertical = matches!(edit, Edit::Up | Edit::Down);
+        if !vertical && let Some(page) = self.page.as_mut() {
+            page.vertical_goal = None;
+        }
         let input = edit_input(edit, kind);
         // Listeners can change the selection, value, editability and focus.
         // Re-read them after dispatch before applying the default edit.
@@ -858,10 +911,26 @@ impl View {
         {
             return;
         }
+        let visual = if vertical {
+            self.page_vertical_move(node, edit)
+        } else {
+            None
+        };
         let Some(page) = self.page.as_mut() else {
             return;
         };
-        match edit_field(&mut page.document, node, edit, extend) {
+        let target = visual.as_ref().map(|(caret, _)| *caret);
+        let result = edit_field(&mut page.document, node, edit, extend, target);
+        if vertical {
+            page.vertical_goal = visual.and_then(|(_, goal)| {
+                goal.map(|x| VerticalGoal {
+                    node,
+                    caret: page.document.control_caret(node),
+                    x,
+                })
+            });
+        }
+        match result {
             Edited::Unchanged => {}
             Edited::Value => {
                 page.reveal = Some(node);
@@ -911,6 +980,7 @@ impl View {
                 let all = (0, value.chars().count());
                 doc.set_control_anchor(node, Some(0));
                 doc.set_control_caret(node, all.1);
+                page.vertical_goal = None;
                 if sel != Some(all) {
                     page.reveal = Some(node);
                     self.clear_selection();
@@ -966,6 +1036,7 @@ impl View {
             page.document.undo_control(node)
         };
         if changed {
+            page.vertical_goal = None;
             page.reveal = Some(node);
             self.notify_control(node, Some((kind, None)));
             self.control_event(node, "selectionchange");
@@ -1068,7 +1139,6 @@ impl View {
         was_focused: bool,
     ) {
         self.pointer.control_press = None;
-        self.pointer.field_drag = None;
         let (Some(page), Some(t)) = (self.page.as_ref(), target) else {
             return;
         };
@@ -1113,7 +1183,12 @@ impl View {
             )
         };
         if clicks == 1 {
-            self.pointer.field_drag = Some(t);
+            self.pointer.field_drag = Some(FieldDrag {
+                path: Vec::new(),
+                node: t,
+                frame_origin: (0.0, 0.0),
+                auto: None,
+            });
         }
         let Some(page) = self.page.as_mut() else {
             return;
@@ -1121,6 +1196,7 @@ impl View {
         page.document.set_control_anchor(t, Some(anchor));
         page.document.set_control_caret(t, caret);
         page.document.activate_date_field(t, boundary);
+        page.vertical_goal = None;
         page.reveal = Some(t);
         self.clear_selection();
         self.caret_moved();
@@ -1159,37 +1235,316 @@ impl View {
     }
 
     /// The pointer moved to `(x, y)` while a press that put the caret in a field is held: the
-    /// caret follows, the anchor stays where the press was.
+    /// caret follows, the anchor stays where the press was. A pointer outside the content box
+    /// clamps the caret to the nearest visible grapheme boundary and arms the auto-scroll timer.
     pub(crate) fn forms_drag(&mut self, x: f32, y: f32) {
         if let Some(r) = self.pointer.range_drag {
             self.set_range_from_point(r, x, y);
             return;
         }
-        let Some(t) = self.pointer.field_drag else {
+        let Some(drag) = self.pointer.field_drag.clone() else {
             return;
         };
-        let scroll_y = self.scroll_y;
-        let Some(page) = self.page.as_mut() else {
-            return;
-        };
-        if page.document.focus() != Some(t) {
+        if !(x.is_finite() && y.is_finite()) {
+            self.pointer.pause_field_scroll();
             return;
         }
-        let Some((boundary, _)) = page.caret_at(scroll_y, t, x, y) else {
-            return;
+        if drag.path.is_empty() {
+            self.drag_page_field(&drag, x, y);
+        } else {
+            self.drag_frame_field(&drag, x, y);
+        }
+    }
+
+    /// A drag step in the page's text control: updates the caret and arms auto-scroll.
+    fn drag_page_field(&mut self, drag: &FieldDrag, x: f32, y: f32) {
+        let node = drag.node;
+        let scroll_y = self.scroll_y;
+        let (content, boundary, old) = {
+            let Some(page) = self.page.as_ref() else {
+                return;
+            };
+            if page.document.focus() != Some(node) {
+                self.pointer.pause_field_scroll();
+                return;
+            }
+            let Some(content) = page.field_content_rect_vp(scroll_y, node) else {
+                return;
+            };
+            let Some((boundary, _)) = page.field_point_clamped(scroll_y, node, x, y) else {
+                return;
+            };
+            (content, boundary, page.document.control_caret(node))
         };
-        if page.document.control_caret(t) != boundary {
-            page.document.set_control_caret(t, boundary);
-            page.reveal = Some(t);
+        let outside = point_outside((x, y), content);
+        if let Some(page) = self.page.as_mut()
+            && outside
+        {
+            page.reveal = None;
+        }
+        if old != boundary {
+            if let Some(page) = self.page.as_mut() {
+                page.document.set_control_caret(node, boundary);
+                page.vertical_goal = None;
+                page.reveal = (!outside).then_some(node);
+            }
             self.clear_selection();
             self.caret_moved();
         }
+        self.set_field_auto(x, y, outside);
+    }
+
+    /// A drag step in a frame's text control: updates the caret and arms auto-scroll.
+    fn drag_frame_field(&mut self, drag: &FieldDrag, x: f32, y: f32) {
+        let node = drag.node;
+        let client = (x - drag.frame_origin.0, y - drag.frame_origin.1);
+        let (content, boundary) = {
+            let Some(page) = self.page.as_ref() else {
+                return;
+            };
+            let Some(frame) = page.subframes.frame_at(&drag.path) else {
+                return;
+            };
+            if frame.document().focus() != Some(node) {
+                self.pointer.pause_field_scroll();
+                return;
+            }
+            let Some(content) = page.subframes.field_content_rect(&drag.path, node) else {
+                return;
+            };
+            let Some((boundary, _)) = page.subframes.field_point_clamped(&drag.path, node, client)
+            else {
+                return;
+            };
+            (content, boundary)
+        };
+        let outside = point_outside(client, content);
+        let mut changed = false;
+        if let Some(page) = self.page.as_mut()
+            && page
+                .subframes
+                .set_field_caret(&drag.path, node, boundary, !outside)
+        {
+            page.paint_stale = true;
+            changed = true;
+        }
+        if changed {
+            self.clear_selection();
+            self.flush_rendering(false);
+            self.invalidate_frame();
+            self.wake();
+        }
+        self.set_field_auto(x, y, outside);
+    }
+
+    /// Records (or clears) the auto-scroll request for the field drag.
+    fn set_field_auto(&mut self, x: f32, y: f32, outside: bool) {
+        let mut wake = false;
+        if let Some(drag) = self.pointer.field_drag.as_mut() {
+            if outside {
+                let due = drag.auto.and_then(|a| a.due);
+                let was = drag.auto.is_some();
+                drag.auto = Some(FieldAutoScroll { x, y, due });
+                wake = !was;
+            } else {
+                drag.auto = None;
+            }
+        }
+        if wake {
+            self.wake();
+        }
+    }
+
+    /// Auto-scrolls a dragged field's scroll container toward the pointer, one bounded step per
+    /// frame (`FRAME_INTERVAL`, at most [`MAX_FIELD_SCROLL_STEP`] CSS px, no catch-up).
+    pub(crate) fn field_drag_tick(&mut self, now: Instant) -> Option<Instant> {
+        let drag = self.pointer.field_drag.clone()?;
+        let auto = drag.auto?;
+        if self.hidden {
+            self.pointer.pause_field_scroll();
+            return None;
+        }
+        let Some(due) = auto.due else {
+            let wake = now.checked_add(crate::script_loop::FRAME_INTERVAL)?;
+            if let Some(a) = self
+                .pointer
+                .field_drag
+                .as_mut()
+                .and_then(|d| d.auto.as_mut())
+            {
+                a.due = Some(wake);
+            }
+            return Some(wake);
+        };
+        if now < due {
+            return Some(due);
+        }
+        let moved = if drag.path.is_empty() {
+            self.field_scroll_step_page(&drag, auto.x, auto.y)
+        } else {
+            self.field_scroll_step_frame(&drag, auto.x, auto.y)
+        };
+        if !moved {
+            self.pointer.pause_field_scroll();
+            return None;
+        }
+        self.field_update_after_scroll(&drag, auto.x, auto.y);
+        let still = self
+            .pointer
+            .field_drag
+            .as_ref()
+            .is_some_and(|d| d.auto.is_some());
+        if !still {
+            return None;
+        }
+        let wake = now.checked_add(crate::script_loop::FRAME_INTERVAL)?;
+        if let Some(a) = self
+            .pointer
+            .field_drag
+            .as_mut()
+            .and_then(|d| d.auto.as_mut())
+        {
+            a.due = Some(wake);
+        }
+        Some(wake)
+    }
+
+    /// One clamped scroll step of the page's field toward the pointer; false when nothing moved.
+    fn field_scroll_step_page(&mut self, drag: &FieldDrag, x: f32, y: f32) -> bool {
+        let node = drag.node;
+        let scroll_y = self.scroll_y;
+        let delta = {
+            let Some(page) = self.page.as_ref() else {
+                return false;
+            };
+            if page.document.focus() != Some(node) {
+                return false;
+            }
+            let Some(content) = page.field_content_rect_vp(scroll_y, node) else {
+                return false;
+            };
+            field_edge_delta((x, y), content)
+        };
+        if delta == (0.0, 0.0) {
+            return false;
+        }
+        let Some(page) = self.page.as_mut() else {
+            return false;
+        };
+        let Some(c) = page.scrollers.get(&node).copied() else {
+            return false;
+        };
+        let (ox, oy) = page.offset(node);
+        let to = c.clamp((ox + delta.0, oy + delta.1));
+        if to == (ox, oy) {
+            return false;
+        }
+        page.set_offset(node, to);
+        true
+    }
+
+    /// One clamped scroll step of a frame's field toward the pointer; false when nothing moved.
+    fn field_scroll_step_frame(&mut self, drag: &FieldDrag, x: f32, y: f32) -> bool {
+        let node = drag.node;
+        let client = (x - drag.frame_origin.0, y - drag.frame_origin.1);
+        let delta = {
+            let Some(page) = self.page.as_ref() else {
+                return false;
+            };
+            let Some(frame) = page.subframes.frame_at(&drag.path) else {
+                return false;
+            };
+            if frame.document().focus() != Some(node) {
+                return false;
+            }
+            let Some(content) = page.subframes.field_content_rect(&drag.path, node) else {
+                return false;
+            };
+            field_edge_delta(client, content)
+        };
+        if delta == (0.0, 0.0) {
+            return false;
+        }
+        let Some(page) = self.page.as_mut() else {
+            return false;
+        };
+        page.subframes
+            .scroll_field_by(&drag.path, node, delta.0, delta.1)
+    }
+
+    /// After an auto-scroll step: moves the caret to the nearest visible grapheme boundary and
+    /// repaints the changed scroll offset and highlight.
+    fn field_update_after_scroll(&mut self, drag: &FieldDrag, x: f32, y: f32) {
+        let node = drag.node;
+        if drag.path.is_empty() {
+            let scroll_y = self.scroll_y;
+            let boundary = {
+                let Some(page) = self.page.as_ref() else {
+                    return;
+                };
+                if page.document.focus() != Some(node) {
+                    self.pointer.pause_field_scroll();
+                    return;
+                }
+                let Some((boundary, _)) = page.field_point_clamped(scroll_y, node, x, y) else {
+                    return;
+                };
+                if page.document.control_caret(node) == boundary {
+                    None
+                } else {
+                    Some(boundary)
+                }
+            };
+            if let Some(page) = self.page.as_mut() {
+                page.reveal = None;
+                if let Some(boundary) = boundary {
+                    page.document.set_control_caret(node, boundary);
+                    page.vertical_goal = None;
+                }
+            }
+            if boundary.is_some() {
+                self.clear_selection();
+            }
+        } else {
+            let client = (x - drag.frame_origin.0, y - drag.frame_origin.1);
+            let boundary = {
+                let Some(page) = self.page.as_ref() else {
+                    return;
+                };
+                let Some(frame) = page.subframes.frame_at(&drag.path) else {
+                    return;
+                };
+                if frame.document().focus() != Some(node) {
+                    self.pointer.pause_field_scroll();
+                    return;
+                }
+                let Some((boundary, _)) =
+                    page.subframes.field_point_clamped(&drag.path, node, client)
+                else {
+                    return;
+                };
+                (frame.document().control_caret(node) != boundary).then_some(boundary)
+            };
+            if let Some(boundary) = boundary {
+                if let Some(page) = self.page.as_mut() {
+                    page.subframes
+                        .set_field_caret(&drag.path, node, boundary, false);
+                }
+                self.clear_selection();
+            }
+        }
+        if let Some(page) = self.page.as_mut() {
+            page.paint_stale = true;
+        }
+        self.flush_rendering(false);
+        self.invalidate_frame();
+        self.wake();
     }
 
     /// A primary release at the element `target`: a click if the press began on the same
     /// control, button or label.
     pub(crate) fn forms_release(&mut self, target: Option<NodeId>) {
-        self.pointer.field_drag = None;
+        self.pointer.clear_field_drag();
         self.pointer.range_drag = None;
         let Some(pressed) = self.pointer.control_press.take() else {
             return;
@@ -1375,6 +1730,8 @@ fn moved(r: Rect, own: Point) -> Rect {
 struct Span {
     /// The line's rectangle.
     line: Rect,
+    /// The index of the line in the box (visual lines in layout order).
+    line_index: usize,
     /// Indices of the line and of the fragment in it; `None` for a line without text.
     at: Option<(usize, usize)>,
     start: usize,
@@ -1402,6 +1759,7 @@ fn spans(shown: &str, bx: &LayoutBox, node: NodeId, own: Point) -> Vec<Span> {
             pos = end;
             out.push(Span {
                 line: moved(line.rect, own),
+                line_index: li,
                 at: Some((li, fi)),
                 start,
                 end,
@@ -1414,6 +1772,7 @@ fn spans(shown: &str, bx: &LayoutBox, node: NodeId, own: Point) -> Vec<Span> {
             }
             out.push(Span {
                 line: moved(line.rect, own),
+                line_index: li,
                 at: None,
                 start: pos,
                 end: pos,
@@ -1421,6 +1780,135 @@ fn spans(shown: &str, bx: &LayoutBox, node: NodeId, own: Point) -> Vec<Span> {
         }
     }
     out
+}
+
+/// The x (document px) of byte offset `b` of the shown text in `sp`, the first x
+/// (`first_x`) for a line without text.
+fn span_caret_x(shown: &str, bx: &LayoutBox, own: Point, sp: &Span, b: usize, first_x: f32) -> f32 {
+    match sp.at {
+        Some((li, fi)) => {
+            let fr = &bx.lines[li].fragments[fi];
+            let k = shown[sp.start..b.min(sp.end).max(sp.start)].chars().count();
+            let bounds = boundaries(fr);
+            own.x + fr.origin.x + bounds[k.min(bounds.len() - 1)]
+        }
+        None => first_x,
+    }
+}
+
+/// The caret of `node` after moving one laid-out visual line up or down, from `tree`:
+/// `(new caret, preferred x)`. The preferred x is the `goal` of an earlier move in the same
+/// sequence, or the caret's current x; it is `None` when the move went past the first or last
+/// line (to the start or the end of the value). `None` when the control has no laid-out box.
+fn visual_target(
+    doc: &Document,
+    tree: &LayoutTree,
+    node: NodeId,
+    up: bool,
+    goal: Option<f32>,
+) -> Option<(usize, Option<f32>)> {
+    let shown = shown_text(doc, node);
+    let caret = doc.control_caret(node);
+    let total = shown.chars().count();
+    let b = byte_of(&shown, caret);
+    let (bx, own) = find_box(tree.root.as_ref()?, node, Point::default())?;
+    let content = Rect {
+        x: own.x,
+        y: own.y,
+        ..bx.dimensions.content
+    };
+    let first = bx.lines.first()?;
+    let first_x = first
+        .fragments
+        .iter()
+        .find(|fr| fr.node == node)
+        .map_or(content.x, |fr| own.x + fr.origin.x);
+    let list = spans(&shown, bx, node, own);
+    // The line the caret is on and its x.
+    let mut current: Option<(f32, usize)> = None;
+    for sp in &list {
+        if b < sp.start || b > sp.end {
+            continue;
+        }
+        let x = span_caret_x(&shown, bx, own, sp, b, first_x);
+        current = Some((x, sp.line_index));
+        if b < sp.end {
+            break;
+        }
+    }
+    let (cur_x, cur_line) = match current {
+        Some(c) => c,
+        None => {
+            // Past the last fragment (trailing line breaks the layout gave no line): a line
+            // below the last one.
+            let last = list.last()?;
+            (first_x, last.line_index.saturating_add(1))
+        }
+    };
+    let goal_x = goal.unwrap_or(cur_x);
+    let target = if up {
+        cur_line.checked_sub(1)
+    } else if cur_line + 1 < bx.lines.len() {
+        Some(cur_line + 1)
+    } else {
+        None
+    };
+    let Some(target_line) = target else {
+        return Some((if up { 0 } else { total }, None));
+    };
+    // The caret boundary of the target line nearest to `goal_x`. Only grapheme cluster
+    // boundaries are candidates (and the ends of the line's fragments).
+    let clusters = lode_text::grapheme_boundaries(&shown);
+    let is_cluster =
+        |pos: usize| pos == 0 || pos == shown.len() || clusters.binary_search(&pos).is_ok();
+    let mut best: Option<(usize, f32)> = None;
+    let mut best_d = f32::INFINITY;
+    let mut empty_line: Option<usize> = None;
+    for sp in &list {
+        if sp.line_index != target_line {
+            continue;
+        }
+        let Some((li, fi)) = sp.at else {
+            let at = shown[..sp.start.min(shown.len())].chars().count();
+            empty_line.get_or_insert(at);
+            continue;
+        };
+        let fr = &bx.lines[li].fragments[fi];
+        let bounds = boundaries(fr);
+        let chars = fr.text.chars().count();
+        let before = shown[..sp.start.min(shown.len())].chars().count();
+        // The byte offset of each char boundary of the fragment, in order (linear in its
+        // characters; `boundaries` has one entry per char boundary).
+        let mut next_byte = fr
+            .text
+            .char_indices()
+            .map(|(b, _)| b)
+            .chain(std::iter::once(fr.text.len()));
+        for (k, &local) in bounds.iter().enumerate() {
+            if k > chars {
+                break;
+            }
+            let Some(byte) = next_byte.next() else {
+                break;
+            };
+            let pos = sp.start + byte;
+            if k != 0 && k != chars && !is_cluster(pos) {
+                continue;
+            }
+            let local = if local.is_finite() { local } else { 0.0 };
+            let x = own.x + fr.origin.x + local;
+            let d = (x - goal_x).abs();
+            if best.is_none() || d < best_d {
+                best_d = d;
+                best = Some((before + k, x));
+            }
+        }
+    }
+    let caret = match best {
+        Some((at, _)) => at,
+        None => empty_line.unwrap_or(0),
+    };
+    Some((caret.min(total), Some(goal_x)))
 }
 
 /// Where the caret of a control is in a layout.
@@ -1556,7 +2044,34 @@ impl Page {
         y: f32,
     ) -> Option<(usize, usize)> {
         self.with_paint_tree(scroll_y, |tree| {
-            field_point(&self.document, tree, node, x, y + scroll_y)
+            field_point(&self.document, tree, node, x + self.scroll_x, y + scroll_y)
+        })
+    }
+
+    /// The content box of the text control `node` in the viewport coordinates of a page
+    /// scrolled to `scroll_y`.
+    pub(crate) fn field_content_rect_vp(&self, scroll_y: f32, node: NodeId) -> Option<Rect> {
+        self.with_paint_tree(scroll_y, |tree| field_content_rect(tree, node))
+            .map(|r| Rect {
+                x: r.x - self.scroll_x,
+                y: r.y - scroll_y,
+                ..r
+            })
+    }
+
+    /// The char offsets of the viewport point `(x, y)` clamped to the content box of the text
+    /// control `node`: the nearest visible grapheme boundary while a drag is outside the box.
+    pub(crate) fn field_point_clamped(
+        &self,
+        scroll_y: f32,
+        node: NodeId,
+        x: f32,
+        y: f32,
+    ) -> Option<(usize, usize)> {
+        self.with_paint_tree(scroll_y, |tree| {
+            let content = field_content_rect(tree, node)?;
+            let (px, py) = clamp_to_rect((x + self.scroll_x, y + scroll_y), content);
+            field_point(&self.document, tree, node, px, py)
         })
     }
 
@@ -1782,6 +2297,64 @@ pub(crate) fn field_point(
     Some((near, shown[..start].chars().count()))
 }
 
+/// The largest scroll step of a field's auto-scroll per frame, in CSS px.
+pub(crate) const MAX_FIELD_SCROLL_STEP: f32 = 16.0;
+
+/// The content box of the text control `node` in the coordinates of `tree` (the field's own
+/// and ancestor scroll offsets applied). `None` without a box.
+pub(crate) fn field_content_rect(tree: &LayoutTree, node: NodeId) -> Option<Rect> {
+    let (bx, own) = find_node_box(tree.root.as_ref()?, node, Point::default())?;
+    let c = bx.dimensions.content;
+    Some(Rect {
+        x: own.x,
+        y: own.y,
+        width: c.width.max(0.0),
+        height: c.height.max(0.0),
+    })
+}
+
+/// The point nearest to `(x, y)` inside `r` (non-finite coordinates are unchanged).
+pub(crate) fn clamp_to_rect((x, y): (f32, f32), r: Rect) -> (f32, f32) {
+    if !(x.is_finite() && y.is_finite()) {
+        return (x, y);
+    }
+    let (x1, y1) = (r.x + r.width.max(0.0), r.y + r.height.max(0.0));
+    (x.clamp(r.x, x1), y.clamp(r.y, y1))
+}
+
+/// Whether `point` lies outside the content box `r` (non-finite coordinates are outside).
+fn point_outside((x, y): (f32, f32), r: Rect) -> bool {
+    !(x.is_finite() && y.is_finite())
+        || x < r.x
+        || x > r.x + r.width
+        || y < r.y
+        || y > r.y + r.height
+}
+
+/// The scroll delta (CSS px, bounded by [`MAX_FIELD_SCROLL_STEP`]) toward `pos` when it is
+/// outside `start..=end`; 0 when inside or the range is empty.
+fn axis_edge_delta(pos: f32, start: f32, end: f32) -> f32 {
+    if !pos.is_finite() || end <= start {
+        return 0.0;
+    }
+    let (distance, sign) = if pos < start {
+        (start - pos, -1.0)
+    } else if pos > end {
+        (pos - end, 1.0)
+    } else {
+        return 0.0;
+    };
+    sign * distance.clamp(1.0, MAX_FIELD_SCROLL_STEP)
+}
+
+/// The per-axis scroll delta toward `point` when it leaves the content box `r`.
+fn field_edge_delta(point: (f32, f32), r: Rect) -> (f32, f32) {
+    (
+        axis_edge_delta(point.0, r.x, r.x + r.width),
+        axis_edge_delta(point.1, r.y, r.y + r.height),
+    )
+}
+
 pub(crate) fn reveal_offset(
     doc: &Document,
     tree: &LayoutTree,
@@ -1979,5 +2552,29 @@ mod tests {
         assert_eq!(clean_insert("a\r\nb\tc\u{7}", true, false), "a\nbc");
         assert_eq!(clean_insert("a\nb", false, false), "ab");
         assert_eq!(clean_insert("1a.5e-x", false, true), "1.5e-");
+    }
+
+    #[test]
+    fn field_scroll_deltas_are_bounded_toward_the_pointer() {
+        let r = Rect {
+            x: 10.0,
+            y: 20.0,
+            width: 30.0,
+            height: 40.0,
+        };
+        assert_eq!(field_edge_delta((25.0, 40.0), r), (0.0, 0.0));
+        assert_eq!(field_edge_delta((10.0, 20.0), r), (0.0, 0.0));
+        assert_eq!(field_edge_delta((11.0, 61.0), r), (0.0, 1.0));
+        assert_eq!(field_edge_delta((9.0, 19.0), r), (-1.0, -1.0));
+        assert_eq!(field_edge_delta((1.0e30, -1.0e30), r), (16.0, -16.0));
+        // Non-finite points and degenerate boxes never step.
+        assert_eq!(field_edge_delta((f32::NAN, 40.0), r), (0.0, 0.0));
+        assert_eq!(field_edge_delta((f32::INFINITY, 40.0), r), (0.0, 0.0));
+        let empty = Rect { width: 0.0, ..r };
+        assert_eq!(field_edge_delta((100.0, 40.0), empty), (0.0, 0.0));
+        // Clamping keeps hostile points inside the content box.
+        assert_eq!(clamp_to_rect((1.0e30, -1.0e30), r), (40.0, 20.0));
+        let (nx, ny) = clamp_to_rect((f32::NAN, 40.0), r);
+        assert!(nx.is_nan() && ny == 40.0, "non-finite values pass through");
     }
 }

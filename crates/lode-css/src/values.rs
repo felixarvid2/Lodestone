@@ -433,6 +433,39 @@ pub(crate) fn parse_calc_lp(toks: &[Token], allow_percent: bool) -> Option<Lp> {
     }
 }
 
+/// [`parse_calc_lp`] in a sizing, margin or inset property, where `anchor-size()` terms are
+/// allowed (CSS Anchor Positioning 1 §5.1).
+pub(crate) fn parse_calc_lp_anchored(
+    toks: &[Token],
+    allow_percent: bool,
+    allow_negative: bool,
+) -> Option<Lp> {
+    match crate::calc::parse_math_with_anchor_size(toks, allow_negative)? {
+        CalcValue::Dim(c) if allow_percent || !c.has_percent() => Some(lp_from_calc(c)),
+        _ => None,
+    }
+}
+
+/// [`parse_lp`] with `anchor-size()` terms allowed inside math functions.
+pub(crate) fn parse_lp_anchored(toks: &[Token], allow_negative: bool) -> Option<Lp> {
+    if toks.len() == 1 {
+        return parse_lp(toks, allow_negative);
+    }
+    parse_calc_lp_anchored(toks, true, allow_negative)
+}
+
+/// [`parse_lpa`] with `anchor-size()` terms allowed inside math functions.
+pub(crate) fn parse_lpa_anchored(toks: &[Token], allow_negative: bool) -> Option<Lpa> {
+    if let [Token::Ident(i)] = toks {
+        return i.eq_ignore_ascii_case("auto").then_some(Lpa::Auto);
+    }
+    Some(match parse_lp_anchored(toks, allow_negative)? {
+        Lp::Len(l) => Lpa::Len(l),
+        Lp::Percent(p) => Lpa::Percent(p),
+        Lp::Calc(c) => Lpa::Calc(c),
+    })
+}
+
 /// Parses a `calc()`-family call spanning all of `toks` as a number.
 pub(crate) fn parse_calc_number(toks: &[Token]) -> Option<f32> {
     match parse_math(toks)? {

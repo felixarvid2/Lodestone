@@ -793,6 +793,216 @@ fn anchor_size_respects_anchor_scope() {
     assert_eq!(rect(&tree, outside).width, 7.0);
 }
 
+// ---------- anchor-size() inside math functions (CSS Anchor Positioning 1 §5.1) ----------
+
+fn anchor_size_fn(
+    name: Option<&str>,
+    size: Option<AnchorSize>,
+    fallback: Option<LPA>,
+) -> AnchorSizeFunction {
+    AnchorSizeFunction {
+        name: name.map(Arc::from),
+        size,
+        fallback,
+    }
+}
+
+fn anchor_calc_with(
+    terms: Vec<(AnchorSizeFunction, f32)>,
+    px: f32,
+    percent: f32,
+    lo: Option<f32>,
+    hi: Option<f32>,
+) -> LPA {
+    let mut anchor = [0.0; lode_css::MAX_CALC_ANCHORS];
+    let mut funcs = Vec::new();
+    for (i, (f, k)) in terms.into_iter().enumerate() {
+        anchor[i] = k;
+        funcs.push(f);
+    }
+    let bound = |px: f32| lode_css::Linear {
+        px,
+        ..Default::default()
+    };
+    LPA::calc(lode_css::Calc {
+        value: lode_css::Linear {
+            px,
+            percent,
+            anchor,
+        },
+        lo: [lo.map(bound), None],
+        hi: [hi.map(bound), None],
+        anchors: funcs,
+        ..Default::default()
+    })
+}
+
+fn anchor_calc(terms: Vec<(AnchorSizeFunction, f32)>, px: f32) -> LPA {
+    anchor_calc_with(terms, px, 0.0, None, None)
+}
+
+#[test]
+fn anchor_size_inside_calc_resolves_each_term() {
+    let a_w = || anchor_size_fn(Some("--a"), Some(AnchorSize::Width), None);
+    let a_h = || anchor_size_fn(Some("--a"), Some(AnchorSize::Height), None);
+    // width: anchor-size(--a width) + 10px = 40 + 10.
+    let r = sized_anchor_size(|s| s.width = anchor_calc(vec![(a_w(), 1.0)], 10.0));
+    assert_eq!(r.width, 50.0);
+    // height: 2 * anchor-size(--a height) + 5px = 2 * 20 + 5.
+    let r = sized_anchor_size(|s| s.height = anchor_calc(vec![(a_h(), 2.0)], 5.0));
+    assert_eq!(r.height, 45.0);
+    // margin-left: 2 * anchor width + 5px; percentage terms keep the containing block.
+    let r = sized_anchor_size(|s| s.margin.left = anchor_calc(vec![(a_w(), 2.0)], 5.0));
+    assert_eq!(r.x, 85.0);
+    // Inset: anchor height + 1px.
+    let r = sized_anchor_size(|s| s.inset.left = anchor_calc(vec![(a_h(), 1.0)], 1.0));
+    assert_eq!(r.x, 21.0);
+    // An omitted size keyword uses the property's axis, and the default anchor works.
+    let r = sized_anchor_size(|s| {
+        s.position_anchor = Some(Arc::from("--a"));
+        s.width = anchor_calc(vec![(anchor_size_fn(None, None, None), 1.0)], 4.0);
+    });
+    assert_eq!(r.width, 44.0);
+    // Logical keywords use the containing block's writing mode.
+    let r = sized_anchor_size(|s| {
+        s.width = anchor_calc(
+            vec![(
+                anchor_size_fn(Some("--a"), Some(AnchorSize::Block), None),
+                1.0,
+            )],
+            0.0,
+        )
+    });
+    assert_eq!(r.width, 20.0);
+}
+
+#[test]
+fn anchor_size_inside_calc_min_max_clamp_and_fallbacks() {
+    let a_w = || anchor_size_fn(Some("--a"), Some(AnchorSize::Width), None);
+    // min(anchor-size(--a width), 30px) = 30; max(50px, anchor) = 50; clamp(45, anchor, 60) = 45.
+    let r = sized_anchor_size(|s| {
+        s.width = anchor_calc_with(vec![(a_w(), 1.0)], 0.0, 0.0, None, Some(30.0))
+    });
+    assert_eq!(r.width, 30.0);
+    let r = sized_anchor_size(|s| {
+        s.width = anchor_calc_with(vec![(a_w(), 1.0)], 0.0, 0.0, Some(50.0), None)
+    });
+    assert_eq!(r.width, 50.0);
+    let r = sized_anchor_size(|s| {
+        s.width = anchor_calc_with(vec![(a_w(), 1.0)], 0.0, 0.0, Some(45.0), Some(60.0))
+    });
+    assert_eq!(r.width, 45.0);
+    // A missing anchor uses its fallback inside the math function.
+    let missing = |fallback| anchor_size_fn(Some("--nope"), Some(AnchorSize::Width), fallback);
+    let r = sized_anchor_size(|s| s.width = anchor_calc(vec![(missing(Some(px(12.0))), 1.0)], 5.0));
+    assert_eq!(r.width, 17.0);
+    // Without a fallback the missing term is 0.
+    let r = sized_anchor_size(|s| s.width = anchor_calc(vec![(missing(None), 1.0)], 10.0));
+    assert_eq!(r.width, 10.0);
+    // A percentage fallback resolves against the property's containing block basis.
+    let r = sized_anchor_size(|s| {
+        s.width = anchor_calc(vec![(missing(Some(LPA::Percent(25.0))), 1.0)], 5.0)
+    });
+    assert_eq!(r.width, 55.0);
+    let r = sized_anchor_size(|s| {
+        s.height = anchor_calc(vec![(missing(Some(LPA::Percent(25.0))), 1.0)], 5.0)
+    });
+    assert_eq!(r.height, 30.0);
+    let r = sized_anchor_size(|s| {
+        s.margin.left = anchor_calc(vec![(missing(Some(LPA::Percent(25.0))), 2.0)], 0.0)
+    });
+    assert_eq!(r.x, 100.0);
+}
+
+#[test]
+fn anchor_size_inside_calc_breaks_cycles_and_respects_scope() {
+    // A positioned box naming itself is not its own anchor: the fallback applies.
+    let mut s = ComputedStyle {
+        position: Position::Absolute,
+        inset: Edges {
+            top: px(0.0),
+            right: AUTO,
+            bottom: AUTO,
+            left: px(0.0),
+        },
+        width: px(10.0),
+        height: px(10.0),
+        anchor_name: vec![Arc::from("--a")].into(),
+        ..block()
+    };
+    s.width = anchor_calc(
+        vec![(
+            anchor_size_fn(Some("--a"), Some(AnchorSize::Width), Some(px(7.0))),
+            1.0,
+        )],
+        2.0,
+    );
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(body, "div", relative_cb());
+    let t = d.el(c, "div", s);
+    let tree = d.layout();
+    assert_eq!(rect(&tree, t).width, 9.0);
+
+    // Outside an anchor scope the anchor is not found; inside it is.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", ten_px_anchor(|_| {}));
+    let scope = d.el(
+        body,
+        "div",
+        ten_px_anchor(|s| {
+            s.anchor_name = vec![Arc::from("--b")].into();
+            s.anchor_scope = AnchorScope::Names(vec![Arc::from("--b")]);
+        }),
+    );
+    let box_style = |fallback: f32| ComputedStyle {
+        position: Position::Absolute,
+        inset: Edges {
+            top: px(0.0),
+            right: AUTO,
+            bottom: AUTO,
+            left: px(0.0),
+        },
+        width: anchor_calc(
+            vec![(
+                anchor_size_fn(Some("--b"), Some(AnchorSize::Height), Some(px(fallback))),
+                1.0,
+            )],
+            0.0,
+        ),
+        height: px(10.0),
+        ..block()
+    };
+    let inside = d.el(scope, "div", box_style(0.0));
+    let outside = d.el(body, "div", box_style(3.0));
+    let tree = d.layout();
+    // The scoped anchor is 10 px tall; outside the scope the 3 px fallback applies.
+    assert_eq!(rect(&tree, inside).width, 10.0);
+    assert_eq!(rect(&tree, outside).width, 3.0);
+}
+
+#[test]
+fn anchor_size_inside_calc_outside_positioned_boxes_uses_the_fallback() {
+    let style = ComputedStyle {
+        width: anchor_calc(
+            vec![(
+                anchor_size_fn(Some("--nope"), Some(AnchorSize::Width), Some(px(12.0))),
+                2.0,
+            )],
+            5.0,
+        ),
+        height: px(10.0),
+        ..block()
+    };
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let e = d.el(body, "div", style);
+    let tree = d.layout();
+    // 2 * 12 + 5 = 29.
+    assert_eq!(rect(&tree, e).width, 29.0);
+}
+
 #[test]
 fn anchor_size_works_in_inset_properties() {
     // left: the anchor width 40; right: 40 from the right with a 10 px box -> x = 150.

@@ -952,3 +952,208 @@ fn a_frame_field_undoes_and_redoes_its_edits() {
         );
     });
 }
+
+fn shift_key(v: &mut View, k: Key) {
+    let modifiers = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    for pressed in [true, false] {
+        v.send_input(InputEvent::Key {
+            key: k,
+            modifiers,
+            pressed,
+        });
+    }
+}
+
+const FRAME_TEXTAREA_STYLE: &str = "<style>textarea{font:20px monospace;line-height:24px;\
+    margin:0;display:block;width:200px;height:100px}</style>";
+const FRAME_TEXTAREA_SCRIPT: &str = "<script>const t=document.getElementById('t');\
+    document.addEventListener('input',()=>console.log('value '+t.value));\
+    t.addEventListener('selectionchange',()=>console.log('sel '+t.selectionStart+','+t.selectionEnd));\
+    </script>";
+
+fn frame_value_lines(v: &mut View) -> Vec<String> {
+    lines(v)
+        .into_iter()
+        .filter(|l| l.starts_with("value "))
+        .collect()
+}
+
+#[test]
+fn frame_textarea_arrows_follow_visual_lines() {
+    big_stack(|| {
+        let doc = format!(
+            "{FRAME_STYLE}{FRAME_TEXTAREA_STYLE}\
+             <textarea id=t>abcdefghijklmnopqrstuvwxyz</textarea>{FRAME_TEXTAREA_SCRIPT}"
+        );
+        let mut v = load(&page_html(&format!("srcdoc=\"{}\"", srcdoc(&doc)), ""));
+        // Focus on the first visual line after `abcd`.
+        click(&mut v, INSET + 4.0 + 12.04 * 4.0, INSET + 16.0);
+        key(&mut v, Key::ArrowDown);
+        v.send_input(InputEvent::Text { text: "X".into() });
+        assert_eq!(
+            frame_value_lines(&mut v),
+            ["value abcdefghijklmnopqrstXuvwxyz"]
+        );
+
+        // Typing and then ArrowUp uses the layout of the new value, not a stale one.
+        let doc = format!(
+            "{FRAME_STYLE}{FRAME_TEXTAREA_STYLE}\
+             <textarea id=t></textarea>{FRAME_TEXTAREA_SCRIPT}"
+        );
+        let mut v = load(&page_html(&format!("srcdoc=\"{}\"", srcdoc(&doc)), ""));
+        click(&mut v, INSET + 10.0, INSET + 16.0);
+        v.send_input(InputEvent::Text {
+            text: "abcdefghijklmnopqrstuvwxyz".into(),
+        });
+        key(&mut v, Key::ArrowUp);
+        v.send_input(InputEvent::Text { text: "X".into() });
+        assert_eq!(
+            frame_value_lines(&mut v),
+            [
+                "value abcdefghijklmnopqrstuvwxyz",
+                "value abcdefghijXklmnopqrstuvwxyz",
+            ]
+        );
+    });
+}
+
+#[test]
+fn frame_textarea_shift_arrows_select_across_wrapped_lines() {
+    big_stack(|| {
+        let doc = format!(
+            "{FRAME_STYLE}{FRAME_TEXTAREA_STYLE}\
+             <textarea id=t>abcdefghijklmnopqrstuvwxyz</textarea>{FRAME_TEXTAREA_SCRIPT}"
+        );
+        let mut v = load(&page_html(&format!("srcdoc=\"{}\"", srcdoc(&doc)), ""));
+        click(&mut v, INSET + 4.0 + 12.04 * 4.0, INSET + 16.0);
+        shift_key(&mut v, Key::ArrowDown);
+        assert!(
+            lines(&mut v).iter().any(|l| l == "sel 4,20"),
+            "the visual selection spans the wrap"
+        );
+        v.send_input(InputEvent::Text { text: "Z".into() });
+        assert_eq!(frame_value_lines(&mut v), ["value abcdZuvwxyz"]);
+    });
+}
+
+/// The `selectionStart,selectionEnd` the last `sel` console line of a frame reported.
+fn frame_sel(v: &mut View) -> (usize, usize) {
+    let all = lines(v);
+    let line = all
+        .iter()
+        .rev()
+        .find(|l| l.starts_with("sel "))
+        .unwrap_or_else(|| panic!("no selection line: {all:?}"));
+    let (a, b) = line[4..].split_once(',').expect("selection pair");
+    (a.parse().unwrap(), b.parse().unwrap())
+}
+
+#[test]
+fn dragging_inside_a_frame_field_selects() {
+    big_stack(|| {
+        let doc = "<style>body{margin:0}input{display:block;font:20px monospace;\
+            line-height:30px;border:0;padding:0;margin:0;width:100px;height:30px;\
+            box-sizing:border-box}</style><input id=a value=abcdefgh>\
+            <script>const a=document.getElementById('a');\
+            document.addEventListener('mouseup',()=>\
+            console.log('sel '+a.selectionStart+','+a.selectionEnd));</script>";
+        let mut v = load(&page_html(&format!("srcdoc=\"{}\"", srcdoc(doc)), ""));
+        down(&mut v, INSET + 10.0, INSET + 15.0);
+        v.send_input(InputEvent::PointerMove {
+            x: INSET + 58.0,
+            y: INSET + 15.0,
+        });
+        up(&mut v, INSET + 58.0, INSET + 15.0);
+        let (s, e) = frame_sel(&mut v);
+        assert_eq!(s, 1);
+        assert!((3..=5).contains(&e), "selected to the pointer: {s},{e}");
+        v.debug_check_frames().unwrap();
+    });
+}
+
+#[test]
+fn dragging_a_frame_field_outside_its_box_auto_scrolls_horizontally() {
+    big_stack(|| {
+        let value = "0123456789".repeat(5);
+        let doc = format!(
+            "<style>body{{margin:0}}input{{display:block;font:20px monospace;\
+             line-height:30px;border:0;padding:0;margin:0;width:100px;height:30px;\
+             box-sizing:border-box}}</style><input id=a value={value}>\
+             <script>const a=document.getElementById('a');\
+             document.addEventListener('mouseup',()=>\
+             console.log('sel '+a.selectionStart+','+a.selectionEnd));</script>"
+        );
+        let mut ends = Vec::new();
+        for steps in 1..=2 {
+            let mut v = load(&page_html(&format!("srcdoc=\"{}\"", srcdoc(&doc)), ""));
+            let now = Instant::now();
+            down(&mut v, INSET + 10.0, INSET + 15.0);
+            // Many moves far outside still arm one bounded step per frame.
+            for x in [INSET + 180.0, INSET + 190.0, INSET + 300.0] {
+                v.send_input(InputEvent::PointerMove { x, y: INSET + 15.0 });
+            }
+            let due = v.pump(now).next_wakeup.unwrap();
+            assert!(due > now);
+            v.pump(due);
+            if steps == 2 {
+                v.pump(due + Duration::from_secs(60));
+            }
+            // Releasing inside the frame delivers its mouseup listener (release does not move
+            // the drag caret).
+            up(&mut v, INSET + 90.0, INSET + 15.0);
+            let (s, e) = frame_sel(&mut v);
+            assert_eq!(s, 1);
+            assert!(e < value.chars().count(), "not jumped to the end: {e}");
+            ends.push(e);
+            v.debug_check_frames().unwrap();
+        }
+        // The first step reaches just past the initially visible ~8 chars; each frame adds a
+        // bounded amount, never the rest of the value.
+        assert!(ends[0] > 8 && ends[0] <= 12, "one step: {ends:?}");
+        assert!(ends[1] > ends[0] && ends[1] - ends[0] <= 3, "{ends:?}");
+    });
+}
+
+#[test]
+fn dragging_a_frame_textarea_below_its_box_auto_scrolls_vertically() {
+    big_stack(|| {
+        let value: Vec<String> = (0..10).map(|i| format!("line{i}")).collect();
+        let value = value.join("\n");
+        let doc = format!(
+            "<style>body{{margin:0}}textarea{{display:block;font:20px monospace;\
+             line-height:24px;border:0;padding:0;margin:0;width:200px;height:72px;\
+             box-sizing:border-box}}</style><textarea id=t>{value}</textarea>\
+             <script>const t=document.getElementById('t');\
+             document.addEventListener('mouseup',()=>\
+             console.log('sel '+t.selectionStart+','+t.selectionEnd));</script>"
+        );
+        let mut ends = Vec::new();
+        for steps in 1..=2 {
+            let mut v = load(&page_html(&format!("srcdoc=\"{}\"", srcdoc(&doc)), ""));
+            let now = Instant::now();
+            down(&mut v, INSET + 10.0, INSET + 10.0);
+            // The pointer is below the frame itself: its coordinates still map back to the
+            // frame field through the fixed frame origin.
+            v.send_input(InputEvent::PointerMove { x: 250.0, y: 250.0 });
+            let due = v.pump(now).next_wakeup.unwrap();
+            v.pump(due);
+            if steps == 2 {
+                v.pump(due + Duration::from_secs(60));
+            }
+            up(&mut v, INSET + 10.0, INSET + 10.0);
+            let (s, e) = frame_sel(&mut v);
+            assert!(s <= 1);
+            assert!(e < value.chars().count(), "not jumped to the end: {e}");
+            ends.push(e);
+            v.debug_check_frames().unwrap();
+        }
+        assert!(
+            ends[0] > 13,
+            "one step passes the first visible lines: {ends:?}"
+        );
+        assert!(ends[1] > ends[0] && ends[1] - ends[0] <= 7, "{ends:?}");
+    });
+}

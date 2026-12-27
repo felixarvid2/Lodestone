@@ -36,7 +36,7 @@
         isFinite: Number.isFinite,
         PI: Math.PI,
         dateProto:Date.prototype,numberProto:Number.prototype,bigintProto:BigInt.prototype,bigintValue:uncurry(BigInt.prototype.valueOf),bigintAsIntN:BigInt.asIntN,stringProto:String.prototype,numberValue:uncurry(Number.prototype.valueOf),
-        Date, dateTime:uncurry(Date.prototype.getTime),
+        Date, dateTime:uncurry(Date.prototype.getTime),dateOffset:uncurry(Date.prototype.getTimezoneOffset),
         year:uncurry(Date.prototype.getUTCFullYear),month:uncurry(Date.prototype.getUTCMonth),day:uncurry(Date.prototype.getUTCDate),
         hours:uncurry(Date.prototype.getUTCHours),minutes:uncurry(Date.prototype.getUTCMinutes),seconds:uncurry(Date.prototype.getUTCSeconds),
         fixed:uncurry(Number.prototype.toFixed),abs:Math.abs, floor:Math.floor,

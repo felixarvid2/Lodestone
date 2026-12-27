@@ -7,6 +7,7 @@ mod store;
 
 use super::{MAX_STORAGE_BYTES, access, error, events, illegal};
 use crate::dom::{Shared, lazy, navigation::HistoryState};
+use crate::event_loop::Alive;
 use boa_engine::{
     Context, JsData, JsObject, JsResult, JsString, JsValue, js_string, object::builtins::JsArray,
 };
@@ -35,7 +36,32 @@ pub struct DatabaseArea {
     /// The next revision, and the next id of an object store or index.
     next: Cell<u64>,
     databases: RefCell<BTreeMap<Vec<u16>, Database>>,
+    /// The transactions that run, of every document.
+    running: Rc<RefCell<Vec<Running>>>,
 }
+
+/// A transaction that runs on a database.
+#[derive(Debug)]
+struct Running {
+    id: u64,
+    name: Vec<u16>,
+    writes: bool,
+    document: Option<Alive>,
+}
+
+/// Takes a transaction off the list when it ends.
+#[derive(Debug)]
+struct Turn {
+    id: u64,
+    running: Rc<RefCell<Vec<Running>>>,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.running.borrow_mut().retain(|r| r.id != self.id);
+    }
+}
+
 impl DatabaseArea {
     pub fn usage(&self) -> usize {
         self.databases.borrow().values().map(|d| d.bytes).sum()
@@ -51,6 +77,7 @@ impl DatabaseArea {
             },
             next: Cell::new(1),
             databases: RefCell::default(),
+            running: Rc::default(),
         }
     }
     /// The most bytes that the databases may hold.
@@ -71,7 +98,7 @@ impl DatabaseArea {
 
 /// A transaction, emptied when it ends.
 #[derive(JsData, Trace, Finalize)]
-struct Open(#[unsafe_ignore_trace] RefCell<Option<Transaction>>);
+struct Open(#[unsafe_ignore_trace] RefCell<Option<(Transaction, Turn)>>);
 
 /// A row that a cursor or record holds, for its value.
 #[derive(JsData, Trace, Finalize)]
@@ -220,7 +247,7 @@ fn with<T>(
     let object = object(value)?;
     let open = object.downcast_ref::<Open>().ok_or_else(illegal)?;
     let mut open = open.0.borrow_mut();
-    let t = open.as_mut().ok_or_else(illegal)?;
+    let (t, _) = open.as_mut().ok_or_else(illegal)?;
     let databases = area.databases.borrow();
     let shared = databases.get(&t.name);
     let done = if shared.map_or(0, |d| d.revision) == t.revision {
@@ -246,6 +273,7 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         .to_std_string_escaped();
     let arg = |i: usize| a.get(i).cloned().unwrap_or_default();
     match cmd.as_str() {
+        "turn" => return Ok((crate::event_loop::turn(ctx) as f64).into()),
         "clone" => return record(&arg(1), MAX_RECORD_BYTES, &s, ctx)?.read(ctx),
         // These drop or read what the realm already holds.
         "end" => {
@@ -474,6 +502,14 @@ fn database(
     if meta.is_none() && !upgrade {
         return Ok(JsValue::null());
     }
+    let flag = |i: usize| a.get(i).is_some_and(JsValue::to_boolean);
+    let writes = flag(3);
+    let busy = |r: &Running| {
+        r.name == name && (writes || r.writes) && r.document.as_ref().is_none_or(Alive::get)
+    };
+    if !flag(4) && area.running.borrow().iter().any(busy) {
+        return Ok(true.into());
+    }
     let (revision, version, schema) = match meta {
         Some((revision, version, schema)) => (revision, version, schema.read(ctx)?),
         None => (0, 0, array([], ctx)),
@@ -493,8 +529,19 @@ fn database(
     } else {
         None
     };
-    let open = Open(RefCell::new(Some(Transaction::new(
-        name, revision, private,
+    let turn = Turn {
+        id: area.id().ok_or_else(|| failure(s, Failure::Quota))?,
+        running: area.running.clone(),
+    };
+    area.running.borrow_mut().push(Running {
+        id: turn.id,
+        name: name.clone(),
+        writes,
+        document: Alive::of(ctx),
+    });
+    let open = Open(RefCell::new(Some((
+        Transaction::new(name, revision, private),
+        turn,
     ))));
     let open = JsObject::from_proto_and_data(None, open);
     Ok(array([open.into(), (version as f64).into(), schema], ctx))
@@ -527,7 +574,7 @@ fn commit(a: &[JsValue], area: &DatabaseArea, s: &Shared, ctx: &mut Context) -> 
     // borrow. Only a fully validated change can reach the origin.
     let object = object(&a[1])?;
     let open = object.downcast_ref::<Open>().ok_or_else(illegal)?;
-    let t = open.0.borrow_mut().take().ok_or_else(illegal)?;
+    let (t, _turn) = open.0.borrow_mut().take().ok_or_else(illegal)?;
     let mut databases = area
         .databases
         .try_borrow_mut()
@@ -563,7 +610,11 @@ fn commit(a: &[JsValue], area: &DatabaseArea, s: &Shared, ctx: &mut Context) -> 
 /// never calls into the binding (`op` answers synchronously).
 pub(in crate::dom) static BINDING: lazy::Binding = lazy::Binding {
     source: include_str!("indexed.js"),
-    hooks: &[op, crate::dom::event_handlers::target_handler],
+    hooks: &[
+        op,
+        crate::dom::event_handlers::target_handler,
+        crate::event_loop::later,
+    ],
 };
 
 pub(in crate::dom) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {

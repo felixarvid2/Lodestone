@@ -204,3 +204,92 @@ fn attribute_and_fallback_paint_like_their_literal_values() {
         assert_eq!(frame(value).rgba, literal.rgba, "{value}");
     }
 }
+
+#[test]
+fn if_in_generated_content_renders_the_selected_branch() {
+    // `style()` on the element's custom property selects the text, and the chosen text paints
+    // like the same literal content.
+    let selected = |variant: &str| {
+        render(
+            &page(
+                &format!(
+                    "p{{margin:0;font-size:32px;--variant:{variant}}}p::before{{color:#f00;\
+                     content:if(style(--variant: one): 'M'; style(--variant: two): 'N'; else: 'W')}}"
+                ),
+                "<p></p>",
+            ),
+            200,
+            80,
+        )
+    };
+    let literal = |text: &str| {
+        render(
+            &page(
+                &format!("p{{margin:0;font-size:32px}}p::before{{color:#f00;content:'{text}'}}"),
+                "<p></p>",
+            ),
+            200,
+            80,
+        )
+    };
+    assert!(ink(&selected("one"), 0, 0, 200, 80) > 100);
+    assert_eq!(selected("one").rgba, literal("M").rgba);
+    assert_eq!(selected("two").rgba, literal("N").rgba);
+    assert_eq!(selected("other").rgba, literal("W").rgba);
+    assert_ne!(
+        selected("one").rgba,
+        selected("two").rgba,
+        "different branches paint different glyphs"
+    );
+}
+
+#[test]
+fn if_in_generated_content_follows_the_viewport_and_supports() {
+    let got = |width: u32, branch: &str| {
+        render(
+            &page(
+                &format!(
+                    "p{{margin:0;font-size:32px}}p::before{{color:#f00;content:\
+                     if(media(width < 100px): 'N'; supports(selector(::before)): '{branch}'; else: 'W')}}"
+                ),
+                "<p></p>",
+            ),
+            width,
+            80,
+        )
+    };
+    let literal = |width: u32, text: &str| {
+        render(
+            &page(
+                &format!("p{{margin:0;font-size:32px}}p::before{{color:#f00;content:'{text}'}}"),
+                "<p></p>",
+            ),
+            width,
+            80,
+        )
+    };
+    assert_eq!(got(60, "X").rgba, literal(60, "N").rgba);
+    assert_eq!(got(200, "X").rgba, literal(200, "X").rgba);
+}
+
+#[test]
+fn if_content_attr_branch_reads_the_attribute() {
+    let got = render(
+        &page(
+            "p{margin:0;font-size:32px}p::before{color:#f00;\
+             content:if(supports(display: grid): attr(title); else: 'W')}",
+            "<p title=M></p>",
+        ),
+        200,
+        80,
+    );
+    let literal = render(
+        &page(
+            "p{margin:0;font-size:32px}p::before{color:#f00;content:'M'}",
+            "<p></p>",
+        ),
+        200,
+        80,
+    );
+    assert_eq!(got.rgba, literal.rgba);
+}

@@ -1644,6 +1644,41 @@ fn animation_events_include_elapsed_pseudo_and_constructor() {
 }
 
 #[test]
+fn a_target_without_a_listener_for_the_end_of_an_animation_gets_it_under_its_old_name() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>@keyframes k{to{opacity:0}} #a{animation:k 1s}</style><div id=a></div><script>
+ const log=e=>console.log([e.currentTarget.nodeName,e.type].join('/')),n='webkitAnimationEnd';
+ a.addEventListener(n,log);document.addEventListener(n,log);
+ document.body.addEventListener(n,log);document.body.addEventListener('animationend',log);
+ document.onwebkitanimationstart=log;
+ addEventListener('animationend',e=>{console.log(e.type);
+  // Only a trusted event has the old name.
+  a.dispatchEvent(new Event('animationend',{bubbles:true}));},{once:true});
+ </script>"#,
+            true,
+        );
+        let t = Instant::now();
+        let mut log = Vec::new();
+        for time in [0, 500, 1500] {
+            v.pump(t + ms(time));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(
+            log,
+            [
+                "#document/webkitAnimationStart",
+                "DIV/webkitAnimationEnd",
+                "BODY/animationend",
+                "#document/webkitAnimationEnd",
+                "animationend",
+                "BODY/animationend"
+            ]
+        );
+    });
+}
+
+#[test]
 fn animation_lists_vars_important_and_duplicate_offsets() {
     big_stack(|| {
         let mut v = load(

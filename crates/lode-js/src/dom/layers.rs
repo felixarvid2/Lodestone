@@ -5,7 +5,7 @@ use super::{
     illegal, lazy, this_element, wrap,
 };
 use boa_engine::{Context, JsResult, JsValue, object::builtins::JsArray};
-use lode_dom::Layer;
+use lode_dom::{Document, Layer, NodeId};
 pub(super) fn needs_default(s: &Shared, target: &Recv, ty: &str) -> JsResult<bool> {
     if !matches!(ty, "keydown" | "click" | "submit") {
         return Ok(false);
@@ -26,6 +26,31 @@ pub(super) fn needs_default(s: &Shared, target: &Recv, ty: &str) -> JsResult<boo
         "submit" => d.ancestors(*id).any(|n| d.is_element(n, "dialog")),
         _ => false,
     })
+}
+/// What a click at `id` activates: the nearest element on the way up that does something of its
+/// own when it is clicked. A field or a list inside a label is no click on the label.
+pub(super) fn activation_target(d: &Document, id: NodeId, bubbles: bool) -> Option<NodeId> {
+    let up = d
+        .flat_ancestors(id)
+        .take(if bubbles { usize::MAX } else { 0 });
+    for n in std::iter::once(id).chain(up) {
+        let Some(e) = d.element(n) else { continue };
+        let link = matches!(e.name.as_str(), "a" | "area") && e.attr("href").is_some();
+        if link || d.is_html_element(n) && matches!(e.name.as_str(), "input" | "button" | "label") {
+            return Some(n);
+        }
+        if d.is_html_element(n) && matches!(e.name.as_str(), "select" | "textarea") {
+            return None;
+        }
+        if d.is_element(n, "summary")
+            && let Some(parent) = d.dom_parent(n)
+            && d.is_element(parent, "details")
+            && d.children(parent).find(|&c| d.is_element(c, "summary")) == Some(n)
+        {
+            return Some(n);
+        }
+    }
+    None
 }
 pub(crate) fn pending(ctx: &Context) -> bool {
     ctx.get_data::<events::SharedHandle>()
@@ -74,6 +99,22 @@ fn layer(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
             let inside = std::rc::Rc::ptr_eq(&s, &other)
                 && (inner == id || doc.ancestors(inner).any(|n| n == id));
             return Ok(inside.into());
+        }
+        if action == 14. {
+            let bubbles = args.get(2).is_some_and(JsValue::to_boolean);
+            let target = activation_target(&*s.doc()?, id, bubbles);
+            return super::wrap_opt(&s, target);
+        }
+        if action == 15. {
+            let doc = s.doc()?;
+            let mut group = lode_dom::forms::radio_group(&doc, id).into_iter();
+            let on = group.rfind(|&n| lode_dom::forms::checkedness(&doc, n));
+            drop(doc);
+            return super::wrap_opt(&s, on);
+        }
+        if action == 16. {
+            let control = super::forms::labeled_control(&*s.doc()?, id);
+            return super::wrap_opt(&s, control);
         }
         if action == 9. {
             let doc = s.doc()?;
@@ -145,9 +186,22 @@ fn invoker(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
     super::wrap_opt(&s, target)
 }
 
+/// Makes an event of this binding one of the browser's (`isTrusted`).
+pub(super) fn trust(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let event = args.first().cloned().unwrap_or_default();
+    super::event_types::trust(&event)?;
+    Ok(event)
+}
+
 pub(super) static BINDING: lazy::Binding = lazy::Binding {
     source: include_str!("layers.js"),
-    hooks: &[layer, invoker, super::navigation::follow],
+    hooks: &[
+        layer,
+        invoker,
+        super::navigation::follow,
+        trust,
+        crate::event_loop::later,
+    ],
 };
 
 pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, p: &Protos) -> JsResult<()> {

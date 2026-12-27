@@ -66,6 +66,7 @@ mod individual;
 mod invalidation;
 mod known_sheets;
 mod legacy_html;
+mod lineage;
 mod logical;
 mod mask;
 mod mask_border;
@@ -134,8 +135,9 @@ pub use content::{
 pub use counter_style::{
     ComplexStyle as CounterComplexStyle, CounterRuleText, CounterStyleRule, CounterStyles,
     MAX_COUNTER_STYLE_RULES, MAX_COUNTER_STYLES_TOTAL, MAX_COUNTER_SYMBOLS, MAX_EXTENDS_DEPTH,
-    MAX_PAD, MAX_RANGES, MAX_REPRESENTATION_SYMBOLS, MAX_SYMBOL_BYTES, System as CounterSystem,
-    builtin_names as builtin_counter_style_names, builtin_rules as builtin_counter_style_rules,
+    MAX_PAD, MAX_RANGES, MAX_REPRESENTATION_SYMBOLS, MAX_SYMBOL_BYTES, SymbolsStyle, SymbolsSystem,
+    System as CounterSystem, builtin_names as builtin_counter_style_names,
+    builtin_rules as builtin_counter_style_rules,
 };
 pub use emphasis::{
     EmphasisShape, MAX_EMPHASIS_MARK_CHARS, TextEmphasisPosition, TextEmphasisStyle,
@@ -165,7 +167,12 @@ pub use properties::{
     Declaration, MAX_BOX_SHADOWS, MAX_CONTAINER_NAMES, MAX_CONTENT_BYTES, MAX_WILL_CHANGE_FEATURES,
 };
 pub use query::{QUERY_BUDGET_BASE, QUERY_BUDGET_PER_NODE, QueryError, SelectorList};
-pub use registered::{MAX_INITIAL_TOKENS, MAX_PROPERTY_RULES, MAX_REGISTRATIONS, MAX_SYNTAX_BYTES};
+pub use registered::{
+    MAX_INITIAL_BYTES, MAX_INITIAL_TOKENS, MAX_PROPERTY_NAME_BYTES, MAX_PROPERTY_RULES,
+    MAX_REGISTERED_SOURCE_BYTES, MAX_REGISTRATIONS, MAX_SYNTAX_BYTES, PropertyRegistrations,
+    RegisteredProperty, RegistrationError, canonical_property_name, property_registrations,
+    register_property,
+};
 pub use restyle::{
     DirtyKind, DirtyRoot, MAX_RESTYLE_ROOTS, RestyleOutcome, changes_form_state,
     form_controls_torn_out, restyle, restyle_animated, restyle_animated_with_environment,
@@ -339,7 +346,20 @@ impl LengthPercentageAuto {
     pub fn anchor_size(a: AnchorSizeFunction) -> Self {
         LengthPercentageAuto::AnchorSize(Arc::new(a))
     }
+
+    /// Whether this value contains an `anchor-size()` function, directly or inside a `calc()`.
+    pub fn has_anchor_size(&self) -> bool {
+        match self {
+            LengthPercentageAuto::AnchorSize(_) => true,
+            LengthPercentageAuto::Calc(c) => c.has_anchors(),
+            _ => false,
+        }
+    }
 }
+
+/// Most `anchor-size()` functions accepted in one math function in a sizing, margin or inset
+/// property (CSS Anchor Positioning 1 §5.1). A value with more is invalid.
+pub const MAX_CALC_ANCHORS: usize = 8;
 
 /// The side of an anchor box that `anchor()` measures (CSS Anchor Positioning 1 §3.1).
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -402,6 +422,14 @@ pub struct AnchorSizeFunction {
     pub name: Option<Arc<str>>,
     pub size: Option<AnchorSize>,
     pub fallback: Option<LengthPercentageAuto>,
+}
+
+impl AnchorSizeFunction {
+    /// The fallback as `(px, percent)` against `base` (a percentage stays a percentage when
+    /// `base` is unknown; a non-linear `calc()` fallback is evaluated when `base` is known).
+    pub fn fallback_term(fallback: Option<&LengthPercentageAuto>, base: Option<f32>) -> (f32, f32) {
+        fallback_term(fallback, base)
+    }
 }
 
 /// An intrinsic sizing keyword on `width`, `min-width` or `max-width` (CSS Box Sizing 3 §2.1,
@@ -527,12 +555,35 @@ impl SizeKeywords {
     }
 }
 
+/// One `anchor-size()` fallback as `(px, percent)`: a percentage stays a percentage when
+/// `base` is unknown, and a non-linear `calc()` fallback is evaluated when `base` is known.
+fn fallback_term(f: Option<&LengthPercentageAuto>, base: Option<f32>) -> (f32, f32) {
+    match f {
+        Some(LengthPercentageAuto::Px(p)) => (*p, 0.0),
+        Some(LengthPercentageAuto::Percent(p)) => match base {
+            Some(b) => (p / 100.0 * b, 0.0),
+            None => (0.0, *p),
+        },
+        Some(LengthPercentageAuto::Calc(c)) => match base {
+            Some(b) => (c.resolve(b), 0.0),
+            None if c.is_linear() => (c.value.px, c.value.percent),
+            None => (c.resolve(0.0), 0.0),
+        },
+        _ => (0.0, 0.0),
+    }
+}
+
 /// `px + percent% of the basis`, the computed form of a `calc()` without a function.
+/// `anchor[i]` is the coefficient of `Calc::anchors[i]`, an `anchor-size()` function that
+/// layout resolves before the value is used; [`Linear::at`] ignores those terms (they are
+/// substituted by [`Calc::with_anchor_terms`] first).
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub struct Linear {
     pub px: f32,
     /// In percent: `50.0` is 50%.
     pub percent: f32,
+    /// Coefficients of the `anchor-size()` functions in `Calc::anchors`, by same index.
+    pub anchor: [f32; MAX_CALC_ANCHORS],
 }
 
 impl Linear {
@@ -544,6 +595,33 @@ impl Linear {
         } else {
             self.px + self.percent / 100.0 * base
         }
+    }
+
+    /// This linear combination with each `anchor[i]` replaced by `terms[i] = (px, percent)`.
+    fn with_anchor_terms(&self, terms: &[(f32, f32)]) -> Linear {
+        let mut out = Linear {
+            anchor: [0.0; MAX_CALC_ANCHORS],
+            ..*self
+        };
+        for (i, k) in self.anchor.iter().enumerate() {
+            if *k == 0.0 {
+                continue;
+            }
+            let (px, percent) = terms.get(i).copied().unwrap_or((0.0, 0.0));
+            out.px = clamp_f32(out.px as f64 + f64::from(*k) * f64::from(px));
+            out.percent = clamp_f32(out.percent as f64 + f64::from(*k) * f64::from(percent));
+        }
+        out
+    }
+}
+
+/// A coefficient as `f32`, finite and within ±[`cascade::MAX_LENGTH`].
+fn clamp_f32(v: f64) -> f32 {
+    let m = f64::from(cascade::MAX_LENGTH);
+    if !v.is_finite() {
+        0.0
+    } else {
+        v.clamp(-m, m) as f32
     }
 }
 
@@ -566,6 +644,9 @@ pub struct Calc {
     /// A term `k * op(args...)` added to `value` before the bounds apply: what the bounds cannot
     /// express, such as `max(1em, min(50%, 420px))`.
     pub term: Option<Box<Term>>,
+    /// The `anchor-size()` functions referenced by the coefficients in each [`Linear`]'s
+    /// `anchor` array (CSS Anchor Positioning 1 §5.1). Empty for a calc without them.
+    pub anchors: Vec<AnchorSizeFunction>,
 }
 
 /// The operation of a [`Term`].
@@ -693,13 +774,83 @@ impl Nl {
 }
 
 impl Calc {
-    /// Only `value`: no bounds and no other terms.
+    /// Only `value`: no bounds, no other terms and no anchors.
     pub fn is_linear(&self) -> bool {
         self.lo == [None, None]
             && self.hi == [None, None]
             && self.nl.is_none()
             && self.hypot.is_none()
             && self.term.is_none()
+            && self.anchors.is_empty()
+    }
+
+    /// Whether this value has any `anchor-size()` term left for layout to resolve.
+    pub fn has_anchors(&self) -> bool {
+        !self.anchors.is_empty()
+    }
+
+    /// Replaces each `anchor-size()` term `i` with `terms[i] = (px, percent)` and returns a
+    /// value without anchors. A missing term is `0`.
+    pub fn with_anchor_terms(&self, terms: &[(f32, f32)]) -> LengthPercentageAuto {
+        let c = self.with_anchor_terms_calc(terms);
+        if c.lo == [None, None]
+            && c.hi == [None, None]
+            && c.nl.is_none()
+            && c.hypot.is_none()
+            && c.term.is_none()
+        {
+            if c.value.percent == 0.0 {
+                return LengthPercentageAuto::Px(c.value.px);
+            }
+            if c.value.px == 0.0 {
+                return LengthPercentageAuto::Percent(c.value.percent);
+            }
+        }
+        LengthPercentageAuto::calc(c)
+    }
+
+    fn with_anchor_terms_calc(&self, terms: &[(f32, f32)]) -> Calc {
+        let sub = |l: &Linear| l.with_anchor_terms(terms);
+        Calc {
+            value: sub(&self.value),
+            lo: self.lo.map(|l| l.map(|l| sub(&l))),
+            hi: self.hi.map(|l| l.map(|l| sub(&l))),
+            nl: self.nl.map(|n| Nl {
+                op: n.op,
+                k: n.k,
+                a: sub(&n.a),
+                b: sub(&n.b),
+            }),
+            hypot: self.hypot.as_ref().map(|h| {
+                Box::new(Hypot {
+                    k: h.k,
+                    args: h.args.iter().map(sub).collect(),
+                })
+            }),
+            term: self.term.as_ref().map(|t| {
+                Box::new(Term {
+                    op: t.op,
+                    k: t.k,
+                    args: t
+                        .args
+                        .iter()
+                        .map(|a| a.with_anchor_terms_calc(terms))
+                        .collect(),
+                })
+            }),
+            anchors: Vec::new(),
+        }
+    }
+
+    /// Replaces each `anchor-size()` term by its own fallback (or `0` without one), against
+    /// `base` for a percentage fallback when the basis is known.
+    pub fn resolve_with_fallbacks(&self, base: Option<f32>) -> LengthPercentageAuto {
+        let terms: Vec<(f32, f32)> = self
+            .anchors
+            .iter()
+            .map(|a| fallback_term(a.fallback.as_ref(), base))
+            .collect();
+        self.with_anchor_terms(&terms)
     }
 
     /// The value in px for a percentage basis of `base` px, clamped to `±1e7`; never NaN.
@@ -1469,7 +1620,7 @@ impl ScrollState {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ContainerSizes {
     sizes: lode_dom::NodeMap<(f32, f32)>,
-    scroll: lode_dom::NodeMap<ScrollState>,
+    pub(crate) scroll: lode_dom::NodeMap<ScrollState>,
 }
 
 impl ContainerSizes {
@@ -2968,11 +3119,12 @@ impl WhiteSpace {
     }
 }
 
-/// `list-style-type` (CSS Lists 3 §3.1): `none`, a counter style by name or a string. The
-/// named variants are the predefined styles the engine knows by name (`lower-latin` is
-/// `LowerAlpha`); any other counter style (predefined ones such as `lower-greek` and the
-/// author's `@counter-style` rules) is `Named`, resolved when the marker or `counter()` is
-/// formatted (see [`CounterStyles`]; an unknown name renders as `decimal`).
+/// `list-style-type` (CSS Lists 3 §3.1): `none`, a counter style by name, a string or an
+/// anonymous `symbols()` style (CSS Counter Styles 3 §4). The named variants are the
+/// predefined styles the engine knows by name (`lower-latin` is `LowerAlpha`); any other
+/// counter style (predefined ones such as `lower-greek` and the author's `@counter-style`
+/// rules) is `Named`, resolved when the marker or `counter()` is formatted (see
+/// [`CounterStyles`]; an unknown name renders as `decimal`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListStyleType {
     None,
@@ -2989,13 +3141,15 @@ pub enum ListStyleType {
     Named(Arc<str>),
     /// A string: the marker text as is.
     Str(Arc<str>),
+    /// An anonymous `symbols()` counter style.
+    Symbols(Arc<SymbolsStyle>),
 }
 
 impl ListStyleType {
-    /// The counter style this value names (`None` for `none` and strings).
+    /// The counter style this value names (`None` for `none`, strings and `symbols()`).
     pub fn counter_style_name(&self) -> Option<&str> {
         Some(match self {
-            ListStyleType::None | ListStyleType::Str(_) => return None,
+            ListStyleType::None | ListStyleType::Str(_) | ListStyleType::Symbols(_) => return None,
             ListStyleType::Disc => "disc",
             ListStyleType::Circle => "circle",
             ListStyleType::Square => "square",
@@ -4053,6 +4207,10 @@ impl SharedStyle {
     /// Whether `a` and `b` share one allocation (then they are equal without a comparison).
     pub fn ptr_eq(a: &Self, b: &Self) -> bool {
         Arc::ptr_eq(&a.0, &b.0)
+    }
+    /// Whether nothing else shares the allocation.
+    pub fn is_only_one(&self) -> bool {
+        Arc::strong_count(&self.0) == 1
     }
     /// Where the style is: no other one is there while this one exists.
     pub fn address(&self) -> usize {
@@ -5836,6 +5994,7 @@ pub struct StyledDocument {
     /// takes them: neither they nor their descendants have a before-change style. At most
     /// `MAX_NOTED_RESTYLES`; past that, the descendants of the others use their stored styles.
     shown: lode_dom::NodeSet,
+    lineage: lineage::Lineage,
 }
 
 impl PseudoSet {
@@ -5848,12 +6007,15 @@ impl PseudoSet {
             || old.after.is_some() != new.after.is_some()
             || old.marker.is_some() != new.marker.is_some()
             || old.details_content.is_some() != new.details_content.is_some()
+            || old.file_selector_button.is_some() != new.file_selector_button.is_some()
             || old.first_letter.is_some() != new.first_letter.is_some()
         {
             return ChangeKind::BoxTree;
         }
         // The placeholder text item holds a copy of its style: a change is laid out again.
-        if old.placeholder != new.placeholder {
+        if old.placeholder != new.placeholder
+            || old.file_selector_button != new.file_selector_button
+        {
             return ChangeKind::Layout;
         }
         let mut same_selection = old.clone();
@@ -5885,6 +6047,7 @@ pub(crate) struct PseudoSet {
     after: Option<SharedStyle>,
     marker: Option<SharedStyle>,
     details_content: Option<SharedStyle>,
+    file_selector_button: Option<SharedStyle>,
     backdrop: Option<SharedStyle>,
     first_letter: Option<Box<FirstLetterEntry>>,
     selection: Option<SelectionStyle>,
@@ -5899,7 +6062,24 @@ impl PseudoSet {
             && self.backdrop.is_none()
             && self.marker.is_none()
             && self.details_content.is_none()
+            && self.file_selector_button.is_none()
             && self.only_boxes()
+    }
+    /// Whether both generate the same boxes with the same styles.
+    pub(crate) fn same_boxes(&self, other: &PseudoSet) -> bool {
+        let same = |a: &Option<SharedStyle>, b: &Option<SharedStyle>| match (a, b) {
+            (None, None) => true,
+            (Some(a), Some(b)) => SharedStyle::ptr_eq(a, b),
+            _ => false,
+        };
+        same(&self.before, &other.before)
+            && same(&self.after, &other.after)
+            && same(&self.marker, &other.marker)
+            && same(&self.details_content, &other.details_content)
+            && same(&self.file_selector_button, &other.file_selector_button)
+            && same(&self.backdrop, &other.backdrop)
+            && same(&self.placeholder, &other.placeholder)
+            && self.first_letter == other.first_letter
     }
     /// Whether there are styles of boxes only, none of a part of the text.
     pub(crate) fn only_boxes(&self) -> bool {
@@ -5915,6 +6095,7 @@ impl PseudoSet {
             PseudoElement::After => self.after.as_ref(),
             PseudoElement::Marker => self.marker.as_ref(),
             PseudoElement::DetailsContent => self.details_content.as_ref(),
+            PseudoElement::FileSelectorButton => self.file_selector_button.as_ref(),
             PseudoElement::Backdrop => self.backdrop.as_ref(),
             PseudoElement::Placeholder => self.placeholder.as_ref(),
             _ => None,
@@ -5937,6 +6118,18 @@ pub struct HighlightStyle {
 }
 
 impl StyledDocument {
+    /// Whether any computed style (of an element or a generated box) has a
+    /// `counter-reset: reversed(<name>)` entry without a starting value, whose value is
+    /// calculated at layout time (CSS Lists 3 §4.4.2).
+    pub fn has_dynamic_reversed_reset(&self) -> bool {
+        let dynamic = |s: &SharedStyle| {
+            s.counter_reset
+                .iter()
+                .any(|op| op.reversed && op.value.is_none())
+        };
+        self.styles.iter().flatten().any(|(_, s)| dynamic(s)) || self.pseudo.values().any(dynamic)
+    }
+
     pub fn highlight_style(&self, id: NodeId, name: &str) -> Option<&HighlightStyle> {
         self.highlights
             .get(&id)?
@@ -6001,6 +6194,10 @@ pub enum PseudoElement {
     /// whenever a rule matches a text field or `textarea` (see
     /// [`StyledDocument::placeholder_style`]).
     Placeholder,
+    /// The button of an `<input type=file>` (CSS Pseudo-Elements 4 §3.5). It inherits from the
+    /// input and all supported properties apply; the UA sheet gives it the default button look
+    /// and layout draws it as an atomic box inside the input. Present for every HTML file input.
+    FileSelectorButton,
     /// A named custom highlight. Index assigned by the stylesheet matcher.
     Highlight(u8),
     Backdrop,
@@ -6039,6 +6236,7 @@ impl StyledDocument {
             prior_pseudo: Default::default(),
             starting: Default::default(),
             pseudo_starting: Default::default(),
+            lineage: Default::default(),
             pseudo_hidden: Default::default(),
             boxless: Default::default(),
             restyled: Vec::new(),
@@ -6207,6 +6405,16 @@ impl StyledDocument {
         self.restyled_all = true;
     }
 
+    /// Forgets what an incremental restyle noted of the styles before it, which nobody has seen: a
+    /// restyle for the container sizes of the first layout of these. They then are what a full
+    /// restyle with those sizes gives.
+    pub fn forget_changes(&mut self) {
+        self.before_change.clear();
+        self.pseudo_before_change.clear();
+        self.first_styles.clear();
+        self.shown.clear();
+    }
+
     pub(crate) fn take_before_change(&mut self) -> transition::BeforeChange {
         self.first_styles.clear();
         transition::BeforeChange::new(
@@ -6231,7 +6439,9 @@ impl StyledDocument {
     /// new ones instead of them, as [`restyle`] does: what a layout kept for a style (see
     /// [`SharedStyle::address`]) then still counts where the restyle changed nothing. `old` keeps
     /// its styles. Does nothing when a rule the layout reads beside the styles may have changed.
-    pub fn share_equal(&mut self, old: &StyledDocument) {
+    ///
+    /// Tells `doc` which elements have another style than in `old`.
+    pub fn share_equal(&mut self, old: &StyledDocument, doc: &Document) {
         let more = |d: &StyledDocument| {
             !d.first_line.is_empty()
                 || !d.first_line_roots.is_empty()
@@ -6241,22 +6451,54 @@ impl StyledDocument {
         if more(self) || more(old) || self.counter_styles != old.counter_styles {
             return;
         }
-        for (new, old) in self.styles.iter_mut().zip(&old.styles) {
-            if let (Some((g, new)), Some((h, old))) = (new, old)
-                && g == h
-                && **new == **old
-            {
-                new.clone_from(old);
+        // Those that came from `old` before have told the difference.
+        let follows =
+            !self.lineage.same_chain(&old.lineage) && self.lineage.follow(&old.lineage, doc);
+        let mut other = Vec::new();
+        let len = self.styles.len().max(old.styles.len());
+        self.styles.resize(len, None);
+        let older = old.styles.iter().map(Option::as_ref);
+        let older = older.chain(std::iter::repeat(None));
+        for (i, (new, old)) in self.styles.iter_mut().zip(older).enumerate() {
+            match (new, old) {
+                (Some((g, new)), Some((h, old))) if g == h && **new == **old => new.clone_from(old),
+                (None, None) => {}
+                _ => other.extend(doc.id_at(i)),
             }
         }
         for (key, new) in &mut self.pseudo {
-            if let Some(old) = old.pseudo.get(key)
-                && **new == **old
-            {
-                new.clone_from(old);
+            match old.pseudo.get(key) {
+                Some(old) if **new == **old => new.clone_from(old),
+                _ => other.push(key.0),
+            }
+        }
+        if follows {
+            let gone = old.pseudo.keys().filter(|k| !self.pseudo.contains_key(k));
+            other.extend(gone.map(|k| k.0));
+            other.extend(self.first_letter.keys().chain(old.first_letter.keys()));
+            for el in other {
+                self.lineage.note(el);
             }
         }
     }
+
+    /// What these styles are a state of: while it is the same, an element whose style changed is
+    /// stamped in `doc` (see [`Document::changed_since`]). `None` when nothing is known.
+    pub fn lineage(&self, doc: &Document) -> Option<u64> {
+        self.lineage.tell(doc);
+        self.lineage.chain()
+    }
+
+    /// Notes that `el` generates other boxes.
+    pub(crate) fn note_other_style(&mut self, el: NodeId) {
+        self.lineage.note(el);
+    }
+
+    /// Stamps the elements in `doc` that have another style since the last call.
+    pub(crate) fn tell_changes(&self, doc: &Document) {
+        self.lineage.tell(doc);
+    }
+
     /// Keeps the styles of `old`, the document a full restyle replaces with this one, as the
     /// before-change styles of CSS transitions: a property whose value the full restyle (a
     /// sheet change, container queries, a resize) changes then transitions from its old value,
@@ -6399,8 +6641,14 @@ impl StyledDocument {
     pub fn placeholder_style(&self, id: NodeId) -> Option<&ComputedStyle> {
         self.pseudo(id, PseudoElement::Placeholder)
     }
+    /// The style of the `::file-selector-button` button of the file input `id`
+    /// ([`PseudoElement::FileSelectorButton`]); `None` for any other element.
+    pub fn file_selector_button_style(&self, id: NodeId) -> Option<&ComputedStyle> {
+        self.pseudo(id, PseudoElement::FileSelectorButton)
+    }
     pub(crate) fn set_counter_styles(&mut self, styles: CounterStyles) {
         self.counter_styles = Arc::new(styles);
+        self.lineage.restart();
     }
     pub(crate) fn set_first_letter(
         &mut self,
@@ -6409,6 +6657,7 @@ impl StyledDocument {
         in_first_line: Option<ComputedStyle>,
         declared: Vec<Prop>,
     ) {
+        self.lineage.note(id);
         self.first_letter.insert(
             id,
             Box::new(FirstLetterEntry {
@@ -6422,6 +6671,7 @@ impl StyledDocument {
         if root {
             self.first_line_roots.insert(id);
         }
+        self.lineage.note(id);
         self.first_line.insert(id, style);
     }
     pub(crate) fn set_first_line_pseudo(
@@ -6430,6 +6680,7 @@ impl StyledDocument {
         which: PseudoElement,
         style: ComputedStyle,
     ) {
+        self.lineage.note(id);
         self.first_line_pseudo.insert((id, which), style);
     }
     /// Whether a `::first-line` rule matched the block container `id` and its first-line style
@@ -6710,6 +6961,7 @@ impl StyledDocument {
         .any(|item| matches!(item, ContentItem::Attr(n) if n.eq_ignore_ascii_case(name)))
     }
     pub fn set_pseudo(&mut self, id: NodeId, which: PseudoElement, style: ComputedStyle) {
+        self.lineage.note(id);
         self.pseudo.insert((id, which), SharedStyle::new(style));
     }
     /// Stores `style` for `which` on `id`, keeping the allocation of `prev` (the style it had
@@ -6723,7 +6975,10 @@ impl StyledDocument {
     ) {
         let style = match prev {
             Some(p) if **p == style => p.clone(),
-            _ => SharedStyle::new(style),
+            _ => {
+                self.lineage.note(id);
+                SharedStyle::new(style)
+            }
         };
         self.pseudo.insert((id, which), style);
     }
@@ -6749,6 +7004,7 @@ impl StyledDocument {
         if id.index() >= self.styles.len() {
             self.styles.resize(id.index() + 1, None);
         }
+        self.lineage.note(id);
         match self.styles[id.index()].replace((id.generation(), style)) {
             Some((g, old)) if g == id.generation() => Some(old),
             _ => None,
@@ -6923,6 +7179,7 @@ impl StyledDocument {
             }
             self.try_styles.resize(i + 1, None);
         }
+        self.lineage.note(id);
         match styles {
             Some(s) => {
                 self.try_styles[i] = Some((id.generation(), s));
@@ -7034,6 +7291,8 @@ impl StyledDocument {
 
     pub(crate) fn set_inc(&mut self, inc: cascade::IncState) {
         self.inc = Some(inc);
+        // The first styles of the document, for which every element was noted.
+        self.lineage.restart();
     }
 
     pub(crate) fn inc(&self) -> Option<&cascade::IncState> {
@@ -7065,6 +7324,7 @@ impl StyledDocument {
             after: take(&mut self.pseudo, &(i, PseudoElement::After)),
             marker: take(&mut self.pseudo, &(i, PseudoElement::Marker)),
             details_content: take(&mut self.pseudo, &(i, PseudoElement::DetailsContent)),
+            file_selector_button: take(&mut self.pseudo, &(i, PseudoElement::FileSelectorButton)),
             backdrop: take(&mut self.pseudo, &(i, PseudoElement::Backdrop)),
             first_letter: take(&mut self.first_letter, &i),
             selection: take(&mut self.selection, &i),
@@ -7083,6 +7343,10 @@ impl StyledDocument {
             details_content: self
                 .pseudo
                 .get(&(i, PseudoElement::DetailsContent))
+                .cloned(),
+            file_selector_button: self
+                .pseudo
+                .get(&(i, PseudoElement::FileSelectorButton))
                 .cloned(),
             backdrop: self.pseudo.get(&(i, PseudoElement::Backdrop)).cloned(),
             first_letter: self.first_letter.get(&i).cloned(),
@@ -7162,6 +7426,11 @@ impl Stylesheet {
     /// Whether the two have the same (shared) content, wherever they are.
     pub(crate) fn same_content(&self, other: &Stylesheet) -> bool {
         std::sync::Arc::ptr_eq(&self.content, &other.content)
+    }
+    /// The names of the valid `@property` rules in this sheet, in source order (including rules
+    /// in `@media` blocks): what `CSS.registerProperty()` treats as already registered.
+    pub fn property_names(&self) -> impl Iterator<Item = &str> + '_ {
+        self.properties.iter().map(|p| &*p.name)
     }
 }
 

@@ -139,10 +139,14 @@ mod focus_hidden;
 mod font_fallback;
 #[path = "font_features.rs"]
 mod font_features;
+#[path = "font_shorthand_keywords.rs"]
+mod font_shorthand_keywords;
 #[path = "font_synthesis.rs"]
 mod font_synthesis;
 #[path = "font_units.rs"]
 mod font_units;
+#[path = "foreign_window.rs"]
+mod foreign_window;
 #[path = "form_appearance.rs"]
 mod form_appearance;
 #[path = "form_colors.rs"]
@@ -237,6 +241,8 @@ mod images;
 mod incremental_relayout;
 #[path = "incremental_restyle.rs"]
 mod incremental_restyle;
+#[path = "indexed_tasks.rs"]
+mod indexed_tasks;
 #[path = "individual_transforms.rs"]
 mod individual_transforms;
 #[path = "inline_look.rs"]
@@ -253,6 +259,8 @@ mod keyboard;
 mod layout_cache;
 #[path = "lazy_images.rs"]
 mod lazy_images;
+#[path = "legacy_charset.rs"]
+mod legacy_charset;
 #[path = "legacy_html.rs"]
 mod legacy_html;
 #[path = "legacy_scripts.rs"]
@@ -343,6 +351,8 @@ mod referrer_policy;
 mod refresh_favicon;
 #[path = "reftests.rs"]
 mod reftests;
+#[path = "register_property.rs"]
+mod register_property;
 #[path = "relative_inline.rs"]
 mod relative_inline;
 #[path = "resource_timing.rs"]
@@ -461,6 +471,8 @@ mod text_stroke;
 mod text_underline_offset;
 #[path = "text_wrap.rs"]
 mod text_wrap;
+#[path = "theme_color.rs"]
+mod theme_color;
 #[path = "transforms.rs"]
 mod transforms;
 #[path = "transitions.rs"]

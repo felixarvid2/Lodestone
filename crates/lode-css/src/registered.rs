@@ -9,12 +9,17 @@
 //!   `initial-value` is missing and the syntax is not `"*"`, or when `initial-value` is not
 //!   computationally independent (relative units, `var()`) or does not match the syntax.
 //!   Unknown descriptors are ignored; a repeated descriptor is overridden by the later one.
+//!   The internal descriptor `-lodestone-initial-value: guaranteed-invalid` records that a
+//!   rule has no initial value even for a non-universal syntax; `register_property()` writes
+//!   it when `initialValue` is omitted (CSS Properties and Values API 1 §4), while an authored
+//!   `@property` rule still requires `initial-value` unless the syntax is `"*"`.
 //! - Syntax strings: `"*"` (universal), or `|`-separated alternatives of `<length>`,
-//!   `<number>`, `<percentage>`, `<length-percentage>`, `<color>`, `<integer>`, `<angle>` and
-//!   `<custom-ident>`, each optionally followed by `+` (space-separated list) or `#`
-//!   (comma-separated list). Anything else (keyword components, `<url>`, `<image>`,
-//!   `<transform-function>`, `<string>`, ...) makes the rule invalid: it is never accepted and
-//!   ignored.
+//!   `<number>`, `<percentage>`, `<length-percentage>`, `<color>`, `<integer>`, `<angle>`,
+//!   `<custom-ident>` and literal keyword components (an `<ident>` that is not a CSS-wide
+//!   keyword or `default`), each optionally followed by `+` (space-separated list) or `#`
+//!   (comma-separated list). Keywords match identifiers ASCII case-insensitively and compute
+//!   to the lowercase keyword. Anything else (`<url>`, `<image>`, `<transform-function>`,
+//!   `<string>`, ...) makes the rule invalid: it is never accepted and ignored.
 //! - The registry of a document is built from all sheets in order (user agent first) and
 //!   skips rules in `@media` blocks that do not match; `@supports` and `@layer` are
 //!   transparent. The last rule for a name wins.
@@ -23,9 +28,15 @@
 //! - A declared value is substituted (`var()`) and matched against the syntax when the
 //!   element's custom properties are computed (see `custom.rs`). A match gives the computed
 //!   value, as tokens: lengths in `px` (`em`, `rem`, viewport units and `calc()` are resolved
-//!   against the element), angles in `deg`, colours as `#rrggbbaa` (`currentcolor` stays), a
-//!   list per component. A value that does not match is invalid at computed-value time: it
-//!   behaves as `unset` (inherited for `inherits: true`, the initial value otherwise).
+//!   against the element), percentages and angles folded to a single token (`calc(10% + 20%)`
+//!   is `30%`, angle units become `deg`), integers rounded per CSS Values 4 §10.12, colours
+//!   as `#rrggbbaa` (`currentcolor` stays), a list per component. A `<length-percentage>`
+//!   `calc()` keeps its canonical calculation when it mixes px and percentages
+//!   (`calc(50% + 16px)`), with relative units resolved. A value that does not match is invalid
+//!   at computed-value time: it behaves as `unset` (inherited for `inherits: true`, the
+//!   initial value otherwise). Initial values may use math functions over absolute units only
+//!   (CSS Values 4 §10); `calc()` limits are those of `calc.rs` (`MAX_DEPTH`, `MAX_TERMS`,
+//!   `MAX_PARTS`).
 //!
 //! # Caps (all page input is hostile)
 //!
@@ -35,21 +46,23 @@
 //! | [`MAX_REGISTRATIONS`] | 256 per document | rules naming a further property are ignored |
 //! | [`MAX_SYNTAX_BYTES`] | 256 | the rule is invalid |
 //! | [`MAX_INITIAL_TOKENS`] | 1024 | the rule is invalid |
+//! | [`MAX_PROPERTY_NAME_BYTES`] | 256 | `registerProperty` rejects the name (`SyntaxError`) |
+//! | [`MAX_INITIAL_BYTES`] | 64 KiB | `registerProperty` rejects the initial value (`SyntaxError`) |
+//! | [`MAX_REGISTERED_SOURCE_BYTES`] | 256 KiB per document | `registerProperty` throws `QuotaExceededError` |
 //!
 //! Typed computation is charged to the `var()` substitution budgets (one unit per token).
 //!
 //! # Not supported
 //!
-//! - Syntax components other than those above, including keywords and `<transform-list>`.
-//! - `calc()` in `<percentage>`, `<angle>` and `<integer>` values, and `calc()` with a
-//!   percentage in `<length-percentage>`: such a value does not match.
+//! - Syntax components other than those above, including `<transform-list>`.
 //! - `ch` / `ex` in a registered property use the parent's font family.
 //! - A registered property in `em` that the element's own `font-size` depends on makes the
 //!   `font-size` invalid, as it should be, but keeps a value of its own (in the parent's `em`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::calc::{CalcValue, Kind, Lin, SCalc, parse_math};
 use crate::cascade::{Resolved, resolve_calc};
 use crate::custom::{contains_substitution, is_custom_property_name, trim_whitespace};
 use crate::parser::find_semicolon;
@@ -69,8 +82,55 @@ pub const MAX_REGISTRATIONS: usize = 256;
 pub const MAX_SYNTAX_BYTES: usize = 256;
 /// Most tokens in an `initial-value`.
 pub const MAX_INITIAL_TOKENS: usize = 1024;
+/// Longest `name` accepted by [`register_property`] in bytes.
+pub const MAX_PROPERTY_NAME_BYTES: usize = 256;
+/// Longest `initialValue` accepted by [`register_property`] in bytes.
+pub const MAX_INITIAL_BYTES: usize = 64 * 1024;
+/// Most bytes of `@property` source that script registrations may add to one document.
+pub const MAX_REGISTERED_SOURCE_BYTES: usize = 262_144;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+/// Why [`register_property`] rejected a descriptor (CSS Properties and Values API 1 §4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegistrationError {
+    /// `name` is not a custom property name.
+    Name,
+    /// `syntax` is not a syntax definition this engine supports.
+    Syntax,
+    /// `initialValue` does not parse, is not computationally independent, does not match the
+    /// syntax, or is over a cap.
+    InitialValue,
+}
+
+impl std::fmt::Display for RegistrationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Name => "the name is not a valid custom property name",
+            Self::Syntax => "the syntax is not a supported syntax definition",
+            Self::InitialValue => {
+                "initialValue is not computationally independent or does not match the syntax"
+            }
+        })
+    }
+}
+
+impl std::error::Error for RegistrationError {}
+
+/// A validated `CSS.registerProperty()` descriptor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegisteredProperty {
+    /// The custom property name with CSS escapes resolved.
+    pub name: String,
+    /// The canonical syntax definition.
+    pub syntax: String,
+    /// Whether the property inherits.
+    pub inherits: bool,
+    /// The initial value as canonical CSS text, if there is one.
+    pub initial_value: Option<String>,
+    /// The equivalent `@property` rule for a document's stylesheet list.
+    pub source: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Type {
     Length,
     Number,
@@ -80,6 +140,8 @@ pub(crate) enum Type {
     Integer,
     Angle,
     CustomIdent,
+    /// A literal keyword component, stored lowercase so matching canonicalizes the value.
+    Keyword(Arc<str>),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -110,9 +172,15 @@ pub(crate) fn parse_syntax(s: &str) -> Result<Syntax, String> {
     let mut alts = Vec::new();
     for part in s.split('|') {
         let part = part.trim_matches(|c: char| c.is_ascii_whitespace());
-        let Some(rest) = part.strip_prefix('<') else {
-            return Err(format!("unsupported syntax component `{part}`"));
-        };
+        alts.push(parse_component(part)?);
+    }
+    Ok(Syntax::Alts(alts))
+}
+
+/// Parses one `|`-separated syntax component: a `<type>` or a literal keyword, optionally
+/// followed by `+` or `#` (CSS Properties and Values API 1 §2.1).
+fn parse_component(part: &str) -> Result<(Type, Mult), String> {
+    if let Some(rest) = part.strip_prefix('<') {
         let Some((name, tail)) = rest.split_once('>') else {
             return Err(format!("unsupported syntax component `{part}`"));
         };
@@ -133,9 +201,342 @@ pub(crate) fn parse_syntax(s: &str) -> Result<Syntax, String> {
             "#" => Mult::Comma,
             _ => return Err(format!("invalid syntax component `{part}`")),
         };
-        alts.push((ty, mult));
+        return Ok((ty, mult));
     }
-    Ok(Syntax::Alts(alts))
+    let toks = tokenize(part);
+    let (keyword, mult) = match toks.as_slice() {
+        [Token::Ident(k)] => (k.as_str(), Mult::One),
+        [Token::Ident(k), Token::Delim(op @ ('+' | '#'))] => (
+            k.as_str(),
+            if *op == '+' { Mult::Space } else { Mult::Comma },
+        ),
+        _ => return Err(format!("unsupported syntax component `{part}`")),
+    };
+    if [
+        "initial",
+        "inherit",
+        "unset",
+        "revert",
+        "revert-layer",
+        "default",
+    ]
+    .iter()
+    .any(|k| keyword.eq_ignore_ascii_case(k))
+    {
+        return Err(format!(
+            "syntax keyword `{keyword}` must not be a CSS-wide keyword or `default`"
+        ));
+    }
+    Ok((Type::Keyword(Arc::from(keyword.to_ascii_lowercase())), mult))
+}
+
+impl Syntax {
+    /// The canonical syntax definition string.
+    fn text(&self) -> String {
+        match self {
+            Syntax::Universal => "*".to_string(),
+            Syntax::Alts(alts) => alts
+                .iter()
+                .map(|(ty, mult)| {
+                    let mut one = match ty {
+                        Type::Length => "<length>".to_string(),
+                        Type::Number => "<number>".to_string(),
+                        Type::Percentage => "<percentage>".to_string(),
+                        Type::LengthPercentage => "<length-percentage>".to_string(),
+                        Type::Color => "<color>".to_string(),
+                        Type::Integer => "<integer>".to_string(),
+                        Type::Angle => "<angle>".to_string(),
+                        Type::CustomIdent => "<custom-ident>".to_string(),
+                        Type::Keyword(k) => ident_text(k),
+                    };
+                    match mult {
+                        Mult::One => {}
+                        Mult::Space => one.push('+'),
+                        Mult::Comma => one.push('#'),
+                    }
+                    one
+                })
+                .collect::<Vec<_>>()
+                .join(" | "),
+        }
+    }
+}
+
+/// Whether `s` can be written as a CSS identifier without escapes.
+fn is_ident_safe(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    let second = chars.clone().next();
+    let start = match first {
+        'a'..='z' | 'A'..='Z' | '_' => true,
+        c if (c as u32) >= 0x80 => true,
+        '-' => match second {
+            Some('-' | '_') => true,
+            Some(c) if c.is_ascii_alphabetic() || (c as u32) >= 0x80 => true,
+            _ => false,
+        },
+        _ => false,
+    };
+    start
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-') || (c as u32) >= 0x80)
+}
+
+/// Writes `s` as one CSS identifier that tokenizes back to `s`: unchanged when it is already a
+/// plain identifier, otherwise every character as a CSS hex escape.
+pub(crate) fn ident_text(s: &str) -> String {
+    if is_ident_safe(s) {
+        return s.to_string();
+    }
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(s.len() * 8);
+    for c in s.chars() {
+        let v = c as u32;
+        out.push('\\');
+        for shift in [20, 16, 12, 8, 4, 0] {
+            out.push(char::from(HEX[((v >> shift) & 0xf) as usize]));
+        }
+        out.push(' ');
+    }
+    out
+}
+
+/// Quotes and escapes `s` as a CSS string.
+fn string_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        if c == '"' || c == '\\' || (c as u32) < 0x20 || c == '\u{7f}' {
+            out.push_str(&ident_text(&c.to_string()));
+        } else {
+            out.push(c);
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Serializes a `url()` token so its value tokenizes back unchanged.
+fn url_text(s: &str) -> String {
+    let mut out = String::from("url(");
+    for c in s.chars() {
+        if matches!(c, '"' | '\'' | '(' | ')' | '\\' | ' ' | '\t' | '\u{7f}') || (c as u32) < 0x20 {
+            out.push_str(&ident_text(&c.to_string()));
+        } else {
+            out.push(c);
+        }
+    }
+    out.push(')');
+    out
+}
+
+/// Formats a numeric token so that tokenizing it gives the same value and integer flag.
+fn serialize_number(value: f64, is_int: bool) -> String {
+    if !value.is_finite() {
+        return if is_int { "0".into() } else { "0.0".into() };
+    }
+    if is_int {
+        return format!("{value:.0}");
+    }
+    let mut s = value.to_string();
+    if !s.contains(['.', 'e', 'E']) {
+        s.push_str(".0");
+    }
+    s
+}
+
+/// Serializes tokens so that the stylesheet tokenizer reads the same tokens back.
+fn serialize_tokens(tokens: &[Token]) -> String {
+    let mut s = String::new();
+    for t in tokens {
+        match t {
+            Token::Ident(v) => s.push_str(&ident_text(v)),
+            Token::Function(v) => {
+                s.push_str(&ident_text(v));
+                s.push('(');
+            }
+            Token::AtKeyword(v) => {
+                s.push('@');
+                s.push_str(&ident_text(v));
+            }
+            Token::Hash { value, .. } => {
+                s.push('#');
+                s.push_str(&ident_text(value));
+            }
+            Token::String(v) => s.push_str(&string_text(v)),
+            Token::Url(v) => s.push_str(&url_text(v)),
+            Token::BadString | Token::BadUrl => {}
+            Token::Delim(c) => {
+                if *c == '\\' {
+                    s.push_str("\\\n");
+                } else {
+                    s.push(*c);
+                }
+            }
+            Token::Number { value, is_int } => s.push_str(&serialize_number(*value, *is_int)),
+            Token::Percentage(v) => {
+                s.push_str(&serialize_number(*v, v.fract() == 0.0));
+                s.push('%');
+            }
+            Token::Dimension {
+                value,
+                is_int,
+                unit,
+            } => {
+                s.push_str(&serialize_number(*value, *is_int));
+                s.push_str(&ident_text(unit));
+            }
+            Token::Whitespace => s.push(' '),
+            Token::Cdo => s.push_str("<!--"),
+            Token::Cdc => s.push_str("-->"),
+            Token::Colon => s.push(':'),
+            Token::Semicolon => s.push(';'),
+            Token::Comma => s.push(','),
+            Token::LBracket => s.push('['),
+            Token::RBracket => s.push(']'),
+            Token::LParen => s.push('('),
+            Token::RParen => s.push(')'),
+            Token::LBrace => s.push('{'),
+            Token::RBrace => s.push('}'),
+        }
+    }
+    s
+}
+
+/// Resolves a `CSS.registerProperty()` name to its custom property name, rejecting names that
+/// are not one identifier, do not start with `--`, or are over [`MAX_PROPERTY_NAME_BYTES`].
+pub fn canonical_property_name(name: &str) -> Result<String, RegistrationError> {
+    if name.len() > MAX_PROPERTY_NAME_BYTES {
+        return Err(RegistrationError::Name);
+    }
+    match tokenize(name).as_slice() {
+        [Token::Ident(n)] if is_custom_property_name(n) => Ok(n.clone()),
+        _ => Err(RegistrationError::Name),
+    }
+}
+
+/// Validates a `CSS.registerProperty()` definition (CSS Properties and Values API 1 §4).
+///
+/// The returned [`RegisteredProperty::source`] is an equivalent `@property` rule with every
+/// descriptor safely serialized, for the document's stylesheet list. `name` must be a single
+/// custom property identifier of at most [`MAX_PROPERTY_NAME_BYTES`] bytes; `syntax` follows
+/// [`parse_syntax`]; `initial` is parsed as a CSS value and must be computationally independent,
+/// match the syntax, and have at most [`MAX_INITIAL_TOKENS`] tokens and
+/// [`MAX_INITIAL_BYTES`] bytes. Without an initial value the initial value is the
+/// guaranteed-invalid value for any syntax (CSS Properties and Values API 1 §4, current draft).
+pub fn register_property(
+    name: &str,
+    syntax: &str,
+    inherits: bool,
+    initial: Option<&str>,
+) -> Result<RegisteredProperty, RegistrationError> {
+    let canonical_name = canonical_property_name(name)?;
+    let syn = parse_syntax(syntax).map_err(|_| RegistrationError::Syntax)?;
+    let initial_value = match initial {
+        None => None,
+        Some(text) => {
+            if text.len() > MAX_INITIAL_BYTES {
+                return Err(RegistrationError::InitialValue);
+            }
+            let toks = tokenize(text);
+            let v = trim_whitespace(&toks);
+            if v.len() > MAX_INITIAL_TOKENS
+                || contains_substitution(v)
+                || !matches!(crate::custom::parse_template(v), Ok(None))
+            {
+                return Err(RegistrationError::InitialValue);
+            }
+            if syn != Syntax::Universal {
+                let stripped: Vec<Token> = v
+                    .iter()
+                    .filter(|t| **t != Token::Whitespace)
+                    .cloned()
+                    .collect();
+                if compute(&syn, &stripped, None).is_none() {
+                    return Err(RegistrationError::InitialValue);
+                }
+            }
+            Some(serialize_tokens(v))
+        }
+    };
+    let syntax_text = syn.text();
+    let mut body = String::from("syntax:");
+    body.push_str(&string_text(&syntax_text));
+    body.push_str(";inherits:");
+    body.push_str(if inherits { "true" } else { "false" });
+    if let Some(v) = &initial_value {
+        body.push_str(";initial-value:");
+        body.push_str(v);
+    } else if syn != Syntax::Universal {
+        body.push_str(";-lodestone-initial-value:guaranteed-invalid");
+    }
+    body.push(';');
+    // The rule that later stylesheet collections parse must be valid and register the same
+    // property, whatever escapes the descriptor strings held.
+    let parsed = parse_property_rule(
+        &[Token::Ident(canonical_name.clone())],
+        &tokenize(&body),
+        &mut Vec::new(),
+    );
+    let valid = matches!(
+        parsed,
+        Some((ref n, ref reg))
+            if **n == *canonical_name
+                && reg.inherits == inherits
+                && reg.syntax == syn
+                && reg.initial.is_none() == initial_value.is_none()
+    );
+    if !valid {
+        return Err(RegistrationError::InitialValue);
+    }
+    let mut source = String::from("@property ");
+    source.push_str(&ident_text(&canonical_name));
+    source.push('{');
+    source.push_str(&body);
+    source.push('}');
+    Ok(RegisteredProperty {
+        name: canonical_name,
+        syntax: syntax_text,
+        inherits,
+        initial_value,
+        source,
+    })
+}
+
+/// What a set of stylesheets registers, for `CSS.registerProperty()` duplicate and cap checks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PropertyRegistrations {
+    /// The queried name is registered by a valid `@property` rule within the document cap.
+    pub registered: bool,
+    /// Distinct registered names, capped at [`MAX_REGISTRATIONS`].
+    pub count: usize,
+}
+
+/// Summarizes the valid `@property` rules of `sheets` for `name` (CSS Properties and Values
+/// API 1 §4). Rules in `@media` blocks count whether or not the media matches.
+pub fn property_registrations<'a, I>(sheets: I, name: &str) -> PropertyRegistrations
+where
+    I: IntoIterator<Item = &'a Stylesheet>,
+{
+    let mut names: HashSet<&str> = HashSet::new();
+    let mut registered = false;
+    for sheet in sheets {
+        for n in sheet.property_names() {
+            if names.len() >= MAX_REGISTRATIONS && !names.contains(n) {
+                continue;
+            }
+            names.insert(n);
+            if n == name {
+                registered = true;
+            }
+        }
+    }
+    PropertyRegistrations {
+        registered,
+        count: names.len(),
+    }
 }
 
 /// A registered custom property.
@@ -144,7 +545,7 @@ pub(crate) struct Registration {
     pub(crate) syntax: Syntax,
     pub(crate) inherits: bool,
     /// The computed initial value; `None` is the guaranteed-invalid value (universal syntax
-    /// without `initial-value`).
+    /// without `initial-value`, or a script registration without `initialValue`).
     pub(crate) initial: Slot,
 }
 
@@ -170,9 +571,16 @@ pub(crate) fn parse_property_rule(
             return None;
         }
     };
+    // The `initial-value` descriptor seen so far.
+    enum InitialDesc<'t> {
+        Missing,
+        Value(&'t [Token]),
+        // Written by `register_property()` for a missing `initialValue`.
+        GuaranteedInvalid,
+    }
     let mut syntax: Option<Syntax> = None;
     let mut inherits: Option<bool> = None;
-    let mut initial: Option<&[Token]> = None;
+    let mut initial = InitialDesc::Missing;
     let mut i = 0;
     while i < body.len() {
         let end = find_semicolon(body, i);
@@ -206,7 +614,16 @@ pub(crate) fn parse_property_rule(
                     _ => None,
                 };
             }
-            "initial-value" => initial = Some(value),
+            "initial-value" => initial = InitialDesc::Value(value),
+            // Internal descriptor emitted by `register_property()`: a missing `initialValue`
+            // is the guaranteed-invalid value for any syntax, while an authored `@property`
+            // rule still requires `initial-value` unless the syntax is `*`.
+            "-lodestone-initial-value" => {
+                if matches!(value, [Token::Ident(v)] if v.eq_ignore_ascii_case("guaranteed-invalid"))
+                {
+                    initial = InitialDesc::GuaranteedInvalid;
+                }
+            }
             _ => {}
         }
     }
@@ -217,14 +634,15 @@ pub(crate) fn parse_property_rule(
         return None;
     };
     let initial: Slot = match (&syntax, initial) {
-        (Syntax::Universal, None) => None,
-        (_, None) => {
+        (_, InitialDesc::GuaranteedInvalid) => None,
+        (Syntax::Universal, InitialDesc::Missing) => None,
+        (_, InitialDesc::Missing) => {
             diags.push(format!(
                 "@property `{name}` dropped: `initial-value` is required unless the syntax is `*`"
             ));
             return None;
         }
-        (syn, Some(v)) => {
+        (syn, InitialDesc::Value(v)) => {
             let ok = v.len() <= MAX_INITIAL_TOKENS
                 && !contains_substitution(v)
                 && matches!(crate::custom::parse_template(v), Ok(None));
@@ -344,15 +762,15 @@ pub(crate) fn compute(syntax: &Syntax, toks: &[Token], ctx: Option<&Ctx>) -> Opt
         return Some(toks.to_vec());
     };
     let comps = components(toks)?;
-    for &(ty, mult) in alts {
-        if let Some(v) = match_alt(ty, mult, &comps, ctx) {
+    for (ty, mult) in alts {
+        if let Some(v) = match_alt(ty, *mult, &comps, ctx) {
             return Some(v);
         }
     }
     None
 }
 
-fn match_alt(ty: Type, mult: Mult, comps: &[&[Token]], ctx: Option<&Ctx>) -> Option<Vec<Token>> {
+fn match_alt(ty: &Type, mult: Mult, comps: &[&[Token]], ctx: Option<&Ctx>) -> Option<Vec<Token>> {
     match mult {
         Mult::One => match comps {
             [c] => compute_one(ty, c, ctx),
@@ -418,20 +836,259 @@ fn length_px(c: &[Token], ctx: Option<&Ctx>) -> Option<f32> {
     }
 }
 
-fn compute_one(ty: Type, c: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> {
+/// Whether a linear expression is a percentage with no length, size or anchor unit.
+fn pure_percent_lin(l: &Lin) -> bool {
+    l.px == 0.0
+        && l.em == 0.0
+        && l.rem == 0.0
+        && l.vw == 0.0
+        && l.vh == 0.0
+        && l.vmin == 0.0
+        && l.vmax == 0.0
+        && l.ch == 0.0
+        && l.ex == 0.0
+        && l.lh == 0.0
+        && l.cqw == 0.0
+        && l.cqh == 0.0
+        && l.cqmin == 0.0
+        && l.cqmax == 0.0
+        && l.cqi == 0.0
+        && l.cqb == 0.0
+        && l.sz == 0.0
+        && !l.has_anchor()
+}
+
+/// Whether an expression only has percentage (and number) terms.
+fn pure_percentage(c: &SCalc) -> bool {
+    c.anchors.is_empty()
+        && pure_percent_lin(&c.value)
+        && c.lo.iter().all(pure_percent_lin)
+        && c.hi.iter().all(pure_percent_lin)
+        && c.nl
+            .as_ref()
+            .is_none_or(|n| pure_percent_lin(&n.a) && pure_percent_lin(&n.b))
+        && c.hypot
+            .as_ref()
+            .is_none_or(|h| h.args.iter().all(pure_percent_lin))
+        && c.term
+            .as_ref()
+            .is_none_or(|t| t.args.iter().all(pure_percentage))
+}
+
+/// Whether a linear expression uses no relative length unit (only px and percentages).
+fn absolute_lin(l: &Lin) -> bool {
+    l.em == 0.0
+        && l.rem == 0.0
+        && l.vw == 0.0
+        && l.vh == 0.0
+        && l.vmin == 0.0
+        && l.vmax == 0.0
+        && l.ch == 0.0
+        && l.ex == 0.0
+        && l.lh == 0.0
+        && l.cqw == 0.0
+        && l.cqh == 0.0
+        && l.cqmin == 0.0
+        && l.cqmax == 0.0
+        && l.cqi == 0.0
+        && l.cqb == 0.0
+        && l.sz == 0.0
+        && !l.has_anchor()
+}
+
+/// Whether an expression is computationally independent (CSS Properties and Values API 1
+/// §2.1): it uses no relative unit, so it computes without an element.
+fn is_absolute(c: &SCalc) -> bool {
+    c.anchors.is_empty()
+        && absolute_lin(&c.value)
+        && c.lo.iter().all(absolute_lin)
+        && c.hi.iter().all(absolute_lin)
+        && c.nl
+            .as_ref()
+            .is_none_or(|n| absolute_lin(&n.a) && absolute_lin(&n.b))
+        && c.hypot
+            .as_ref()
+            .is_none_or(|h| h.args.iter().all(absolute_lin))
+        && c.term
+            .as_ref()
+            .is_none_or(|t| t.args.iter().all(is_absolute))
+}
+
+/// A canonical math function over a `<percentage>`: its value folded to one percentage token
+/// (CSS Values 4 §10).
+fn percentage_calc(c: &[Token]) -> Option<Vec<Token>> {
+    let CalcValue::Dim(scalc) = parse_math(c)? else {
+        return None;
+    };
+    if !scalc.has_percent() || !pure_percentage(&scalc) {
+        return None;
+    }
+    // The expression has only percentage terms: a 100px basis turns `pct / 100 * basis` back
+    // into the percentage value, evaluating bounds and terms like `round()`.
+    let p = scalc.eval(Some(100.0), 0.0)?;
+    p.is_finite().then(|| vec![Token::Percentage(f64::from(p))])
+}
+
+/// Appends `value` as one term of a canonical `calc()` token stream: the first term carries
+/// its sign in the token, later ones after a `+` or `-` delimiter and whitespace.
+fn push_signed(
+    out: &mut Vec<Token>,
+    first: &mut bool,
+    value: f64,
+    token: impl FnOnce(f64) -> Token,
+) {
+    if value == 0.0 {
+        return;
+    }
+    let negative = value < 0.0;
+    let mag = value.abs();
+    if *first {
+        *first = false;
+        out.push(token(if negative { -mag } else { mag }));
+    } else {
+        out.push(Token::Whitespace);
+        out.push(Token::Delim(if negative { '-' } else { '+' }));
+        out.push(Token::Whitespace);
+        out.push(token(mag));
+    }
+}
+
+/// The canonical tokens of a computed `<length-percentage>` calculation.
+fn calc_lp_tokens(c: &crate::Calc) -> Vec<Token> {
+    if c.is_linear() {
+        let mut out = vec![Token::Function("calc".into())];
+        let mut first = true;
+        push_signed(&mut out, &mut first, f64::from(c.value.percent), |v| {
+            Token::Percentage(v)
+        });
+        push_signed(&mut out, &mut first, f64::from(c.value.px), |v| {
+            Token::Dimension {
+                value: v,
+                is_int: false,
+                unit: "px".into(),
+            }
+        });
+        if first {
+            out.push(Token::Percentage(0.0));
+        }
+        out.push(Token::RParen);
+        return out;
+    }
+    let text = crate::computed_value::lp(crate::LengthPercentage::Calc(Arc::new(c.clone())));
+    tokenize(&text)
+}
+
+/// A `<length-percentage>` math function: a length in px, a percentage, or a canonical
+/// calculation keeping both. Without `ctx` (an initial value) only absolute units are valid.
+fn lp_calc(c: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> {
+    let CalcValue::Dim(scalc) = parse_math(c)? else {
+        return None;
+    };
+    let resolved = match ctx {
+        Some(ctx) => resolve_calc(&scalc, ctx),
+        None => {
+            if !is_absolute(&scalc) {
+                return None;
+            }
+            let zero = Ctx::new(0.0, 0.0, Viewport::default());
+            resolve_calc(&scalc, &zero)
+        }
+    };
+    Some(match resolved {
+        Resolved::Px(p) => px(p),
+        Resolved::Percent(p) => vec![Token::Percentage(f64::from(p))],
+        Resolved::Calc(c) => calc_lp_tokens(&c),
+    })
+}
+
+/// A finite degrees value: NaN becomes 0 and an infinity saturates to the largest finite
+/// angle.
+fn finite_angle(deg: f64) -> Option<f64> {
+    let max = f64::from(f32::MAX);
+    Some(if deg.is_nan() {
+        0.0
+    } else if deg.is_infinite() {
+        if deg > 0.0 { max } else { -max }
+    } else {
+        deg.clamp(-max, max)
+    })
+}
+
+/// An `<angle>` component in degrees: a single unit token or a math function.
+fn angle_deg(c: &[Token], ctx: Option<&Ctx>) -> Option<f64> {
+    if let [t] = c {
+        let Token::Dimension { value, unit, .. } = t else {
+            return None;
+        };
+        if !value.is_finite() {
+            return None;
+        }
+        let deg = match unit.to_ascii_lowercase().as_str() {
+            "deg" => *value,
+            "grad" => *value * 0.9,
+            "rad" => value.to_degrees(),
+            "turn" => *value * 360.0,
+            _ => return None,
+        };
+        return finite_angle(deg);
+    }
+    match parse_math(c)? {
+        CalcValue::Angle(d) => finite_angle(d),
+        CalcValue::Later(scalc, Kind::Angle) => match resolve_calc(&scalc, ctx?) {
+            Resolved::Px(p) => finite_angle(f64::from(p)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// An `<integer>` component: a single integer token or a math function rounded to the
+/// nearest integer, with ties toward +infinity (CSS Values 4 §10.12).
+fn integer_value(c: &[Token], ctx: Option<&Ctx>) -> Option<f64> {
+    if let [t] = c {
+        return match t {
+            Token::Number {
+                value,
+                is_int: true,
+            } if value.is_finite() => Some(*value),
+            _ => None,
+        };
+    }
+    let n = match parse_math(c)? {
+        CalcValue::Number(n) => n,
+        CalcValue::Later(scalc, Kind::Length(0)) => match resolve_calc(&scalc, ctx?) {
+            Resolved::Px(p) => f64::from(p),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let max = f64::from(f32::MAX);
+    let n = if n.is_nan() {
+        0.0
+    } else if n.is_infinite() {
+        if n > 0.0 { max } else { -max }
+    } else {
+        n.clamp(-max, max)
+    };
+    let rounded = (n + 0.5).floor();
+    rounded.is_finite().then_some(rounded)
+}
+
+fn compute_one(ty: &Type, c: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> {
     let single = match c {
         [t] => Some(t),
         _ => None,
     };
     match ty {
         Type::Length => length_px(c, ctx).map(px),
-        Type::Percentage => match single? {
-            t @ Token::Percentage(v) if v.is_finite() => Some(vec![t.clone()]),
-            _ => None,
+        Type::Percentage => match single {
+            Some(t @ Token::Percentage(v)) if v.is_finite() => Some(vec![t.clone()]),
+            _ => percentage_calc(c),
         },
         Type::LengthPercentage => match single {
             Some(t @ Token::Percentage(v)) if v.is_finite() => Some(vec![t.clone()]),
-            _ => length_px(c, ctx).map(px),
+            Some(_) => length_px(c, ctx).map(px),
+            None => lp_calc(c, ctx),
         },
         Type::Number => match single {
             Some(t @ Token::Number { value, .. }) if value.is_finite() => Some(vec![t.clone()]),
@@ -443,10 +1100,12 @@ fn compute_one(ty: Type, c: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> {
                 }]
             }),
         },
-        Type::Integer => match single? {
-            t @ Token::Number { is_int: true, .. } => Some(vec![t.clone()]),
-            _ => None,
-        },
+        Type::Integer => integer_value(c, ctx).map(|v| {
+            vec![Token::Number {
+                value: v,
+                is_int: true,
+            }]
+        }),
         Type::Color => match parse_single_color(c)? {
             ColorValue::CurrentColor => Some(vec![Token::Ident("currentcolor".into())]),
             ColorValue::Deferred(toks) => Some(toks.to_vec()),
@@ -458,23 +1117,13 @@ fn compute_one(ty: Type, c: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> {
             .next()
             .map(|t| vec![t]),
         },
-        Type::Angle => match single? {
-            Token::Dimension { value, unit, .. } if value.is_finite() => {
-                let deg = match unit.to_ascii_lowercase().as_str() {
-                    "deg" => *value,
-                    "grad" => *value * 0.9,
-                    "rad" => value.to_degrees(),
-                    "turn" => *value * 360.0,
-                    _ => return None,
-                };
-                Some(vec![Token::Dimension {
-                    value: deg,
-                    is_int: false,
-                    unit: "deg".into(),
-                }])
-            }
-            _ => None,
-        },
+        Type::Angle => angle_deg(c, ctx).map(|deg| {
+            vec![Token::Dimension {
+                value: deg,
+                is_int: false,
+                unit: "deg".into(),
+            }]
+        }),
         Type::CustomIdent => match single? {
             Token::Ident(i)
                 if ![
@@ -489,6 +1138,12 @@ fn compute_one(ty: Type, c: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> {
                 .any(|k| i.eq_ignore_ascii_case(k)) =>
             {
                 Some(vec![Token::Ident(i.clone())])
+            }
+            _ => None,
+        },
+        Type::Keyword(kw) => match single? {
+            Token::Ident(i) if i.eq_ignore_ascii_case(kw) => {
+                Some(vec![Token::Ident(kw.as_ref().to_string())])
             }
             _ => None,
         },
@@ -528,6 +1183,28 @@ mod tests {
         ] {
             assert!(syn(&format!("<{ty}>")).is_ok(), "{ty}");
         }
+        let kw = |k: &str| Type::Keyword(Arc::from(k));
+        assert_eq!(
+            syn("auto | <length>"),
+            Ok(Syntax::Alts(vec![
+                (kw("auto"), Mult::One),
+                (Type::Length, Mult::One),
+            ]))
+        );
+        assert_eq!(
+            syn("NONE | AUTO"),
+            Ok(Syntax::Alts(vec![
+                (kw("none"), Mult::One),
+                (kw("auto"), Mult::One),
+            ]))
+        );
+        assert_eq!(
+            syn("foo+ | bar#"),
+            Ok(Syntax::Alts(vec![
+                (kw("foo"), Mult::Space),
+                (kw("bar"), Mult::Comma),
+            ]))
+        );
     }
 
     #[test]
@@ -541,9 +1218,6 @@ mod tests {
             "<time>",
             "<resolution>",
             "<length",
-            "length",
-            "auto | <length>",
-            "auto",
             "* | <length>",
             "<length>++",
             "<length> +",
@@ -552,6 +1226,22 @@ mod tests {
             "<length> |",
             "| <length>",
             "<length> <color>",
+            "auto auto",
+            "auto +",
+            "auto foo",
+            "auto#+",
+            "auto+baz",
+            "123",
+            "1foo",
+            "\"x\"",
+            "initial",
+            "inherit",
+            "unset",
+            "revert",
+            "revert-layer",
+            "default",
+            "initial | auto",
+            "auto | default",
         ] {
             assert!(syn(s).is_err(), "{s:?} must be rejected");
         }
@@ -596,6 +1286,31 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r.initial.map(|v| v.tokens.len()), Some(3));
+        let (_, r) = rule(
+            "--k",
+            "syntax: 'AUTO | <length>'; inherits: false; initial-value: Auto",
+        )
+        .unwrap();
+        assert_eq!(
+            r.initial.map(|v| v.tokens.to_vec()),
+            Some(vec![Token::Ident("auto".into())])
+        );
+        // The internal descriptor records a missing initial value for a typed syntax, and is
+        // overridden by a later initial-value like any repeated descriptor.
+        for body in [
+            "syntax: '<length>'; inherits: false; -lodestone-initial-value: guaranteed-invalid",
+            "syntax: '<length>'; inherits: false; -LODESTONE-INITIAL-VALUE: GUARANTEED-INVALID",
+            "syntax: '<length>'; inherits: false; initial-value: 1px; -lodestone-initial-value: guaranteed-invalid",
+        ] {
+            let (_, r) = rule("--d", body).unwrap();
+            assert_eq!(r.initial, None, "{body}");
+        }
+        let (_, r) = rule(
+            "--d",
+            "syntax: '<length>'; inherits: false; -lodestone-initial-value: guaranteed-invalid; initial-value: 1px",
+        )
+        .unwrap();
+        assert_eq!(r.initial.map(|v| v.tokens.to_vec()), Some(px(1.0)));
     }
 
     #[test]
@@ -611,6 +1326,22 @@ mod tests {
         assert!(
             rule("--a", "syntax: '<length>'; inherits: true").is_none(),
             "initial-value is required"
+        );
+        assert!(
+            rule(
+                "--a",
+                "syntax: '<length>'; inherits: true; -lodestone-initial-value: yes"
+            )
+            .is_none(),
+            "a malformed internal descriptor does not supply an initial value"
+        );
+        assert!(
+            rule(
+                "--a",
+                "syntax: '*'; inherits: true; -lodestone-initial-value: yes"
+            )
+            .is_some(),
+            "a malformed internal descriptor is ignored for the universal syntax"
         );
         assert!(rule("--a", "syntax: '*'; inherits: maybe").is_none());
         assert!(
@@ -661,6 +1392,36 @@ mod tests {
             )
             .is_some()
         );
+        assert!(
+            rule(
+                "--a",
+                "syntax: 'auto auto'; inherits: true; initial-value: auto"
+            )
+            .is_none()
+        );
+        assert!(
+            rule(
+                "--a",
+                "syntax: 'initial'; inherits: true; initial-value: initial"
+            )
+            .is_none(),
+            "a CSS-wide keyword is not a keyword component"
+        );
+        assert!(
+            rule(
+                "--a",
+                "syntax: 'default | auto'; inherits: true; initial-value: auto"
+            )
+            .is_none()
+        );
+        assert!(
+            rule(
+                "--a",
+                "syntax: 'auto | <length>'; inherits: true; initial-value: none"
+            )
+            .is_none(),
+            "the initial value must match the syntax"
+        );
     }
 
     #[test]
@@ -704,6 +1465,242 @@ mod tests {
         assert_eq!(val("<length>#", "1px,"), None);
         assert_eq!(val("<length>#", ""), None);
         assert_eq!(val("<length>", "1px 2px"), None);
+        assert_eq!(
+            val("auto | <length>", "auto"),
+            Some(format!("{:?}", vec![Token::Ident("auto".to_string())]))
+        );
+        assert_eq!(
+            val("AUTO", "Auto"),
+            Some(format!("{:?}", vec![Token::Ident("auto".to_string())])),
+            "keywords match ASCII case-insensitively and compute to the lowercase keyword"
+        );
+        assert_eq!(val("auto", "none"), None);
+        assert_eq!(val("auto | <length>", "10px"), val("<length>", "10px"));
+        assert_eq!(val("auto", "auto px"), None);
+        assert_eq!(val("auto+", "auto px"), None);
+        assert_eq!(val("auto+", ""), None);
+        assert_eq!(val("auto#", "auto,"), None);
+        assert_eq!(val("auto#", "auto auto"), None);
+        assert!(val("auto+", "AUTO auto").is_some());
+        assert!(val("auto#", "AUTO, auto").is_some());
+        assert_eq!(val("none | auto", "initial"), None);
         assert!(val("*", "anything { goes }").is_some());
+    }
+
+    #[test]
+    fn math_functions_in_typed_values() {
+        let pct = |v: f64| format!("{:?}", vec![Token::Percentage(v)]);
+        let deg = |v: f64| {
+            format!(
+                "{:?}",
+                vec![Token::Dimension {
+                    value: v,
+                    is_int: false,
+                    unit: "deg".into()
+                }]
+            )
+        };
+        let int = |v: f64| {
+            format!(
+                "{:?}",
+                vec![Token::Number {
+                    value: v,
+                    is_int: true
+                }]
+            )
+        };
+        // `<percentage>`: only percentage math, folded to one percentage.
+        assert_eq!(val("<percentage>", "calc(10% + 20%)"), Some(pct(30.0)));
+        assert_eq!(val("<percentage>", "calc(50% * 2)"), Some(pct(100.0)));
+        assert_eq!(val("<percentage>", "calc(100% - 40%)"), Some(pct(60.0)));
+        assert_eq!(val("<percentage>", "min(70%, 30%)"), Some(pct(30.0)));
+        assert_eq!(val("<percentage>", "max(70%, 30%)"), Some(pct(70.0)));
+        assert_eq!(
+            val("<percentage>", "clamp(0%, 120%, 100%)"),
+            Some(pct(100.0))
+        );
+        assert_eq!(val("<percentage>", "round(up, 17%, 10%)"), Some(pct(20.0)));
+        let third = f64::from(100.0_f32 / 3.0);
+        assert_eq!(val("<percentage>", "calc(100% / 3)"), Some(pct(third)));
+        assert_eq!(val("<percentage>", "calc(50% + 1px)"), None);
+        assert_eq!(val("<percentage>", "calc(50% + 1em)"), None);
+        assert_eq!(val("<percentage>", "calc(1 + 2)"), None);
+        assert_eq!(val("<percentage>", "calc(1deg)"), None);
+        assert_eq!(val("<percentage>", "calc(50% / 0)"), None);
+        assert_eq!(val("<percentage>", "calc(infinity * 1%)"), Some(pct(1e7)));
+
+        // `<angle>`: folded to canonical degrees.
+        assert_eq!(val("<angle>", "calc(0.5turn + 90deg)"), Some(deg(270.0)));
+        assert_eq!(val("<angle>", "calc(30deg * 2)"), Some(deg(60.0)));
+        assert_eq!(val("<angle>", "min(30deg, 60deg)"), Some(deg(30.0)));
+        assert_eq!(
+            val("<angle>", "calc(1rad)"),
+            Some(deg(1.0_f64.to_degrees()))
+        );
+        assert_eq!(val("<angle>", "calc(100grad)"), Some(deg(90.0)));
+        // 1em / 1px is 10 here, so the result is 300deg.
+        assert_eq!(val("<angle>", "calc(1em / 1px * 30deg)"), Some(deg(300.0)));
+        assert_eq!(val("<angle>", "calc(30deg + 1px)"), None);
+        assert_eq!(val("<angle>", "calc(1 + 2)"), None);
+        assert_eq!(val("<angle>", "calc(0)"), None);
+
+        // `<integer>`: rounded (ties toward +infinity) per CSS Values 4 §10.12.
+        assert_eq!(val("<integer>", "calc(2 * 3)"), Some(int(6.0)));
+        assert_eq!(val("<integer>", "calc(2.5)"), Some(int(3.0)));
+        assert_eq!(val("<integer>", "calc(-1.5)"), Some(int(-1.0)));
+        assert_eq!(val("<integer>", "calc(1 / 2)"), Some(int(1.0)));
+        assert_eq!(
+            val("<integer>", "calc(1em / 1px)"),
+            Some(int(10.0)),
+            "relative units resolve at computed-value time"
+        );
+        assert_eq!(val("<integer>", "calc(1 + 2%)"), None);
+        assert_eq!(val("<integer>", "calc(1deg)"), None);
+        assert_eq!(val("<integer>", "calc(1px)"), None);
+
+        // `<length-percentage>`: canonical calculations.
+        let text = |syntax: &str, v: &str| {
+            let toks: Vec<Token> = tokenize(v)
+                .into_iter()
+                .filter(|t| *t != Token::Whitespace)
+                .collect();
+            let ctx = Ctx::new(10.0, 16.0, Viewport::default());
+            compute(&syn(syntax).unwrap(), &toks, Some(&ctx))
+                .map(|t| crate::computed_value::tokens_text(&t))
+        };
+        assert_eq!(
+            text("<length-percentage>", "calc(50% + 10px)").as_deref(),
+            Some("calc(50% + 10px)")
+        );
+        assert_eq!(
+            text("<length-percentage>", "calc(50% + 1em)").as_deref(),
+            Some("calc(50% + 10px)"),
+            "em resolves against the element"
+        );
+        assert_eq!(
+            text("<length-percentage>", "calc(1in + 50%)").as_deref(),
+            Some("calc(50% + 96px)")
+        );
+        assert_eq!(
+            text("<length-percentage>", "calc(-10px - 20%)").as_deref(),
+            Some("calc(-20% - 10px)")
+        );
+        assert_eq!(
+            text("<length-percentage>", "calc(10% + 20%)").as_deref(),
+            Some("30%")
+        );
+        assert_eq!(
+            text("<length-percentage>", "calc(1em + 2px)").as_deref(),
+            Some("12px")
+        );
+        assert_eq!(
+            text("<length-percentage>", "calc(50% + 1px + 1%)").as_deref(),
+            Some("calc(51% + 1px)")
+        );
+        assert_eq!(
+            text("<length-percentage>", "min(50%, 100px)").as_deref(),
+            Some("min(50%, 100px)")
+        );
+        assert_eq!(
+            text("<length-percentage>", "calc(50% + 1vw)").as_deref(),
+            Some("calc(50% + 8px)"),
+            "viewport units resolve against the viewport"
+        );
+        // Nonlinear mixed calculations keep their computed form and tokenize back.
+        let mixed = text("<length-percentage>", "round(up, 50%, 3px)").unwrap();
+        assert!(mixed.starts_with("round("), "{mixed}");
+        assert!(
+            compute(
+                &syn("<length-percentage>").unwrap(),
+                &tokenize(&mixed)
+                    .into_iter()
+                    .filter(|t| *t != Token::Whitespace)
+                    .collect::<Vec<_>>(),
+                Some(&Ctx::new(10.0, 16.0, Viewport::default())),
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn initial_values_with_math_functions() {
+        let initial = |syntax: &str, value: &str| {
+            let body = format!("syntax: '{syntax}'; inherits: true; initial-value: {value}");
+            rule("--x", &body).and_then(|(_, r)| {
+                r.initial
+                    .map(|v| crate::computed_value::tokens_text(&v.tokens))
+            })
+        };
+        assert_eq!(
+            initial("<percentage>", "calc(10% + 5%)").as_deref(),
+            Some("15%")
+        );
+        assert_eq!(
+            initial("<percentage>", "max(10%, 20%)").as_deref(),
+            Some("20%")
+        );
+        assert_eq!(initial("<percentage>", "calc(10% + 1px)"), None);
+        assert_eq!(
+            initial("<angle>", "calc(0.5turn + 10deg)").as_deref(),
+            Some("190deg")
+        );
+        assert_eq!(initial("<angle>", "calc(1deg + 1em)"), None);
+        assert_eq!(initial("<integer>", "calc(2 * 3)").as_deref(), Some("6"));
+        assert_eq!(initial("<integer>", "calc(2.5)").as_deref(), Some("3"));
+        assert_eq!(initial("<integer>", "calc(1em / 1px)"), None);
+        assert_eq!(
+            initial("<length-percentage>", "calc(50% + 10px)").as_deref(),
+            Some("calc(50% + 10px)")
+        );
+        assert_eq!(
+            initial("<length-percentage>", "calc(1in + 50%)").as_deref(),
+            Some("calc(50% + 96px)")
+        );
+        assert_eq!(initial("<length-percentage>", "calc(50% + 1em)"), None);
+        assert_eq!(
+            initial("<length-percentage>", "min(50%, 100px)").as_deref(),
+            Some("min(50%, 100px)")
+        );
+        assert_eq!(initial("<length-percentage>", "calc(100% / 0)"), None);
+    }
+
+    #[test]
+    fn math_function_robustness() {
+        let deep = format!("{}1{}", "calc(".repeat(100), ")".repeat(100));
+        let many = format!("calc({})", vec!["1%"; 200].join(" + "));
+        let hostile = [
+            "calc(",
+            "calc()",
+            "calc(,)",
+            "calc(50% + )",
+            "min(",
+            "min(50%,)",
+            "clamp(1%, 2%)",
+            "round(up, 50%, 0%)",
+            "calc(1e400% + 1%)",
+            "calc(-1e400% + 1%)",
+            "calc(infinity * 1%)",
+            "calc(NaN / 0)",
+            "calc(10% / 0%)",
+            "calc(10% % 2%)",
+        ];
+        for v in hostile
+            .iter()
+            .copied()
+            .chain([deep.as_str(), many.as_str()])
+        {
+            for syntax in [
+                "<percentage>",
+                "<angle>",
+                "<integer>",
+                "<length-percentage>",
+            ] {
+                let _ = val(syntax, v);
+                let _ = rule(
+                    "--x",
+                    &format!("syntax: '{syntax}'; inherits: true; initial-value: {v}"),
+                );
+            }
+        }
     }
 }

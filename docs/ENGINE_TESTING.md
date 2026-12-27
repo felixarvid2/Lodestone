@@ -165,7 +165,9 @@ that a script-set colour swatch returns to its default when the user clicks Rese
 
 Run `cargo test -p lodestone --test integration script_navigation::` for Location and History, same-document
 events, scroll restoration, bounded state cloning, form submission and CSP redirects. These
-tests use `MockFetcher`, including for deferred loads.
+tests use `MockFetcher`, including for deferred loads. `tests/form_submission.rs` and
+`tests/form_frames.rs` cover `dirname` submission entries (from `dir` attributes and computed
+`direction`) in GET and every POST encoding, in page and frame documents.
 
 Run `cargo test -p lodestone --test integration script_sources::` for classic script loading. A mock fetcher
 and a gated worker check parser order, `DOMContentLoaded`, `load`, cancellation, insertion,
@@ -290,16 +292,34 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
   `crates/lodestone/tests/iframes_scrollbars.rs` feeds a 10^8 px frame document, a 100 000 px
   frame and NaN / infinite pointer points through rendering, press, drag and release, asserting
   no panic and a finite scroll offset.
+- `::file-selector-button` (CSS Pseudo-Elements 4 §3.5): `crates/lode-css/tests/pseudo.rs` checks
+  matching on file inputs only, inherited values, custom properties, pseudo-classes and hostile
+  selectors (20 000 trailing `:hover` tokens and 5 000 rules under the selector budgets);
+  `lode-layout` (`tests/forms.rs`) and `lode-paint` (`file_selector_button_tests.rs`) check the
+  button box's style and paint; `crates/lodestone/tests/form_controls_part5.rs` and `cssom.rs`
+  check author styles, hover, incremental restyle, `display: none` and `getComputedStyle`.
 - Scroll snapping considers at most 4,096 targets per document (`MAX_SNAP_TARGETS`), built in
   one iterative walk of the DOM and the layout tree; wheel, key and fragment snaps clamp every
   offset to the scrollable overflow. `hostile_scroll_snap_properties` in
   `crates/lode-fuzz/tests/regressions.rs` feeds huge, negative and `calc()` padding and
   margins with every snap axis and stop on 300 nested scroll containers under the budget.
+- `anchor-size()` inside `calc()`, `min()`, `max()` and `clamp()` parsing is bounded: at most
+  `lode_css::MAX_CALC_ANCHORS` (8) terms per math function, each falling back on the existing
+  attribute and token budgets, and layout resolves each term as one anchor lookup under the
+  existing `MAX_ANCHOR_WORK` budget. Tests in `crates/lode-css/tests/anchor.rs`,
+  `crates/lode-layout/src/tests/anchor.rs` and `crates/lodestone/tests/anchor_position.rs`
+  cover the functions, missing anchors, self-reference cycles, scope and caps.
 - `image-set()` parsing is bounded: at most 64 options, 8192-byte URLs and 256-byte `type()`
   strings, with one linear pass and one sort of at most 64 resolutions per computed value.
   `hostile_image_set_values` in `crates/lode-fuzz/tests/regressions.rs` feeds 64, 65 and 500
   candidates, huge and tiny resolutions, 5000-byte type strings, nested and unclosed calls
   through `background-image`, `content` and `list-style-image` under the budget.
+- `<meta name="theme-color">` discovery is bounded: the colour parser is capped at 1024-byte
+  content, the media query list uses the media parser's query and token caps, and one walk of
+  the page document runs per commit, relevant mutation batch or media-affecting change.
+  `hostile_theme_color_metas` in `crates/lode-fuzz/tests/regressions.rs` feeds 100 000-byte
+  colours and media lists, 5000 invalid metas followed by a valid one and thousands of media
+  queries under the budget.
 - Measured in release builds (2026-12-05, architecture review). HTML and CSS parsing stays linear:
   1M unclosed `(` in 0.23 s, 1M stray end tags in 0.14 s, 200k nested divs in 0.44 s.
 - Regressions found and fixed in the review, each with a measured before and after:
@@ -1689,6 +1709,32 @@ iterations for seeds 1 and 3 took 576 and 589 list item entries, 66 and 59 scrol
 and 133 container pseudo-element checks, 0 failures. On the final code, `lode-fuzz relayout
 --iterations 2000` passes for seeds 1, 2, 3, 7 and 11 (0 failures), and with debug assertions
 300 iterations for seeds 1 and 3.
+
+**Whole boxes taken by what changed (2026-12-25).** The check of a kept box described above (a
+walk over the subtree, for some kinds of boxes only) is gone. The document stamps every node that
+changes and the nodes around it (`lode_dom::stamps`), the styles tell it which elements have
+another one (`lode_css::lineage`), and box generation (`Builder::reused`) takes the box of an
+element with nothing changed at or below it, of any kind and with all in it. What a box reads
+elsewhere is noted while it is generated (`counters::Notes`, `box_reuse::Whole`). A taken box also
+has the hashes its layouts are kept under (`subtree::Mark`), so `Store::begin` does not walk it.
+With debug assertions every taken box is compared with one generated again (boxes, styles and
+counter state) and every taken hash with one made again. `lode-fuzz relayout` found two faults
+before this was merged: a change of a child of a shadow root did not stamp the host, and a moved
+element did not stamp the shadow trees in it.
+Tests: `lode_dom::stamps`, `tests/box_reuse.rs` in `lode-layout` and
+`kept_boxes_follow_what_they_are_made_of_elsewhere` in `incremental_layout.rs`. Layout's share of
+the processor time of six sites (loaded for 10 s, `perf` at 120 Hz) went from 11.6 to 5.2 percent;
+18 sites took 430 s of processor time before and 406 s after (two rounds, over the network).
+
+**Canvas background in paint-only updates (2026-12-25).** `lode-fuzz relayout` seed 16913
+iteration 9709 found that a paint-only restyle left the root or `<body>` background image sized
+to the old document after an animated transform grew the scrollable overflow. The canvas
+background is painted over `document_height` (CSS Backgrounds 3 §2.11.2), while the partial
+repaint only repainted the boxes whose styles changed. A restyle whose isolated patch changes the
+document size now marks the whole paint stale when the root box has background images, so the
+canvas background is rebuilt. `a_transform_that_grows_the_document_paints_the_canvas_background_again`
+in `crates/lodestone/src/repaint_tests.rs` fails without the check under debug assertions, and
+the minimized seed input is in `crates/lode-fuzz/tests/regressions.rs`.
 
 ## Commands
 

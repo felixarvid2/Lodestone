@@ -812,6 +812,7 @@ pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
         feature_values::fields,
         split_nested,
         nested_selector,
+        register_property,
     ],
 };
 
@@ -895,7 +896,6 @@ pub(crate) fn module_sheet(source: &str, url: &str, ctx: &mut Context) -> JsResu
 }
 
 fn property(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let s = events::shared_of(ctx)?;
     let arg = |i: usize| {
         args.get(i)
             .and_then(JsValue::as_string)
@@ -908,21 +908,6 @@ fn property(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     let Some((n, syntax, inherits, initial)) = lode_css::property_descriptors(&name, &body) else {
         return Ok(JsValue::null());
     };
-    if args[2].to_boolean() {
-        let mut d = s.doc_mut()?;
-        let entries = d.registered_properties();
-        if entries.iter().any(|(key, _)| key == &n) {
-            return Err(s.exc("InvalidModificationError", "Property already registered"));
-        }
-        let source = format!("@property {name}{{{body}}}");
-        if entries.len() >= lode_css::MAX_REGISTRATIONS
-            || entries.iter().map(|(_, rule)| rule.len()).sum::<usize>() + source.len() > 262_144
-        {
-            return Err(quota(ctx));
-        }
-        d.register_property(n, source);
-        return Ok(true.into());
-    }
     Ok(JsArray::from_iter(
         [
             JsValue::from(JsString::from(n)),
@@ -933,4 +918,71 @@ fn property(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         ctx,
     )
     .into())
+}
+
+/// `CSS.registerProperty(definition)`: the descriptor arrives as `(name, syntax, inherits,
+/// initialValue)` with the IDL conversions already done in `sheets.js`. The property is
+/// validated by the stylesheet parser's own rule code and appended to the document's
+/// registrations as an `@property` rule (CSS Properties and Values API 1 §4); a missing
+/// `initialValue` gives the guaranteed-invalid initial value for any syntax.
+fn register_property(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let s = events::shared_of(ctx)?;
+    let text = |i: usize| -> JsResult<String> {
+        args.get(i)
+            .and_then(JsValue::as_string)
+            .map(|v| v.to_std_string_lossy())
+            .ok_or_else(illegal)
+    };
+    let name = text(0)?;
+    let syntax = text(1)?;
+    let inherits = args.get(2).is_some_and(JsValue::to_boolean);
+    // `initialValue` is a non-nullable IDL CSSOMString: only `undefined` is absent.
+    let initial = match args.get(3) {
+        Some(v) if !v.is_undefined() => {
+            Some(v.as_string().ok_or_else(illegal)?.to_std_string_lossy())
+        }
+        _ => None,
+    };
+    let canonical = lode_css::canonical_property_name(&name)
+        .map_err(|e| s.exc("SyntaxError", e.to_string()))?;
+    let state =
+        super::cssom::try_query(&s, |host, doc| host.property_registration(doc, &canonical))?
+            .unwrap_or_default();
+    let mut d = s.doc_mut()?;
+    if state.registered
+        || d.registered_properties()
+            .iter()
+            .any(|(key, _)| key == &canonical)
+    {
+        return Err(s.exc(
+            "InvalidModificationError",
+            "This custom property is already registered",
+        ));
+    }
+    let reg = lode_css::register_property(&name, &syntax, inherits, initial.as_deref())
+        .map_err(|e| s.exc("SyntaxError", e.to_string()))?;
+    let doc_names: std::collections::HashSet<&str> = d
+        .registered_properties()
+        .iter()
+        .map(|(key, _)| key.as_str())
+        .collect();
+    if state.count.max(doc_names.len()) >= lode_css::MAX_REGISTRATIONS {
+        return Err(s.exc(
+            "QuotaExceededError",
+            "Too many registered custom properties",
+        ));
+    }
+    let used: usize = d
+        .registered_properties()
+        .iter()
+        .map(|(_, source)| source.len())
+        .sum();
+    if used.saturating_add(reg.source.len()) > lode_css::MAX_REGISTERED_SOURCE_BYTES {
+        return Err(s.exc(
+            "QuotaExceededError",
+            "Registered custom property source limit exceeded",
+        ));
+    }
+    d.register_property(reg.name, reg.source);
+    Ok(JsValue::undefined())
 }

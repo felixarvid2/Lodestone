@@ -2701,7 +2701,14 @@ fn used_width(it: &GItem, area_w: f32) -> f32 {
         return avail;
     }
     let keywords = st.size_keywords.any().then_some(it.intr);
-    let sizes = width_sizes(st, Some(area_w), it.ph, Some(avail), keywords);
+    let sizes = width_sizes(
+        st,
+        Some(area_w),
+        it.ph,
+        Some(avail),
+        keywords,
+        it.margin_sum(1, 3),
+    );
     let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
     let w = match sizes.width {
         Some(w) => w,
@@ -2917,6 +2924,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: area.width,
             height: area.height,
             rtl: false,
+            justify_items: lode_css::AlignItems::Stretch,
             trim_start: false,
             trim_end: false,
         };
@@ -3214,6 +3222,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: area.width,
             height: area.height,
             rtl: false,
+            justify_items: lode_css::AlignItems::Stretch,
             trim_start: false,
             trim_end: false,
         };
@@ -3525,6 +3534,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: cbw,
             height: area.height,
             rtl: false,
+            justify_items: lode_css::AlignItems::Stretch,
             trim_start: false,
             trim_end: false,
         };

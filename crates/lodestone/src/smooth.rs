@@ -150,7 +150,10 @@ impl View {
                         m.target.0.clamp(0., p.max_scroll_x()),
                         m.target.1.clamp(
                             0.,
-                            (p.layout.document_height - p.layout.viewport.height).max(0.),
+                            lode_layout::scroll_range(
+                                p.layout.document_height,
+                                p.layout.viewport.height,
+                            ),
                         ),
                     ),
                 )

@@ -38,7 +38,8 @@ fn ops(v: &[(&str, i32)]) -> Vec<CounterOp> {
     v.iter()
         .map(|(n, x)| CounterOp {
             name: Arc::from(*n),
-            value: *x,
+            value: Some(*x),
+            reversed: false,
         })
         .collect()
 }
@@ -102,7 +103,6 @@ fn invalid_counter_properties_are_dropped() {
         "inherit a",
         "default",
         "a 'x'",
-        "a reversed(b)",
         "-5 a",
     ] {
         for prop in ["counter-reset", "counter-increment", "counter-set"] {
@@ -115,6 +115,72 @@ fn invalid_counter_properties_are_dropped() {
             };
             assert_eq!(got, ops(&[("z", 9)]), "{prop}: {bad}");
         }
+    }
+}
+
+#[test]
+fn reversed_counter_reset_parses_and_serializes() {
+    let s = p_style("counter-reset: reversed(a) reversed(b) 5 c");
+    assert_eq!(
+        s.counter_reset,
+        vec![
+            CounterOp {
+                name: name("a"),
+                value: None,
+                reversed: true,
+            },
+            CounterOp {
+                name: name("b"),
+                value: Some(5),
+                reversed: true,
+            },
+            CounterOp {
+                name: name("c"),
+                value: Some(0),
+                reversed: false,
+            },
+        ]
+    );
+    let (s, _, diags) = compute("p { counter-reset: reversed(a) reversed(b) 5 c }");
+    assert_eq!(diags, 0);
+    assert_eq!(
+        computed_property_value(&s, "counter-reset", None).as_deref(),
+        Some("reversed(a) reversed(b) 5 c 0")
+    );
+    // Function names are ASCII case-insensitive, whitespace inside is ignored, and the name
+    // keeps its case.
+    let (s, _, diags) = compute("p { counter-reset: REVERSED( A ) }");
+    assert_eq!(diags, 0);
+    assert_eq!(
+        s.counter_reset,
+        vec![CounterOp {
+            name: name("A"),
+            value: None,
+            reversed: true,
+        }]
+    );
+    for bad in [
+        "reversed()",
+        "reversed(a b)",
+        "reversed(none)",
+        "reversed(3)",
+        "reversed(a",
+        "reversed(a) none",
+        "reversed(a) 1.5",
+    ] {
+        let css = format!("p {{ counter-reset: z 9; counter-reset: {bad} }}");
+        let (p, _, _) = compute(&css);
+        assert_eq!(p.counter_reset, ops(&[("z", 9)]), "{bad}");
+    }
+    for prop in ["counter-increment", "counter-set"] {
+        let css = format!("p {{ {prop}: z 9; {prop}: reversed(a) }}");
+        let (p, _, _) = compute(&css);
+        let got = if prop == "counter-increment" {
+            p.counter_increment
+        } else {
+            p.counter_set
+        };
+        assert_eq!(got, ops(&[("z", 9)]), "{prop}");
     }
 }
 
@@ -141,6 +207,29 @@ fn counter_integers_saturate_and_entries_are_capped() {
         p_style(&format!("counter-reset: {}", many(MAX_COUNTER_ENTRIES + 1)))
             .counter_reset
             .is_empty()
+    );
+    let reversed_many = |n: usize| {
+        (0..n)
+            .map(|i| format!("reversed(c{i})"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert_eq!(
+        p_style(&format!(
+            "counter-reset: {}",
+            reversed_many(MAX_COUNTER_ENTRIES)
+        ))
+        .counter_reset
+        .len(),
+        MAX_COUNTER_ENTRIES
+    );
+    assert!(
+        p_style(&format!(
+            "counter-reset: {}",
+            reversed_many(MAX_COUNTER_ENTRIES + 1)
+        ))
+        .counter_reset
+        .is_empty()
     );
 }
 
@@ -252,6 +341,32 @@ fn counter_functions_take_any_counter_style_name() {
     );
     // Strings are not counter styles.
     assert_eq!(content("content: counter(a, 'x')"), None);
+}
+
+#[test]
+fn counter_functions_take_symbols_styles() {
+    let styles = CounterStyles::default();
+    let items = content("content: counter(a, symbols(cyclic '*' '†'))").unwrap();
+    let ContentItem::Counter { style, .. } = &items[0] else {
+        panic!("not a counter()");
+    };
+    assert_eq!(styles.counter_text(style, 1), "*");
+    assert_eq!(styles.counter_text(style, 2), "†");
+    assert_eq!(styles.counter_text(style, 3), "*");
+    let items = content("content: counters(a, '.', symbols(numeric '0' '1'))").unwrap();
+    let ContentItem::Counters { style, .. } = &items[0] else {
+        panic!("not a counters()");
+    };
+    assert_eq!(styles.counter_text(style, 2), "10");
+    assert_eq!(styles.marker_text(style, 2), "10 ");
+    for bad in [
+        "content: counter(a, symbols())",
+        "content: counter(a, symbols(numeric '1'))",
+        "content: counter(a, symbols(cyclic '*') x)",
+        "content: counters(a, '.', symbols(cyclic url(a.png)))",
+    ] {
+        assert_eq!(content(bad), None, "{bad}");
+    }
 }
 
 #[test]

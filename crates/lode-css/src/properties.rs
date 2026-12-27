@@ -8,7 +8,7 @@ use crate::background::{self, SpecBgSize};
 use crate::border_image::{self, SpecOutset, SpecSlice, SpecWidth};
 use crate::calc::SCalc;
 use crate::clip_path::{SpecClipPath, SpecShapeOutside, parse_clip_path, parse_shape_outside};
-use crate::counter_style::parse_list_style_type_token;
+use crate::counter_style::{parse_list_style_type, parse_list_style_type_token};
 use crate::custom::{CustomValue, PendingValue};
 use crate::filter::{SpecFilter, parse_backdrop_filter, parse_filter};
 use crate::gradient::{SpecAxis, SpecPoint, split_commas};
@@ -1029,10 +1029,9 @@ fn parse_calc_size(toks: &[Token], depth: usize) -> Option<SpecCalcSize> {
 }
 
 /// `width`-like value: a length-percentage, `auto`, or an intrinsic size keyword.
-/// `max` makes `none` the keyword instead of `auto`. `block` is the block axis (`height`,
-/// `min-height`, `max-height`), the only one with `stretch()`. The keywords can have the
+/// `max` makes `none` the keyword instead of `auto`. The keywords can have the
 /// `-webkit-` prefix, where `stretch` is `-webkit-fill-available`.
-fn parse_size(toks: &[Token], max: bool, block: bool) -> Option<Value> {
+fn parse_size(toks: &[Token], max: bool) -> Option<Value> {
     if let [Token::Function(name), ..] = toks
         && name.eq_ignore_ascii_case("anchor-size")
     {
@@ -1061,9 +1060,6 @@ fn parse_size(toks: &[Token], max: bool, block: bool) -> Option<Value> {
             return None;
         }
         let stretch = name.eq_ignore_ascii_case("stretch");
-        if stretch && !block {
-            return None;
-        }
         let inner = crate::custom::trim_whitespace(&toks[1..toks.len() - 1]);
         // `auto`, keywords and an empty argument are not a `<length-percentage>`.
         let lp = parse_lp(inner, false)?;
@@ -1080,7 +1076,7 @@ fn parse_size_lpa(toks: &[Token], max: bool) -> Option<Value> {
     Some(Value::Lpa(if max {
         parse_max(toks)?
     } else {
-        parse_lpa(toks, false)?
+        crate::values::parse_lpa_anchored(toks, false)?
     }))
 }
 
@@ -1624,7 +1620,7 @@ fn parse_inset(toks: &[Token], allow_negative: bool) -> Option<Value> {
             return parse_anchor_size(toks, allow_negative).map(Value::AnchorSize);
         }
     }
-    parse_lpa(toks, allow_negative).map(Value::Lpa)
+    crate::values::parse_lpa_anchored(toks, allow_negative).map(Value::Lpa)
 }
 
 /// A margin property value: `auto`, a `<length-percentage>` or an `anchor-size()` function
@@ -1636,7 +1632,7 @@ fn parse_margin(toks: &[Token]) -> Option<Value> {
     {
         return Some(Value::AnchorSize(parse_anchor_size(toks, true)?));
     }
-    parse_lpa(toks, true).map(Value::Lpa)
+    crate::values::parse_lpa_anchored(toks, true).map(Value::Lpa)
 }
 
 /// One component of an `anchor-size()` function's first argument: a `<dashed-ident>`
@@ -1686,7 +1682,7 @@ fn parse_anchor_size_first(
 /// `<dashed-ident>` is the anchor name with the size keyword omitted. Functions in the
 /// fallback (`anchor-size()` in `calc()` too) are not supported and make the declaration
 /// invalid.
-fn parse_anchor_size(toks: &[Token], allow_negative: bool) -> Option<AnchorSizeSpec> {
+pub(crate) fn parse_anchor_size(toks: &[Token], allow_negative: bool) -> Option<AnchorSizeSpec> {
     let [Token::Function(name), ..] = toks else {
         return None;
     };
@@ -3381,6 +3377,22 @@ fn parse_list_style(
             continue;
         }
         let t = &toks[i];
+        if let Token::Function(f) = t
+            && f.eq_ignore_ascii_case("symbols")
+        {
+            let (end, closed) = crate::parser::skip_block(toks, i);
+            if !closed {
+                return None;
+            }
+            if ty
+                .replace(crate::counter_style::parse_symbols_function(&toks[i..end])?)
+                .is_some()
+            {
+                return None;
+            }
+            i = end;
+            continue;
+        }
         i += 1;
         if let Some(k) = kw(t) {
             if k == "none" {
@@ -3488,13 +3500,164 @@ fn oblique_angle(tok: &Token) -> Option<f32> {
     }
 }
 
+/// The fixed longhands of a system font keyword (`caption`, `icon`, `menu`, `message-box`,
+/// `small-caption`, `status-bar`; CSS Fonts 4 §7). The specification leaves the values to the
+/// platform; this engine uses bundled `sans-serif` faces and fixed sizes so that output is
+/// independent of the host (`caption`, `menu` and `message-box` are 13px, `icon` and
+/// `status-bar` 12px and `small-caption` 10px, all upright at weight 400).
+struct SystemFont {
+    size: f32,
+    weight: u16,
+    style: FontStyle,
+    family: GenericFamily,
+}
+
+/// The system font keywords and their fixed sizes, in declaration order.
+const SYSTEM_FONTS: [(&str, f32); 6] = [
+    ("caption", 13.0),
+    ("icon", 12.0),
+    ("menu", 13.0),
+    ("message-box", 13.0),
+    ("small-caption", 10.0),
+    ("status-bar", 12.0),
+];
+
+/// The canonical spelling of the system font keyword `keyword`, matched ASCII case-insensitively.
+pub(crate) fn system_font_keyword(keyword: &str) -> Option<&'static str> {
+    SYSTEM_FONTS
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(keyword))
+        .map(|(k, _)| *k)
+}
+
+fn system_font(keyword: &str) -> Option<SystemFont> {
+    let (_, size) = SYSTEM_FONTS
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(keyword))?;
+    Some(SystemFont {
+        size: *size,
+        weight: 400,
+        style: FontStyle::Normal,
+        family: GenericFamily::SansSerif,
+    })
+}
+
+/// Sets the font subproperties that `font` resets to their initial values when a value does not
+/// give them; `stretch` is the specified `font-stretch` percentage (`None` for `normal`).
+fn reset_font_longhands(out: &mut Out, stretch: Option<f32>) {
+    spec(
+        out,
+        Prop::FontPalette,
+        Value::FontPalette(crate::FontPalette::Normal),
+    );
+    spec(
+        out,
+        Prop::FontVariantAlternates,
+        Value::FontVariantAlternates(FontVariantAlternates::default()),
+    );
+    spec(
+        out,
+        Prop::FontVariantLigatures,
+        Value::FontVariantLigatures(FontVariantLigatures::default()),
+    );
+    spec(
+        out,
+        Prop::FontVariantNumeric,
+        Value::FontVariantNumeric(FontVariantNumeric::default()),
+    );
+    spec(
+        out,
+        Prop::FontVariantEastAsian,
+        Value::FontVariantEastAsian(FontVariantEastAsian::default()),
+    );
+    spec(
+        out,
+        Prop::FontVariantPosition,
+        Value::FontVariantPosition(FontVariantPosition::Normal),
+    );
+    spec(
+        out,
+        Prop::FontVariantEmoji,
+        Value::FontVariantEmoji(FontVariantEmoji::Normal),
+    );
+    spec(
+        out,
+        Prop::FontFeatureSettings,
+        Value::FontFeatureSettings(Vec::new()),
+    );
+    spec(
+        out,
+        Prop::FontKerning,
+        Value::FontKerning(FontKerning::Auto),
+    );
+    spec(
+        out,
+        Prop::FontStretch,
+        Value::Number(stretch.unwrap_or(100.0)),
+    );
+    spec(
+        out,
+        Prop::FontOpticalSizing,
+        Value::FontOpticalSizing(FontOpticalSizing::Auto),
+    );
+    spec(
+        out,
+        Prop::FontVariationSettings,
+        Value::FontVariationSettings(Vec::new()),
+    );
+    spec(
+        out,
+        Prop::FontSizeAdjust,
+        Value::FontSizeAdjust(FontSizeAdjust::None),
+    );
+}
+
 /// `font` (CSS Fonts 4): `[ <style> || <variant> || <weight> || <stretch> ]? <size>
-/// [ / <line-height> ]? <family>`. The optional prefix items may come in any order, each at
-/// most once; `normal` stands for any of them. `small-caps` (the only `font-variant` value the
-/// shorthand accepts) sets `font-variant-caps`; `font-stretch` keywords select the preferred width. System font keywords (`caption`, `menu`, ...) are
-/// not font sizes, so they make the declaration invalid. Longhands not set explicitly reset
-/// to their initial values.
+/// [ / <line-height> ]? <family>`, or one of the system font keywords as the whole value. The
+/// optional prefix items may come in any order, each at most once; `normal` stands for any of
+/// them. `small-caps` (the only `font-variant` value the shorthand accepts) sets
+/// `font-variant-caps`; `font-stretch` keywords select the preferred width. A system font
+/// keyword (`caption`, `icon`, `menu`, `message-box`, `small-caption` or `status-bar`) maps to
+/// fixed longhands (see [`system_font`]) and cannot be mixed with other components. Longhands
+/// not set explicitly reset to their initial values.
 pub(crate) fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
+    if let [tok] = toks
+        && let Some(k) = kw(tok)
+        && let Some(system) = system_font(&k)
+    {
+        spec(out, Prop::FontStyle, Value::FontStyle(system.style));
+        spec(
+            out,
+            Prop::FontWeight,
+            Value::FontWeight(FontWeightValue::Absolute(system.weight)),
+        );
+        spec(
+            out,
+            Prop::FontSize,
+            Value::FontSize(FontSizeValue::Absolute(system.size)),
+        );
+        spec(
+            out,
+            Prop::FontVariantCaps,
+            Value::FontVariantCaps(FontVariantCaps::Normal),
+        );
+        spec(
+            out,
+            Prop::LineHeight,
+            Value::LineHeight(LineHeightValue::Normal),
+        );
+        spec(
+            out,
+            Prop::FontFamily,
+            Value::FontFamily(
+                system.family,
+                Arc::from(Vec::new()),
+                Arc::from("sans-serif"),
+            ),
+        );
+        reset_font_longhands(out, None);
+        return Some(());
+    }
     let mut style = None;
     let mut weight = None;
     let (mut variant, mut stretch) = (false, None);
@@ -3591,71 +3754,7 @@ pub(crate) fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> 
         Value::FontFamily(family, names, list),
     );
     // The shorthand resets the other font properties it covers to their initial values.
-    spec(
-        out,
-        Prop::FontPalette,
-        Value::FontPalette(crate::FontPalette::Normal),
-    );
-    spec(
-        out,
-        Prop::FontVariantAlternates,
-        Value::FontVariantAlternates(FontVariantAlternates::default()),
-    );
-    spec(
-        out,
-        Prop::FontVariantLigatures,
-        Value::FontVariantLigatures(FontVariantLigatures::default()),
-    );
-    spec(
-        out,
-        Prop::FontVariantNumeric,
-        Value::FontVariantNumeric(FontVariantNumeric::default()),
-    );
-    spec(
-        out,
-        Prop::FontVariantEastAsian,
-        Value::FontVariantEastAsian(FontVariantEastAsian::default()),
-    );
-    spec(
-        out,
-        Prop::FontVariantPosition,
-        Value::FontVariantPosition(FontVariantPosition::Normal),
-    );
-    spec(
-        out,
-        Prop::FontVariantEmoji,
-        Value::FontVariantEmoji(FontVariantEmoji::Normal),
-    );
-    spec(
-        out,
-        Prop::FontFeatureSettings,
-        Value::FontFeatureSettings(Vec::new()),
-    );
-    spec(
-        out,
-        Prop::FontKerning,
-        Value::FontKerning(FontKerning::Auto),
-    );
-    spec(
-        out,
-        Prop::FontStretch,
-        Value::Number(stretch.unwrap_or(100.0)),
-    );
-    spec(
-        out,
-        Prop::FontOpticalSizing,
-        Value::FontOpticalSizing(FontOpticalSizing::Auto),
-    );
-    spec(
-        out,
-        Prop::FontVariationSettings,
-        Value::FontVariationSettings(Vec::new()),
-    );
-    spec(
-        out,
-        Prop::FontSizeAdjust,
-        Value::FontSizeAdjust(FontSizeAdjust::None),
-    );
+    reset_font_longhands(out, stretch);
     Some(())
 }
 
@@ -4884,7 +4983,7 @@ fn parse_flex_basis(toks: &[Token]) -> Option<Value> {
     {
         return Some(Value::FlexBasis(None));
     }
-    if let Some(size @ Value::Size(_)) = parse_size(toks, false, false) {
+    if let Some(size @ Value::Size(_)) = parse_size(toks, false) {
         return Some(size);
     }
     Some(Value::FlexBasis(Some(parse_lpa(toks, false)?)))
@@ -4962,7 +5061,7 @@ fn parse_max(toks: &[Token]) -> Option<Lpa> {
     if let [Token::Ident(i)] = toks {
         return i.eq_ignore_ascii_case("none").then_some(Lpa::Auto);
     }
-    match parse_lpa(toks, false)? {
+    match crate::values::parse_lpa_anchored(toks, false)? {
         Lpa::Auto => None,
         v => Some(v),
     }
@@ -5416,16 +5515,8 @@ pub(crate) fn wide_keyword(t: &Token) -> Option<DeclValue> {
     }
 }
 
-/// Parses the value of `name`. `size_axis` overrides which axis a logical size maps to
-/// (`inline-size` / `block-size`): the physical name it maps to (`width` / `height`) does not
-/// say whether `stretch` is valid, as it depends on the logical axis. `None` uses the physical
-/// property's axis.
-pub(crate) fn parse_property(
-    name: &str,
-    toks: &[Token],
-    out: &mut Out,
-    size_axis: Option<bool>,
-) -> Result<(), String> {
+/// Parses the value of `name`.
+pub(crate) fn parse_property(name: &str, toks: &[Token], out: &mut Out) -> Result<(), String> {
     if name == "all" {
         // Cascade 5 §3.2: `all` takes only a CSS-wide keyword and sets every longhand except
         // `direction` and `unicode-bidi` (and custom properties, which are not longhands here).
@@ -5459,7 +5550,7 @@ pub(crate) fn parse_property(
     }
     let parse = |toks: &[Token]| {
         let mut tmp: Out = Vec::new();
-        parse_specified(name, toks, &mut tmp, size_axis).map(|()| tmp)
+        parse_specified(name, toks, &mut tmp).map(|()| tmp)
     };
     match parse(toks).or_else(|| crate::fold::parse_folded(toks, parse)) {
         Some(values) => {
@@ -5546,12 +5637,7 @@ fn parse_display_pair(toks: &[Token]) -> Option<Display> {
     })
 }
 
-fn parse_specified(
-    name: &str,
-    toks: &[Token],
-    out: &mut Out,
-    size_axis: Option<bool>,
-) -> Option<()> {
+fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
     let one = || if let [t] = toks { Some(t) } else { None };
     let lp_one = |allow_negative: bool| parse_lp(toks, allow_negative);
     match name {
@@ -5763,8 +5849,8 @@ fn parse_specified(
                 [a, j] => (a, j),
                 _ => return None,
             };
-            parse_specified(align, a, out, None)?;
-            parse_specified(justify, j, out, None)?;
+            parse_specified(align, a, out)?;
+            parse_specified(justify, j, out)?;
         }
         "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
             let p = longhands_of(name)?[0];
@@ -6193,19 +6279,15 @@ fn parse_specified(
             Value::FragmentLines(parse_fragment_lines(toks)?),
         ),
         "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" => {
-            let (prop, max, block) = match name {
-                "width" => (Prop::Width, false, false),
-                "height" => (Prop::Height, false, true),
-                "min-width" => (Prop::MinWidth, false, false),
-                "min-height" => (Prop::MinHeight, false, true),
-                "max-width" => (Prop::MaxWidth, true, false),
-                _ => (Prop::MaxHeight, true, true),
+            let (prop, max) = match name {
+                "width" => (Prop::Width, false),
+                "height" => (Prop::Height, false),
+                "min-width" => (Prop::MinWidth, false),
+                "min-height" => (Prop::MinHeight, false),
+                "max-width" => (Prop::MaxWidth, true),
+                _ => (Prop::MaxHeight, true),
             };
-            spec(
-                out,
-                prop,
-                parse_size(toks, max, size_axis.unwrap_or(block))?,
-            );
+            spec(out, prop, parse_size(toks, max)?);
         }
         "box-sizing" => {
             let b = match kw(one()?)?.as_str() {
@@ -7549,7 +7631,7 @@ fn parse_specified(
             spec(out, Prop::DominantBaseline, Value::DominantBaseline(v));
         }
         "list-style-type" => {
-            let t = parse_list_style_type_token(one()?, true)?;
+            let t = parse_list_style_type(toks, true)?;
             spec(out, Prop::ListStyleType, Value::ListStyleType(t));
         }
         "list-style-image" => {
@@ -7770,17 +7852,17 @@ fn parse_specified(
         "counter-reset" => spec(
             out,
             Prop::CounterReset,
-            Value::CounterOps(crate::content::parse_counter_ops(toks, 0)?),
+            Value::CounterOps(crate::content::parse_counter_ops(toks, 0, true)?),
         ),
         "counter-increment" => spec(
             out,
             Prop::CounterIncrement,
-            Value::CounterOps(crate::content::parse_counter_ops(toks, 1)?),
+            Value::CounterOps(crate::content::parse_counter_ops(toks, 1, false)?),
         ),
         "counter-set" => spec(
             out,
             Prop::CounterSet,
-            Value::CounterOps(crate::content::parse_counter_ops(toks, 0)?),
+            Value::CounterOps(crate::content::parse_counter_ops(toks, 0, false)?),
         ),
         "quotes" => spec(
             out,

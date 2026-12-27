@@ -273,9 +273,6 @@ pub(crate) struct PendingValue {
     pub(crate) property: Box<str>,
     /// Side of a logical pair to extract after validating the whole substituted value.
     pub(crate) pair_end: Option<bool>,
-    /// For a logical size whose physical name does not say which axis it maps to (a
-    /// `vertical-rl` `block-size` maps to `width`): whether the value is on the block axis.
-    pub(crate) size_axis: Option<bool>,
     pub(crate) template: VarTemplate,
 }
 
@@ -313,6 +310,12 @@ pub(crate) fn contains_var_env(toks: &[Token]) -> bool {
     toks.iter().any(|t| {
         matches!(t, Token::Function(n) if n.eq_ignore_ascii_case("var") || n.eq_ignore_ascii_case("env"))
     })
+}
+
+/// True when `toks` contain an `if()` function anywhere.
+pub(crate) fn contains_if(toks: &[Token]) -> bool {
+    toks.iter()
+        .any(|t| matches!(t, Token::Function(n) if n.eq_ignore_ascii_case("if")))
 }
 
 /// True when `toks` contain an `attr()` function anywhere.
@@ -2218,7 +2221,7 @@ fn substitute_and_parse(
                 // CSS-wide keywords must stand alone. One invalid side invalidates both.
                 if [a,b].iter().any(|side|matches!(side, [token] if crate::properties::wide_keyword(token).is_some())){return None;}
                 let (selected, other) = if end { (*b, *a) } else { (*a, *b) };
-                parse_property(&pending.property, other, &mut longhands, pending.size_axis).ok()?;
+                parse_property(&pending.property, other, &mut longhands).ok()?;
                 longhands.clear();
                 selected
             }
@@ -2227,13 +2230,7 @@ fn substitute_and_parse(
     } else {
         out.as_slice()
     };
-    parse_property(
-        &pending.property,
-        selected,
-        &mut longhands,
-        pending.size_axis,
-    )
-    .ok()?;
+    parse_property(&pending.property, selected, &mut longhands).ok()?;
     Some(longhands)
 }
 

@@ -59,6 +59,13 @@
 //! Tables (see [`crate::table`]) are formatting-context roots too: a block-level `table` gets its
 //! width from [`BlockLayout::child_flow`] ([`Flow::Table`], auto margins centre it) and its
 //! cells are laid out as [`Flow::Cell`] boxes by the table algorithm.
+//!
+//! Block-level boxes in normal flow use the effective `justify-self` of CSS Box Alignment 3 §6.1:
+//! their own, or the container's `justify-items` when it is `auto`, with `left`, `right`,
+//! `self-start` and `self-end` resolved against the item's and container's directions. A
+//! non-`stretch` alignment gives an `auto` width the shrink-to-fit size and places the box in
+//! the room its margins leave (auto margins take precedence and overflow is allowed unless the
+//! alignment is `safe`). Floats and out-of-flow boxes are not aligned.
 
 use lode_css::{
     AlignItems, AnchorScope, BlockSide, BoxSizing, Clear, ComputedStyle, Direction, Display, Float,
@@ -154,6 +161,9 @@ pub(crate) struct ContainingBlock {
     pub width: f32,
     pub height: Option<f32>,
     pub rtl: bool,
+    /// The containing block's `justify-items` (CSS Box Alignment 3 §6.1), used by its block
+    /// children in normal flow whose `justify-self` is `auto`.
+    pub justify_items: AlignItems,
     /// An ancestor asks to trim the block-start edge of the first formatted line in this box's
     /// subtree (see [`crate::block::trim_start`]).
     pub trim_start: bool,
@@ -2062,9 +2072,21 @@ fn self_alignment(a: Option<AlignItems>, table: bool) -> Option<f32> {
     }
 }
 
-/// The `justify-self` of a block in normal flow, unless it stretches it.
-fn in_flow_align(style: &ComputedStyle) -> Option<AlignItems> {
-    style.justify_self.filter(|&a| a != AlignItems::Stretch)
+/// The effective `justify-self` of a block-level box in normal flow: its own, or its containing
+/// block's `justify-items` when it is `auto`, with `left`, `right`, `self-start` and `self-end`
+/// resolved against the item's and the container's directions (CSS Box Alignment 3 §6.1).
+fn block_justify(style: &ComputedStyle, cb: ContainingBlock) -> AlignItems {
+    let item_rtl = style.direction == lode_css::Direction::Rtl;
+    style
+        .justify_self
+        .unwrap_or(cb.justify_items)
+        .in_direction(item_rtl, cb.rtl)
+}
+
+/// The effective `justify-self` of a block in normal flow, unless it stretches it.
+fn in_flow_align(style: &ComputedStyle, cb: ContainingBlock) -> Option<AlignItems> {
+    let align = block_justify(style, cb);
+    (align != AlignItems::Stretch).then_some(align)
 }
 
 /// Moves an out-of-flow box placed with a `bottom` offset or `auto` margins and an auto height
@@ -2107,7 +2129,7 @@ pub(crate) fn has_anchor_inset(style: &ComputedStyle) -> bool {
 
 /// Whether a sizing, margin or inset property of `style` is an `anchor-size()` function.
 pub(crate) fn has_anchor_size(style: &ComputedStyle) -> bool {
-    let is = |v: &LengthPercentageAuto| matches!(v, LengthPercentageAuto::AnchorSize(_));
+    let is = |v: &LengthPercentageAuto| v.has_anchor_size();
     is(&style.width)
         || is(&style.height)
         || is(&style.min_width)
@@ -2510,6 +2532,8 @@ pub(crate) struct BlockLayout<'a, T> {
     /// Inline box fragments this layout pass may still create
     /// ([`crate::inline::MAX_INLINE_BOX_FRAGMENTS`]).
     pub inline_box_budget: Cell<usize>,
+    /// The number of the box generation that made the boxes, when they are kept.
+    pub pass: u32,
     /// Out-of-flow boxes laid out so far (against [`MAX_ABS_BOXES`]).
     pub abs_count: Cell<usize>,
     /// Anchor search work left in this layout pass (against [`MAX_ANCHOR_WORK`]).
@@ -2567,7 +2591,7 @@ pub(crate) fn resolve_margin(v: &LengthPercentageAuto, base: f32) -> Option<f32>
     match *v {
         LengthPercentageAuto::Px(px) => Some(finite(px)),
         LengthPercentageAuto::Percent(p) => Some(finite(p / 100.0 * base)),
-        LengthPercentageAuto::Calc(ref c) => Some(finite(c.resolve(base))),
+        LengthPercentageAuto::Calc(ref c) => resolve_calc_px(c, Some(base)),
         // `anchor()` is not valid in margins; resolve its fallback if one is present.
         LengthPercentageAuto::Anchor(ref a) => a
             .fallback
@@ -2583,6 +2607,20 @@ pub(crate) fn resolve_margin(v: &LengthPercentageAuto, base: f32) -> Option<f32>
         ),
         LengthPercentageAuto::Auto => None,
     }
+}
+
+/// A `calc()` in px against `base`; an `anchor-size()` term inside it is unresolvable here
+/// and uses its fallback, else `0`.
+fn resolve_calc_px(c: &lode_css::Calc, base: Option<f32>) -> Option<f32> {
+    if c.has_anchors() {
+        return match c.resolve_with_fallbacks(base) {
+            LengthPercentageAuto::Px(p) => Some(finite(p)),
+            LengthPercentageAuto::Percent(p) => base.map(|b| finite(p / 100.0 * b)),
+            LengthPercentageAuto::Calc(c) => base.map(|b| finite(c.resolve(b))),
+            _ => None,
+        };
+    }
+    base.map(|b| finite(c.resolve(b)))
 }
 
 /// The fallback of an `anchor()` or `anchor-size()` value (a `<length-percentage>`, never
@@ -2603,7 +2641,7 @@ pub(crate) fn resolve_size(v: &LengthPercentageAuto, base: Option<f32>) -> Optio
         LengthPercentageAuto::Px(px) => Some(non_negative(px)),
         LengthPercentageAuto::Percent(p) => base.map(|b| non_negative(p / 100.0 * b)),
         // Like a percentage, a calc() with one is `auto` when the basis is unknown.
-        LengthPercentageAuto::Calc(ref c) => base.map(|b| non_negative(c.resolve(b))),
+        LengthPercentageAuto::Calc(ref c) => resolve_calc_px(c, base).map(non_negative),
         // Unresolvable outside an absolutely positioned box's layout: the fallback applies,
         // else the initial value (`auto`; CSS Anchor Positioning 1 §5.1.1).
         LengthPercentageAuto::Anchor(ref a) => {
@@ -2667,14 +2705,17 @@ pub(crate) fn lp_to_lpa(v: &LengthPercentage) -> LengthPercentageAuto {
 /// An intrinsic size keyword as a content-box width (CSS Box Sizing 3 §2.1; `c` is the content
 /// box's min-/max-content width, which already excludes padding and border, so `box-sizing` only
 /// matters for the `L` of `fit-content(L)`). `avail` is the space left in the containing block
-/// for `fit-content`; without one (intrinsic contributions) it and `fit-content(%)` against an
-/// unknown `base` act as `auto` (`None`).
+/// for `fit-content` and `stretch`; without one (intrinsic contributions) they and percentages
+/// against an unknown `base` act as `auto` (`None`). `margins` is the resolved left and right
+/// margin of the box, taken off the `stretch(L)` argument (CSS Box Sizing 4 §4.2: `box-sizing`
+/// does not change the stretch-fit size).
 pub(crate) fn keyword_width(
     kw: &SizeKeyword,
     c: Intrinsic,
     avail: Option<f32>,
     base: Option<f32>,
     edges: f32,
+    margins: f32,
     sizing: BoxSizing,
 ) -> Option<f32> {
     let fit = |limit: f32| finite(c.max.min(c.min.max(limit)));
@@ -2689,10 +2730,23 @@ pub(crate) fn keyword_width(
             content_size(&lp_to_lpa(l), base, edges, sizing).unwrap_or(0.0)
         )),
         SizeKeyword::Stretch => avail.map(|a| non_negative(finite(a))),
-        // The parser rejects it on this axis.
-        SizeKeyword::StretchLp(_) => None,
+        SizeKeyword::StretchLp(l) => stretch_lp_width(l, base, edges, margins),
         SizeKeyword::CalcSize(cs) => calc_size_width(cs, c, avail, base, edges, sizing, 0),
     }
+}
+
+/// `stretch(<length-percentage>)` as a content-box width: the argument (a percentage of the
+/// containing block width `base`), less the resolved `margins` and box `edges`, floored at
+/// zero (CSS Box Sizing 4 §4.2). `None` when a percentage has no containing block width to
+/// resolve against.
+pub(crate) fn stretch_lp_width(
+    l: &LengthPercentage,
+    cbw: Option<f32>,
+    edges: f32,
+    margins: f32,
+) -> Option<f32> {
+    let size = content_size(&lp_to_lpa(l), cbw, 0.0, BoxSizing::ContentBox)?;
+    Some(non_negative(finite(size - margins - edges)))
 }
 
 /// A `calc-size()` as a content-box width (CSS Values 5 §10.5): the basis is the keyword
@@ -2746,10 +2800,11 @@ pub(crate) fn width_sizes(
     edges: f32,
     avail: Option<f32>,
     c: Option<Intrinsic>,
+    margins: f32,
 ) -> WidthSizes {
     let one = |v: LengthPercentageAuto, kw: &SizeKeyword| match (kw, c) {
         (SizeKeyword::None, _) => content_size(&v, base, edges, style.box_sizing),
-        (kw, Some(c)) => keyword_width(kw, c, avail, base, edges, style.box_sizing),
+        (kw, Some(c)) => keyword_width(kw, c, avail, base, edges, margins, style.box_sizing),
         (_, None) => None,
     };
     let k = &style.size_keywords;
@@ -2927,7 +2982,8 @@ fn horizontal(
     let edges = pl + pr + bl + br;
     // `fit-content` fills the space left by the margins (auto ones count 0).
     let avail = non_negative(cbw - edges - ml.unwrap_or(0.0) - mr.unwrap_or(0.0));
-    let mut sizes = width_sizes(style, Some(cbw), edges, Some(avail), intr);
+    let margins = ml.unwrap_or(0.0) + mr.unwrap_or(0.0);
+    let mut sizes = width_sizes(style, Some(cbw), edges, Some(avail), intr, margins);
     // `aspect-ratio` with an auto width and a definite height: the width follows from the ratio
     // (CSS Box Sizing 4 §5.1), also for a block-level box in normal flow.
     if sizes.width.is_none()
@@ -2972,7 +3028,7 @@ fn horizontal(
     let (width, mut l, mut r) = solved;
     // `justify-self` places the box in the room its margins leave, and lets it hang out when there
     // is none (CSS Box Alignment 3 §6.1). An auto margin takes the room first.
-    if let Some(align) = in_flow_align(style)
+    if let Some(align) = in_flow_align(style, cb)
         && let (Some(ml), Some(mr)) = (ml, mr)
     {
         let free = finite(cbw - edges - width - ml - mr);
@@ -3208,6 +3264,7 @@ fn float_width<T: TextSystem>(
             .size_keywords
             .any()
             .then(|| engine.box_intrinsic(child)),
+        margins,
     );
     // A replaced element's width follows the replaced sizing rules (CSS 2.2 §10.3.2).
     if let Some(r) = child.replaced() {
@@ -3544,7 +3601,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             && !matches!(st.height, LengthPercentageAuto::Auto)
             && !st.overflow_x.is_scrollable()
             && !st.overflow_y.is_scrollable();
-        let fits = matches!(flow, Flow::Normal) && self.fits_content(b);
+        let fits = matches!(flow, Flow::Normal) && self.fits_content(b, cb);
         let intr = if ratio_min && matches!(flow, Flow::Normal) {
             // The cached width includes the ratio itself. Measure this box
             // without transfer, retaining normal caching on its descendants.
@@ -4091,6 +4148,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: g.h.width,
             height: self.percent_base(b, g),
             rtl: self.style_of(b).direction == lode_css::Direction::Rtl,
+            justify_items: self.style_of(b).justify_items,
             trim_start: false,
             trim_end: false,
         };
@@ -4536,10 +4594,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             resolve_margin(&style.margin.right, cb.width).unwrap_or(0.0),
         );
         let margins = ml + mr;
-        let sizes = width_sizes(style, Some(cb.width), edges, None, None);
+        let sizes = width_sizes(style, Some(cb.width), edges, None, None, margins);
         let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
         let own = || {
-            self.fits_content(child)
+            self.fits_content(child, cb)
                 .then(|| self.content_intrinsic(child).max)
         };
         let mut fixed = (sizes.width.or_else(own)).map(|w| clamp_size(w, limits));
@@ -4578,6 +4636,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     width: room + tl + tr,
                     height: cb.height,
                     rtl: cb.rtl,
+                    justify_items: cb.justify_items,
                     trim_start: cb.trim_start,
                     trim_end: cb.trim_end,
                 };
@@ -4738,6 +4797,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: g.h.width,
             height: self.percent_base(b, g),
             rtl: self.style_of(b).direction == lode_css::Direction::Rtl,
+            justify_items: AlignItems::Stretch,
             trim_start: false,
             trim_end: false,
         }
@@ -5292,11 +5352,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// Whether an `auto` width of the block-level box `b` is its `fit-content` width: that of a
     /// form control is, unlike that of other blocks (HTML §15.5.1), and that of a box which
     /// `justify-self` places.
-    pub(crate) fn fits_content(&self, b: &BoxNode) -> bool {
+    pub(crate) fn fits_content(&self, b: &BoxNode, cb: ContainingBlock) -> bool {
         let style = self.style_of(b);
         matches!(style.width, LengthPercentageAuto::Auto)
             && style.size_keywords.width == SizeKeyword::None
-            && (self.is_form_control(b) || in_flow_align(&style).is_some())
+            && (self.is_form_control(b) || in_flow_align(&style, cb).is_some())
     }
 
     /// Whether `b` scrolls, so that it has no automatic minimum size (CSS Flexbox 1 §4.5, CSS
@@ -5942,7 +6002,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// `style` against the anchors of this containing block (CSS Anchor Positioning 1 §5.1),
     /// returning a copy with each replaced by its length, its fallback, or the property's
     /// initial value (`auto` for sizes, margins' `0` for margins, `auto` for insets) when it
-    /// has no fallback. `None` when `style` has no `anchor-size()`.
+    /// has no fallback. An `anchor-size()` inside a math function has its term replaced,
+    /// using its fallback (else `0`) when the anchor is missing. `None` when `style` has no
+    /// `anchor-size()`.
+    #[allow(clippy::too_many_arguments)]
     fn resolved_anchor_sizes(
         &self,
         style: &ComputedStyle,
@@ -5950,55 +6013,87 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         anchors: Option<&AnchorIndex>,
         pos_node: Option<NodeId>,
         pos_order: u32,
+        cbw: f32,
+        cbh: f32,
     ) -> Option<ComputedStyle> {
         if !has_anchor_size(style) {
             return None;
         }
         let mut s = style.clone();
-        let resolve =
-            |v: &LengthPercentageAuto, axis: AnchorAxis, initial| -> LengthPercentageAuto {
-                let LengthPercentageAuto::AnchorSize(a) = v else {
-                    return v.clone();
-                };
-                match self.resolve_anchor_size(a, axis, owner, anchors, pos_node, pos_order, style)
-                {
-                    Some(px) => LengthPercentageAuto::Px(px),
-                    None => a.fallback.clone().unwrap_or(initial),
+        let resolve = |v: &LengthPercentageAuto,
+                       axis: AnchorAxis,
+                       base: f32,
+                       initial: LengthPercentageAuto|
+         -> LengthPercentageAuto {
+            match v {
+                LengthPercentageAuto::AnchorSize(a) => {
+                    match self
+                        .resolve_anchor_size(a, axis, owner, anchors, pos_node, pos_order, style)
+                    {
+                        Some(px) => LengthPercentageAuto::Px(px),
+                        None => a.fallback.clone().unwrap_or(initial),
+                    }
                 }
-            };
+                LengthPercentageAuto::Calc(c) if c.has_anchors() => {
+                    let terms: Vec<(f32, f32)> = c
+                        .anchors
+                        .iter()
+                        .map(|a| {
+                            match self.resolve_anchor_size(
+                                a, axis, owner, anchors, pos_node, pos_order, style,
+                            ) {
+                                Some(px) => (px, 0.0),
+                                None => lode_css::AnchorSizeFunction::fallback_term(
+                                    a.fallback.as_ref(),
+                                    Some(base),
+                                ),
+                            }
+                        })
+                        .collect();
+                    c.with_anchor_terms(&terms)
+                }
+                other => other.clone(),
+            }
+        };
         let zero = || LengthPercentageAuto::Px(0.0);
-        s.margin.top = resolve(&style.margin.top, AnchorAxis::Vertical, zero());
-        s.margin.right = resolve(&style.margin.right, AnchorAxis::Horizontal, zero());
-        s.margin.bottom = resolve(&style.margin.bottom, AnchorAxis::Vertical, zero());
-        s.margin.left = resolve(&style.margin.left, AnchorAxis::Horizontal, zero());
+        s.margin.top = resolve(&style.margin.top, AnchorAxis::Vertical, cbw, zero());
+        s.margin.right = resolve(&style.margin.right, AnchorAxis::Horizontal, cbw, zero());
+        s.margin.bottom = resolve(&style.margin.bottom, AnchorAxis::Vertical, cbw, zero());
+        s.margin.left = resolve(&style.margin.left, AnchorAxis::Horizontal, cbw, zero());
         s.width = resolve(
             &style.width,
             AnchorAxis::Horizontal,
+            cbw,
             LengthPercentageAuto::Auto,
         );
         s.height = resolve(
             &style.height,
             AnchorAxis::Vertical,
+            cbh,
             LengthPercentageAuto::Auto,
         );
         s.min_width = resolve(
             &style.min_width,
             AnchorAxis::Horizontal,
+            cbw,
             LengthPercentageAuto::Auto,
         );
         s.max_width = resolve(
             &style.max_width,
             AnchorAxis::Horizontal,
+            cbw,
             LengthPercentageAuto::Auto,
         );
         s.min_height = resolve(
             &style.min_height,
             AnchorAxis::Vertical,
+            cbh,
             LengthPercentageAuto::Auto,
         );
         s.max_height = resolve(
             &style.max_height,
             AnchorAxis::Vertical,
+            cbh,
             LengthPercentageAuto::Auto,
         );
         // Inset properties take `anchor-size()` too (CSS Anchor Positioning 1 §5.1); an
@@ -6007,21 +6102,25 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         s.inset.top = resolve(
             &style.inset.top,
             AnchorAxis::Vertical,
+            cbh,
             LengthPercentageAuto::Auto,
         );
         s.inset.right = resolve(
             &style.inset.right,
             AnchorAxis::Horizontal,
+            cbw,
             LengthPercentageAuto::Auto,
         );
         s.inset.bottom = resolve(
             &style.inset.bottom,
             AnchorAxis::Vertical,
+            cbh,
             LengthPercentageAuto::Auto,
         );
         s.inset.left = resolve(
             &style.inset.left,
             AnchorAxis::Horizontal,
+            cbw,
             LengthPercentageAuto::Auto,
         );
         Some(s)
@@ -6043,7 +6142,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let pos_order = p.node.order.key;
         let pa = self.resolve_position_area(own, cb, owner, anchors, pos_node, pos_order);
         let cb = pa.as_ref().map_or(cb, |a| a.rect);
-        let resolved = self.resolved_anchor_sizes(own, owner, anchors, pos_node, pos_order);
+        let resolved = self.resolved_anchor_sizes(
+            own,
+            owner,
+            anchors,
+            pos_node,
+            pos_order,
+            non_negative(cb.width),
+            non_negative(cb.height),
+        );
         let style: &ComputedStyle = match &resolved {
             Some(s) => s,
             None => own,
@@ -6222,17 +6329,22 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 (None, None) => static_room.unwrap_or(cbw - static_left) - rest,
             })
         };
+        let abs_margins = ml.unwrap_or(0.0) + mr.unwrap_or(0.0);
         let keyword = |kw: &SizeKeyword| {
-            intrinsic.and_then(|c| {
-                keyword_width(
-                    kw,
-                    c,
-                    Some(keyword_avail()),
-                    Some(cbw),
-                    hedges,
-                    style.box_sizing,
-                )
-            })
+            // The stretch-fit keywords do not use the content measure.
+            let c = match kw {
+                SizeKeyword::Stretch | SizeKeyword::StretchLp(_) => Intrinsic::default(),
+                _ => intrinsic?,
+            };
+            keyword_width(
+                kw,
+                c,
+                Some(keyword_avail()),
+                Some(cbw),
+                hedges,
+                abs_margins,
+                style.box_sizing,
+            )
         };
         let width_value = wsz(&style.width).or_else(|| keyword(&k.width));
         let shrink = |available: f32| {
@@ -6439,6 +6551,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: cbw,
             height: Some(cbh),
             rtl: false,
+            justify_items: AlignItems::Stretch,
             trim_start: false,
             trim_end: false,
         };
@@ -6509,7 +6622,7 @@ pub(crate) fn resolve_inset(v: &LengthPercentageAuto, base: Option<f32>) -> Opti
     match *v {
         LengthPercentageAuto::Px(px) => Some(finite(px)),
         LengthPercentageAuto::Percent(p) => base.map(|b| finite(p / 100.0 * b)),
-        LengthPercentageAuto::Calc(ref c) => base.map(|b| finite(c.resolve(b))),
+        LengthPercentageAuto::Calc(ref c) => resolve_calc_px(c, base),
         // Where no anchor context is available (a relatively positioned or sticky box, a
         // containing block established by an inline, or a box that is not absolutely
         // positioned), `anchor()` is unresolvable: its fallback applies, else it is `auto`

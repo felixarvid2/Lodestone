@@ -1243,6 +1243,7 @@ impl<'c> JsCtx<'c> {
         };
         micro.begin(deadline);
         let r = self.on_base(run_jobs).and_then(|r| r);
+        micro.end();
         let job = micro.take_error();
         if r.is_err() && self.checkpoint_job.is_none() {
             self.checkpoint_job = job;

@@ -51,6 +51,7 @@ fn tags_of(name: &str) -> &'static str {
         "HTMLTableElement" => "table",
         "HTMLTableRowElement" => "tr",
         "HTMLTableSectionElement" => "thead tbody tfoot",
+        "HTMLTemplateElement" => "template",
         "HTMLTextAreaElement" => "textarea",
         _ => idl::HTML
             .iter()
@@ -487,7 +488,8 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
     })?;
     super::shadow::install(ctx);
     let template = define(ctx, "HTMLTemplateElement", Some(&html_element), |b| {
-        super::getter(b, "content", tree::template_content)
+        super::getter(b, "content", tree::template_content);
+        idl::members(b, "HTMLTemplateElement", tags_of("HTMLTemplateElement"));
     })?;
     let attributes = super::traversal::install(ctx, &element.proto, &document.proto)?;
     let doctype = define(ctx, "DocumentType", Some(&node), tree::child_node_members)?;

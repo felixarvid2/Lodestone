@@ -1274,6 +1274,8 @@ fn pseudo_element_at(toks: &[Token], pos: usize) -> Option<(PseudoElement, usize
         "placeholder" if len == 3 => Some((PseudoElement::Placeholder, len)),
         // `::details-content` (CSS Pseudo-Elements 4 §3.3): the content slot of `<details>`.
         "details-content" if len == 3 => Some((PseudoElement::DetailsContent, len)),
+        // `::file-selector-button` (CSS Pseudo-Elements 4 §3.5): the button of a file input.
+        "file-selector-button" if len == 3 => Some((PseudoElement::FileSelectorButton, len)),
         _ => None,
     }
 }
@@ -1309,7 +1311,6 @@ fn unrendered_at(toks: &[Token], pos: usize) -> Option<usize> {
             "checkmark"
                 | "column"
                 | "cue"
-                | "file-selector-button"
                 | "grammar-error"
                 | "picker-icon"
                 | "scroll-marker"
@@ -2933,6 +2934,27 @@ fn parse_complex_counted(
             pos = end;
             if let Some(last) = parts.last_mut() {
                 last.compound.pseudos.push(Pseudo::State(State::Never));
+            }
+        }
+        // User action pseudo-classes may follow a pseudo-element (Selectors 4 §3.6.4). Only
+        // `::file-selector-button` currently accepts them; they are matched against the
+        // originating input's state, since the button is drawn inside the input's box.
+        if pe == PseudoElement::FileSelectorButton {
+            while let (Some(Token::Colon), Some(Token::Ident(name))) =
+                (toks.get(pos), toks.get(pos + 1))
+            {
+                let state = match name.to_ascii_lowercase().as_str() {
+                    "hover" => State::Hover,
+                    "active" => State::Active,
+                    "focus" => State::Focus,
+                    "focus-visible" => State::FocusVisible,
+                    "focus-within" => State::FocusWithin,
+                    _ => break,
+                };
+                if let Some(last) = parts.last_mut() {
+                    last.compound.pseudos.push(Pseudo::State(state));
+                }
+                pos += 2;
             }
         }
         if pos < toks.len() {
@@ -5631,6 +5653,34 @@ mod tests {
             Some(PseudoElement::Placeholder)
         );
         assert_eq!(pe("::placeholder"), Some(PseudoElement::Placeholder));
+        assert_eq!(
+            pe("input::file-selector-button"),
+            Some(PseudoElement::FileSelectorButton)
+        );
+        assert_eq!(
+            pe("::FILE-SELECTOR-BUTTON"),
+            Some(PseudoElement::FileSelectorButton)
+        );
+        // User action pseudo-classes may follow it and stay on the originating element.
+        assert_eq!(
+            pe("input::file-selector-button:hover"),
+            Some(PseudoElement::FileSelectorButton)
+        );
+        assert_eq!(
+            pe("input::file-selector-button:focus-visible"),
+            Some(PseudoElement::FileSelectorButton)
+        );
+        for state in ["hover", "active", "focus", "focus-visible", "focus-within"] {
+            let s = parse(&format!("input::file-selector-button:{state}")).unwrap();
+            assert!(
+                s[0].parts[0]
+                    .compound
+                    .pseudos
+                    .iter()
+                    .any(|p| matches!(p, Pseudo::State(_))),
+                "{state}"
+            );
+        }
         assert!(parse("p:selection").is_err());
         assert!(parse("p::selection b").is_err());
         assert_eq!(pe("LI::MARKER"), Some(PseudoElement::Marker));
@@ -5680,6 +5730,16 @@ mod tests {
             "p:::before",
             "p:placeholder",
             "p:PLACEHOLDER",
+            "p:file-selector-button",
+            "p::file-selector-button b",
+            "p::file-selector-button.x",
+            "p::file-selector-button[a]",
+            "p::file-selector-button::before",
+            "p::file-selector-button:hover b",
+            "p::file-selector-button:first-child",
+            "p::file-selector-button:hover:first-child",
+            "p::file-selector-button:hover:hover::after",
+            "p::file-selector-button(1)",
             "p::placeholder b",
             "p::placeholder:hover",
             "p::placeholder::before",
@@ -5737,6 +5797,8 @@ mod tests {
         assert_eq!(spec("p::first-line"), (0, 0, 2));
         assert_eq!(spec(".a:first-line"), (0, 1, 1));
         assert_eq!(spec("#a li.b::marker"), (1, 1, 2));
+        assert_eq!(spec("input::file-selector-button"), (0, 0, 2));
+        assert_eq!(spec("input::file-selector-button:hover"), (0, 1, 2));
     }
 
     #[test]

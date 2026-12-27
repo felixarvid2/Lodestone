@@ -5879,23 +5879,340 @@ that grows past about 800 changed lines.
   computed text properties, the UA sheet greys `optgroup:disabled`, and list-box hit testing
   and keyboard selection skip label rows. Tests in `lode-dom/src/forms.rs`,
   `lode-layout/src/tests/forms.rs` and `lodestone/tests/form_optgroup_labels.rs`.
-- [ ] `dirname` form submission entries
+- [x] `dirname` form submission entries
   A text field or textarea with a non-empty `dirname` attribute contributes an extra
   `dirname=<ltr|rtl>` entry to the entry list, from the control's computed direction, for GET
   and POST (urlencoded, text/plain and multipart) in page and frame documents, within the
   existing entry-count and size caps; tests in `lode-dom` and `lodestone`.
-- [ ] Visual-line caret movement in textareas
+  Done: `lode_dom::forms::entry_list` and `entry_list_with_files` take a direction lookup and
+  append the `dirname` entry (`TextDirection::Ltr` / `Rtl`) right after a named text field or
+  textarea's own entry, within the existing `MAX_FORM_CONTROLS` and byte caps, skipping empty
+  `dirname`, unnamed fields and non-text controls; `html_direction` and `submitted_dirname`
+  serve callers without computed styles. The view reads computed `direction` from page and
+  frame styles (with `dir` attributes as fallback), and script-planned submissions use HTML
+  directionality; the script `FormData` snapshot includes `dirname` entries too. Tests in
+  `lode-dom/src/forms.rs`, `lodestone/tests/form_submission.rs` and `form_frames.rs`.
+- [x] Visual-line caret movement in textareas
   ArrowUp and ArrowDown in a focused textarea move the caret along the laid-out wrapped lines
   (keeping the preferred column) instead of newline-separated lines, including with soft
   wraps, preserved newlines and Shift selection, in page and frame documents; tests in
   `lodestone`.
-- [ ] Auto-scroll while dragging a selection in a text field or textarea
+  Done: `forms::visual_target` maps the caret's character offset to the control's laid-out
+  visual lines and picks the grapheme cluster boundary nearest the preferred x, keeping that
+  x across consecutive vertical moves (including when a shorter line clamps the caret); a
+  rendering flush makes the layout current for page and frame documents, boundary moves go to
+  the start or end of the value, and Shift keeps the anchor while extending. Tests in
+  `lodestone/tests/form_selection.rs` and `iframe_input.rs`.
+- [x] Auto-scroll while dragging a selection in a text field or textarea
   A primary drag whose pointer leaves the content box scrolls the field's scroll container
   toward the pointer and moves the selection to the nearest visible grapheme boundary, bounded
   per pointer move and frame, in page and frame documents; tests for horizontal fields and
   vertical textareas, with the caps recorded in `docs/SECURITY_MODEL.md`.
-- [ ] `<meta name="theme-color">`
+  Done: a primary drag in a text field or textarea now also works in frame documents; a pointer
+  outside the content box clamps the caret to the nearest visible grapheme boundary through
+  `forms::field_content_rect` / `clamp_to_rect` and arms a frame-driven auto-scroll in
+  `View::field_drag_tick` that moves the field's scroll container toward the pointer by at most
+  `forms::MAX_FIELD_SCROLL_STEP` (16) CSS px per frame with no catch-up. Frame drags store the
+  frame origin at the press so a pointer outside the frame still maps to its field; release,
+  pointer leave, hide, focus loss and the scroll end stop it. Tests in
+  `lodestone/tests/form_selection.rs` and `iframe_input.rs`; caps in `docs/SECURITY_MODEL.md`.
+- [x] `<meta name="theme-color">`
   Parse the first valid `<meta name="theme-color">` (a CSS colour, with an optional `media`
   query that matches the current media) and report it to the embedder through a new
   `ViewEvent` when it changes at load or on a mutation, with a matching `View::theme_color()`
   reader; tests for parsing, media, mutations and page documents, and the features table.
+  Done: `theme_color::pick` takes the first `<meta name=theme-color>` outside `<template>` contents
+  in the page document whose `content` is a valid CSS colour (bounded declaration grammar, at most
+  1024 bytes) and whose optional `media` query matches the viewport and environment; `Color` is
+  re-exported and `ViewEvent::ThemeColorChanged { nav, color }` reports changes at a commit, on
+  mutations of nodes or `name`/`content`/`media`, and on viewport, zoom or safe-area changes that
+  flip a query; `View::theme_color()` reads the current colour. Tests in
+  `lodestone/tests/theme_color.rs` and `lode-fuzz/tests/regressions.rs`; caps in
+  `docs/SECURITY_MODEL.md`.
+
+## CSS, layout and paint, part 36
+
+Ten tasks for the DeepSeek agent drawn from the gaps recorded in `docs/ENGINE_ROADMAP.md` (the
+feature status entries and next steps). The rules of part 28 apply: parsing and computed-value
+tests in `lode-css`, layout or pixel tests where the feature draws, a robustness test for every
+new parser path, bounded work with any new caps in `docs/SECURITY_MODEL.md`, an entry in
+`docs/features.toml`, and a plain note of what is not supported instead of a stub. Split a task
+that grows past about 800 changed lines.
+
+- [x] `if()` in generated `content` (CSS Values 5)
+  Make `content` accept `if()` substitution: parse the chosen branch's tokens as a content list
+  at computed-value time (with its `style()`/`media()`/`supports()` conditions, nesting, `var()`
+  and untyped `attr()` still lazy), keep malformed conditions invalid at parse time, and leave
+  token/branch/depth caps in place. Tests in `lode-css` and `lodestone` (including an incremental update and a robustness
+  case), updating the `if()` docs and feature note.
+  Done: `content` values containing `if()` now take the existing substitution-template path in
+  `physical_declarations` (`lode-css/src/custom.rs` `contains_if`, `parser.rs`); the selected
+  branch is parsed by the `content` parser at computed-value time, untyped `attr(name)` stays
+  lazy, a missing branch is invalid at computed-value time, and `@supports (content: if(...))`
+  holds. Tests in `lode-css/tests/if_function.rs`, `lodestone/tests/generated_content.rs` and
+  `incremental_relayout.rs`; roadmap and `features.toml` updated.
+- [x] `@property` literal keyword syntax components
+  Accept literal identifier components in `@property` `syntax` strings (`auto | <length>`,
+  `none | auto`, with `+` and `#` multipliers) per CSS Properties and Values API 1 §2.1: match
+  identifiers ASCII case-insensitively, validate initial values and computed values, reject
+  malformed syntax and CSS-wide keyword components, and keep the existing rule and token caps.
+  Tests in `lode-css` and through `lodestone`, updating the `@property` docs and feature note.
+  Done: `crates/lode-css/src/registered.rs` parses keyword components as lowercase keywords
+  (rejecting CSS-wide keywords and `default`, malformed identifiers and stray whitespace),
+  matches them ASCII case-insensitively in `compute`/`compute_one` and computes the lowercase
+  keyword, with `+`/`#` lists and the existing caps unchanged; tests in `registered.rs`,
+  `lode-css/tests/property_rule.rs` and `lodestone/tests/property_rule.rs`, plus roadmap,
+  security model and `features.toml` notes.
+- [x] Block containers: `justify-items` and direction-aware `justify-self` sides
+  In normal flow, apply the container's `justify-items` to block children whose `justify-self`
+  is `auto`, and resolve `justify-self`'s `left`, `right`, `self-start` and `self-end` against
+  the container's and item's directions (CSS Box Alignment 3 §6.1), including shrink-to-fit
+  widths when the effective alignment is not `stretch`, auto margins and overflow; floats stay
+  unaligned as before. Tests in `lode-layout` and `lodestone` for both directions, explicit and
+  auto widths, auto margins and the initial value; update docs and the feature note.
+  Done: `ContainingBlock` carries the container's `justify-items`, and normal-flow block
+  children resolve `auto` `justify-self`, `left`/`right` and `self-start`/`self-end` against both
+  directions before placement; a non-`stretch` effective alignment gives an `auto` width the
+  shrink-to-fit size, auto margins take precedence, overflow follows `safe`/`unsafe`, floats and
+  out-of-flow boxes stay unaligned. Tests in `lode-layout` (`block_alignment.rs`) and `lodestone`
+  (`cssom.rs`) cover both directions, explicit and auto widths, auto margins, overflow and the
+  initial value, plus the `features.toml`, roadmap and README notes.
+- [x] `::file-selector-button` for `<input type=file>`
+  Support the `::file-selector-button` pseudo-element (CSS Pseudo-Elements 4): match it on file
+  inputs, cascade the properties that apply to it (font, color, background, border, padding,
+  border-radius and the other box properties), keep the UA default look and disabled state, and
+  expose it to `getComputedStyle`. Tests in `lode-css`, `lode-layout`, `lode-paint` and
+  `lodestone` for author styles, pseudo-classes, incremental restyle and other elements,
+  with bounded matching; update docs and the feature note.
+  Done: `PseudoElement::FileSelectorButton` has its own selector bucket and cascade pass on
+  HTML file inputs (inheriting from the input, with variables and custom properties), the UA
+  sheet carries the default and disabled button rules, trailing user action pseudo-classes
+  match the input's state, layout builds the button from the pseudo style (hidden by
+  `display: none`, default look when no style exists), `getComputedStyle` reads it, and tests
+  cover cascade, layout, paint, hover, incremental restyle and hostile selectors.
+- [x] `path()` in `clip-path` and `shape-outside`
+  Accept `path()` with the SVG path grammar (absolute and relative move/line/horizontal/vertical
+  curve/smooth/quadratic/arc/close commands, implicit repeats, exponents) in `clip-path` and
+  `shape-outside` (CSS Shapes 1 §3.1, CSS Masking 1 §5), flatten it with the existing bounded
+  shape flattener and apply it to painting, hit testing and float exclusions under the existing
+  point limits; `url()`, `rect()`, `xywh()` and the SVG geometry boxes stay unsupported. Tests
+  for parsing, serialization, paint, hit tests and hostile path data; update docs and the
+  feature note.
+  Done: `path([nonzero|evenodd,]? <string>)` parses the SVG path grammar (`M`/`L`/`H`/`V`/`C`/`S`/
+  `Q`/`T`/`A`/`Z` in absolute and relative forms, implicit repeats, packed arc flags, exponents,
+  and a trailing decimal point) in both properties, with `S`/`T` reflecting only a matching cubic
+  or quadratic predecessor and otherwise using the current point as the control. It becomes the
+  equivalent `shape()` commands in px with the same fill rule (at most `MAX_SHAPE_COMMANDS` 1024
+  commands; more is invalid), so it computes and serializes as `shape()`, paints and hit tests
+  through the existing anti-aliased path mask under the 65 536-point paint cap, and drives float
+  exclusions through `flatten_shape` under the existing 1024-point budget. `rect()`, `xywh()` and
+  the SVG geometry boxes were already accepted and are now documented; `url()` stays invalid on
+  CSS boxes. Tests in `lode-css` (parsing, reflection, caps, serialization, `@supports`, hostile
+  data), `lode-layout` (float exclusion and point budget) and `lodestone` (paint, hit testing,
+  even-odd, arcs, float wrapping, hostile path data); roadmap, security model, README and feature
+  notes updated.
+- [x] `anchor-size()` inside `calc()`, `min()`, `max()` and `clamp()`
+  Allow `anchor-size()` terms inside the math functions in the sizing, margin and inset
+  properties CSS Anchor Positioning 1 §5.1 permits, resolving them against the chosen anchor
+  box during layout with the existing anchor work budgets and a fallback when the anchor is
+  missing or the work budget is spent. Tests in `lode-css`, `lode-layout` and `lodestone` for
+  each function, missing anchors, cycles and caps; update docs and the feature note.
+  Done: `parse_math_with_anchor_size` accepts `anchor-size()` as a term inside `calc()`, `min()`,
+  `max()` and `clamp()` in the sizing, margin and inset properties (at most `MAX_CALC_ANCHORS`
+  8 terms per math function); the coefficients are carried in `Linear`/`Calc::anchors` and
+  layout resolves each term with the existing anchor lookup and work budget, using the term's
+  fallback (else `0`) when the anchor is missing, out of scope or the budget is spent.
+  `anchor-size()` as a fallback argument stays unsupported. Tests in `lode-css/tests/anchor.rs`,
+  `lode-layout/src/tests/anchor.rs` and `lodestone/tests/anchor_position.rs`; docs, security
+  model, README and `features.toml` updated.
+- [x] `stretch` and `stretch()` on the inline-size properties
+  Accept `stretch` and `stretch(<length-percentage>)` on `width`, `min-width`, `max-width`,
+  `inline-size`, `min-inline-size` and `max-inline-size` (CSS Box Sizing 3 §3.2, Box Sizing 4
+  §4.2): the stretch-fit size is the containing block's width minus margins and box edges, a
+  percentage resolves against the containing block, floors and caps work as on the block axis,
+  and boxes without a definite containing block width keep `auto`; vertical writing modes stay
+  documented. Tests in `lode-css`, `lode-layout` and `lodestone`; update docs and the feature
+  note.
+  Done (wave 62): `stretch()` now parses on both axes (the axis-only `size_axis` plumbing is
+  gone), and layout resolves it as the argument (a percentage of the containing block width)
+  minus margins and box edges, floored at zero, in `keyword_width` and `replaced`, `table`,
+  `inline-block`, flex, grid, out-of-flow and intrinsic paths; `stretch` and percentage
+  `stretch()` stay `auto` without a definite containing block width, length arguments resolve,
+  and min/max width floors and caps work as on the block axis. Tests in `lode-css/tests/css.rs`,
+  `lode-css/tests/logical.rs`, `lode-layout/src/tests/size_keywords.rs`,
+  `lode-layout/src/tests/replaced.rs` and `lodestone/tests/size_keywords.rs`; README, roadmap,
+  security model and `features.toml` updated. Vertical writing modes with a size keyword are
+  still laid out horizontally (documented).
+- [x] `url()` image sources in `mask-image`
+  Support `url()` sources in `mask-image` and the `mask` shorthand (CSS Masking 1 §6), loaded
+  through the existing image loader, policy checks and decode limits and painted with
+  `mask-mode` (`alpha`, `luminance` and `match-source`), `mask-repeat`, `mask-position`,
+  `mask-size`, `mask-origin`, `mask-clip` and `mask-composite` under the existing layer, tile
+  and pixel caps; masks stay hit-test neutral. Tests for loading, painting, layer composition
+  and caps; SVG `<mask>` references stay unsupported and are documented; update docs and the
+  feature note.
+  Done: `mask-image` and the `mask` shorthand accept `url()` layers through the shared image
+  loader (`MaskLayerStyle::url`, `background_urls`, policy/CSP/decode limits, restyle on arrival)
+  and paint them with the existing mask code. This run made the mask caps cover `url()` layers:
+  `MAX_MASK_WORK` now counts image layers (not only gradients and `mask-border`), and
+  `background_image::draw` takes the caller's tile cap so a mask image layer paints at most
+  `MAX_MASK_TILES` (4096) tiles. Tests: `crates/lode-paint/src/mask_tests.rs`
+  (`url_image_layers_count_against_the_work_cap`), `crates/lodestone/tests/image_url_sources.rs`
+  (`mask_url_honours_origin_clip_size_position_and_shorthand`,
+  `mask_url_layers_compose_with_composites`, `mask_url_tile_cap_paints_only_the_first_tile`,
+  `mask_url_does_not_affect_hit_testing`). README, roadmap, security model and `features.toml`
+  updated for `url()` mask sources and their caps; SVG `<mask>` references stay unsupported.
+- [x] (after: js-core) `CSS.registerProperty()` in script
+  Implement `CSS.registerProperty({name, syntax, inherits, initialValue})` (CSS Properties and
+  Values API 1 §4): validate the descriptor, register into the document's existing `@property`
+  registry, reject duplicates and invalid descriptors with the specified DOMException, make the
+  registered property visible to `var()`, `getComputedStyle`, transitions and incremental
+  restyles, and enforce the registration caps. Tests in `lode-css` and `lodestone` with
+  scripting, plus robustness for hostile descriptor objects; update docs and the feature note.
+  Done: `lode_css::register_property`/`canonical_property_name` validate the descriptor with the
+  stylesheet parser (syntax, computational independence, typed match) and serialize it into an
+  escaped `@property` rule; `CSS.registerProperty` reads the IDL members once in order (Symbols
+  and missing members `TypeError`), checks the name, duplicate (script registrations plus valid
+  `@property` rules of the document's sheets via a `LayoutHost` hook), syntax/initial value
+  (`TypeError` for a missing initial value with a non-universal syntax, else `SyntaxError`) and
+  the 256-registration, 256-byte name/syntax, 1024-token/64 KiB initial value
+  and 256 KiB source caps (`QuotaExceededError`), and appends the registration to the document so
+  `var()`, `getComputedStyle`, transitions and incremental restyles see it. Tests in
+  `lode-css/tests/property_rule.rs` and `lodestone/tests/register_property.rs` (paint,
+  incremental restyle, transitions, duplicate/cap checks, hostile descriptors and descriptor
+  getters); roadmap, security model and the `features.toml` note updated.
+- [x] `calc()` in registered `<percentage>`, `<angle>` and `<integer>` values
+  Extend `@property` typed values to accept `calc()` (and percentage-with-calc in
+  `<length-percentage>`) for `<percentage>`, `<angle>`, `<integer>` and `<length-percentage>`
+  per CSS Properties and Values API 1 §2.1 and CSS Values 4: fold absolute calculations when the
+  initial value is registered, resolve relative units at computed-value time into the canonical
+  token, and reject non-computationally-independent initial values under the existing caps.
+  Tests in `lode-css` and through `lodestone`; update docs and the feature note.
+  Done: `registered.rs` now accepts math functions for `<percentage>` (pure percentage math
+  folded to one percentage via the calc evaluator), `<angle>` (folded to canonical degrees,
+  including unit-ratio expressions resolved at computed-value time), `<integer>` (rounded to
+  the nearest integer, ties toward +infinity, CSS Values 4 §10.12) and `<length-percentage>`
+  calculations that mix lengths and percentages (canonical `calc(<percent>% ± <px>px)` tokens, nonlinear
+  forms serialized through `computed_value::lp`; relative units resolve against the element,
+  initial values must use absolute units only). Existing calc `MAX_DEPTH`/`MAX_TERMS`/`MAX_PARTS`
+  limits bound the work; tests in `registered.rs`, `lode-css/tests/property_rule.rs`,
+  `lodestone/tests/property_rule.rs` and `register_property.rs`; docs, security model and
+  feature note updated.
+
+## CSS, layout and paint, part 37
+
+Nine tasks for the DeepSeek agent drawn from the gaps recorded in `docs/ENGINE_ROADMAP.md` (the
+feature status entries and next steps). The rules of part 28 apply: parsing and computed-value
+tests in `lode-css`, layout or pixel tests where the feature draws, a robustness test for every
+new parser path, bounded work with any new caps in `docs/SECURITY_MODEL.md`, an entry in
+`docs/features.toml`, and a plain note of what is not supported instead of a stub. Split a task
+that grows past about 800 changed lines.
+
+- [x] `symbols()` anonymous counter styles
+  Implement the `symbols([<symbols-type>]? <string>+)` counter style of CSS Counter Styles 3 §4
+  in `list-style-type`, `list-style`, `counter()` and `counters()`: parse the optional system
+  (`cyclic`, `symbolic`, `alphabetic`, `numeric`, `fixed`, default `symbolic`), validate the
+  symbol count and the existing symbol caps, format it with its empty prefix, single-space
+  suffix and `decimal` fallback, serialize it as a computed value, and document that `<image>`
+  symbols are not supported. Tests in `lode-css` and through `lodestone`, including malformed
+  and hostile input; update docs and the feature note.
+  Done: `SymbolsStyle`/`SymbolsSystem` and `ListStyleType::Symbols` hold the parsed style
+  (`parse_symbols_function`, `parse_list_style_type` in `counter_style.rs`), so `list-style-type`,
+  the `list-style` shorthand, `counter()` and `counters()` accept it. `CounterStyles` formats it
+  with the existing algorithms (prefix `""`, suffix `" "`, range `auto`, `decimal` fallback,
+  fixed starting at 1, at least two symbols for alphabetic/numeric) under the existing
+  `MAX_COUNTER_SYMBOLS`/`MAX_SYMBOL_BYTES` caps; only `<string>` symbols are accepted (images
+  are invalid, documented as unsupported). `getComputedStyle` serializes the canonical
+  `symbols(...)` form. Tests in `lode-css/tests/css.rs`, `counters.rs` and
+  `lodestone/tests/counters.rs` (parsing, formatting of every system, fallback, shorthand,
+  `counter()`/`counters()`, malformed input and caps); roadmap, security model and `features.toml`
+  updated.
+- [x] `CSS.registerProperty()` without `initialValue` for any syntax
+  Fix the regression from #877: `CSS.registerProperty({name, syntax: "<length>"})` throws
+  `TypeError` (`RegistrationError::MissingInitialValue`), but CSS Properties and Values API 1
+  §4 (registerProperty, current draft) says a missing `initialValue` makes the initial value the
+  guaranteed-invalid value for every syntax, and WPT
+  `css/css-properties-values-api/register-property.html` ("registerProperty allows omitting
+  initialValue for any syntax", "registerProperty defaults initialValue to guaranteed-invalid")
+  expects no exception. Neither TypeError nor SyntaxError is right. Let a script registration of
+  a typed syntax carry no initial value (the registration is serialized as an `@property` rule
+  today, and `@property` itself must keep requiring `initial-value` for a non-universal
+  syntax, so the script path needs its own way to record "no initial value"): the property
+  then computes to the guaranteed-invalid value when not set, `var()` uses its fallback, and
+  the registration still validates the syntax and keeps the existing caps. Remove or rework
+  `MissingInitialValue`, update the `lode-css`, `lode-js` and `lodestone` tests that assert the
+  exception, and correct the docs.
+  Done: `register_property()` accepts a missing `initialValue` for every syntax and serializes a
+  typed registration without one with the internal `-lodestone-initial-value:
+  guaranteed-invalid` descriptor, which `parse_property_rule` recognizes while authored
+  `@property` rules still require `initial-value` unless the syntax is `*`. The
+  `MissingInitialValue` error is removed and `CSS.registerProperty` no longer throws `TypeError`
+  for it; unset or invalid values compute to the guaranteed-invalid value so `var()` uses its
+  fallback. Tests in `lode-css/src/registered.rs`, `lode-css/tests/property_rule.rs`,
+  `lodestone/tests/register_property.rs` and `lode-js/tests/platform27.rs`; roadmap, security
+  model and the feature note updated.
+- [x] `counter-reset: reversed(<counter-name>)` reversed counters
+  Support the `reversed(<counter-name>)` entries of CSS Lists 3 §4.1 in `counter-reset`: parse
+  and compute them, keep the counter's value descending from the reset value through
+  `counter-increment`/`counter-set`, and interact with `counter()`, `counters()`, list markers
+  and `ol reversed` as the spec requires, under the existing counter caps. Tests in `lode-css`,
+  `lode-layout` and `lodestone`; update docs and the feature note.
+  Done: `CounterOp` keeps `value: Option<i32>` and `reversed: bool`; `parse_counter_ops` accepts
+  `reversed(<name>) <integer>?` in `counter-reset` only (WPT grammar), and computed serialization
+  writes it back. In `lode-layout` a reversed counter is instantiated with increment step -1
+  (the implicit `list-item` increment), and an omitted starting value is calculated per CSS Lists
+  3 §4.4.2: a recording box generation pass logs the counter operations and frames (at most
+  `MAX_REVERSED_LOG_EVENTS` 262 144 events and `MAX_REVERSED_LOG_OPS` 1 048 576 operations), a linear replay computes
+  each starting value with `counter-set` stopping the sum and nested same-name counters and
+  style containment scopes shadowing it, and a second pass uses those values. Box reuse is off
+  for documents with a dynamic reversed counter, since its starting value depends on later
+  siblings. Tests in `lode-css/tests/counters.rs`, `lode-layout/src/counters.rs`,
+  `lode-layout/src/tests/box_reuse.rs` and `lodestone/tests/counters.rs`; roadmap, security model
+  and `features.toml` updated.
+- [x] `font` shorthand system font keywords
+  Accept the system font keywords `caption`, `icon`, `menu`, `message-box`, `small-caption` and
+  `status-bar` as the whole `font` shorthand value (CSS Fonts 4 §7), mapping each to fixed
+  system-font longhands (family, size, weight, style and resets of the other font subproperties)
+  independent of the host, reject mixing them with other font components, and serialize them.
+  Tests in `lode-css` and through `lodestone`; document the fixed mapping as a deviation and
+  update the feature note.
+  Done: `parse_font_shorthand` accepts the six keywords only as the whole value and emits the
+  fixed longhands (bundled `sans-serif`, 13px for `caption`/`menu`/`message-box`, 12px for
+  `icon`/`status-bar`, 10px for `small-caption`, weight 400, upright) with the other font
+  subproperties reset; specified values serialize the keyword in lower case and computed values
+  serialize as the resulting longhands. Tests in `lode-css/src/computed_value/specified.rs`,
+  `lode-css/tests/css.rs`, `lode-css/tests/specified_values.rs`,
+  `lodestone/tests/font_shorthand_keywords.rs` and `lode-fuzz/tests/regressions.rs`; roadmap,
+  README and the feature note updated.
+- [ ] `text-box-edge: ideographic | ideographic-ink` and `line-fit-edge`
+  Add the `ideographic` and `ideographic-ink` edges of CSS Inline Layout 3 §6 and the
+  `line-fit-edge` property of CSS Text 5 to `text-box-trim`/`text-box-edge`/`text-box` and line
+  trimming, using fallback ideographic metrics where a face has none and keeping the existing
+  trim propagation rules. Tests in `lode-css` and `lodestone`; update docs and the feature note.
+- [ ] `@font-face` ranged `font-feature-settings` entries
+  Accept `[<string> [<integer> | on | off]? [<start> <end>]?]` entries in the `@font-face`
+  `font-feature-settings` descriptor (CSS Fonts 4) and apply the face's default features only
+  to the code points in their ranges, with the element's settings still winning per tag.
+  Tests in `lode-css` and through `lodestone`; update docs and the feature note.
+- [ ] Nested anchor functions as fallback arguments
+  Allow `anchor-size()` (and nested `anchor()`) inside an `anchor()` fallback value in the
+  properties CSS Anchor Positioning 1 §5.1 permits, resolving them against the chosen anchor
+  with the existing anchor lookup and depth/work budgets and the fallback when missing. Tests in
+  `lode-css`, `lode-layout` and `lodestone` for each property, missing anchors, cycles and
+  caps; update docs and the feature note.
+- [ ] `text-spacing-trim: punctuation | trim-both | trim-all`
+  Add the remaining `text-spacing-trim` values of CSS Text 4 (`punctuation`, `trim-both`,
+  `trim-all`), including trimming at inline element boundaries and across forced breaks under
+  the existing shaped-run caps. Tests in `lode-css` and `lodestone`; update docs and the feature
+  note.
+- [ ] `calc-size()` in `flex-basis` and grid tracks
+  Accept `calc-size()` on `flex-basis` and in grid track sizes (CSS Box Sizing 4 §7), resolving
+  the keyword bases and `size` in the flex and grid sizing algorithms under the existing
+  calculation caps; keep `fit-content()`/`stretch()` keyword transitions documented as
+  unsupported. Tests in `lode-css`, `lode-layout` and `lodestone`; update docs and the feature
+  note.
+- [ ] Gradient images in generated content
+  Support `linear-gradient()`/`radial-gradient()`/`conic-gradient()` images in the `content`
+  property (CSS Generated Content 3, CSS Images 3), painting them in the generated box with
+  its normal sizing, under the existing content item, layer and paint caps. Tests in `lode-css`,
+  `lode-paint` and `lodestone`; update docs and the feature note.

@@ -156,7 +156,7 @@ fn window_references_are_stubs_with_a_stable_identity() {
             <script>
             const p = parent, address = w => {{ try {{ return w.location + "" }} catch (e) {{ return e.name }} }};
             console.log('frame', p === parent, p === top, p !== window, Object.isFrozen(p),
-                Object.getPrototypeOf(p), p.document, address(p), p.self === p,
+                Object.getPrototypeOf(p), typeof p.then, address(p), p.self === p,
                 p.frames === p, p.closed, typeof p.postMessage);
             </script>"#
         ));
@@ -174,7 +174,7 @@ fn window_references_are_stubs_with_a_stable_identity() {
         assert_eq!(
             sorted(console(&events)),
             [
-                "frame true true true true null undefined SecurityError true true false function",
+                "frame true true true false null undefined SecurityError true true false function",
                 "inner true 2 1 true true 0",
                 "page true true true 2 null",
             ],
@@ -724,7 +724,7 @@ fn a_page_navigates_its_frames_through_their_location() {
              <script>const w = i => frames_()[i].contentWindow, frames_ = () => document.querySelectorAll('iframe');\
              const thrown = f => { try { f(); return 'none' } catch (e) { return e.name } };\
              onload = () => {\
-               console.log(thrown(() => w(0).location.href), w(0).location.reload, w(0).location === w(0).location,\
+               console.log(thrown(() => w(0).location.href), thrown(() => w(0).location.reload), w(0).location === w(0).location,\
                  thrown(() => w(0).location.replace('javascript:1')), thrown(() => w(0).location.replace('http://')));\
                w(0).location.replace('https://b.test/lost'); w(0).location.replace('https://b.test/two');\
                w(1).location.href = 'https://b.test/two?1';\
@@ -755,7 +755,7 @@ fn a_page_navigates_its_frames_through_their_location() {
         assert_eq!(
             log,
             [
-                "SecurityError undefined true SecurityError SyntaxError",
+                "SecurityError SecurityError true SecurityError SyntaxError",
                 "https://a.test/three",
                 "https://b.test/one",
                 "https://b.test/one",

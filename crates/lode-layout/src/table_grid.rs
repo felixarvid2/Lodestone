@@ -106,6 +106,9 @@ impl SizeSpec {
             LengthPercentageAuto::Px(px) => SizeSpec::Px(pos(px)),
             LengthPercentageAuto::Percent(p) => SizeSpec::Pct(pos(p)),
             LengthPercentageAuto::Calc(c) => {
+                if c.has_anchors() {
+                    return SizeSpec::Auto;
+                }
                 if c.resolve(0.0) == c.resolve(100.0) {
                     SizeSpec::Px(pos(c.resolve(0.0)))
                 } else {
@@ -688,6 +691,7 @@ pub(crate) fn collapse_table(b: &mut BoxNode, doc: &Document) {
     drop(row_node);
     drop(g);
 
+    b.written();
     let BoxContent::Blocks(boxes) = &mut b.content else {
         return;
     };
@@ -698,17 +702,20 @@ pub(crate) fn collapse_table(b: &mut BoxNode, doc: &Document) {
         ) {
             continue;
         }
+        group.written();
         clear_border(&mut group.style);
         let BoxContent::Blocks(group_rows) = &mut group.content else {
             continue;
         };
         for (ri, row) in group_rows.iter_mut().enumerate() {
+            row.written();
             clear_border(&mut row.style);
             let BoxContent::Blocks(row_cells) = &mut row.content else {
                 continue;
             };
             for (ci, cell) in row_cells.iter_mut().enumerate() {
                 if let Some(w) = widths.get(&(gi, ri, ci)) {
+                    cell.written();
                     cell.style.border_width = *w;
                     cell.style.border_style = Edges::all(BorderStyle::None);
                 }

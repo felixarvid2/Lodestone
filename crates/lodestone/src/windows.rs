@@ -150,6 +150,8 @@ struct Entry {
     entered: bool,
     /// Its web storage: the other documents that share it hear of its changes.
     storage: Weak<PageStorage>,
+    /// The `iframe`s of its tree in tree order, with their names, as of its last update.
+    frames: Vec<(NodeId, Box<str>)>,
 }
 
 /// How long an activation stays transient (HTML "transient activation duration"). The same
@@ -293,6 +295,13 @@ impl WindowHandle {
         })
     }
 
+    /// Whether an `iframe` of the document is to get its `load` event.
+    pub(crate) fn awaits_iframe_load(&self) -> bool {
+        let tree = self.tree.borrow();
+        let mut queue = tree.queue.iter();
+        queue.any(|w| matches!(w, Work::IframeLoad { parent, .. } if *parent == self.id))
+    }
+
     /// Queues the `load` event of the iframe element that shows this window.
     pub(crate) fn iframe_loaded(&self) {
         let mut tree = self.tree.borrow_mut();
@@ -381,6 +390,7 @@ impl WindowTree {
                 sticky: false,
                 entered: false,
                 storage: Weak::new(),
+                frames: Vec::new(),
             },
         );
         if parent.is_none() {
@@ -471,6 +481,17 @@ impl WindowTree {
             Work::IframeLoad { parent, .. } => *parent != id,
             Work::Storage { target, .. } => *target != id,
         });
+    }
+
+    /// Notes the frames that `parent` has now, those in shadow trees apart.
+    pub(crate) fn note_frames(tree: &Tree, parent: WindowId, frames: Vec<(NodeId, Box<str>)>) {
+        let tree = &mut *tree.borrow_mut();
+        for (iframe, _) in &frames {
+            tree.frame_window(parent, *iframe);
+        }
+        if let Some(entry) = tree.windows.get_mut(&parent) {
+            entry.frames = frames;
+        }
     }
 
     /// Forgets the frames of `parent` whose elements are not in its document any more: the same
@@ -720,14 +741,14 @@ impl WindowTree {
         true
     }
 
-    /// Takes the work of one pump.
-    pub(crate) fn take_work(&mut self) -> Vec<Work> {
+    /// Takes work that is ready, so many of it.
+    pub(crate) fn take_work(&mut self, most: usize) -> Vec<Work> {
         let mut work = vec![];
         for _ in 0..self.queue.len() {
             let Some(w) = self.queue.pop_front() else {
                 break;
             };
-            if work.len() < MAX_DELIVERED_PER_PUMP && self.ready(&w) {
+            if work.len() < most && self.ready(&w) {
                 work.push(w)
             } else {
                 self.queue.push_back(w)
@@ -1034,6 +1055,18 @@ impl WindowsHost for ContextWindows {
         tree.frames.keys().filter(|(p, _)| *p == id).count()
     }
 
+    fn children_of(&self, id: WindowId) -> Vec<(WindowId, String)> {
+        let tree = self.tree.borrow();
+        let Some(entry) = tree.windows.get(&id) else {
+            return Vec::new();
+        };
+        let window = |(iframe, name): &(NodeId, Box<str>)| {
+            let frame = tree.frames.get(&(id, *iframe))?;
+            Some((frame.id, name.to_string()))
+        };
+        entry.frames.iter().filter_map(window).collect()
+    }
+
     fn closed(&self, id: WindowId) -> bool {
         let tree = self.tree.borrow();
         !tree.windows.contains_key(&id) && tree.frame_of(id).is_none()
@@ -1323,6 +1356,7 @@ fn linked() -> (WindowTree, WindowId, WindowId) {
             sticky: false,
             entered: false,
             storage: Weak::new(),
+            frames: Vec::new(),
         };
         tree.windows.insert(id, entry);
     }
@@ -1339,7 +1373,7 @@ pub fn exercise_mail(mail: &[Vec<String>]) {
     for (round, lines) in mail.iter().enumerate() {
         let out = tree.exchange(proxy, lines).expect("a live frame");
         assert!(out.iter().all(|line| Line::read(line).is_some()));
-        for work in tree.take_work() {
+        for work in tree.take_work(MAX_DELIVERED_PER_PUMP) {
             let Work::Message { data, .. } = &work else {
                 continue;
             };

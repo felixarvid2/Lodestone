@@ -123,7 +123,7 @@ const PROBE: &str = "function probe(w) {
         t(() => w.Array), t(() => Object.getPrototypeOf(w)), t(() => w.postMessage.constructor('return typeof secret')()),
         t(() => w.constructor), t(() => w.location.constructor),
         t(() => (w.stolen = 1, w.stolen))].join() }";
-const NOTHING: &str = "undefined,undefined,undefined,SecurityError,undefined,null,undefined,undefined,undefined,undefined";
+const NOTHING: &str = "SecurityError,SecurityError,SecurityError,SecurityError,SecurityError,null,undefined,SecurityError,SecurityError,SecurityError";
 
 #[test]
 fn documents_of_other_origins_are_out_of_reach() {
@@ -170,18 +170,18 @@ fn an_object_does_not_cross_through_a_third_document() {
             200,
             &[HTML],
             b"<script>var secret = 'mid'; onload = () => {
-                const w = frames[0];
-                console.log('mid', w.document, w.secret, w.parent === window, w.top === top,
-                    top.document, top.secret) }</script><iframe src='https://a.test/in'></iframe>",
+                const w = frames[0], of = f => { try { return f() } catch (e) { return e.name } };
+                console.log('mid', of(() => w.document), of(() => w.secret), w.parent === window, w.top === top,
+                    of(() => top.document), of(() => top.secret)) }</script><iframe src='https://a.test/in'></iframe>",
         );
         mock.respond(
             "https://a.test/in",
             200,
             &[HTML],
-            b"<script>var secret = 'in';
-                console.log('in', parent.document, parent.secret, frameElement, top.secret,
+            b"<script>var secret = 'in', of = f => { try { return f() } catch (e) { return e.name } };
+                console.log('in', of(() => parent.document), of(() => parent.secret), frameElement, top.secret,
                     top.document.querySelector('iframe').contentDocument, top.frames[0] === parent,
-                    top.frames[0].secret);
+                    of(() => top.frames[0].secret));
             </script>",
         );
         let (_, mut lines) = lines(mock, 2);
@@ -189,8 +189,8 @@ fn an_object_does_not_cross_through_a_third_document() {
         assert_eq!(
             lines,
             [
-                "in undefined undefined null page null true undefined",
-                "mid undefined undefined true true undefined undefined",
+                "in SecurityError SecurityError null page null true SecurityError",
+                "mid SecurityError SecurityError true true SecurityError SecurityError",
             ]
         );
     });
@@ -204,7 +204,8 @@ fn a_frame_that_goes_to_another_origin_takes_its_window_along() {
              var w, d, n = 0; const f = document.getElementById('f');
              f.onload = () => {
                 if (n++ === 0) { w = f.contentWindow; d = w.document; w.location = 'https://b.test/two'; return }
-                console.log(f.contentWindow === w, w.document, w.secret, f.contentDocument,
+                const of = f => { try { return f() } catch (e) { return e.name } };
+                console.log(f.contentWindow === w, of(() => w.document), of(() => w.secret), f.contentDocument,
                     d.title, d.defaultView === w, d.querySelector('p').textContent,
                     d.querySelector('p').getBoundingClientRect().width);
              }</script>",
@@ -215,7 +216,10 @@ fn a_frame_that_goes_to_another_origin_takes_its_window_along() {
         mock.respond("https://a.test/one", 200, &[HTML], one);
         mock.respond("https://b.test/two", 200, &[HTML], two);
         let (_, lines) = lines(mock, 1);
-        assert_eq!(lines, ["true undefined undefined null one true old 0"]);
+        assert_eq!(
+            lines,
+            ["true SecurityError SecurityError null one true old 0"]
+        );
     });
 }
 
@@ -705,10 +709,19 @@ fn a_page_submits_a_form_in_its_frame() {
              }</script>";
         let frame = b"<title>F</title><form method=post action=/sent></form>";
         // The element has its `load` event whether the answer is a document or not.
-        for (status, line) in [(200, "load 2 S"), (404, "load 2 undefined")] {
+        for (status, line) in [
+            (200, "load 2 S"),
+            (404, "load 2 S"),
+            (500, "load 2 undefined"),
+        ] {
             let mock = page(html);
             mock.respond("https://a.test/f", 200, &[HTML], frame);
-            mock.respond("https://a.test/sent", status, &[HTML], b"<title>S</title>");
+            let sent: &[u8] = if status == 500 {
+                b""
+            } else {
+                b"<title>S</title>"
+            };
+            mock.respond("https://a.test/sent", status, &[HTML], sent);
             assert_eq!(lines(mock, 1).1, [line], "{status}");
         }
     });

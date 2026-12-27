@@ -1,7 +1,7 @@
 //! IANA time zones for `Intl.DateTimeFormat`. The table has the rule each zone follows from now
 //! on (`tools/time_zones.py` writes it); it is applied to every date, so a date from before a
-//! zone's last change of rules can be off by the difference. A page only learns the zones it
-//! names itself: the default zone stays UTC.
+//! zone's last change of rules can be off by the difference. That does not touch the machine's own
+//! zone, which has the offsets that `Date` has.
 
 const TABLE: &str = include_str!("time_zones.txt");
 
@@ -33,15 +33,57 @@ pub(super) fn find(name: &str) -> Option<String> {
         return Some("UTC".into());
     }
     if let Some(s) = numeric(name) {
-        let m = s.abs() / 60;
-        let sign = if s < 0 { '-' } else { '+' };
-        return Some(format!("{sign}{:02}:{:02}", m / 60, m % 60));
+        return Some(fixed(s));
     }
     TABLE
         .lines()
         .flat_map(|l| l.split(' ').skip(1))
         .find(|n| n.eq_ignore_ascii_case(name))
         .map(str::to_owned)
+}
+
+/// The name of the machine's zone, where `Date` is `offset` seconds from UTC at `seconds`. A name
+/// that is not known, or not that far from UTC, says nothing about the clock: then it is `+hh:mm`.
+pub(super) fn machine(offset: i64, seconds: i64) -> String {
+    let file = |path: &str| Some(std::fs::read_link(path).ok()?.to_str()?.to_owned());
+    let named = match std::env::var("TZ") {
+        Ok(name) => find_path(&name),
+        Err(_) => file("/etc/localtime")
+            .and_then(|path| find_path(&path))
+            // Where the first is a copy of the zone's file.
+            .or_else(|| find_path(std::fs::read_to_string("/etc/timezone").ok()?.trim())),
+    };
+    match named.filter(|name| self::offset(name, seconds).is_some_and(|o| o.0 == offset)) {
+        Some(name) => name,
+        None if offset == 0 => "UTC".into(),
+        None => fixed(offset),
+    }
+}
+
+/// The zone of a name as the system writes it: also the path of its file.
+fn find_path(name: &str) -> Option<String> {
+    const ZERO: [&str; 7] = [
+        "UTC",
+        "UCT",
+        "GMT",
+        "Zulu",
+        "Universal",
+        "Greenwich",
+        "GMT0",
+    ];
+    let name = name.strip_prefix(':').unwrap_or(name);
+    let name = name.rsplit_once("zoneinfo/").map_or(name, |(_, name)| name);
+    let name = name.strip_prefix("posix/").unwrap_or(name);
+    match ZERO.contains(&name.strip_prefix("Etc/").unwrap_or(name)) {
+        true => Some("UTC".into()),
+        false => find(name),
+    }
+}
+
+fn fixed(offset: i64) -> String {
+    let m = offset.abs() / 60;
+    let sign = if offset < 0 { '-' } else { '+' };
+    format!("{sign}{:02}:{:02}", m / 60, m % 60)
 }
 
 /// Every zone with a name of a place, and UTC, in order and with spaces between.
@@ -208,6 +250,18 @@ mod tests {
         assert_eq!(find("-0330").as_deref(), Some("-03:30"));
         for bad in ["", "Mars/Base", "+24:00", "+1", "CEST", "CET-1", "é+5"] {
             assert_eq!(find(bad), None, "{bad}");
+        }
+        for (name, zone) in [
+            ("/usr/share/zoneinfo/Europe/Stockholm", Some(s)),
+            ("../usr/share/zoneinfo/posix/Europe/Stockholm", Some(s)),
+            ("/var/db/timezone/zoneinfo/Europe/Stockholm", Some(s)),
+            (":Europe/Stockholm", Some(s)),
+            ("/usr/share/zoneinfo/Etc/UTC", Some("UTC")),
+            ("GMT", Some("UTC")),
+            ("CET-1CEST,M3.5.0,M10.5.0/3", None),
+            ("", None),
+        ] {
+            assert_eq!(find_path(name).as_deref(), zone, "{name}");
         }
         for (y, d) in [(1970, 0), (1969, -1), (2000, 11_016), (2026, 20_808)] {
             assert_eq!(year_of(d), y);

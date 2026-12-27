@@ -231,6 +231,88 @@ fn records_of_events_have_their_members() {
     });
 }
 
+// The answers are Chromium's.
+#[test]
+fn older_members_of_events_documents_and_templates() {
+    run(
+        "<!DOCTYPE html><body bgcolor=red text='#123'><p>x</p>",
+        |c| {
+            for (src, want) in [
+                (
+                    "(e => { const r = [e instanceof BeforeUnloadEvent, e.returnValue === '']; \
+                  e.initEvent('beforeunload', false, true); e.returnValue = 'x'; \
+                  return [...r, e.returnValue, e.defaultPrevented] })(document.createEvent('BeforeUnloadEvent'))",
+                    "true,true,x,false",
+                ),
+                (
+                    "(a => [a.name, a.prefix, a.localName, a.namespaceURI, a.value === ''])(document.createAttributeNS('urn:x', 'a:B'))",
+                    "a:B,a,B,urn:x,true",
+                ),
+                (
+                    "['a:b', 'xml:c'].map(n => { try { document.createAttributeNS(null, n) } catch (e) { return e.name } })",
+                    "NamespaceError,NamespaceError",
+                ),
+                (
+                    "[document.bgColor, document.fgColor, document.linkColor === '']",
+                    "red,#123,true",
+                ),
+                (
+                    "(document.bgColor = 'blue', document.fgColor = null, document.body.cloneNode().outerHTML)",
+                    "<body bgcolor=\"blue\" text=\"\"></body>",
+                ),
+                (
+                    "(s => { const r = [s.addRule('a', 'color:red'), s.addRule('b', 'color:blue', 0), \
+                  [...s.cssRules].map(x => x.cssText).join('')]; s.removeRule(); \
+                  return [...r, s.cssRules.length, s.ownerRule === null, s.parentStyleSheet === null] })(new CSSStyleSheet)",
+                    "-1,-1,b { color: blue; }a { color: red; },1,true,true",
+                ),
+                (
+                    "[document.applets.length, document.applets instanceof HTMLCollection]",
+                    "0,true",
+                ),
+                (
+                    "(t => { t.shadowRootMode = 'OPEN'; t.shadowRootClonable = true; \
+                  return [t.outerHTML, t.shadowRootMode, t.shadowRootDelegatesFocus] })(make('template'))",
+                    "<template shadowrootmode=\"OPEN\" shadowrootclonable=\"\"></template>,open,false",
+                ),
+            ] {
+                is(c, src, want);
+            }
+        },
+    );
+}
+
+#[test]
+fn a_pen_has_a_tilt_and_the_angles_of_it() {
+    run("<!DOCTYPE html><body>", |c| {
+        for (init, want) in [
+            ("{}", "1.5708,0.0000,0,0"),
+            ("{tiltX: 30}", "1.0472,0.0000,30,0"),
+            ("{tiltY: -20}", "1.2217,4.7124,0,-20"),
+            ("{tiltX: 20, tiltY: 45}", "0.7543,1.2217,20,45"),
+            ("{tiltX: -90, tiltY: 10}", "0.0000,0.0000,-90,10"),
+            (
+                "{altitudeAngle: .5, azimuthAngle: 1}",
+                "0.5000,1.0000,45,57",
+            ),
+            (
+                "{altitudeAngle: 0, azimuthAngle: 4}",
+                "0.0000,4.0000,-90,-90",
+            ),
+            ("{azimuthAngle: 2}", "1.5708,2.0000,0,0"),
+            ("{tiltX: 5, altitudeAngle: .3}", "0.3000,0.0000,5,0"),
+        ] {
+            is(
+                c,
+                &format!(
+                    "(e => [e.altitudeAngle.toFixed(4), e.azimuthAngle.toFixed(4), e.tiltX, e.tiltY])(new PointerEvent('x', {init}))"
+                ),
+                want,
+            );
+        }
+    });
+}
+
 #[test]
 fn window_event_is_the_running_event() {
     run("<!DOCTYPE html><body><p>x</p><div></div>", |c| {

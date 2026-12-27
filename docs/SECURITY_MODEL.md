@@ -111,6 +111,11 @@ In place or being built:
   discovery (`favicon.rs`) walks the document once per commit and per mutation batch that touches
   nodes, `rel`, `href` or `sizes` (O(nodes), like the `<base>` scan); candidates go through
   `check_request` for images and the embedder's resource policy; nothing is fetched.
+- `<meta name=theme-color>` (`theme_color.rs`): `content` uses the bounded CSS declaration colour
+  grammar (at most 1024 bytes; a longer value is ignored) and `media` uses the bounded media query
+  parser (a malformed or over-cap list matches nothing). Discovery walks the page document once
+  per commit, per mutation batch that touches nodes or `name`, `content` or `media`, and per
+  viewport, zoom or safe-area change (O(nodes)); nothing is fetched.
 - Bounded parsing: open-element stack cap (512), attribute cap (512 per tag), recorded-error cap
   (1000), a stack of template insertion modes bounded by the open-element stack, foreign end tags
   that walk the stack once per token (so at most 512 steps), non-recursive CSS block parsing, and
@@ -334,6 +339,8 @@ In place or being built:
     Division by zero is invalid. Inside `calc-size()` the `<calc-sum>` has the same 16-level and
     64-term caps, a nested `calc-size()` basis is at most 8 deep (`MAX_CALC_SIZE_DEPTH`, also
     checked while layout resolves a basis), and resolved values are clamped to ±1e7 px.
+    `stretch(<length-percentage>)` parses its argument with the same length and `calc()` caps; the
+    resolved stretch-fit size is floored at zero and clamped to `MAX_COORD` (1e9 px).
   - Custom properties and `var()`:
     - 65 536 tokens per substituted value;
     - `var()` nested in fallbacks: 32;
@@ -398,10 +405,13 @@ In place or being built:
     the declaration and bounded by allocation for the names stored. `position-anchor` takes one
     name (at most 256 bytes). `position-area` takes at most two keywords (the token count is
     checked before parsing) and no allocation. `anchor()` (in an inset property),
-    `anchor-size()` (in a sizing, margin or inset property) and `position-area` (on a positioned
-    box with a default anchor) are resolved by layout only for an absolutely or fixed
-    positioned box; each takes one optional name (at most 256 bytes) and a `<length-percentage>`
-    fallback. The anchor index of a containing block is built only when such a box is resolved,
+    `anchor-size()` (in a sizing, margin or inset property, directly or as a term in `calc()`,
+    `min()`, `max()` or `clamp()`) and `position-area` (on a positioned box with a default
+    anchor) are resolved by layout only for an absolutely or fixed positioned box; each takes
+    one optional name (at most 256 bytes) and a `<length-percentage>` fallback. A math function
+    takes at most `MAX_CALC_ANCHORS` (8) `anchor-size()` terms; each term is one lookup under
+    the same index, work and DOM budgets, so the work per value is at most 8 lookups and a
+    missing anchor or spent budget uses the term's fallback (else `0`). The anchor index of a containing block is built only when such a box is resolved,
     indexes at most `MAX_ANCHOR_BOXES` (16 384) element boxes and at most `MAX_ANCHOR_ENTRIES`
     (1 024) anchors, and one layout pass spends at most `MAX_ANCHOR_WORK` (1 048 576) box and
     ancestor steps across all anchor lookups; an exhausted budget makes the lookup use its
@@ -526,19 +536,24 @@ In place or being built:
     64-term caps. `calc()` in media-query length features is the same parser (no extra loops); a
     `calc()` gradient position keeps at most two distinct units besides the percentage.
   - `clip-path`: a `polygon()` with more than 1024 points (`lode_css::MAX_CLIP_PATH_POINTS`) makes
-    the declaration invalid; `url()`, `path()` and the SVG boxes are invalid. A `shape()` is capped
-    at 1024 commands (`lode_css::MAX_SHAPE_COMMANDS`; more makes the declaration invalid) and its
+    the declaration invalid; `url()` is invalid on a CSS box. A `shape()` or `path()` is capped
+    at 1024 commands (`lode_css::MAX_SHAPE_COMMANDS`; more makes the declaration invalid), and its
     painting flattens at most 65 536 points (`lode_paint::MAX_SHAPE_FLATTEN_POINTS`; later curve and
     arc points add none, and each of the 1024 commands appends only a constant or bounded number
-    of points). Resolved coordinates and radii are clamped to ±1e7 px and non-finite values to 0
+    of points). Path data is parsed in linear time with no recursion; numbers that overflow f32
+    make the path invalid. `path()` becomes the same `shape()` commands, so it shares every cap.
+    `rect()` and `xywh()` lower to insets; the SVG boxes stand for the CSS boxes. Resolved
+    coordinates and radii are clamped to ±1e7 px and non-finite values to 0
     (arc radii are scaled to fit as SVG requires). A clip-path group is one offscreen surface of at
     most the visible region, counted against the 32-deep layer stack and the 2^27 live-pixel
     budget (shared with the other groups) plus a coverage mask of one byte per surface pixel while
     it closes; a group that does not fit paints nothing (never unclipped content), so hostile
     nesting or sibling counts stay bounded. Painting and hit testing are iterative.
-  - `shape-outside` / `shape-margin`: `inset()`, `circle()`, `ellipse()`, `polygon()` and
-    reference boxes are accepted (`url()` and other shapes make the declaration invalid); a
-    `polygon()` with more than 1024 points (`lode_css::MAX_CLIP_PATH_POINTS`) is invalid.
+  - `shape-outside` / `shape-margin`: `inset()`, `rect()`, `xywh()`, `circle()`, `ellipse()`,
+    `polygon()`, `shape()`, `path()`, reference boxes and `url()`/gradient image shapes are
+    accepted; a `polygon()` with more than 1024 points (`lode_css::MAX_CLIP_PATH_POINTS`) is
+    invalid, and a `shape()`/`path()` whose flattened contours exceed 1024 points leaves the
+    exclusion empty (later points add none past the paint cap of 65 536).
     Resolved coordinates, radii and the margin are clamped to ±1e7 px and non-finite values to
     0. A line-box query scans at most `MAX_FLOATS` (4096) floats, and each shape's edge over the
     line's vertical extent evaluates a constant number of candidate rows for a rect, ellipse or
@@ -547,16 +562,24 @@ In place or being built:
     no layout loop is unbounded. Baseline sharing in row lanes is linear in the items (one pass
     over them per group), and a grid container's first and last baselines take the maximum over
     its items in one pass.
-  - `mask-image` and the other mask properties: `none` or gradients only (`url()`, including a
-    reference to an SVG `<mask>`, and other image functions invalidate the declaration), at most 16
-    layers (`MAX_BACKGROUND_LAYERS`, more is invalid). A mask group is one offscreen surface of at
-    most the visible region, counted against the 32-deep layer stack and the 2^27 live-pixel budget,
-    and additionally limited to 2^24 pixels (`lode_paint::MAX_MASK_PIXELS`) because it needs a
-    scratch surface and a 4-byte coverage value per pixel and per accumulated layer while it
-    closes. Each frame may spend 2^28 pixel passes (`MAX_MASK_WORK`: group pixels times one plus the
-    layers with an image) on masks. A group over either cap paints nothing, never unmasked content.
+  - `mask-image` and the other mask properties: `none`, gradients, `url()` images (resolved against
+    the sheet's base URL when it has one; an SVG `<mask>` reference is an ordinary image reference
+    and fails to load) and `image-set()` (at most 64 candidates, each URL at most 8192 bytes and a
+    `type()` string at most 256 bytes, sharing the background selection and `MAX_TILE_SIZE`);
+    other image functions invalidate the declaration. At most 16 layers (`MAX_BACKGROUND_LAYERS`,
+    more is invalid). `url()` images load through the same `<img>` resource map, URL policy, CSP
+    and page caps as `background-image` (4096 distinct URLs, 128 MiB encoded, 512 MiB decoded, one
+    decode per URL, the URLs collected from the layout tree after each restyle); a missing,
+    broken, unloaded or blocked image is a transparent black layer (the box is not painted). A
+    mask group is one offscreen surface of at most the visible region, counted against the 32-deep
+    layer stack and the 2^27 live-pixel budget, and additionally limited to 2^24 pixels
+    (`lode_paint::MAX_MASK_PIXELS`) because it needs a scratch surface and a 4-byte coverage value
+    per pixel and per accumulated layer while it closes. Each frame may spend 2^28 pixel passes
+    (`MAX_MASK_WORK`: group pixels times one plus the layers with a gradient, `url()` image or
+    `mask-border` source) on masks. A group over either cap paints nothing, never unmasked content.
     A layer paints at most 4096 tiles of its image (`MAX_MASK_TILES`; beyond that only the first
-    tile paints), so a huge element with a 1px repeating mask costs a bounded amount of work.
+    tile paints; `repeat`/`round` are one repeating shader when the tile aligns and `space` paints
+    tiles one by one), so a huge element with a 1px repeating mask costs a bounded amount of work.
     `mask-border` (and `-webkit-mask-box-image`) is one more layer in the same mask group: it
     reuses the `border-image` nine-slice geometry and piece layout, painting at most
     `MAX_BORDER_IMAGE_TILES` (64) tiles per edge or middle region (a region that would need more
@@ -653,20 +676,20 @@ In place or being built:
     inline fragments from the pass budgets. In both paths
     a hit charges the stored block work like a text block hit. Unused entries are evicted after
     each pass, like the text blocks.
-  - With the block cache, the box tree of the last pass is not dropped: up to 8192
-    (`box_reuse::MAX_BOXES`) boxes are kept by element, counting every box of a kept subtree:
-    plain text block boxes of at most 16 (`box_reuse::MAX_ITEMS`) text items each, and plain
-    containers whose boxes are all such blocks or containers (a subtree of more than 8192 boxes
-    is not kept whole). Two 4-byte slot indexes per node slot of the document are rebuilt after
-    every pass. The boxes share their styles with the page and refer to text nodes by id (no
-    text is kept). Box generation uses a kept box only where it would generate an equal one,
-    checking every element of the subtree in one iterative walk: same node generation and style
-    allocation, the same element and text children in order (text between blocks still
-    collapsible white space), no generated content, `::first-letter` or `::first-line`, not a
-    replaced element or form control, no counter change below the root and a nesting depth
-    under `MAX_DEPTH`; anything else is generated as before. A kept container that fails the
-    check puts its other child boxes back, to be checked again when taken; a box generation
-    checks at most 32 768 (`box_reuse::MAX_CHECKS`) boxes, then uses no more kept boxes.
+  - With the block cache, the box tree of the last pass is not dropped, when it has at most
+    131 072 (`box_reuse::MAX_BOXES`) boxes of elements. The boxes share their styles with the page
+    and refer to text nodes by id (no text is kept). Box generation takes the kept box of an
+    element with everything in it where it would generate an equal one: at the same nesting depth,
+    of the same style allocation, when nothing at or below the element changed since (the document
+    stamps what changes, with 4 bytes per node slot), and when the counters and quotes it used have
+    the values they had. A box notes at most 8 counters; one that uses more is generated again, and
+    so is one of what a `<use>` shows. At most 1024 (`box_reuse::MAX_IDS`) names of SVG elements
+    are looked up again per pass; a page with more keeps no boxes. So the work of a pass is at most
+    that of generating all boxes, and a look at each box that is opened.
+    A taken box also has the hashes under which its layouts are kept (`subtree::Mark`; keyed with
+    random numbers), so what is in it is not walked. The kept layouts and styles that two passes
+    did not use are dropped when their number has grown by a quarter (at least 64 and 256), or is
+    at its limit.
 - `file:` access (**Implemented**):
   - Off by default (`EngineConfig::allow_file_urls`). The shell enables it because it is a local
     test host.
@@ -842,11 +865,18 @@ In place or being built:
   `::placeholder` adds one selector match per text field and `textarea` (charged to the same
   match budget), cascades only `color`, the font properties and `opacity` in one computed style
   per such control, and the placeholder text stays one text run capped by `MAX_LABEL_CHARS` (2000).
-- Counters, `attr()` and quotes in `content` (`lode-layout` `counters.rs`, evaluated in the single
-  tree-order box generation pass): at most 64 `<name> <integer>` entries per `counter-reset` /
-  `counter-increment` / `counter-set` and 64 items per `content` (`lode_css::MAX_COUNTER_ENTRIES`,
-  `MAX_CONTENT_ITEMS`), at most 16 pairs of at most 256 bytes in `quotes` and 256 bytes per
-  `counters()` separator (over a cap the declaration is invalid); at most 65 536 counters in scope
+  `::file-selector-button` adds one selector match per HTML file input (charged to the same
+  match budget), cascades one computed style per such input (every supported property, no extra
+  cap), and layout builds one inline button box from it; `display: none` omits the box.
+- Counters, `attr()` and quotes in `content` (`lode-layout` `counters.rs`, evaluated in tree-order
+  box generation; a document with a `counter-reset: reversed(<name>)` without a starting value is
+  generated twice, the first pass recording the counter operations): at most 64 `<name> <integer>`
+  entries per `counter-reset` / `counter-increment` / `counter-set` and 64 items per `content`
+  (`lode_css::MAX_COUNTER_ENTRIES`, `MAX_CONTENT_ITEMS`), at most 16 pairs of at most 256 bytes
+  in `quotes` and 256 bytes per `counters()` separator (over a cap the declaration is invalid);
+  the reversed-counter lookahead log holds at most `MAX_REVERSED_LOG_EVENTS` (262 144) events
+  and `MAX_REVERSED_LOG_OPS` (1 048 576) counter operations, after which later reversed counters
+  without a starting value start at 0; at most 65 536 counters in scope
   at once (`MAX_LIVE_COUNTERS`; further instantiations are ignored and read as 0), and one counter
   per name and nesting level, so `counters()` joins at most 256 values (the box generation depth
   limit); a generated string is cut at 64 KiB, and the computed text of a document (counter,
@@ -860,9 +890,29 @@ In place or being built:
   more are dropped with one diagnostic) and 256 registered properties in a document
   (`MAX_REGISTRATIONS`, rules for further names are ignored); a `syntax` over 256 bytes
   (`MAX_SYNTAX_BYTES`) or an `initial-value` over 1024 tokens (`MAX_INITIAL_TOKENS`) makes the rule
-  invalid. Syntax matching is linear in the value; each typed value is charged one `var()`
+  invalid. Syntax matching (including literal keyword components, matched ASCII case-insensitively)
+  is linear in the value; each typed value is charged one `var()`
   substitution budget unit per token, and resetting non-inheriting properties costs one lookup
-  per such registration per element (at most 256).
+  per such registration per element (at most 256). Math functions in typed values (percentages,
+  angles, integers and length-percentages) use the existing `calc()` limits (`MAX_DEPTH` 16,
+  `MAX_TERMS` 64, `MAX_PARTS` 128), fold to canonical tokens or a canonical `calc()` whose
+  serialization is linear in the parsed expression, and an initial value that depends on a relative
+  unit is rejected as not computationally independent.
+  `CSS.registerProperty` (`lode-js` `dom/sheets.rs`) reads the descriptor members once in IDL order,
+  caps each string conversion at 2 MiB (`QuotaExceededError`), then validates the name, syntax and
+  initial value through the same parser: a name over 256 bytes (`MAX_PROPERTY_NAME_BYTES`), a
+  syntax over 256 bytes, an initial value over 1024 tokens or 64 KiB (`MAX_INITIAL_BYTES`), or a
+  non-computationally-independent or mismatching initial value is a `SyntaxError`; a missing
+  `initialValue` is accepted for any syntax and registers the guaranteed-invalid initial value
+  (recorded by the internal `-lodestone-initial-value: guaranteed-invalid` descriptor, since an
+  authored `@property` rule still requires `initial-value` unless the syntax is `*`). The
+  registration is stored as one serialized `@property` rule per call (the descriptor tokens are
+  re-escaped, so they cannot inject CSS); all script registrations of a document share a 256 KiB cap
+  (`MAX_REGISTERED_SOURCE_BYTES`) and the 256-name cap with the document's stylesheets (every valid
+  `@property` rule in the document's sheets counts as registered, including ones in non-matching
+  `@media` blocks), and reaching either throws `QuotaExceededError`. Duplicate checks scan the
+  document's parsed sheet rules (at most the registration cap is remembered, with the sheets' rule
+  limits bounding the walk), so the cost is linear in the document's `@property` rules per call.
 - Counter styles (`lode-css` `counter_style.rs`): at most 256 `@counter-style` rules per stylesheet
   (`MAX_COUNTER_STYLE_RULES`, more are dropped with one diagnostic) and 1024 author styles in a
   document's registry (`MAX_COUNTER_STYLES_TOTAL`); at most 256 symbols or additive tuples per
@@ -883,7 +933,10 @@ In place or being built:
   separator per group (under 32 characters), also constant work. A representation is at most 512 x 64 bytes plus 64 x 64 bytes of
   padding and counts towards the existing 64 KiB per generated string and 4 MiB computed text
   budgets. `url()` and other non-string, non-identifier symbols are invalid, so no resource is
-  ever requested.
+  ever requested. An inline `symbols()` style is parsed per declaration and capped by the same
+  `MAX_COUNTER_SYMBOLS` and `MAX_SYMBOL_BYTES` limits (a longer symbol or list makes the
+  declaration invalid); only `<string>` symbols are accepted, and formatting one does the same
+  bounded work as an `@counter-style` rule.
 - Font fallback: a shaped text is split into at most 64 face runs (`lode_text::MAX_FALLBACK_RUNS`);
   past that the rest is shaped with the requested face, so a string that alternates faces every
   character costs at most 64 shaping calls plus one linear grapheme and coverage scan (binary
@@ -905,7 +958,8 @@ In place or being built:
   layer pixel and depth caps like any other. A scaled `url()` image whose tiles all start on device
   pixels is painted tile by tile when there are at most 64 tiles per axis (else as one repeating
   pattern).
-  `image-set()` (in `background-image`, `content` and `list-style-image`): at most
+  `image-set()` (in `background-image`, `content`, `list-style-image`, `mask-image`,
+  `border-image-source` and `mask-border-source`): at most
   `MAX_IMAGE_SET_OPTIONS` (64) `url()`/string candidates, each URL at most 8192 bytes and a
   `type()` string at most `MAX_IMAGE_SET_TYPE_BYTES` (256) bytes; a resolution is a finite positive
   `<dimension>` (converted to `f32`; a non-finite or non-positive result or an unknown unit is
@@ -1540,10 +1594,13 @@ The policy is refreshed (including `<meta>` policies parsed since) before every 
 async and module scripts included. Trusted values are brand-checked through a frozen record
 the lazy binding hands to Rust at install; page code cannot forge or reach it.
 
-Deviations: Boa's compilation hook sees strings, not the arguments (no HostGetCodeForEval), so
-`eval(trustedScript)` returns the object unevaluated, and compilation (and a script-inserted
-script) is trusted when its source equals trusted data made in this context: a string equal to
-code a policy already approved passes. `document.write` and `writeln` are HTML sinks
+`eval(trustedScript)` compiles the data of the value (HostGetCodeForEval) after the
+`'unsafe-eval'` check and the size limits, which it cannot lift; that compilation alone is
+trusted. Any other object is returned unevaluated.
+
+Deviations: the engine's compilation hook sees strings, not the arguments of `Function`, so its
+compilation (and a script-inserted script) is trusted when its source equals trusted data made in
+this context: a string equal to code a policy already approved passes. `document.write` and `writeln` are HTML sinks
 ("Document write"), and `innerText` of a script element is the script sink its `textContent` is.
 Writes to attached attributes through `Attr.value`, `Node.nodeValue` and
 `Node.textContent` use the same sink check as `setAttribute` before updating the DOM.
@@ -1634,11 +1691,14 @@ in every browser: such a frame can run code of the page. What script holds of a 
 looked up at each access (`lode_js::dom::windows::names`): once the frame shows another origin, a
 reference taken before gives the stub below; objects taken out of the old document reach that
 document only, which has no layout and no window any more. Another window of another origin
-(`parent`, `top`, `iframe.contentWindow`, `event.source`) is a frozen stub with a `null`
-prototype, made in the caller's own realm, that holds only the host's window id and has
-`postMessage`, `parent`, `top`, `self`, `window`, `frames`, `length`, `closed` and `location`; anything else
-reads as `undefined`, and `contentDocument` and `frameElement` are `null`. The exception is a frame that
-has loaded nothing and runs no scripts (`sandbox="allow-same-origin"`, decision D31): its `document` is an
+(`parent`, `top`, `iframe.contentWindow`, `event.source`) is a stub with a `null` prototype, made in
+the caller's own realm, that holds only the host's window id (`lode_js::dom::windows::stub`). It has the
+members HTML gives a cross-origin window: `window`, `self`, `frames`, `location`, `close`, `closed`,
+`focus`, `blur`, `length`, `top`, `opener` (`null`), `parent`, `postMessage`, and the windows of its frames
+by index and by the `name` of the `iframe`, which any page can read in a browser too. `close`, `focus` and
+`blur` do nothing. Its location can be set and has `replace`. Everything else, reads and writes alike,
+throws `SecurityError`; only a window that is closed, blank or of the caller's own origin says
+`undefined`. `contentDocument` and `frameElement` are `null`. The exception is a frame that has loaded nothing and runs no scripts (`sandbox="allow-same-origin"`, decision D31): its `document` is an
 inert one in the caller's own context, and what the page writes there reaches the frame as text, loaded like
 a `srcdoc` under the page's CSP and origin (64 documents a frame, 64 frames a page).
 `postMessage` copies the message as plain data (no functions or DOM nodes; an accessor is read once;
@@ -1654,7 +1714,7 @@ next. Messages to a window that is gone (its frame removed) or has no document, 
 queued messages and iframe `load` events per view (more are dropped), 64 delivered per pump and
 the 16 ms frame budget (at least one). The `<iframe>` element gets a `load` event when its
 document has loaded (once, after the frame document's own `load`). The frame waits for
-its scripts, sheets, images and fonts to settle. The rendering update discovers links and
+its scripts, sheets, images and fonts to settle, and for the `load` events of the frames in it. The rendering update discovers links and
 images inserted by scripts, imports, background images and newly used fonts under the
 current base URL and policy. A sheet arrival or script change can leave every queue empty
 until that update, so the pump checks again after it. A newly ready load gets a turn before
@@ -1886,7 +1946,7 @@ Caps (a frame over a cap stays empty; no request is made for it):
   timeouts bound it), and a script that inserts a frame reaches that path. The pool has 4 workers and a queue of
   16 jobs shared by the engine: hanging sheet (or image, font) fetches of one document delay the
   others' fetches. A sheet, image or font fetch (the page's or a frame's, nested frames
-  included; images of `<img>` and `background-image`; `@font-face` `src` entries) the full queue
+  included; images of `<img>`, `background-image`, `border-image` and `mask-image`; `@font-face` `src` entries) the full queue
   refuses stays pending and is submitted again every 100 ms (`net::POOL_RETRY_DELAY`, the view
   asks for a pump then, and the first refusal wakes it), in order; one document's queued sheets
   share one bound, its queued images another and its queued font sources a third
@@ -2083,7 +2143,9 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
   upload a photo; a `GET` query is held to the same limit. Waiting `POST`s of the frames of one
   document hold at most 64 MiB together; one over it does not navigate. The entry list is
   built with a running byte count and gives up at 16 MiB of names and values (before encoding, so the
-  encoded form is never built for a huge list) and at 10 000 controls (`MAX_FORM_CONTROLS`).
+  encoded form is never built for a huge list) and at 10 000 controls (`MAX_FORM_CONTROLS`). A
+  named text field or textarea with a non-empty `dirname` adds at most one entry (`ltr` or `rtl`
+  from its computed direction), counted in the same entry and byte caps.
 - `multipart/form-data` (a `POST` whose `enctype`, or the submitter's `formenctype`, says so) is
   built natively in `lodestone::submit` after the same scheme, `method`, entry-list (disabled,
   form-less and `datalist` controls excluded) and size checks, and before CSP `form-action`, the
@@ -2152,8 +2214,17 @@ See "Host devices and pickers" for limits and multipart handling.
 
 ### Selection and caret in form fields (`lodestone::forms`)
 
-- No new caps: a field's text is at most `MAX_CONTROL_CHARS` (524 288 characters), so a press, a drag
-  step, a caret reveal or a highlight walks at most that many chars of one control's fragments. The
+- A field's text is at most `MAX_CONTROL_CHARS` (524 288 characters), so a press, a drag
+  step, a caret reveal, a vertical caret move or a highlight walks at most that many chars of one
+  control's fragments; a vertical move also collects the grapheme cluster boundaries of the value
+  once (linear in its characters) and keeps one preferred x per document. A drag whose pointer
+  leaves the field's content box maps to the nearest visible grapheme boundary with one layout
+  walk per pointer move and one per frame step, and auto-scrolls the field's scroll container
+  toward the pointer by at most one step per frame (`FRAME_INTERVAL`, by the distance outside the
+  content box clamped to 1..=`forms::MAX_FIELD_SCROLL_STEP`, 16 CSS px), with no catch-up on late
+  ticks; a frame drag stores the frame origin at the press and maps the pointer through it, so a
+  pointer outside the frame still addresses its field. Release, pointer leave, hiding, focus loss
+  and the scroll end stop it; non-finite pointer coordinates stop it on the frame. The
   selection anchor is one index per control and is clamped to the value. Copy and cut are events
   (`CopyRequested`) and a `password` field never produces one (its text is neither copied nor cut);
   `selected_text()` is empty for it. Paste is `InputEvent::Text` from the embedder, cleaned and
@@ -2272,7 +2343,7 @@ slot only while that frame's own scripts run (a guard empties it, also on a pani
 sheets it holds only that frame's cache, base URL and origin, and reads the document the query
 passes in, which is the frame context's own. No handle reaches the sheets of a document of another
 origin: its window is a stub (`parent.document`, `top.document`, `frameElement`, `contentDocument` and
-`contentWindow.document` give nothing), and a `NodeId` is looked up only in the document of the
+`contentWindow.document` give nothing or throw), and a `NodeId` is looked up only in the document of the
 wrapper it came from. A sheet that is opaque to its own document is so to every other.
 
 The same host answers the other layout queries of a frame script (geometry, computed style, hit
@@ -2853,7 +2924,11 @@ entries count towards the bytes. Records are kept natively in key order. A trans
 none of them when it begins: it holds only its own changes, which may reach twice the area's cap
 (plus 64 KiB) before a request fails, and a commit applies them only if the result fits and no
 other commit changed the database since. After such a commit every read or write of the older
-transaction fails with `AbortError`. Each database allows 16 object stores with 16 indexes per
+transaction fails with `AbortError`. Each request is answered in a task of its own, and a transaction
+takes requests from its creation, or an event of its, until the microtasks after that are done. A
+transaction that writes waits for those of other documents on the same database, and they for it. A
+document that is gone holds nobody up, and one whose transaction does not end does so for ten seconds;
+the commit's own check decides then. Each database allows 16 object stores with 16 indexes per
 store. Names and key paths allow 256 UTF-16 units. Key-path lists allow 16 paths, keys allow 8192
 string or binary bytes, 256 components, arrays of length 32 and depth 8. Multi-entry indexes
 allow 128 values per record. A record whose index keys are over a limit is refused by a unique
@@ -3090,8 +3165,9 @@ The encoding stream holds at most one trailing high surrogate.
 
 ### Document, language and media bindings
 
-Locale handling uses the fixed navigator language en-US and UTC. No system or network
-locale lookup runs. Locale lists take up to 64 names of 128 UTF-16 units. Formatting a list
+Locale handling uses the fixed navigator language en-US. No system or network
+locale lookup runs. The default time zone is the machine's (D34): its name is read from `TZ`,
+`/etc/localtime` or `/etc/timezone`, and a page can see it. Locale lists take up to 64 names of 128 UTF-16 units. Formatting a list
 accepts 1,024 entries and 65,536 units including separators. Collation accepts up to 65,536
 units per operand. Segmentation accepts 65,536 units and 16,384 parts.
 XPath bounds each expression to 4,096 units, 512 tokens and 32 nesting levels, each set to

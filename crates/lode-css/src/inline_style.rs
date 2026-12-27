@@ -1,7 +1,8 @@
 //! The specified declarations of a style attribute, before layout or var()
-//! substitution. Use the same parser as the cascade for acceptance. Retain
-//! spelling from the token boundaries so strings, URLs and escapes round-trip.
+//! substitution. Use the same parser as the cascade for acceptance. The text
+//! of a value is the one that `specified` gives it, whatever its spelling was.
 use crate::{
+    MAX_RULE_LIST_BYTES,
     custom::trim_whitespace,
     parser,
     properties::Prop,
@@ -13,6 +14,7 @@ use std::sync::OnceLock;
 
 mod cssom;
 mod shorthand;
+mod specified;
 pub use cssom::{CssomBlock, cssom_prelude};
 pub(crate) use cssom::{nested_selector_text, selector_text};
 
@@ -44,8 +46,10 @@ pub struct InlineStyle(Vec<Entry>, bool);
 fn canonical(name: &str) -> String {
     if name.starts_with("--") {
         name.to_owned()
-    } else {
+    } else if name.bytes().any(|b| b.is_ascii_uppercase()) {
         crate::standard_name(&name.to_ascii_lowercase()).to_owned()
+    } else {
+        crate::standard_name(name).to_owned()
     }
 }
 
@@ -62,6 +66,7 @@ fn parse_entry(tokens: &[Token], ends: &[usize], chars: &[char], quirks: bool) -
     if important {
         end = tokens.iter().rposition(|t| *t == Token::Delim('!'))?;
     }
+    let name = canonical(name);
     let body = &tokens[colon + 1..end];
     let trimmed = trim_whitespace(body);
     let value = if trimmed.is_empty() {
@@ -73,13 +78,13 @@ fn parse_entry(tokens: &[Token], ends: &[usize], chars: &[char], quirks: bool) -
             .iter()
             .collect::<String>();
         let raw = raw.trim_matches(|c: char| c.is_ascii_whitespace());
-        if parsed.iter().any(|d| d.quirk) {
-            crate::quirks::plain_text(&canonical(name), body).unwrap_or_else(|| raw.to_owned())
-        } else {
-            raw.to_owned()
-        }
+        let quirk = parsed.iter().any(|d| d.quirk);
+        let text = match quirk.then(|| crate::quirks::plain_text(&name, body)) {
+            Some(Some(plain)) => specified::text(&name, &plain, MAX_RULE_LIST_BYTES),
+            _ => specified::value(&name, raw, trimmed, MAX_RULE_LIST_BYTES),
+        };
+        text.unwrap_or_else(|| raw.to_owned())
     };
-    let name = canonical(name);
     Some(Entry {
         // `display` sets a second one that has no name.
         wide: parsed.len() > 1 && name != "display",
@@ -384,12 +389,12 @@ impl InlineStyle {
         if !priority.is_empty() && !priority.eq_ignore_ascii_case("important") {
             return false;
         }
-        let mut text = String::new();
+        let mut text = String::with_capacity(name.len() + value.len() + 1);
         write_name(&mut text, name);
         text.push(':');
         // What the value leaves open is closed, so that no declaration after it becomes part of it.
         text.push_str(value);
-        let mut ends = Vec::new();
+        let mut ends = Vec::with_capacity(16);
         let (tokens, chars) = tokenizer::tokenize_with_ends(&text, |n| ends.push(n));
         if parser::find_semicolon(&tokens, 0) != tokens.len() {
             return false;
@@ -531,7 +536,7 @@ mod tests {
             ),
             (
                 &["flex: 1", "flex-basis: 10px"],
-                "flex: 1; flex-basis: 10px;",
+                "flex: 1 1 0%; flex-basis: 10px;",
             ),
             (&["margin: var(--x)", "margin-left"], "margin: var(--x);"),
             (&["display: flex", "display"], ""),

@@ -695,3 +695,64 @@ fn file_input_shows_its_label_and_no_file_chosen() {
     assert_eq!(line_texts(&button.layout), ["Choose File"]);
     assert!(b.replaced.is_none());
 }
+
+#[test]
+fn file_input_button_uses_its_pseudo_element_style() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, Some(400.0));
+    let n = control(
+        &mut d,
+        p,
+        "input",
+        &[("type", "file")],
+        ib_with(|s| s.width = LPA::Px(300.0)),
+    );
+    let mut b = ib();
+    b.background_color = Color::rgb(0, 0, 255);
+    b.border_width = Edges::all(3.0);
+    b.border_style = Edges::all(lode_css::BorderStyle::Solid);
+    b.border_color = Edges::all(Color::rgb(255, 0, 0));
+    b.padding = Edges::all(LP::Px(4.0));
+    b.color = Color::rgb(0, 255, 0);
+    b.font_size = 20.0;
+    d.styles
+        .set_pseudo(n, lode_css::PseudoElement::FileSelectorButton, b);
+    let t = d.layout();
+    let b = get_any(&t, n);
+    assert_eq!(line_texts(b), ["No file chosen"]);
+    let button = &b.lines[0].atomics[0].layout;
+    assert_eq!(button.style.background_color, Color::rgb(0, 0, 255));
+    assert_eq!(button.style.border_width.top, 3.0);
+    assert_eq!(button.style.border_color.top, Color::rgb(255, 0, 0));
+    assert_eq!(button.dimensions.padding.top, 4.0);
+    assert_eq!(button.dimensions.border.top, 3.0);
+    let f = &button.lines[0].fragments[0];
+    assert_eq!(line_texts(button), ["Choose File"]);
+    assert_eq!(f.color, Color::rgb(0, 255, 0));
+    assert_eq!(f.font_size, 20.0);
+    // 11 characters at half the 20px size, inside the 4px padding and 3px border.
+    assert_eq!(button.dimensions.content.width, 110.0);
+}
+
+#[test]
+fn file_input_button_display_none_hides_the_button() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, Some(400.0));
+    let n = control(
+        &mut d,
+        p,
+        "input",
+        &[("type", "file")],
+        ib_with(|s| s.width = LPA::Px(300.0)),
+    );
+    let mut b = ib();
+    b.display = Display::None;
+    d.styles
+        .set_pseudo(n, lode_css::PseudoElement::FileSelectorButton, b);
+    let t = d.layout();
+    let b = get_any(&t, n);
+    assert_eq!(line_texts(b), ["No file chosen"]);
+    assert!(b.lines[0].atomics.is_empty());
+}

@@ -1369,6 +1369,7 @@ fn fin_linear(l: Linear) -> Linear {
     Linear {
         px: fin(l.px),
         percent: fin(l.percent),
+        anchor: l.anchor.map(fin),
     }
 }
 
@@ -2158,6 +2159,7 @@ fn fin_scalc(c: &crate::calc::SCalc) -> crate::calc::SCalc {
             pct: f64::from(fin(l.pct as f32)),
             sz: f64::from(fin(l.sz as f32)),
             pct_seen: f64::from(fin(l.pct_seen as f32).abs()),
+            anchor: l.anchor.map(|a| f64::from(fin(a as f32))),
             ..Lin::default()
         }
     };
@@ -2186,6 +2188,7 @@ fn fin_scalc(c: &crate::calc::SCalc) -> crate::calc::SCalc {
                 args: t.args.iter().map(fin_scalc).collect(),
             })
         }),
+        anchors: c.anchors.clone(),
     }
 }
 
@@ -2244,6 +2247,7 @@ fn linear_of_lp(l: &LengthPercentage) -> Option<(Linear, bool)> {
             Linear {
                 px: *x,
                 percent: 0.0,
+                ..Default::default()
             },
             false,
         )),
@@ -2251,6 +2255,7 @@ fn linear_of_lp(l: &LengthPercentage) -> Option<(Linear, bool)> {
             Linear {
                 px: 0.0,
                 percent: *x,
+                ..Default::default()
             },
             true,
         )),
@@ -2264,6 +2269,7 @@ fn linear_of_lpa(l: &LengthPercentageAuto) -> Option<(Linear, bool)> {
             Linear {
                 px: *x,
                 percent: 0.0,
+                ..Default::default()
             },
             false,
         )),
@@ -2271,6 +2277,7 @@ fn linear_of_lpa(l: &LengthPercentageAuto) -> Option<(Linear, bool)> {
             Linear {
                 px: 0.0,
                 percent: *x,
+                ..Default::default()
             },
             true,
         )),
@@ -2293,6 +2300,7 @@ fn calc_of(l: Linear) -> Calc {
         nl: None,
         hypot: None,
         term: None,
+        anchors: Vec::new(),
     }
 }
 
@@ -2302,6 +2310,7 @@ fn lerp_linear(a: (Linear, bool), b: (Linear, bool), p: f32) -> (Linear, u8) {
     let v = Linear {
         px: lerp(a.0.px, b.0.px, p),
         percent: lerp(a.0.percent, b.0.percent, p),
+        ..Default::default()
     };
     let pure_px = !a.1 && !b.1;
     let pure_pct = a.1 && b.1 && a.0.px == 0.0 && b.0.px == 0.0;
@@ -2520,6 +2529,7 @@ fn linear_to_lin(l: &Linear) -> crate::calc::Lin {
         px: f64::from(l.px),
         pct,
         pct_seen: if pct == 0.0 { 0.0 } else { pct.abs() },
+        anchor: l.anchor.map(f64::from),
         ..crate::calc::Lin::default()
     }
 }
@@ -2553,6 +2563,7 @@ fn public_calc_scalc(c: &Calc) -> crate::calc::SCalc {
                 args: t.args.iter().map(public_calc_scalc).collect(),
             })
         }),
+        anchors: Vec::new(),
     }
 }
 
@@ -2573,7 +2584,10 @@ fn lp_to_scalc(l: &LengthPercentage) -> Option<crate::calc::SCalc> {
                 ..Lin::default()
             }))
         }
-        LengthPercentage::Calc(c) => Some(public_calc_scalc(c)),
+        // A `calc()` with an `anchor-size()` term is layout-resolved like the function
+        // itself; dropping its anchor table here would lose the term while interpolating.
+        LengthPercentage::Calc(c) if !c.has_anchors() => Some(public_calc_scalc(c)),
+        LengthPercentage::Calc(_) => None,
     }
 }
 
@@ -2666,7 +2680,7 @@ fn prepare_size(s: &AnimSize) -> Option<(PrepBasis, crate::calc::SCalc)> {
                 }),
             ))
         }
-        AnimSize::Length(LengthPercentageAuto::Calc(c)) => {
+        AnimSize::Length(LengthPercentageAuto::Calc(c)) if !c.has_anchors() => {
             Some((PrepBasis::Any, public_calc_scalc(c)))
         }
         AnimSize::Length(_) => None,
@@ -2735,6 +2749,7 @@ fn interpolate_scalc(
         nl: None,
         hypot: None,
         term: None,
+        anchors: Vec::new(),
     })
 }
 
@@ -4428,6 +4443,29 @@ mod tests {
         AnimValue::Size(AnimSize::Length(v))
     }
 
+    #[test]
+    fn anchored_calc_in_size_is_not_interpolated() {
+        // A `calc()` with an `anchor-size()` term is layout-resolved like the function
+        // itself, so it must not be interpolated as a plain linear calculation (which
+        // would drop the anchor table).
+        let anchored = LengthPercentageAuto::Calc(Arc::new(Calc {
+            value: Linear {
+                anchor: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                ..Default::default()
+            },
+            anchors: vec![crate::AnchorSizeFunction {
+                name: None,
+                size: None,
+                fallback: None,
+            }],
+            ..Default::default()
+        }));
+        let a = size_len(anchored.clone());
+        assert!(interpolate(&a, &size_len(LengthPercentageAuto::Px(10.0)), 0.5).is_none());
+        assert!(interpolate(&a, &size_len(anchored.clone()), 0.5).is_none());
+        assert!(interpolate(&a, &AnimValue::Size(AnimSize::Auto), 0.5).is_none());
+    }
+
     fn size_calc_size(basis: CalcSizeBasis, calc: crate::calc::SCalc) -> AnimValue {
         AnimValue::Size(AnimSize::CalcSize(std::sync::Arc::new(CalcSize {
             basis,
@@ -4552,6 +4590,7 @@ mod tests {
             nl: None,
             hypot: None,
             term: None,
+            anchors: Vec::new(),
         };
         let b = size_calc_size(CalcSizeBasis::Auto, bounded);
         assert!(interpolate_with(&a, &b, 0.5, false).is_none());
@@ -4610,7 +4649,8 @@ mod tests {
                     c.value,
                     Linear {
                         px: 5.0,
-                        percent: 25.0
+                        percent: 25.0,
+                        ..Default::default()
                     }
                 )
             }

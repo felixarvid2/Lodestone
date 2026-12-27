@@ -213,6 +213,42 @@ fn a_tooltip_uses_its_position_anchor_and_logical_sides() {
 }
 
 #[test]
+fn anchor_size_inside_math_functions_draws_the_resolved_size() {
+    let mut v = view(
+        "<!DOCTYPE html><style>body{margin:0}\
+         #a{anchor-name:--a;margin-left:20px;margin-top:30px;width:40px;height:20px;background:blue}\
+         #t{position:absolute;left:anchor(--a right);top:anchor(--a bottom);\
+            width:calc(anchor-size(--a width) * 2 + 10px);\
+            height:min(anchor-size(--a height) + 5px, 15px);background:red}\
+         #c{position:absolute;left:0;top:0;width:clamp(50px,anchor-size(--a width),30px);\
+            height:10px;background:red}\
+         #d{position:absolute;left:0;top:10px;width:max(10px,anchor-size(--a height));\
+            height:5px;background:red}\
+         #f{position:absolute;left:0;top:20px;\
+            margin-left:calc(anchor-size(--nope width, 15px) + 5px);\
+            width:10px;height:5px;background:red}</style>\
+         <div id=a></div><div id=t></div><div id=c></div><div id=d></div><div id=f></div>",
+        300,
+        150,
+    );
+    let f = v.render();
+    // #t is 90 x 15 at (60, 50): x 60..150, y 50..65.
+    assert_eq!(px(&f, 149, 64), RED);
+    assert_eq!(px(&f, 150, 64), WHITE);
+    assert_eq!(px(&f, 149, 65), WHITE);
+    // #c is clamp(50, 40, 30) = 50 wide at (0, 0).
+    assert_eq!(px(&f, 49, 5), RED);
+    assert_eq!(px(&f, 50, 5), WHITE);
+    // #d is max(10, 20) = 20 wide at (0, 10).
+    assert_eq!(px(&f, 19, 11), RED);
+    assert_eq!(px(&f, 20, 11), WHITE);
+    // #f has a 20 px left margin from the 15 px fallback + 5 px at (20, 20).
+    assert_eq!(px(&f, 25, 21), RED);
+    assert_eq!(px(&f, 19, 21), WHITE);
+    assert_eq!(px(&f, 30, 21), WHITE);
+}
+
+#[test]
 fn anchor_size_sizes_and_places_a_tooltip() {
     let mut v = view(
         "<!DOCTYPE html><style>body{margin:0}\

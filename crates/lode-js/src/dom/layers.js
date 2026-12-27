@@ -1,11 +1,11 @@
 // Public access and trusted form, click, Escape and details delivery share
 // one per-document installer. Only the native document owns layer state.
-(function(P,share,C,layer,invoker,follow){
+(function(P,share,C,layer,invoker,follow,trust,later){
     "use strict";
     const H=C.H,D=C.D,F=C.F,def=P.defineProperty,str=P.String;
     const attr=P.attr,set=P.attribute,remove=C.remove,find=C.find;
     // In the element or in a shadow tree inside it.
-    const contains=(el,n)=>layer(el,13,n),closest=C.closest,send=P.dispatchEvent,focus=C.focus,E=P.Event,ME=C.MouseEvent;
+    const contains=(el,n)=>layer(el,13,n),closest=C.closest,send=P.dispatchEvent,focus=C.focus,E=P.Event,PE=C.PointerEvent;
     const get=P.weakMapGet,save=P.weakMapSet,lower=P.lower,ends=C.ends,starts=C.starts;
     const local=C.local,root=C.root,Invalid=P.TypeError;
     const composed=P.freeze({__proto__:null,composed:true});
@@ -52,8 +52,8 @@
     function details(){
         const batch=layer(8);
         for(let i=0;i<batch.length;i+=3)
-            send(batch[i],toggleEvent("toggle",{__proto__:null,
-                oldState:batch[i+1]?"open":"closed",newState:batch[i+2]?"open":"closed"}));
+            send(batch[i],trust(toggleEvent("toggle",{__proto__:null,
+                oldState:batch[i+1]?"open":"closed",newState:batch[i+2]?"open":"closed"})));
     }
     const mode=el=>{
         const raw=attr(el,"popover");
@@ -62,9 +62,28 @@
         return v==="manual"||v==="hint"?v:"auto";
     };
     function fire(el,type,open,source=null){
-        const e=toggleEvent(type,{__proto__:null,cancelable:type==="beforetoggle"&&open,
-            oldState:open?"closed":"open",newState:open?"open":"closed",source});
+        const e=trust(toggleEvent(type,{__proto__:null,cancelable:type==="beforetoggle"&&open,
+            oldState:open?"closed":"open",newState:open?"open":"closed",source}));
         return send(el,e);
+    }
+    // Events that are tasks of their own; past the limit they are no longer.
+    let queued=0;
+    function task(f){
+        if(queued>=1024||!later(()=>{queued--;f()},0)){f();return}
+        queued++;
+    }
+    // HTML, "queue a popover/dialog toggle event task": one for the changes since the last.
+    const waiting=new P.WeakMap();
+    function changed(el,open,source){
+        const old=get(waiting,el);
+        if(old){old.open=open;old.source=source;return}
+        const one={__proto__:null,from:!open,open,source};
+        save(waiting,el,one);
+        task(()=>{
+            save(waiting,el,undefined);
+            send(el,trust(toggleEvent("toggle",{__proto__:null,oldState:one.from?"open":"closed",
+                newState:one.open?"open":"closed",source:one.source})));
+        });
     }
     function dismiss(target,source,hintsOnly=false){
         const list=layer();
@@ -94,7 +113,7 @@
             }
             layer(el,open?(kind==="manual"?3:2):0);
             save(sources,el,open?source:null);
-            fire(el,"toggle",open,source);
+            changed(el,open,source);
             return open;
         }finally{save(busy,el,false)}
     }
@@ -121,7 +140,7 @@
         if(modal)layer(el,1);
         set(el,"open","");
         focus(layer(el,12)??el);
-        fire(el,"toggle",true,source);
+        changed(el,true,source);
     }
     function close(el,value,request,source=null){
         if(!open(el)||get(busy,el))return;
@@ -136,8 +155,8 @@
         remove(el,"open");
         const old=get(previous,el);
         if(old&&onPage(old))focus(old);
-        fire(el,"toggle",false,source);
-        send(el,new E("close"));
+        changed(el,false,source);
+        task(()=>send(el,trust(new E("close"))));
     }
     function closedBy(el){
         const v=lower(attr(el,"closedby")??"");
@@ -239,37 +258,53 @@
         save(clicking,this,true);
         try{click(this)}finally{save(clicking,this,false)}
     });
+    // A click of a script is a pointer event of no pointer. Its dispatch activates.
     function click(target){
+        send(target,new PE("click",{__proto__:null,bubbles:true,cancelable:true,composed:true,pointerId:-1}));
+    }
+    // DOM "dispatch" for a click of a script: what a checkbox or radio button does before the
+    // listeners, so that they see its new state, and what the activated element does after them.
+    function activation(target,e){
+        const el=layer(target,14,e.bubbles);
+        const type=el&&local(el)==="input"?C.inputType(el):"",on=el&&!layer(el,9);
+        const check=on&&type==="checkbox",radio=on&&type==="radio";
+        const before=(check||radio)&&C.checked(el),mixed=check&&C.mixed(el),old=radio?layer(el,15):null;
+        if(check){C.setMixed(el,false);C.setChecked(el,!before)}
+        else if(radio)C.setChecked(el,true);
+        if(!send(target,e)){
+            if(check){C.setMixed(el,mixed);C.setChecked(el,before)}
+            else if(radio&&!before){if(old)C.setChecked(old,true);else C.setChecked(el,false)}
+            return false;
+        }
+        if(el&&on&&!layer(el,4))activated(el,type,e,before);
+        return true;
+    }
+    function activated(target,type,e,before){
+        if(activate(target,e))return;
         const name=local(target);
-        // Legacy pre-activation makes the new checkedness visible to click listeners.
-        const checkbox=name==="input"&&C.inputType(target)==="checkbox";
-        const before=checkbox&&C.checked(target);
-        if(checkbox)C.setChecked(target,!before);
-        if(!send(target,new ME("click",{__proto__:null,bubbles:true,cancelable:true}))){
-            if(checkbox)C.setChecked(target,before);
-            return;
-        }
-        if(activate(target))return;
-        if(checkbox){
-            if(onPage(target)&&C.inputType(target)==="checkbox"){
-                send(target,new E("input",{__proto__:null,bubbles:true,composed:true}));
-                send(target,new E("change",{__proto__:null,bubbles:true}));
+        if(type==="checkbox"||type==="radio"){
+            if(C.checked(target)!==before&&onPage(target)){
+                send(target,trust(new E("input",{__proto__:null,bubbles:true,composed:true})));
+                send(target,trust(new E("change",{__proto__:null,bubbles:true})));
             }
-            return;
-        }
-        const link=closest(target,"a[href],area[href]");
-        if(link&&name!=="button"&&name!=="input"&&name!=="select"&&name!=="textarea"){follow(link);return}
-        if(name==="button"||name==="input"){
-            const form=name==="button"?C.buttonForm(target):C.inputForm(target);
-            if(!form)return;
-            const type=name==="button"?C.buttonType(target):C.inputType(target);
-            if(type==="submit"||type==="image")C.request(form,target);
-            else if(type==="reset")C.reset(form);
+        }else if(name==="a"||name==="area")follow(target);
+        else if(name==="label"){
+            const control=layer(target,16);
+            if(!control||layer(control,9)||layer(control,4))return;
+            focus(control);
+            if(!get(clicking,control)){
+                save(clicking,control,true);
+                try{click(control)}finally{save(clicking,control,false)}
+            }
         }else if(name==="summary"){
             const parent=C.parent(target);
-            if(parent&&local(parent)==="details"&&find(parent,"summary")===target){
-                if(open(parent))remove(parent,"open");else set(parent,"open","");
-            }
+            if(open(parent))remove(parent,"open");else set(parent,"open","");
+        }else{
+            const form=name==="button"?C.buttonForm(target):C.inputForm(target);
+            if(!form)return;
+            const kind=name==="button"?C.buttonType(target):type;
+            if(kind==="submit"||kind==="image")C.request(form,target);
+            else if(kind==="reset")C.reset(form);
         }
     }
     function handle(target,e){
@@ -292,5 +327,5 @@
         }
         return true;
     }
-    return P.freeze({__proto__:null,details,submitEvent,handle});
+    return P.freeze({__proto__:null,details,submitEvent,handle,activation});
 })

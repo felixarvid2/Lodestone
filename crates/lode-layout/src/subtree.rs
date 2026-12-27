@@ -7,7 +7,8 @@
 //!
 //! **The mark** of a box is a 128-bit keyed hash of its whole subtree: kinds, nodes, styles,
 //! texts, images, markers, out-of-flow boxes and the attributes table layout and `details` read.
-//! All marks of a box tree are made in one walk before layout ([`marks`]). A style counts by a
+//! All marks of a box tree are made in one walk before layout ([`Store::begin`]), but for those in
+//! the boxes that box generation took from the last pass ([`crate::box_reuse`]). A style counts by a
 //! number that is given to one style value of a place and never again ([`Styles`]), so styles
 //! need no hashing and an address used again cannot be mistaken for the old one. What layout
 //! reads that is not in the mark makes the box, and all around it, unmarked: vertical writing
@@ -114,19 +115,45 @@ impl Hash {
         last[..rest.len()].copy_from_slice(rest);
         self.word(u64::from_le_bytes(last));
     }
-    fn end(self) -> u128 {
-        (u128::from(fold(self.a, self.b | 1)) << 64) | u128::from(fold(self.b, self.a | 1))
+    fn end(self) -> [u64; 2] {
+        [
+            fold(self.a ^ self.b.rotate_left(32), 0x9e37_79b9_7f4a_7c15),
+            fold(self.b, 0xd6e8_feb8_6659_fd93),
+        ]
     }
 }
 
 /// What is known of the subtree of a box before it is laid out.
-#[derive(Clone, Copy)]
-struct Mark {
-    /// `None`: the layout depends on something else too.
-    key: Option<u128>,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Mark {
+    /// The halves of the hash. Both 0: the layout depends on something else too.
+    key: [u64; 2],
+    /// 0: nothing is known.
     weight: u32,
     /// The first tree-order key in the subtree (0: there is none).
     order: u32,
+}
+
+impl Mark {
+    /// Of a box that comes from the last pass: it is to be marked again, as what is around it can
+    /// have written to it, but what is in it has the marks of then and is as it was.
+    pub(crate) const KEPT: Mark = Mark {
+        key: [0; 2],
+        weight: u32::MAX,
+        order: 0,
+    };
+
+    fn key(&self) -> Option<u128> {
+        let [a, b] = self.key;
+        (self.key != [0; 2]).then_some((u128::from(a) << 64) | u128::from(b))
+    }
+
+    /// See [`BoxNode::move_keys`].
+    pub(crate) fn move_keys(&mut self, by: u32) {
+        if self.order != 0 {
+            self.order = self.order.wrapping_add(by);
+        }
+    }
 }
 
 /// The numbers of the styles of the last box trees.
@@ -302,7 +329,11 @@ pub(crate) struct Store {
     styles: Styles,
     seed: (u64, u64),
     pass: u64,
-    marks: HashMap<usize, Mark, Folded>,
+    /// The viewport the marks are for.
+    viewport: (f32, f32),
+    /// How many styles and layouts there were when those that are not used were dropped last.
+    styles_left: usize,
+    kept_left: usize,
     open: Vec<Open>,
     /// The subtrees kept or hit since the innermost layout being made began.
     log: Vec<u128>,
@@ -338,53 +369,77 @@ impl Store {
         self.largest = 0;
         self.in_again = false;
         self.left_before = std::mem::take(&mut self.left);
-        self.marks.clear();
+        let trust = self.viewport == viewport;
+        self.viewport = viewport;
         for root in roots {
-            self.mark(doc, styles, images, root, viewport);
+            self.mark(doc, styles, images, root, trust);
+            // The marks that were taken over are what they would be.
+            #[cfg(debug_assertions)]
+            {
+                let was = marks_in(root);
+                self.mark(doc, styles, images, root, false);
+                let now = marks_in(root);
+                assert!(was == now, "a kept box has the mark of another");
+            }
         }
     }
 
-    /// Ends the pass: what neither this pass nor the one before used is dropped.
+    /// Ends the pass. When there are many new ones, what neither this pass nor the one before used
+    /// is dropped.
     pub(crate) fn finish(&mut self) {
-        self.marks.clear();
+        self.log.clear();
+        if self.kept.len() > self.kept_left + (self.kept_left / 4).max(64)
+            || self.kept.len() >= MAX_KEPT
+            || self.weight > MAX_BYTES / ITEM_BYTES / 2
+        {
+            self.drop_kept();
+        }
         let pass = self.pass;
-        let mut work: Vec<u128> = std::mem::take(&mut self.log);
+        if self.intrinsics.len() > MAX_KEPT {
+            self.intrinsics.retain(|_, k| k.pass + 1 >= pass);
+        }
+        let styles = &mut self.styles;
+        if styles.by_address.len() > self.styles_left + (self.styles_left / 4).max(256) {
+            // The boxes of a kept box are not marked again, but hold their styles.
+            (styles.by_address).retain(|_, k| k.pass + 1 >= pass || !k.style.is_only_one());
+            let known = &styles.by_address;
+            styles.by_place.retain(|_, a| known.contains_key(a));
+            self.styles_left = known.len();
+        }
+    }
+
+    fn drop_kept(&mut self) {
+        let pass = self.pass;
+        let recent = |k: &Kept| k.pass + 1 >= pass;
+        let mut work: Vec<u128> = Vec::new();
+        for k in self.kept.values().filter(|k| recent(k)) {
+            work.extend(&k.inside);
+        }
         while let Some(key) = work.pop() {
             if let Some(k) = self.kept.get_mut(&key)
-                && k.pass != pass + 1
+                && !recent(k)
             {
-                // Marked with the next pass's number: walked once.
-                k.pass = pass + 1;
-                work.extend(&k.inside);
-            }
-        }
-        for k in self.kept.values_mut() {
-            if k.pass == pass + 1 {
                 k.pass = pass;
+                work.extend(&k.inside);
             }
         }
         let mut weight = 0;
         self.kept.retain(|_, k| {
-            let keep = k.pass + 1 >= pass;
-            weight += if keep { k.weight as usize } else { 0 };
-            keep
+            weight += if recent(k) { k.weight as usize } else { 0 };
+            recent(k)
         });
         self.weight = weight;
-        if self.intrinsics.len() > MAX_KEPT {
-            self.intrinsics.retain(|_, k| k.pass + 1 >= pass);
-        }
-        self.styles.by_address.retain(|_, k| k.pass + 1 >= pass);
-        let known = &self.styles.by_address;
-        self.styles.by_place.retain(|_, a| known.contains_key(a));
+        self.kept_left = self.kept.len();
     }
 
+    /// Marks `root` and what is in it. `trust`: the marks in a box that is [`Mark::KEPT`] hold.
     fn mark(
         &mut self,
         doc: &Document,
         styles: &lode_css::StyledDocument,
         images: &crate::ImageMap,
         root: &BoxNode,
-        viewport: (f32, f32),
+        trust: bool,
     ) {
         /// How a box is in its parent.
         #[derive(Clone, Copy)]
@@ -393,30 +448,57 @@ impl Store {
             Atomic(usize, bool),
             Abs(usize),
         }
-        // Pre-order: the parent's index, the index of the nearest box of an element, and the box.
-        let mut boxes: Vec<(usize, Place, usize, &BoxNode)> = Vec::new();
-        let mut stack = vec![(usize::MAX, Place::Child, 0, root)];
-        while let Some((parent, place, around, b)) = stack.pop() {
+        struct Visit<'b> {
+            /// The parent's index.
+            parent: usize,
+            place: Place,
+            /// The index of the nearest box of an element.
+            around: usize,
+            b: &'b BoxNode,
+            /// Whether it has its mark.
+            marked: bool,
+        }
+        let mut boxes: Vec<Visit> = Vec::new(); // Pre-order.
+        let mut stack = vec![Visit {
+            parent: usize::MAX,
+            place: Place::Child,
+            around: 0,
+            b: root,
+            marked: false,
+        }];
+        while let Some(mut v) = stack.pop() {
+            let b = v.b;
             let at = boxes.len();
-            let node = if b.node.is_some() { at } else { around };
-            boxes.push((parent, place, node, b));
+            if b.node.is_some() {
+                v.around = at;
+            }
+            let around = v.around;
+            let marked = v.marked;
+            boxes.push(v);
+            if marked {
+                continue;
+            }
+            let marked = trust && b.mark.get() == Mark::KEPT;
+            let below = |place, b| Visit {
+                parent: at,
+                place,
+                around,
+                b,
+                marked,
+            };
             match &b.content {
                 BoxContent::Blocks(kids) => {
-                    stack.extend(kids.iter().map(|k| (at, Place::Child, node, k)));
+                    stack.extend(kids.iter().map(|k| below(Place::Child, k)));
                 }
                 BoxContent::Inline(items) => {
                     for (i, item) in items.iter().enumerate() {
                         if let InlineItem::Atomic(a) = item {
-                            stack.push((at, Place::Atomic(i, a.wrap), node, &a.node));
+                            stack.push(below(Place::Atomic(i, a.wrap), &a.node));
                         }
                     }
                 }
             }
-            stack.extend(
-                b.abs
-                    .iter()
-                    .map(|a| (at, Place::Abs(a.anchor), node, &a.node)),
-            );
+            stack.extend((b.abs.iter()).map(|a| below(Place::Abs(a.anchor), &a.node)));
         }
         struct Making {
             hash: Hash,
@@ -431,16 +513,21 @@ impl Store {
         let mut open: Vec<Making> = Vec::with_capacity(boxes.len());
         // How many styles of each element needed a number so far, so that a place is found again.
         let mut seqs = vec![0; boxes.len()];
-        for &(_, _, around, b) in &boxes {
-            let node = boxes[around].3.node.unwrap_or(doc.root());
+        for v in &boxes {
+            let (around, b) = (v.around, v.b);
+            let node = boxes[around].b.node.unwrap_or(doc.root());
             let mut o = Making {
                 hash: empty,
                 known: true,
                 weight: 1,
                 order: 0,
             };
-            o.hash.float(viewport.0);
-            o.hash.float(viewport.1);
+            if v.marked {
+                open.push(o);
+                continue;
+            }
+            o.hash.float(self.viewport.0);
+            o.hash.float(self.viewport.1);
             self.own(
                 doc,
                 styles,
@@ -457,26 +544,34 @@ impl Store {
             open.push(o);
         }
         // Children end before their parent does.
-        for (at, &(parent, place, _, b)) in boxes.iter().enumerate().rev() {
-            let first = open[at].order;
-            let own = b.order.key;
-            let order = if own != 0 { own } else { first };
-            let o = &mut open[at];
-            // Tree-order keys count by their distances, from one box to the next.
-            o.hash.word(u64::from(first.wrapping_sub(order)));
-            o.hash
-                .word(u64::from(first == 0) | (u64::from(own == 0) << 1));
-            let key = o.known.then(|| o.hash.end());
-            let weight = o.weight;
-            self.marks
-                .insert(std::ptr::from_ref(b).addr(), Mark { key, weight, order });
-            if let Some(p) = open.get_mut(parent) {
-                match key {
-                    Some(k) => {
-                        p.hash.word(k as u64);
-                        p.hash.word((k >> 64) as u64);
+        for (at, v) in boxes.iter().enumerate().rev() {
+            if !v.marked {
+                let first = open[at].order;
+                let own = v.b.order.key;
+                let order = if own != 0 { own } else { first };
+                let o = &mut open[at];
+                // Tree-order keys count by their distances, from one box to the next.
+                o.hash.word(apart(first, order));
+                o.hash
+                    .word(u64::from(first == 0) | (u64::from(own == 0) << 1));
+                let key = if o.known { o.hash.end() } else { [0; 2] };
+                v.b.mark.set(Mark {
+                    key,
+                    // Not that of `KEPT`.
+                    weight: o.weight.min(u32::MAX - 1),
+                    order,
+                });
+            }
+            let mark = v.b.mark.get();
+            let Mark { weight, order, .. } = mark;
+            let place = v.place;
+            if let Some(p) = open.get_mut(v.parent) {
+                match mark.key {
+                    [0, 0] => p.known = false,
+                    [a, b] => {
+                        p.hash.word(b);
+                        p.hash.word(a);
                     }
-                    None => p.known = false,
                 }
                 match place {
                     Place::Child => p.hash.word(1),
@@ -485,7 +580,7 @@ impl Store {
                     }
                     Place::Abs(anchor) => p.hash.word(3 | (anchor as u64) << 16),
                 }
-                p.hash.word(u64::from(p.order.wrapping_sub(order)));
+                p.hash.word(apart(p.order, order));
                 p.hash
                     .word(u64::from(p.order == 0) | (u64::from(order == 0) << 1));
                 p.weight = p.weight.saturating_add(weight);
@@ -669,6 +764,32 @@ fn move_orders(b: &mut LayoutBox, by: u32) {
     }
 }
 
+/// The distance of two tree-order keys, 0 when one is missing.
+fn apart(a: u32, b: u32) -> u64 {
+    match (a, b) {
+        (0, _) | (_, 0) => 0,
+        _ => u64::from(a.wrapping_sub(b)),
+    }
+}
+
+/// The marks of `root` and all in it.
+#[cfg(debug_assertions)]
+fn marks_in(root: &BoxNode) -> Vec<Mark> {
+    let (mut stack, mut out) = (vec![root], Vec::new());
+    while let Some(b) = stack.pop() {
+        out.push(b.mark.get());
+        match &b.content {
+            BoxContent::Blocks(kids) => stack.extend(kids),
+            BoxContent::Inline(items) => stack.extend(items.iter().filter_map(|i| match i {
+                InlineItem::Atomic(a) => Some(&a.node),
+                _ => None,
+            })),
+        }
+        stack.extend(b.abs.iter().map(|a| &a.node));
+    }
+    out
+}
+
 /// Makes the lines in `b` shared, so that copies of the box do not copy them.
 fn share_lines(b: &mut LayoutBox) {
     let mut stack = vec![b];
@@ -703,7 +824,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let Some(store) = self.cache.and_then(|c| c.subtrees.as_ref()) else {
             return Begun::No;
         };
-        let Some((key, mark)) = self.subtree_key(store, b, cb, y, incoming, flow, adjoin) else {
+        let Some((key, mark)) = self.subtree_key(b, cb, y, incoming, flow, adjoin) else {
             return Begun::No;
         };
         if let Some(hit) = self.kept_subtree(store, key, mark) {
@@ -794,7 +915,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// Whether the layout of `b` can be kept.
     pub(crate) fn marked(&self, b: &BoxNode) -> bool {
         let store = self.cache.and_then(|c| c.subtrees.as_ref());
-        store.is_some_and(|s| self.mark_of(&s.borrow(), b).is_some())
+        store.is_some() && self.mark_of(b).is_some()
     }
 
     /// The content widths of `b` an earlier pass kept. [`KeptWidths::Open`] asks for
@@ -805,7 +926,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             return KeptWidths::No;
         };
         let s = &mut *store.borrow_mut();
-        let Some((_, key)) = self.mark_beside_floats(s, b) else {
+        let Some((_, key)) = self.mark_beside_floats(b) else {
             return KeptWidths::No;
         };
         let pass = s.pass;
@@ -852,25 +973,24 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     }
 
     /// The mark of `b` and its key, when nothing around it is in the way.
-    fn mark_of(&self, s: &Store, b: &BoxNode) -> Option<(Mark, u128)> {
-        self.mark_beside_floats(s, b)
+    fn mark_of(&self, b: &BoxNode) -> Option<(Mark, u128)> {
+        self.mark_beside_floats(b)
             .filter(|_| self.floats.borrow().is_empty())
     }
 
     /// [`Self::mark_of`] for what floats do not change.
-    fn mark_beside_floats(&self, s: &Store, b: &BoxNode) -> Option<(Mark, u128)> {
-        let mark = *s.marks.get(&std::ptr::from_ref(b).addr())?;
+    fn mark_beside_floats(&self, b: &BoxNode) -> Option<(Mark, u128)> {
+        let mark = b.mark.get();
         (mark.weight >= MIN_WEIGHT
             && self.vertical_depth.get() == 0
             && self.subgrid.borrow().is_empty()
             && self.style_overrides.borrow().is_empty())
-        .then_some((mark, mark.key?))
+        .then_some((mark, mark.key()?))
     }
 
     #[allow(clippy::too_many_arguments)]
     fn subtree_key(
         &self,
-        store: &RefCell<Store>,
         b: &BoxNode,
         cb: ContainingBlock,
         y: f32,
@@ -878,7 +998,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         flow: Flow,
         adjoin: Adjoin,
     ) -> Option<(u128, Mark)> {
-        let (mark, key) = self.mark_of(&store.borrow(), b)?;
+        let (mark, key) = self.mark_of(b)?;
         let mut h = Hash {
             a: key as u64,
             b: (key >> 64) as u64,
@@ -936,7 +1056,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 h.option(base);
             }
         }
-        Some((h.end(), mark))
+        let [a, b] = h.end();
+        Some(((u128::from(a) << 64) | u128::from(b), mark))
     }
 
     fn kept_subtree<'b>(
@@ -946,10 +1067,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         mark: Mark,
     ) -> Option<Box<BlockResult<'b>>> {
         let s = &mut *store.borrow_mut();
-        let k = s.kept.get(&key)?;
+        let k = s.kept.get_mut(&key)?;
         if !k.spent.again(self) {
             return None;
         }
+        k.pass = s.pass;
         s.log.push(key);
         s.largest = s.largest.max(mark.weight);
         s.hits += 1;

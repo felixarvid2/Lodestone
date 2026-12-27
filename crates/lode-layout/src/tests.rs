@@ -44,6 +44,7 @@ fn layout_images<T: TextSystem>(
 mod anchor;
 mod aspect;
 mod bfc;
+mod block_alignment;
 mod block_reuse;
 mod box_reuse;
 mod contain_intrinsic;
@@ -64,6 +65,7 @@ mod grid_lanes;
 mod grid_part2;
 mod grid_subgrid;
 mod grid_tests;
+mod marks;
 mod multicol;
 mod replaced;
 mod rtl_layout;
@@ -2703,7 +2705,11 @@ fn content_box_ignores_padding_in_sizes() {
 
 fn calc_lp(px: f32, percent: f32) -> lode_css::Calc {
     lode_css::Calc {
-        value: lode_css::Linear { px, percent },
+        value: lode_css::Linear {
+            px,
+            percent,
+            ..Default::default()
+        },
         ..lode_css::Calc::default()
     }
 }
@@ -2750,7 +2756,11 @@ fn calc_percent_plus_px_resolves_against_containing_block() {
 fn calc_min_max_clamp_use_the_layout_basis() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();
-    let lin = |px, percent| lode_css::Linear { px, percent };
+    let lin = |px, percent| lode_css::Linear {
+        px,
+        percent,
+        ..Default::default()
+    };
     // min(100%, 500px) on an 800px basis, then on a 300px one.
     let min = lode_css::Calc {
         value: lin(0.0, 100.0),
@@ -4208,6 +4218,7 @@ fn calc_offsets_resolve_like_other_lengths() {
         value: lode_css::Linear {
             px: 10.0,
             percent: 50.0,
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -4346,6 +4357,7 @@ fn huge_and_non_finite_offsets_stay_finite() {
         value: lode_css::Linear {
             px: f32::MAX,
             percent: f32::MAX,
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -5067,12 +5079,14 @@ fn text_indent_negative_and_percentage() {
                 value: lode_css::Linear {
                     px: 10.0,
                     percent: 5.0,
+                    ..Default::default()
                 },
                 lo: [None, None],
                 nl: None,
                 hi: [None, None],
                 hypot: None,
                 term: None,
+                anchors: Vec::new(),
             });
         }),
     );

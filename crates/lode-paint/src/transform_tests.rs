@@ -209,6 +209,7 @@ fn box_matrix_applies_percentages_and_the_origin() {
         value: lode_css::Linear {
             px: 5.0,
             percent: 50.0,
+            ..Default::default()
         },
         ..Default::default()
     };

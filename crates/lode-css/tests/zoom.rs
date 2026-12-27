@@ -159,12 +159,14 @@ fn computed_values_and_serialization_are_unscaled() {
         value: Linear {
             px: 10.0,
             percent: 50.0,
+            ..Default::default()
         },
         lo: [None; 2],
         hi: [None; 2],
         nl: None,
         hypot: None,
         term: None,
+        anchors: Vec::new(),
     });
     let scaled = calc_style.scaled_for_zoom(2.0);
     assert_eq!(
@@ -173,12 +175,14 @@ fn computed_values_and_serialization_are_unscaled() {
             value: Linear {
                 px: 20.0,
                 percent: 50.0,
+                ..Default::default()
             },
             lo: [None; 2],
             hi: [None; 2],
             nl: None,
             hypot: None,
             term: None,
+            anchors: Vec::new(),
         })
     );
 }

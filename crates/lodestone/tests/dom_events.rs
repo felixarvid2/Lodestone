@@ -354,6 +354,118 @@ fn script_checkbox_activation_toggles_before_click_and_rolls_back_on_cancel() {
     });
 }
 
+/// What a page logs: the state of its controls and the events since the last step. The answers
+/// are Chromium's.
+#[test]
+fn a_click_of_a_script_activates_as_one_of_the_user() {
+    big_stack(|| {
+        let (mut v, mut events) = load(
+            true,
+            r##"<form id=f><input type=radio name=r id=r1><input type=radio name=r id=r2>
+            <input type=checkbox id=c><input type=submit id=s><input id=t></form>
+            <label id=l1 for=c>x</label><label id=l2>y <input type=checkbox id=d><b id=in>z</b></label>
+            <a id=a href="#frag">a <i id=ai>i</i></a>
+            <details id=de><summary id=su>s <b id=sb>b</b></summary>x</details><div id=host></div>
+            <script>
+            const $ = i => document.getElementById(i);
+            let log = [];
+            for (const t of ["click", "input", "change", "focus", "submit"])
+                addEventListener(t, e => {
+                    log.push(t + "@" + e.target.id + (e.isTrusted ? "+" : "") + (e.composed ? "o" : ""));
+                    if (t === "submit") e.preventDefault();
+                }, true);
+            const step = (name, f) => {
+                log = [];
+                const got = f();
+                console.log(name, got ?? "", [r1, r2, c, d].map(x => +x.checked).join("") + de.open, log.join(" "));
+            };
+            const click = id => step(id, () => $(id).click());
+            const sent = (id, e) => step("sent " + id, () => $(id).dispatchEvent(e));
+            const mouse = () => new MouseEvent("click", {bubbles: true, cancelable: true});
+            const pd = {once: true}, prevent = e => { log.push("in" + e.target.checked); e.preventDefault(); };
+            click("r1"); click("r2"); click("r2"); click("l1"); click("in"); click("sb"); click("t");
+            sent("r1", mouse()); sent("in", mouse()); sent("s", mouse()); sent("sb", mouse());
+            sent("c", new Event("click", {bubbles: true}));
+            sent("ai", new MouseEvent("click"));
+            c.addEventListener("click", prevent, pd); click("c");
+            r2.addEventListener("click", prevent, pd); click("r2");
+            c.indeterminate = true; step("mixed", () => { c.click(); return c.indeterminate; });
+            c.disabled = true; click("l1");
+            const root = host.attachShadow({mode: "open"});
+            root.innerHTML = "<button>x</button>";
+            step("shadow", () => root.firstChild.click());
+            step("loose", () => {
+                const x = document.createElement("input"); x.type = "checkbox";
+                x.onchange = () => log.push("never"); x.click(); return x.checked;
+            });
+            sent("ai", mouse()); step("hash", () => location.hash);
+            </script>"##,
+        );
+        events.extend(settle(&mut v));
+        assert!(errors(&events).is_empty(), "{events:?}");
+        let expected = [
+            "r1  1000false click@r1o input@r1+o change@r1+",
+            "r2  0100false click@r2o input@r2+o change@r2+",
+            "r2  0100false click@r2o",
+            "l1  0110false click@l1o focus@c+o click@co input@c+o change@c+",
+            "in  0111false click@ino focus@d+o click@do input@d+o change@d+",
+            "sb  0111true click@sbo",
+            "t  0111true click@to",
+            "sent r1 true 1011true click@r1 input@r1+o change@r1+",
+            "sent in true 1010true click@in click@do input@d+o change@d+",
+            "sent s true 1010true click@s submit@f+",
+            "sent sb true 1010false click@sb",
+            "sent c true 1010false click@c",
+            "sent ai true 1010false click@ai",
+            "c  1010false click@co infalse",
+            "r2  1010false click@r2o intrue",
+            "mixed false 1000false click@co input@c+o change@c+",
+            "l1  1000false click@l1o",
+            "shadow  1000false click@hosto",
+            "loose true 1000false ",
+            "sent ai true 1000false click@ai",
+            "hash #frag 1000false ",
+        ];
+        for (got, want) in messages(&events).iter().zip(expected) {
+            assert_eq!(got, want);
+        }
+        assert_eq!(messages(&events).len(), expected.len());
+    });
+}
+
+#[test]
+fn a_dialog_and_a_popover_tell_later_that_they_toggled() {
+    big_stack(|| {
+        let (mut v, mut events) = load(
+            true,
+            r#"<dialog id=d>x</dialog><div id=p popover>y</div><script>
+            for (const el of [d, p])
+                for (const t of ["beforetoggle", "toggle", "close"])
+                    el.addEventListener(t, e => console.log(t, el.id, e.oldState ?? "", e.newState ?? "", e.isTrusted));
+            d.show(); d.close(); p.showPopover();
+            console.log("script");
+            Promise.resolve().then(() => console.log("microtask"));
+            </script>"#,
+        );
+        events.extend(settle(&mut v));
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            messages(&events),
+            [
+                "beforetoggle d closed open true",
+                "beforetoggle d open closed true",
+                "beforetoggle p closed open true",
+                "script",
+                "microtask",
+                // One event for both changes of the dialog.
+                "toggle d closed closed true",
+                "close d   true",
+                "toggle p closed open true",
+            ]
+        );
+    });
+}
+
 #[test]
 fn script_input_activation_uses_the_input_form_owner() {
     big_stack(|| {
@@ -1388,7 +1500,7 @@ fn modal_top_layer_backdrop_inert_focus_cancel_and_submission() {
         v.evaluate_script("d.querySelector('form').requestSubmit(d.querySelector('button'));console.log(d.open,document.activeElement===out)");
         let events = settle(&mut v);
         assert!(errors(&events).is_empty(), "{events:?}");
-        assert_eq!(messages(&events), ["closed ok", "false true"]);
+        assert_eq!(messages(&events), ["false true", "closed ok"]);
         assert!(navigations(&events).is_empty());
         assert_eq!(px(&v.render(), 5, 5), [255, 0, 0, 255]);
         v.evaluate_script("d.showModal()");
@@ -1429,7 +1541,7 @@ fn popover_button_nested_light_dismiss_and_paint() {
         v.evaluate_script("console.log(other.matches(':popover-open'))");
         assert_eq!(
             messages(&settle(&mut v)),
-            ["will closed", "now closed", "true"]
+            ["will closed", "true", "now closed"]
         );
     });
 }
@@ -2869,15 +2981,15 @@ fn view_focus_filters_tab_stops_and_orders_related_events() {
  for(const n of ["focusin","focus","blur","focusout"])document.addEventListener(n,e=>console.log(n,e.target.id,e.relatedTarget?.id??"-",e.target.matches(":focus-visible")),true)
  </script>"#,
         );
-        assert_eq!(messages(&ev), ["focusin a - true", "focus a - true"]);
+        assert_eq!(messages(&ev), ["focus a - true", "focusin a - true"]);
         key(&mut v, Key::Tab);
         assert_eq!(
             messages(&settle(&mut v)),
             [
                 "blur a b false",
                 "focusout a b false",
-                "focusin b a true",
-                "focus b a true"
+                "focus b a true",
+                "focusin b a true"
             ]
         );
         v.evaluate_script("document.getElementById('a').focus({preventScroll:true})");
@@ -2886,8 +2998,8 @@ fn view_focus_filters_tab_stops_and_orders_related_events() {
             [
                 "blur b a false",
                 "focusout b a false",
-                "focusin a b true",
-                "focus a b true"
+                "focus a b true",
+                "focusin a b true"
             ]
         );
     });
@@ -3958,19 +4070,23 @@ fn invoker_dialog_source_and_state_survive_move_before() {
  dlg.ontoggle=e=>events.push(e.newState+":"+(e.source===opener?"open":e.source===closer?"close":"other"));
  opener.click();
  ok(dlg.open&&dlg.matches(":modal"),"show");
+        "###));
+        assert!(errors(&settle(&mut v)).is_empty());
+        assert!(v.evaluate_script(r###"
  field.focus();field.setSelectionRange(1,4,"backward");
  m.firstChild.moveBefore(dlg,null);
  ok(dlg.open&&dlg.matches(":modal")&&details.open&&d.activeElement===field,"state");
  ok(field.selectionStart===1&&field.selectionEnd===4&&field.selectionDirection==="backward","selection");
  dlg.oncancel=e=>e.preventDefault();closer.click();ok(dlg.open,"cancel");
  dlg.oncancel=null;closer.click();
- ok(!dlg.open&&dlg.returnValue==="done"&&events.join()==="open:open,closed:close",events.join());
+ ok(!dlg.open&&dlg.returnValue==="done","closed");
+ dlg.onclose=()=>console.log(events.join());
 
  console.log("preserved");
         "###));
         let events = settle(&mut v);
         assert!(errors(&events).is_empty(), "{events:?}");
-        assert_eq!(messages(&events), ["preserved"]);
+        assert_eq!(messages(&events), ["preserved", "open:open,closed:close"]);
     })
 }
 

@@ -615,10 +615,10 @@ fn plain_flex_items_are_reused_whole() {
         d.text(p, "text");
     }
     let cache = LayoutCache::with_only_block_reuse();
-    for reused in [0, 3] {
+    for reused in [0, 5] {
         let before = cache.reused_boxes();
         assert!(layout_cached_at(&d, 200., &cache) == uncached_at(&d, 200.));
-        // The item with its paragraphs.
+        // The body, the container and the item with its paragraphs.
         assert_eq!(cache.reused_boxes() - before, reused);
     }
 }
@@ -898,7 +898,8 @@ fn text_blocks_with_inline_boxes_are_reused_in_place() {
         ComputedStyle {
             counter_reset: vec![lode_css::CounterOp {
                 name: "n".into(),
-                value: 0,
+                value: Some(0),
+                reversed: false,
             }]
             .into(),
             ..boxed()
@@ -971,7 +972,8 @@ fn inline_box_keys_hold_the_element_its_opacity_and_its_end() {
         ComputedStyle {
             counter_reset: vec![lode_css::CounterOp {
                 name: "n".into(),
-                value: 0,
+                value: Some(0),
+                reversed: false,
             }]
             .into(),
             ..boxed()
@@ -1694,7 +1696,8 @@ fn containers_with_list_items_are_reused_with_their_markers() {
     let reset = |value: i32| ComputedStyle {
         counter_reset: vec![lode_css::CounterOp {
             name: "list-item".into(),
-            value,
+            value: Some(value),
+            reversed: false,
         }]
         .into(),
         ..block()

@@ -89,6 +89,8 @@ pub(crate) struct Lin {
     /// Sum of the magnitudes of the percentage terms: unlike `pct` it does not cancel
     /// (`10% - 10%` still depends on the percentage basis, CSS Values 4 §10.2).
     pub pct_seen: f64,
+    /// Coefficients of the `anchor-size()` functions in `SCalc::anchors`, by index.
+    pub anchor: [f64; crate::MAX_CALC_ANCHORS],
 }
 
 impl Lin {
@@ -136,14 +138,22 @@ impl Lin {
             lh: sane(c[16]),
             sz: sane(c[17]),
             pct_seen: sane(c[18]),
+            anchor: [0.0; crate::MAX_CALC_ANCHORS],
         }
     }
     fn zip(self, o: Lin, f: impl Fn(f64, f64) -> f64) -> Lin {
         let (a, b) = (self.coefs(), o.coefs());
-        Lin::from_coefs(std::array::from_fn(|i| f(a[i], b[i])))
+        let mut l = Lin::from_coefs(std::array::from_fn(|i| f(a[i], b[i])));
+        for i in 0..crate::MAX_CALC_ANCHORS {
+            l.anchor[i] = sane(f(self.anchor[i], o.anchor[i]));
+        }
+        l
     }
     pub(crate) fn has_pct(&self) -> bool {
         self.pct != 0.0 || self.pct_seen != 0.0
+    }
+    pub(crate) fn has_anchor(&self) -> bool {
+        self.anchor.iter().any(|a| *a != 0.0)
     }
     pub(crate) fn add(self, o: Lin) -> Lin {
         self.zip(o, |a, b| a + b)
@@ -153,13 +163,19 @@ impl Lin {
         l.pct_seen = sane(self.pct_seen * k.abs());
         l
     }
-    /// `self <= o` for every non-negative value of every unit (and of `size`).
+    /// `self <= o` for every non-negative value of every unit (and of `size` and of an
+    /// anchor size, which is a non-negative length).
     fn le(&self, o: &Lin) -> bool {
         self.coefs()
             .iter()
             .zip(o.coefs())
             .take(18)
             .all(|(a, b)| *a <= b)
+            && self
+                .anchor
+                .iter()
+                .zip(o.anchor.iter())
+                .all(|(a, b)| *a <= *b)
     }
 }
 
@@ -176,6 +192,10 @@ pub(crate) struct SCalc {
     /// An extra term `k * op(args...)` added to `value` (before the bounds apply).
     /// At most one of `nl`, `hypot` and `term` is present.
     pub term: Option<Box<STerm>>,
+    /// The `anchor-size()` functions referenced by the `Lin::anchor` coefficients of this
+    /// expression (CSS Anchor Positioning 1 §5.1). Only the root of a parsed expression holds
+    /// the table; the coefficients in nested terms and bounds index it.
+    pub anchors: Vec<crate::properties::AnchorSizeSpec>,
 }
 
 /// `k * op(args...)`: a sum, `min()`, `max()`, `round()` and the like of expressions that are not linear.
@@ -211,6 +231,7 @@ impl SCalc {
             nl: None,
             hypot: None,
             term: None,
+            anchors: Vec::new(),
         }
     }
     pub(crate) fn is_plain(&self) -> bool {
@@ -219,6 +240,24 @@ impl SCalc {
             && self.nl.is_none()
             && self.hypot.is_none()
             && self.term.is_none()
+    }
+    /// Whether any linear combination of this expression has an `anchor-size()` term.
+    pub(crate) fn has_anchor(&self) -> bool {
+        self.value.has_anchor()
+            || self.lo.iter().any(Lin::has_anchor)
+            || self.hi.iter().any(Lin::has_anchor)
+            || self
+                .nl
+                .as_ref()
+                .is_some_and(|n| n.a.has_anchor() || n.b.has_anchor())
+            || self
+                .hypot
+                .as_ref()
+                .is_some_and(|h| h.args.iter().any(Lin::has_anchor))
+            || self
+                .term
+                .as_ref()
+                .is_some_and(|t| t.args.iter().any(SCalc::has_anchor))
     }
     /// The expression that is only `op(args...)`; `None` when it has too many parts.
     fn of_term(op: TermOp, args: Vec<SCalc>) -> Option<SCalc> {
@@ -252,6 +291,7 @@ impl SCalc {
             nl: self.nl.clone(),
             hypot: self.hypot.clone(),
             term: self.term.clone(),
+            anchors: self.anchors.clone(),
         }
     }
     pub(crate) fn neg(&self) -> SCalc {
@@ -277,6 +317,7 @@ impl SCalc {
                     ..(**t).clone()
                 })
             }),
+            anchors: self.anchors.clone(),
         }
     }
     fn scale(&self, k: f64) -> SCalc {
@@ -313,7 +354,7 @@ impl SCalc {
 
     /// The single coefficient this expression equals, when it is that simple.
     pub(crate) fn single_unit(&self) -> Option<(usize, f64)> {
-        if !self.is_plain() || self.value.sz != 0.0 {
+        if !self.is_plain() || self.value.sz != 0.0 || self.value.has_anchor() {
             return None;
         }
         let c = self.value.coefs();
@@ -333,6 +374,7 @@ impl SCalc {
     pub(crate) fn percentage(&self) -> Option<f64> {
         let only = self.is_plain()
             && self.value.sz == 0.0
+            && !self.value.has_anchor()
             && self.has_percent()
             && Lin {
                 pct: 0.0,
@@ -386,6 +428,7 @@ impl SCalc {
         self.is_plain()
             && self.value.sz == 1.0
             && self.value.pct_seen == 0.0
+            && !self.value.has_anchor()
             && self
                 .value
                 .coefs()
@@ -398,6 +441,9 @@ impl SCalc {
     /// `size`): `base` is the percentage basis (`None`: a percentage makes it unresolved) and
     /// `size` is the basis size in px. Clamped to `±1e7`; NaN becomes 0.
     pub(crate) fn eval(&self, base: Option<f32>, size: f32) -> Option<f32> {
+        if self.has_anchor() {
+            return None;
+        }
         let at = |l: &Lin| -> Option<f64> {
             if l.has_pct() && base.is_none() {
                 return None;
@@ -714,7 +760,10 @@ fn ratio_progress(v: &Lin, s: &Lin, e: &Lin) -> Option<f64> {
     let all = [v, s, e];
     let mut scale: f64 = 1.0;
     for l in all {
-        if l.sz != 0.0 || (l.pct_seen - l.pct.abs()).abs() > 1e-9 * (1.0 + l.pct_seen.abs()) {
+        if l.sz != 0.0
+            || l.has_anchor()
+            || (l.pct_seen - l.pct.abs()).abs() > 1e-9 * (1.0 + l.pct_seen.abs())
+        {
             return None;
         }
         for c in l.coefs().into_iter().take(18) {
@@ -770,6 +819,7 @@ fn clamp_fn(args: Vec<CalcValue>) -> Option<CalcValue> {
                 nl: None,
                 hypot: None,
                 term: None,
+                anchors: Vec::new(),
             }))
         }
         // `max(lo, min(v, hi))`.
@@ -1057,6 +1107,9 @@ fn exp_function(name: &str, args: Vec<CalcValue>) -> Option<CalcValue> {
 /// Deliberate deviation: collinearity uses a relative tolerance of 1e-9 times the largest
 /// coefficient, so nearly (but not exactly) collinear arguments fold into one scaled vector.
 fn fold_hypot(lins: &[Lin]) -> Option<Lin> {
+    if lins.iter().any(Lin::has_anchor) {
+        return None;
+    }
     let vector = |l: &Lin| -> [f64; 18] {
         let c = l.coefs();
         std::array::from_fn(|i| c[i])
@@ -1155,13 +1208,14 @@ fn hypot_function(args: Vec<CalcValue>) -> Option<CalcValue> {
         nl: None,
         hypot: Some(Box::new(SHypot { k: 1.0, args: lins })),
         term: None,
+        anchors: Vec::new(),
     }))
 }
 
 fn only_px(l: &Lin) -> bool {
     let mut c = l.coefs();
     c[0] = 0.0;
-    c.iter().all(|v| *v == 0.0)
+    c.iter().all(|v| *v == 0.0) && !l.has_anchor()
 }
 
 /// `op(a, b)` for two arguments of the same type.
@@ -1392,6 +1446,12 @@ struct Parser<'a> {
     terms: usize,
     /// Whether the `size` keyword is a valid term (inside a `calc-size()` calculation).
     allow_size: bool,
+    /// Whether `anchor-size()` is a valid term (sizing, margin and inset properties).
+    allow_anchor_size: bool,
+    /// Whether an `anchor-size()` fallback may be negative (margins and insets).
+    anchor_negative: bool,
+    /// The `anchor-size()` functions seen so far in this expression.
+    anchors: Vec<crate::properties::AnchorSizeSpec>,
 }
 
 impl Parser<'_> {
@@ -1514,6 +1574,26 @@ impl Parser<'_> {
             },
             Token::Function(name) => {
                 let name = name.to_ascii_lowercase();
+                if name == "anchor-size" {
+                    if !self.allow_anchor_size || self.anchors.len() >= crate::MAX_CALC_ANCHORS {
+                        return None;
+                    }
+                    let start = self.pos - 1;
+                    let (end, closed) = crate::parser::skip_block(self.toks, start);
+                    if !closed {
+                        return None;
+                    }
+                    let spec = crate::properties::parse_anchor_size(
+                        &self.toks[start..end],
+                        self.anchor_negative,
+                    )?;
+                    self.pos = end;
+                    let index = self.anchors.len();
+                    self.anchors.push(spec);
+                    let mut l = Lin::default();
+                    l.anchor[index] = 1.0;
+                    return Some(CalcValue::Dim(SCalc::plain(l)));
+                }
                 // Keep time, frequency and resolution units local to progress().
                 // They must not be accepted as numbers elsewhere in calc().
                 if name == "progress"
@@ -1596,8 +1676,37 @@ impl Parser<'_> {
     }
 }
 
+/// Attaches the `anchor-size()` table to the root of a parsed expression.
+fn with_anchors(v: CalcValue, anchors: Vec<crate::properties::AnchorSizeSpec>) -> CalcValue {
+    if anchors.is_empty() {
+        return v;
+    }
+    match v {
+        CalcValue::Dim(c) => CalcValue::Dim(SCalc { anchors, ..c }),
+        CalcValue::Later(c, k) => CalcValue::Later(SCalc { anchors, ..c }, k),
+        other => other,
+    }
+}
+
 /// Parses `toks`, which must be exactly one `calc()` / `min()` / `max()` / `clamp()` call.
 pub(crate) fn parse_math(toks: &[Token]) -> Option<CalcValue> {
+    parse_math_inner(toks, false, false)
+}
+
+/// [`parse_math`] in a sizing, margin or inset property: `anchor-size()` is a valid term, and
+/// its fallback may be negative when `anchor_negative` is set.
+pub(crate) fn parse_math_with_anchor_size(
+    toks: &[Token],
+    anchor_negative: bool,
+) -> Option<CalcValue> {
+    parse_math_inner(toks, true, anchor_negative)
+}
+
+fn parse_math_inner(
+    toks: &[Token],
+    allow_anchor_size: bool,
+    anchor_negative: bool,
+) -> Option<CalcValue> {
     if !matches!(toks.first(), Some(Token::Function(_))) {
         return None;
     }
@@ -1606,10 +1715,13 @@ pub(crate) fn parse_math(toks: &[Token]) -> Option<CalcValue> {
         pos: 0,
         terms: 0,
         allow_size: false,
+        allow_anchor_size,
+        anchor_negative,
+        anchors: Vec::new(),
     };
     // `unary` handles the function itself; the whole slice must be consumed.
     let v = p.unary(0)?;
-    (p.pos == toks.len()).then_some(v)
+    (p.pos == toks.len()).then_some(with_anchors(v, p.anchors))
 }
 
 /// Parses a `<calc-sum>` spanning all of `toks` for the calculation of a `calc-size()` function:
@@ -1623,6 +1735,9 @@ pub(crate) fn parse_calc_size_sum(toks: &[Token]) -> Option<SCalc> {
         pos: 0,
         terms: 0,
         allow_size: true,
+        allow_anchor_size: false,
+        anchor_negative: false,
+        anchors: Vec::new(),
     };
     let v = p.sum(0)?;
     if p.pos != toks.len() {
@@ -1679,5 +1794,6 @@ pub(crate) fn substitute_size(c: &SCalc, basis: &Lin) -> Option<SCalc> {
         nl,
         hypot,
         term,
+        anchors: c.anchors.clone(),
     })
 }

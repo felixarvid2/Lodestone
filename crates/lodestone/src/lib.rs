@@ -64,6 +64,7 @@ mod animations;
 mod base_url;
 mod boundary;
 mod boxes;
+mod charset;
 mod context;
 mod crossorigin;
 mod csp;
@@ -114,6 +115,7 @@ mod storage;
 mod stylesheets;
 mod submit;
 mod text_fragment;
+mod theme_color;
 mod transitions;
 mod visible;
 mod wheel_blockers;
@@ -157,6 +159,7 @@ pub use frame_script::MAX_SCRIPTED_FRAMES;
 pub use frames::FrameHit;
 pub use images::ImageStats;
 pub use keyboard::{Key, LINE_PX as KEY_LINE_PX, ScrollKeys};
+pub use lode_css::Color;
 pub use lode_html::Encoding;
 pub use lode_js::ConsoleLevel;
 pub use lode_layout::LayoutTimings;
@@ -359,6 +362,7 @@ impl Engine {
             image_seed: None,
             refresh_streak: 0,
             shown_favicon: None,
+            shown_theme_color: None,
             pointer: pointer::PointerState::default(),
             sel_input: selection::InputState::default(),
             _not_send: PhantomData,
@@ -837,6 +841,18 @@ pub enum ViewEvent {
         nav: NavigationId,
         url: Option<Url>,
     },
+    /// The page's theme colour changed: the colour of the first valid `<meta
+    /// name="theme-color">` in the page document (see the `theme_color` module), or `None` when
+    /// there is none. Sent at a commit, after `FaviconChanged`, when the pick differs from the
+    /// one last reported (so a view that never had a theme colour gets no event for a page
+    /// without one, and `None` follows a page that had one); again when a document mutation
+    /// changes the pick; and when a viewport, zoom or safe-area change makes a `media` query
+    /// match or stop matching. `nav` is the navigation that created the page. Read the current
+    /// colour with [`View::theme_color`].
+    ThemeColorChanged {
+        nav: NavigationId,
+        color: Option<Color>,
+    },
     /// The rendered output changed; call [`View::render`].
     FrameInvalidated,
     /// The cursor changed. Use [`View::cursor_image`] when available, otherwise the keyword.
@@ -1270,6 +1286,8 @@ struct Page {
     hover_option_marked: Option<lode_dom::NodeId>,
     /// A control whose caret must be scrolled into view at the next layout (see `forms`).
     reveal: Option<lode_dom::NodeId>,
+    /// The preferred x of consecutive ArrowUp / ArrowDown moves in a `textarea` (see `forms`).
+    vertical_goal: Option<forms::VerticalGoal>,
     /// Whether scrollbars are on and the viewport's size (see [`scrollbar`]).
     bar_env: scrollbar::BarEnv,
     /// Horizontal viewport offset in document CSS pixels, reset on navigation.
@@ -1290,6 +1308,8 @@ struct Page {
     refresh: Option<refresh::Scheduled>,
     /// The icon last reported (see the `favicon` module).
     favicon: Option<Url>,
+    /// The page's `<meta name=theme-color>` pick (see the `theme_color` module).
+    theme_color: Option<Color>,
     /// The page's Content Security Policy at its build (see the `csp` module): its inline
     /// styles and `form-action` follow it.
     csp: Arc<lode_net::Csp>,
@@ -2095,7 +2115,7 @@ pub struct View {
     next_script_position: Option<(Url, lode_js::dom::navigation::Position)>,
     /// Source of `HistoryEntry::doc` numbers.
     next_document: u64,
-    page: Option<Page>,
+    page: Option<Box<Page>>,
     scroll_y: f32,
     events: VecDeque<ViewEvent>,
     load_mode: LoadMode,
@@ -2140,6 +2160,8 @@ pub struct View {
     refresh_streak: u32,
     /// The icon the embedder was last told about (none at the start).
     shown_favicon: Option<Url>,
+    /// The theme colour the embedder was last told about (none at the start).
+    shown_theme_color: Option<Color>,
     /// Hover, press, cursor and hovered link (see the `pointer` module).
     pointer: pointer::PointerState,
     /// Selection drag and click counting (see the `selection` module).
@@ -2432,6 +2454,9 @@ impl View {
         if let Some(wake) = self.selection_tick(now) {
             next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
         }
+        if let Some(wake) = self.field_drag_tick(now) {
+            next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
+        }
         if let Some(wake) = self.transitions_wakeup(now) {
             next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
         }
@@ -2705,7 +2730,9 @@ impl View {
 
     /// Delivers queued messages and iframe `load` events to their windows' contexts (see the
     /// `windows` module), at most [`windows::MAX_DELIVERED_PER_PUMP`] and for at most the frame
-    /// script budget per pump (at least one). Returns whether work is left.
+    /// script budget per pump (at least one). A message that a listener sends is delivered in the
+    /// same pump: a page that divides its work with them runs one after the other. Returns whether
+    /// work is left.
     fn deliver_windows(&mut self) -> bool {
         use lode_js::dom::{HostEvent, HostTarget};
         let Some((page, window)) = self
@@ -2717,13 +2744,20 @@ impl View {
         };
         window.set_url(&page.url);
         let own = window.id();
-        let work = self.windows.borrow_mut().take_work();
+        let mut room = windows::MAX_DELIVERED_PER_PUMP;
+        let mut work: VecDeque<_> = self.windows.borrow_mut().take_work(room).into();
         // Counted from here: the page's and the frames' scripts ran before in this pump.
         let deadline = Instant::now() + frame_script::FRAME_PUMP_BUDGET;
         let mut held = Vec::new();
-        let mut work = work.into_iter();
         let mut delivered = false;
-        for item in work.by_ref() {
+        loop {
+            if work.is_empty() {
+                work = self.windows.borrow_mut().take_work(room).into();
+            }
+            let Some(item) = work.pop_front() else {
+                break;
+            };
+            room = room.saturating_sub(1);
             if delivered && Instant::now() >= deadline {
                 held.push(item);
                 break;
@@ -3345,7 +3379,32 @@ impl View {
             page.rebuild_paint(scroll_y);
             self.counters.display_list_builds += 1;
         }
+        self.refresh_theme_color();
         self.invalidate_frame();
+    }
+
+    /// Recomputes the page's `<meta name=theme-color>` pick for the current viewport, zoom and
+    /// environment, and reports a change (see the `theme_color` module).
+    fn refresh_theme_color(&mut self) {
+        let Some(page) = self.page.as_ref() else {
+            return;
+        };
+        let color = theme_color::pick(
+            &page.document,
+            self.viewport.style_viewport(),
+            &self.environment,
+        );
+        let nav = page.nav;
+        if let Some(page) = self.page.as_mut() {
+            page.theme_color = color;
+        }
+        if color != self.shown_theme_color {
+            self.shown_theme_color = color;
+            if let Some(nav) = nav {
+                self.events
+                    .push_back(ViewEvent::ThemeColorChanged { nav, color });
+            }
+        }
     }
 
     /// Device pixels per CSS pixel now: the scale factor times the zoom.
@@ -3473,6 +3532,7 @@ impl View {
             page.rebuild_paint(scroll_y);
             self.counters.display_list_builds += 1;
         }
+        self.refresh_theme_color();
         self.queue_blocked_images();
         self.invalidate_frame();
     }
@@ -3503,6 +3563,7 @@ impl View {
             self.hidden = !visible;
             if self.hidden {
                 self.sel_input.pause_scroll();
+                self.pointer.pause_field_scroll();
             }
             let max = self.max_touch;
             self.run_in_page(|host, doc| {
@@ -3763,6 +3824,15 @@ impl View {
 
     pub fn title(&self) -> Option<String> {
         self.page.as_ref().and_then(|p| p.document.title())
+    }
+
+    /// The page document's theme colour: the colour of the first valid `<meta
+    /// name="theme-color">` for the current viewport and environment (see the `theme_color`
+    /// module), or `None` when there is none or no document is loaded. Shows the state of the
+    /// last navigation or rendering update; a change is reported by
+    /// [`ViewEvent::ThemeColorChanged`].
+    pub fn theme_color(&self) -> Option<Color> {
+        self.page.as_ref().and_then(|p| p.theme_color)
     }
 
     /// The encoding the current document was decoded with. `file:` documents are sniffed (BOM,
@@ -4055,7 +4125,7 @@ impl View {
 
     fn invalidate_frame(&mut self) {
         // The first paint waits for the stylesheets pending at the build: nothing to show yet.
-        if self.page.as_ref().is_some_and(Page::unpainted) {
+        if self.page.as_ref().is_some_and(|p| p.unpainted()) {
             return;
         }
         self.frame_wanted = true;
@@ -5037,6 +5107,12 @@ impl View {
         page.accepts_refresh = page.refresh.is_none();
         let icon = pick_favicon(&page);
         page.favicon = icon.clone();
+        let color = theme_color::pick(
+            &page.document,
+            self.viewport.style_viewport(),
+            &self.environment,
+        );
+        page.theme_color = color;
         let blocked = std::mem::take(&mut page.blocked_at_build);
         let script_events = std::mem::take(&mut page.script_events);
         // Browsers create about:blank without running the HTML parser, so the
@@ -5045,7 +5121,7 @@ impl View {
             html_errors = 0;
         }
         let started = std::mem::take(&mut page.started_at_build);
-        self.page = Some(page);
+        self.page = Some(Box::new(page));
         self.pointer.reset();
         self.touches = Default::default();
         self.sel_input.reset();
@@ -5088,6 +5164,11 @@ impl View {
             self.shown_favicon = icon.clone();
             self.events
                 .push_back(ViewEvent::FaviconChanged { nav, url: icon });
+        }
+        if color != self.shown_theme_color {
+            self.shown_theme_color = color;
+            self.events
+                .push_back(ViewEvent::ThemeColorChanged { nav, color });
         }
         self.queue_blocked(nav, blocked);
         self.queue_blocked_images();
@@ -5395,6 +5476,7 @@ impl View {
         };
         let script_events = script.as_ref().map(|h| h.take_events()).unwrap_or_default();
         let mut document = parsed.document;
+        document.set_charset(encoding.name());
         details::ensure_exclusivity(&mut document);
         let mut csp = csp::document_csp(&document, header_csp);
         if let Some(host) = &script {
@@ -5734,6 +5816,7 @@ impl View {
             hover_option: None,
             hover_option_marked: None,
             reveal: None,
+            vertical_goal: None,
             scroll_x: 0.,
             bar_env: scrollbar::BarEnv {
                 on: self.engine_config.show_scrollbars,
@@ -5750,6 +5833,7 @@ impl View {
             accepts_refresh: false,
             refresh: None,
             favicon: None,
+            theme_color: None,
             in_force: csp::InForce::new(Arc::clone(&csp), live_csp),
             csp,
             style_reports,
@@ -5829,7 +5913,10 @@ impl View {
                 p.details_press,
                 p.image_press,
                 p.range_drag,
-                p.field_drag,
+                p.field_drag
+                    .as_ref()
+                    .filter(|d| d.path.is_empty())
+                    .map(|d| d.node),
                 p.bar_drag.as_ref().and_then(|d| d.owner()),
                 page.image_doc,
                 page.field_marked,
@@ -5839,9 +5926,12 @@ impl View {
             .flatten(),
         );
         // A frame bar drag names its outermost `<iframe>` of the page's document; the frames
-        // below it are held by the frames themselves.
+        // below it are held by the frames themselves. A frame field drag holds its iframes too.
         if let Some(d) = &p.bar_drag {
             keep.extend(d.path().first().copied());
+        }
+        if let Some(d) = &p.field_drag {
+            keep.extend(d.path.first().copied());
         }
         if let Some(s) = &page.selection {
             keep.extend([s.anchor.node, s.focus.node]);
@@ -5938,6 +6028,7 @@ impl View {
             counters: self.counters,
             events: std::mem::take(&mut self.events),
             shown_favicon: self.shown_favicon.clone(),
+            shown_theme_color: self.shown_theme_color,
             frame_wanted: false,
             anim_now: self.anim_now,
             updating: self.updating,
@@ -5952,6 +6043,7 @@ impl View {
         self.scroll_y = env.scroll_y;
         self.counters = env.counters;
         self.shown_favicon = env.shown_favicon;
+        self.shown_theme_color = env.shown_theme_color;
         self.frame_wanted |= env.frame_wanted;
         self.updating = env.updating;
         // The events the view had (they went into the environment) come first.
@@ -5977,6 +6069,7 @@ pub(crate) struct FlushEnv {
     pub(crate) counters: DebugCounters,
     pub(crate) events: VecDeque<ViewEvent>,
     shown_favicon: Option<Url>,
+    shown_theme_color: Option<Color>,
     pub(crate) frame_wanted: bool,
     /// See [`View::anim_now`].
     anim_now: Option<Instant>,
@@ -6028,7 +6121,8 @@ impl FlushEnv {
 
     /// [`View::clamp_scroll`].
     fn clamp_scroll(&mut self, page: &Page) {
-        let max = (page.layout.document_height - self.viewport.css_size().height).max(0.0);
+        let max =
+            lode_layout::scroll_range(page.layout.document_height, self.viewport.css_size().height);
         self.scroll_y = self.scroll_y.clamp(0.0, max);
     }
 }
@@ -6135,6 +6229,21 @@ fn take_in_changes(page: &mut Page, env: &mut FlushEnv) {
                 }
             }
         }
+        if theme_color::affects(&batch) {
+            let color = theme_color::pick(
+                &page.document,
+                env.viewport.style_viewport(),
+                &env.environment,
+            );
+            if color != page.theme_color {
+                page.theme_color = color;
+                env.shown_theme_color = color;
+                if let Some(nav) = page.nav {
+                    env.events
+                        .push_back(ViewEvent::ThemeColorChanged { nav, color });
+                }
+            }
+        }
     }
 }
 
@@ -6153,7 +6262,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
         return;
     }
     page.layout_waits = false;
-    page.boxes = boxes::Boxes::default();
+    let boxes_before = std::mem::take(&mut page.boxes);
     page.layout_cache.forget_nodes(&page.dirty.take_text());
     let mut blocked = Vec::new();
     let sheets_dirty = page.dirty.sheets_dirty();
@@ -6405,9 +6514,11 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
             let repaint = o.kind != lode_css::ChangeKind::None;
             if !repaint && !shown && !redraw {
                 // The styles came out as they were: nothing to lay out or paint.
+                page.boxes = boxes_before.repainted();
                 page.place_new_scroll_animations(env);
                 return;
             }
+            let size_before = (page.layout.document_width, page.layout.document_height);
             let restyled = if repaint {
                 lode_layout::repaint_styles(
                     &mut page.layout,
@@ -6419,13 +6530,33 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                 Some(Vec::new())
             };
             if let Some(restyled) = restyled {
-                env.counters.paint_only_updates += 1;
-                boxes.extend(restyled);
-                page.boxes_changed(boxes);
-                if scroll::moves_scrolled(&o.painted, &page.document, &page.styles, &page.scrollers)
+                // The canvas background images of the root box are sized to the document
+                // (CSS Backgrounds 3 §2.11.2), and painting only the boxes whose styles
+                // changed would leave them at the old size.
+                if size_before != (page.layout.document_width, page.layout.document_height)
+                    && page
+                        .layout
+                        .root
+                        .as_ref()
+                        .is_some_and(|b| lode_css::paints_background_image(&b.style))
                 {
+                    page.paint_stale = true;
+                }
+                page.boxes = boxes_before.repainted();
+                env.counters.paint_only_updates += 1;
+                // A field that is to be revealed, and what is found, are looked for again.
+                let more = page.reveal.is_some() || page.find.is_some();
+                if !scroll::refresh_moved(
+                    &page.layout,
+                    &restyled,
+                    &mut page.scrollers,
+                    &mut page.offsets,
+                    (&page.snaps, &page.author, more),
+                ) {
                     page.refresh_scroll(env.scroll_y);
                 }
+                boxes.extend(restyled);
+                page.boxes_changed(boxes);
                 let mut moved = false;
                 for (node, which, old) in &o.painted {
                     let new = match which {
@@ -6608,9 +6739,9 @@ impl Page {
 
     /// [`Page::outside_containers`] for `n` and the boxes generated in it.
     fn boxes_outside_containers(&self, n: lode_dom::NodeId) -> bool {
-        use lode_css::PseudoElement::{After, Before, DetailsContent, Marker};
+        use lode_css::PseudoElement::{After, Before, DetailsContent, FileSelectorButton, Marker};
         let holds_none = || {
-            let generated = [Before, After, Marker, DetailsContent];
+            let generated = [Before, After, Marker, DetailsContent, FileSelectorButton];
             let mut styles = generated.iter().map(|&p| self.styles.pseudo(n, p));
             styles.all(|s| s.is_none())
         };
@@ -6744,8 +6875,8 @@ fn container_sizes(
         s.snapped_states((view.scroll_x, view.scroll_y), offsets)
     });
     let root_el = doc.document_element();
-    let max_x = (layout.document_width - layout.viewport.width).max(0.0);
-    let max_y = (layout.document_height - layout.viewport.height).max(0.0);
+    let max_x = lode_layout::scroll_range(layout.document_width, layout.viewport.width);
+    let max_y = lode_layout::scroll_range(layout.document_height, layout.viewport.height);
     for n in doc.descendants(doc.root()) {
         let Some(st) = styles.get(n) else {
             continue;
@@ -6858,7 +6989,7 @@ fn container_sizes_hold(
 /// sizes of the pass before and lays out again. The loop stops as soon as the sizes stop
 /// changing; when they still change after the last pass (queries that resize their own
 /// containers' ancestors can oscillate) the final pass wins: its styles and layout are used as
-/// they are. A document without `@container` rules or `cq` units (see
+/// they are. A further pass restyles only what the new sizes change, if the styles allow it. A document without `@container` rules or `cq` units (see
 /// [`lode_css::needs_container_pass`]) always takes exactly one pass.
 pub const MAX_STYLE_LAYOUT_PASSES: usize = 4;
 
@@ -6943,6 +7074,8 @@ fn style_and_layout_animated(
     };
     let mut pass = 0;
     let mut previous = lode_css::StyledDocument::new(0);
+    // The styles for `sizes`, when they came from those of the pass before.
+    let mut kept = None;
     // Decides the transitions of `styles` (see `transitions::settle`); whether any animated
     // value changed.
     let settle = |anim: &mut Anim<'_>,
@@ -6994,18 +7127,20 @@ fn style_and_layout_animated(
             Anim::Live { old, .. } if pass == 1 => &**old,
             _ => &previous,
         };
-        let mut styles = lode_css::compute_styles_again(
-            document,
-            sheets,
-            viewport,
-            &sizes,
-            &units,
-            overrides,
-            &environment,
-            before,
-        );
+        let mut styles = kept.take().unwrap_or_else(|| {
+            lode_css::compute_styles_again(
+                document,
+                sheets,
+                viewport,
+                &sizes,
+                &units,
+                overrides,
+                &environment,
+                before,
+            )
+        });
         if let Anim::Live { old, .. } = &anim {
-            styles.share_equal(old);
+            styles.share_equal(old, document);
         }
         let last = !queries || pass >= MAX_STYLE_LAYOUT_PASSES;
         if last {
@@ -7023,7 +7158,37 @@ fn style_and_layout_animated(
             return (styles, layout, style_time, layout_time);
         }
         let mut next = container_sizes(document, &styles, &layout, view);
-        if next == sizes {
+        let mut holds = next == sizes;
+        if !holds {
+            // Only what asks for the sizes that changed.
+            let t = Instant::now();
+            let overrides = match &anim {
+                Anim::Fixed(o) => *o,
+                Anim::Live { transitions, .. } => transitions.overrides(),
+            };
+            let changed = lode_css::restyle_for_container_sizes(
+                document,
+                sheets,
+                viewport,
+                &mut styles,
+                next.clone(),
+                &units,
+                overrides,
+                &environment,
+            );
+            style_time += t.elapsed();
+            if let Some(outcome) = changed {
+                styles.forget_changes();
+                sizes = next.clone();
+                // A layout of the same styles is the same.
+                holds = outcome.kind == lode_css::ChangeKind::None;
+                if !holds {
+                    kept = Some(styles);
+                    continue;
+                }
+            }
+        }
+        if holds {
             if !settle(&mut anim, &mut styles, &sizes) {
                 return (styles, layout, style_time, layout_time);
             }

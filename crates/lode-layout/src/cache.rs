@@ -173,8 +173,7 @@ pub struct LayoutCache {
     /// The last [`KNOWN_FEATURES`] lists that [`LayoutCache::features_key`] hashed.
     feature_keys: RefCell<Vec<FeatureKey>>,
     pub(crate) blocks: Option<RefCell<crate::block_cache::Store>>,
-    /// The plain block boxes of the last box tree (blocks of plain inline content and plain
-    /// containers with their subtree), with block reuse (see [`crate::box_reuse`]).
+    /// The box tree of the last pass, with block reuse (see [`crate::box_reuse`]).
     pub(crate) boxes: Option<RefCell<crate::box_reuse::Store>>,
     /// The laid-out subtrees of the last passes, with block reuse (see [`crate::subtree`]).
     pub(crate) subtrees: Option<RefCell<crate::subtree::Store>>,
@@ -188,7 +187,7 @@ impl LayoutCache {
     }
 
     /// Also preserve bounded normal-flow text blocks across layouts, and the boxes of
-    /// plain blocks across box generations (see `box_reuse`). Use
+    /// unchanged elements across box generations (see `box_reuse`). Use
     /// one cache per document with a fixed font context. Shaping statistics
     /// keep their existing meaning. Block hits are counted separately.
     pub fn with_block_reuse() -> Self {
@@ -231,7 +230,7 @@ impl LayoutCache {
         }
     }
 
-    /// Cumulative kept block boxes box generation used instead of generating them again, since
+    /// Cumulative kept boxes of elements box generation used instead of generating them again, since
     /// creation or the last clear (see [`LayoutCache::with_block_reuse`]).
     pub fn reused_boxes(&self) -> u64 {
         self.boxes.as_ref().map_or(0, |boxes| boxes.borrow().hits)

@@ -85,7 +85,9 @@
         x=+x;y=+y;z=+z;
         const a=unit(),d=hypot(x,y,z);if(!d)return a;
         x/=d;y/=d;z/=d;
-        const c=cos(t*rad),s=sin(t*rad),h=1-c;
+        // Whole quarters of a turn are exact, so that no 6e-17 is left where a zero is.
+        const q=t%90===0?((t/90)%4+4)%4:-1;
+        const c=q<0?cos(t*rad):[1,0,-1,0][q],s=q<0?sin(t*rad):[0,1,0,-1][q],h=1-c;
         a[0]=x*x*h+c;a[1]=y*x*h+z*s;a[2]=z*x*h-y*s;
         a[4]=x*y*h-z*s;a[5]=y*y*h+c;a[6]=z*y*h+x*s;
         a[8]=x*z*h+y*s;a[9]=y*z*h-x*s;a[10]=z*z*h+c;a[16]=!!(x||y);

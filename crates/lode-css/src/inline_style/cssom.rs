@@ -1,15 +1,18 @@
 //! Presentation of specified rules for CSSOM, independent of the source
 //! used by the cascade. In particular reading a rule never rewrites URLs,
 //! a custom property or a selector in the sheet supplied to the engine.
-use super::{Entry, MAX_DECLARATIONS, parse_entry, write_name};
+use super::{
+    Entry, MAX_DECLARATIONS, parse_entry,
+    specified::{self, token_text},
+    write_name,
+};
 use crate::{
     MAX_RULE_LIST_BYTES,
-    computed_value::{color, ident, string},
+    computed_value::{ident, string},
     custom::trim_whitespace,
     parser,
     selector::parse_an_plus_b,
     tokenizer::{self, Token},
-    values::{ColorValue, parse_single_color},
 };
 use std::collections::HashMap;
 
@@ -291,178 +294,8 @@ pub(crate) fn selector_text(source: &str, ns: &crate::selector::Namespaces) -> O
     (out.len() <= MAX_RULE_LIST_BYTES).then_some(out)
 }
 
-// Keep small nonzero values and avoid expanding e.g. 1e300 to 301 digits.
-fn numeric(v: f64) -> String {
-    if v == 0.0 {
-        return "0".into();
-    }
-    if (1e-6..1e21).contains(&v.abs()) {
-        return v.to_string();
-    }
-    let exp = format!("{v:e}");
-    let (a, b) = exp.split_once('e').unwrap_or((&exp, "0"));
-    format!("{a}e{:+03}", b.parse::<i32>().unwrap_or(0))
-}
-
-fn token_text(out: &mut String, t: &Token, units: bool) {
-    use Token::*;
-    match t {
-        Ident(v) => out.push_str(&ident(v)),
-        Function(v) => {
-            out.push_str(&ident(v));
-            out.push('(');
-        }
-        String(v) => out.push_str(&string(v)),
-        Url(v) => {
-            out.push_str("url(");
-            out.push_str(&string(v));
-            out.push(')');
-        }
-        Number { value, .. } => out.push_str(&numeric(*value)),
-        Percentage(v) => {
-            out.push_str(&numeric(*v));
-            out.push('%');
-        }
-        Dimension { value, unit, .. } => {
-            out.push_str(&numeric(*value));
-            if units {
-                out.push_str(&ident(&unit.to_ascii_lowercase()));
-            } else {
-                out.push_str(&ident(unit));
-            }
-        }
-        Delim(c) => out.push(*c),
-        _ => out.push_str(&crate::computed_value::tokens_text(std::slice::from_ref(t))),
-    }
-}
-
-fn length(name: &str) -> bool {
-    matches!(
-        name,
-        "width"
-            | "min-width"
-            | "max-width"
-            | "height"
-            | "min-height"
-            | "max-height"
-            | "left"
-            | "right"
-            | "top"
-            | "bottom"
-            | "inline-size"
-            | "block-size"
-            | "font-size"
-            | "text-indent"
-            | "letter-spacing"
-            | "word-spacing"
-            | "outline-width"
-            | "gap"
-            | "row-gap"
-            | "column-gap"
-            | "margin"
-            | "size"
-            | "bleed"
-            | "padding"
-            | "inset"
-            | "border"
-            | "border-width"
-            | "border-radius"
-    ) || name.starts_with("margin-")
-        || name.starts_with("padding-")
-        || name.starts_with("inset-")
-        || name.starts_with("border-") && name.ends_with("-width")
-}
-
 fn value(name: &str, source: &str) -> Option<String> {
-    // A comment preceding the first token is outside the value. Keep
-    // comments separating tokens inside a custom property.
-    let mut source = source;
-    while let Some((_, tail)) = source.strip_prefix("/*").and_then(|s| s.split_once("*/")) {
-        source = tail.trim_start_matches(|c: char| c.is_ascii_whitespace());
-    }
-    if name.starts_with("--") || matches!(name, "initial-value" | "unicode-range") {
-        return Some(source.to_owned());
-    }
-    let tokens = tokenizer::tokenize(source);
-    if tokens.iter().any(|t|matches!(t,Token::Function(n) if n.eq_ignore_ascii_case("var") || n.eq_ignore_ascii_case("env"))) {
-        return Some(source.to_owned());
-    }
-    let is_color =
-        matches!(name, "color" | "background" | "fill" | "stroke") || name.ends_with("-color");
-    if is_color
-        && matches!(
-            tokens.first(),
-            Some(Token::Hash { .. } | Token::Function(_))
-        )
-        && let Some(ColorValue::Color(c)) = parse_single_color(&tokens)
-    {
-        return Some(color(c));
-    }
-    let keyword = is_color
-        || matches!(
-            name,
-            "size"
-                | "display"
-                | "float"
-                | "position"
-                | "visibility"
-                | "overflow"
-                | "font-style"
-                | "font-weight"
-                | "box-sizing"
-                | "text-align"
-                | "inherits"
-        );
-    let mut out = String::new();
-    let mut space = false;
-    let mut depth = 0usize;
-    for t in &tokens {
-        use Token::*;
-        if t == &Whitespace {
-            space = true;
-            continue;
-        }
-        if space && !out.is_empty() && !matches!(t, Comma | RParen) && !out.ends_with('(') {
-            out.push(' ');
-        }
-        match t {
-            Ident(v) if depth == 0 && keyword && !v.starts_with("--") => {
-                out.push_str(&ident(&v.to_ascii_lowercase()))
-            }
-            Number { value: 0.0, .. } if depth == 0 && length(name) => out.push_str("0px"),
-            _ => token_text(&mut out, t, true),
-        }
-        if parser::opens_block(t) {
-            depth += 1;
-        }
-        if matches!(t, RParen | RBrace | RBracket) {
-            depth = depth.saturating_sub(1);
-        }
-        space = t == &Comma;
-        if out.len() > MAX_RULE_LIST_BYTES {
-            return None;
-        }
-    }
-    // Compress only a list of simple components. Spaces in a function
-    // are not separators of the shorthand.
-    if matches!(
-        name,
-        "margin" | "padding" | "inset" | "border-width" | "border-style" | "border-color"
-    ) && !out.contains(['(', '\\', '"', ','])
-    {
-        let mut parts = out.split_ascii_whitespace().collect::<Vec<_>>();
-        if parts.len() == 4 && parts[1] == parts[3] {
-            parts.pop();
-        }
-        if parts.len() == 3 && parts[0] == parts[2] {
-            parts.pop();
-        }
-        if parts.len() == 2 && parts[0] == parts[1] {
-            parts.pop();
-        }
-        return Some(parts.join(" "));
-    }
-    Some(out)
+    specified::text(name, source, MAX_RULE_LIST_BYTES)
 }
 
 fn descriptor(kind: CssomBlock, name: &str) -> bool {

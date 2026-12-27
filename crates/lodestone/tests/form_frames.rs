@@ -214,6 +214,61 @@ fn a_submit_button_in_a_frame_submits_its_form_in_the_frame() {
 }
 
 #[test]
+fn a_frames_form_submits_dirname_entries() {
+    let frame_body = doc(
+        "<style>.r{direction:rtl}</style><body style='background:red'>\
+         <form action=/result>\
+         <input type=text name=x value=1 dirname=x.dir class=r style='display:none'>\
+         <button style='display:block;width:50px;height:50px;border:0'>go</button></form>",
+    );
+    let page = iframe("name=f src=https://a.test/frame");
+    let mock = mock(
+        &page,
+        &[
+            ("https://a.test/frame", &[], frame_body),
+            ("https://a.test/result?x=1&x.dir=rtl", &[], solid("blue")),
+        ],
+    );
+    let mut v = open(&mock, false);
+    click(&mut v, 10.0, 10.0);
+    let ev = events(&mut v);
+    frame_blue(&mut v, &ev);
+    let calls = calls_to(&mock, "/result");
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].url.as_str(), "https://a.test/result?x=1&x.dir=rtl");
+    assert_eq!(calls[0].method, Method::Get);
+}
+
+#[test]
+fn a_frames_post_carries_dirname_entries() {
+    let frame_body = doc("<body style='background:red'>\
+         <form action=/result method=post enctype='multipart/form-data'>\
+         <div dir=rtl><input type=text name=x value=1 dirname=x.dir style='display:none'></div>\
+         <button style='display:block;width:50px;height:50px;border:0'>go</button></form>");
+    let page = iframe("name=f src=https://a.test/frame");
+    let mock = mock(
+        &page,
+        &[
+            ("https://a.test/frame", &[], frame_body),
+            ("https://a.test/result", &[], solid("blue")),
+        ],
+    );
+    let mut v = open(&mock, false);
+    click(&mut v, 10.0, 10.0);
+    let ev = events(&mut v);
+    frame_blue(&mut v, &ev);
+    let calls = calls_to(&mock, "/result");
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].method, Method::Post);
+    let body = String::from_utf8_lossy(calls[0].body.as_ref().unwrap()).into_owned();
+    assert!(
+        body.contains("name=\"x\"") && body.contains("name=\"x.dir\""),
+        "{body}"
+    );
+    assert!(body.contains("\r\n\r\nrtl\r\n"), "{body}");
+}
+
+#[test]
 fn a_sandboxed_frame_submits_only_with_allow_forms() {
     let (mut v, mock) = framed(
         "sandbox",

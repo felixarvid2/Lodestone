@@ -86,6 +86,27 @@ fn timer_callback_gets_arguments_and_ids_are_positive_and_distinct() {
     assert_eq!(log(&mut l), "pq");
 }
 
+// A static method given to setTimeout() keeps its state on `window` in every browser.
+#[test]
+fn a_timer_calls_its_callback_on_the_window_and_a_frame_on_nothing() {
+    let mut l = new_loop();
+    run(
+        &mut l,
+        "'use strict'; var log = [];\
+         const f = name => function () { log.push(name, this === globalThis, this, arguments.length) };\
+         log.push = function (n, w, t, c) { this[this.length] = [n, w, t === undefined, c].join('/') };\
+         setTimeout(f('t'), 0); setTimeout(f('a'), 0, 1, 2);\
+         const i = setInterval(function () { clearInterval(i); f('i').call(this) }, 0);\
+         requestAnimationFrame(f('raf'));",
+    );
+    l.run_until(10);
+    l.run_animation_frame();
+    assert_eq!(
+        log(&mut l),
+        "t/true/false/0,a/true/false/2,i/true/false/0,raf/false/true/1"
+    );
+}
+
 #[test]
 fn timers_tasks_get_their_microtasks_before_the_next_timer() {
     let mut l = new_loop();
