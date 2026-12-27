@@ -9,7 +9,7 @@ use crate::{
 /// The size of a page of memory.
 pub const PAGE: usize = 1 << 16;
 /// Elements a table may have.
-const MAX_TABLE: u32 = 10_000_000;
+const MAX_TABLE: u64 = 10_000_000;
 /// Functions, memories, tables, globals and instances a store may hold of each.
 const MAX_ENTITIES: usize = 10_000_000;
 
@@ -79,13 +79,14 @@ pub(crate) struct Func {
 pub(crate) struct Table {
     pub element: ValType,
     pub elements: Vec<u64>,
-    pub max: Option<u32>,
+    pub max: Option<u64>,
+    pub wide: bool,
 }
 
 impl Table {
     /// Grows by `n` and gives the size before, or `None`.
-    pub(crate) fn grow(&mut self, n: u32, value: u64) -> Option<u32> {
-        let before = self.elements.len() as u32;
+    pub(crate) fn grow(&mut self, n: u64, value: u64) -> Option<u64> {
+        let before = self.elements.len() as u64;
         let size = before.checked_add(n)?;
         if size > self.max.unwrap_or(MAX_TABLE).min(MAX_TABLE) {
             return None;
@@ -99,7 +100,8 @@ impl Table {
 #[derive(Debug)]
 pub(crate) struct Memory {
     pub bytes: Vec<u8>,
-    pub max: Option<u32>,
+    pub max: Option<u64>,
+    pub wide: bool,
     /// It grew since [`Store::take_grown`] was asked.
     pub grown: bool,
 }
@@ -108,6 +110,8 @@ pub(crate) struct Memory {
 #[derive(Clone, Copy, Debug)]
 pub struct Global {
     pub value: u64,
+    /// The high half of a `v128`.
+    pub high: u64,
     pub ty: GlobalType,
 }
 
@@ -117,6 +121,8 @@ pub(crate) struct Instance {
     pub types: Box<[u32]>,
     pub funcs: Box<[u32]>,
     pub tables: Box<[u32]>,
+    pub memories: Box<[u32]>,
+    /// The first memory.
     pub memory: Option<u32>,
     pub globals: Box<[u32]>,
     pub elements: RefCell<Vec<Box<[u64]>>>,
@@ -203,13 +209,14 @@ impl Store {
     }
 
     pub fn new_memory(&mut self, limits: Limits) -> Option<u32> {
-        let size = limits.min as usize * PAGE;
+        let size = usize::try_from(limits.min).ok()?.checked_mul(PAGE)?;
         if size > self.room || self.memories.len() >= MAX_ENTITIES {
             return None;
         }
         self.memories.push(Memory {
             bytes: zeros(size)?,
             max: limits.max,
+            wide: limits.wide,
             grown: false,
         });
         self.room -= size;
@@ -222,12 +229,17 @@ impl Store {
         &mut self.memories[memory as usize].bytes
     }
 
-    pub fn memory_max(&self, memory: u32) -> Option<u32> {
+    pub fn memory_max(&self, memory: u32) -> Option<u64> {
         self.memories[memory as usize].max
     }
 
+    /// Whether the memory's addresses are `i64`s.
+    pub fn is_wide(&self, memory: u32) -> bool {
+        self.memories[memory as usize].wide
+    }
+
     /// Grows a memory by `pages` and gives the pages it had, or `None` if it cannot.
-    pub fn grow_memory(&mut self, memory: u32, pages: u32) -> Option<u32> {
+    pub fn grow_memory(&mut self, memory: u32, pages: u64) -> Option<u64> {
         let memory = &mut self.memories[memory as usize];
         let before = grow(&mut memory.bytes, memory.max, &mut self.room, pages)?;
         memory.grown = true;
@@ -247,6 +259,7 @@ impl Store {
             element: ty.element,
             elements: Vec::new(),
             max: None,
+            wide: ty.limits.wide,
         };
         table.grow(ty.limits.min, value)?;
         table.max = ty.limits.max;
@@ -259,8 +272,9 @@ impl Store {
         TableType {
             element: table.element,
             limits: Limits {
-                min: table.elements.len() as u32,
+                min: table.elements.len() as u64,
                 max: table.max,
+                wide: table.wide,
             },
         }
     }
@@ -269,12 +283,14 @@ impl Store {
         &mut self.tables[table as usize].elements
     }
 
-    pub fn grow_table(&mut self, table: u32, n: u32, value: u64) -> Option<u32> {
+    pub fn grow_table(&mut self, table: u32, n: u64, value: u64) -> Option<u64> {
         self.tables[table as usize].grow(n, value)
     }
 
-    pub fn new_global(&mut self, ty: GlobalType, value: u64) -> u32 {
-        self.globals.push(Global { value, ty });
+    /// The low half of `value` is all there is of one that is no `v128`.
+    pub fn new_global(&mut self, ty: GlobalType, value: u128) -> u32 {
+        let (value, high) = (value as u64, (value >> 64) as u64);
+        self.globals.push(Global { value, high, ty });
         self.globals.len() as u32 - 1
     }
 
@@ -316,8 +332,9 @@ impl Store {
             (ExternType::Memory(limits), Extern::Memory(m)) => {
                 let memory = &self.memories[m as usize];
                 let has = Limits {
-                    min: (memory.bytes.len() / PAGE) as u32,
+                    min: (memory.bytes.len() / PAGE) as u64,
                     max: memory.max,
+                    wide: memory.wide,
                 };
                 within(has, *limits)
             }
@@ -381,7 +398,7 @@ impl Store {
         for (ty, init) in &module.tables[tables.len()..] {
             let value = init
                 .as_ref()
-                .map_or(0, |init| self.evaluate(init, &funcs, &globals));
+                .map_or(0, |init| self.evaluate(init, &funcs, &globals) as u64);
             tables.push(self.new_table(*ty, value).ok_or(InstantiateError::Limit)?);
         }
         for limits in &module.memories[memories.len()..] {
@@ -393,7 +410,7 @@ impl Store {
             .map(|segment| {
                 let items = segment.items.iter();
                 items
-                    .map(|item| self.evaluate(item, &funcs, &globals))
+                    .map(|item| self.evaluate(item, &funcs, &globals) as u64)
                     .collect()
             })
             .collect();
@@ -403,6 +420,7 @@ impl Store {
             funcs: funcs.into(),
             tables: tables.into(),
             memory: memories.first().copied(),
+            memories: memories.into(),
             globals: globals.into(),
             elements: RefCell::new(elements),
             dropped_data: RefCell::new(vec![false; module.data.len()]),
@@ -417,9 +435,9 @@ impl Store {
         let module = instance.module.clone();
         for (i, segment) in module.elements.iter().enumerate() {
             if let Target::Active(table, offset) = &segment.target {
-                let to = self.evaluate(offset, &instance.funcs, &instance.globals) as u32;
+                let to = self.evaluate(offset, &instance.funcs, &instance.globals) as u64;
                 let elements = instance.elements.borrow();
-                let n = elements[i].len() as u32;
+                let n = elements[i].len() as u64;
                 let table = instance.tables[*table as usize] as usize;
                 copy_in(&mut self.tables[table].elements, &elements[i], to, 0, n)
                     .ok_or(Trap::TableOutOfBounds)?;
@@ -429,35 +447,40 @@ impl Store {
             }
         }
         for (i, segment) in module.data.iter().enumerate() {
-            if let (Target::Active(_, offset), Some(memory)) = (&segment.target, instance.memory) {
-                let to = self.evaluate(offset, &instance.funcs, &instance.globals) as u32;
+            if let Target::Active(memory, offset) = &segment.target {
+                let to = self.evaluate(offset, &instance.funcs, &instance.globals) as u64;
                 let from = &module.bytes[segment.bytes.clone()];
-                let memory = &mut self.memories[memory as usize].bytes;
-                copy_in(memory, from, to, 0, from.len() as u32).ok_or(Trap::MemoryOutOfBounds)?;
+                let memory = instance.memories[*memory as usize] as usize;
+                let memory = &mut self.memories[memory].bytes;
+                copy_in(memory, from, to, 0, from.len() as u64).ok_or(Trap::MemoryOutOfBounds)?;
                 instance.dropped_data.borrow_mut()[i] = true;
             }
         }
         Ok(())
     }
 
-    fn evaluate(&self, expr: &[Const], funcs: &[u32], globals: &[u32]) -> u64 {
+    fn evaluate(&self, expr: &[Const], funcs: &[u32], globals: &[u32]) -> u128 {
         let mut stack = Vec::new();
         for op in expr {
             let value = match *op {
-                Const::Value(v) => v,
-                Const::Global(g) => self.globals[globals[g as usize] as usize].value,
-                Const::Func(f) => u64::from(funcs[f as usize]) + 1,
+                Const::Value(v) => u128::from(v),
+                Const::Vector(v) => v,
+                Const::Global(g) => {
+                    let global = &self.globals[globals[g as usize] as usize];
+                    u128::from(global.value) | u128::from(global.high) << 64
+                }
+                Const::Func(f) => u128::from(funcs[f as usize]) + 1,
                 _ => {
-                    let b: u64 = stack.pop().unwrap_or(0);
-                    let a: u64 = stack.pop().unwrap_or(0);
-                    match op {
+                    let b = stack.pop().unwrap_or(0) as u64;
+                    let a = stack.pop().unwrap_or(0) as u64;
+                    u128::from(match op {
                         Const::Add32 => u64::from((a as u32).wrapping_add(b as u32)),
                         Const::Sub32 => u64::from((a as u32).wrapping_sub(b as u32)),
                         Const::Mul32 => u64::from((a as u32).wrapping_mul(b as u32)),
                         Const::Add64 => a.wrapping_add(b),
                         Const::Sub64 => a.wrapping_sub(b),
                         _ => a.wrapping_mul(b),
-                    }
+                    })
                 }
             };
             stack.push(value);
@@ -479,7 +502,7 @@ impl Store {
         match export.ty {
             ExternType::Func(_) => Extern::Func(instance.funcs[at]),
             ExternType::Table(_) => Extern::Table(instance.tables[at]),
-            ExternType::Memory(_) => Extern::Memory(instance.memory.unwrap_or(0)),
+            ExternType::Memory(_) => Extern::Memory(instance.memories[at]),
             ExternType::Global(_) => Extern::Global(instance.globals[at]),
         }
     }
@@ -487,7 +510,8 @@ impl Store {
 
 /// Whether something of size `has` can be imported as `wanted`.
 fn within(has: Limits, wanted: Limits) -> bool {
-    has.min >= wanted.min
+    has.wide == wanted.wide
+        && has.min >= wanted.min
         && wanted
             .max
             .is_none_or(|max| has.max.is_some_and(|m| m <= max))
@@ -509,13 +533,13 @@ fn reserved(size: usize) -> Option<Vec<u8>> {
 /// Grows a memory's bytes by `pages` and gives the pages it had.
 pub(crate) fn grow(
     bytes: &mut Vec<u8>,
-    max: Option<u32>,
+    max: Option<u64>,
     room: &mut usize,
-    pages: u32,
-) -> Option<u32> {
-    let before = (bytes.len() / PAGE) as u32;
+    pages: u64,
+) -> Option<u64> {
+    let before = (bytes.len() / PAGE) as u64;
     let size = before.checked_add(pages)?;
-    let more = pages as usize * PAGE;
+    let more = usize::try_from(pages).ok()?.checked_mul(PAGE)?;
     if size > max.unwrap_or(1 << 16).min(1 << 16) || more > *room {
         return None;
     }
@@ -525,16 +549,20 @@ pub(crate) fn grow(
     Some(before)
 }
 
+fn at(address: u64) -> Option<usize> {
+    usize::try_from(address).ok()
+}
+
 /// `memory.init` and `table.init`: copies `n` from `from` on in `source`, or nothing if either
 /// range does not exist.
 pub(crate) fn copy_in<T: Copy>(
     target: &mut [T],
     source: &[T],
-    to: u32,
-    from: u32,
-    n: u32,
+    to: u64,
+    from: u64,
+    n: u64,
 ) -> Option<()> {
-    let (to, from, n) = (to as usize, from as usize, n as usize);
+    let (to, from, n) = (at(to)?, at(from)?, at(n)?);
     let source = source.get(from..from.checked_add(n)?)?;
     target
         .get_mut(to..to.checked_add(n)?)?
@@ -543,8 +571,8 @@ pub(crate) fn copy_in<T: Copy>(
 }
 
 /// `memory.copy` and `table.copy` within one.
-pub(crate) fn copy_within<T: Copy>(all: &mut [T], to: u32, from: u32, n: u32) -> Option<()> {
-    let (to, from, n) = (to as usize, from as usize, n as usize);
+pub(crate) fn copy_within<T: Copy>(all: &mut [T], to: u64, from: u64, n: u64) -> Option<()> {
+    let (to, from, n) = (at(to)?, at(from)?, at(n)?);
     if from.checked_add(n)? > all.len() || to.checked_add(n)? > all.len() {
         return None;
     }
@@ -553,8 +581,8 @@ pub(crate) fn copy_within<T: Copy>(all: &mut [T], to: u32, from: u32, n: u32) ->
 }
 
 /// `memory.fill` and `table.fill`.
-pub(crate) fn fill<T: Copy>(all: &mut [T], to: u32, value: T, n: u32) -> Option<()> {
-    let to = to as usize;
-    all.get_mut(to..to.checked_add(n as usize)?)?.fill(value);
+pub(crate) fn fill<T: Copy>(all: &mut [T], to: u64, value: T, n: u64) -> Option<()> {
+    let to = at(to)?;
+    all.get_mut(to..to.checked_add(at(n)?)?)?.fill(value);
     Some(())
 }

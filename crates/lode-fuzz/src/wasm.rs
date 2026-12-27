@@ -29,14 +29,14 @@ pub fn fuzz_wasm(data: &[u8]) {
     }
     let config = Config {
         // What the engine has not is refused when a module is read.
-        simd_enabled: false,
-        relaxed_simd_enabled: false,
+        relaxed_simd_enabled: true,
         threads_enabled: false,
-        tail_call_enabled: false,
+        tail_call_enabled: true,
         exceptions_enabled: false,
         gc_enabled: false,
-        memory64_enabled: false,
-        max_memories: 1,
+        memory64_enabled: true,
+        max_memories: 3,
+        max_memory64_bytes: 1 << 22,
         custom_page_sizes_enabled: false,
         wide_arithmetic_enabled: false,
         shared_everything_threads_enabled: false,
@@ -84,10 +84,13 @@ fn run(bytes: &[u8]) {
             // A reference must be one that the store gave: null here.
             let args: Vec<u64> = params
                 .iter()
-                .map(|ty| match ty.name() {
-                    "i64" | "f64" => value,
-                    "i32" | "f32" => value & u64::from(u32::MAX),
-                    _ => 0,
+                .flat_map(|ty| {
+                    let value = match ty.name() {
+                        "i64" | "f64" | "v128" => value,
+                        "i32" | "f32" => value & u64::from(u32::MAX),
+                        _ => 0,
+                    };
+                    vec![value; ty.slots()]
                 })
                 .collect();
             let _ = store.call(&mut Clock(0), func, &args);

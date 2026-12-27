@@ -1,6 +1,6 @@
 // The WebAssembly JavaScript interface (and its Web API). Modules, and what instances are made
 // of, are native (mod.rs) and known here by handles and numbers.
-(function(P,share,setup,allowed,bytesOf,compile,imports,exports,sections,instantiate,newMemory,bufferOf,growMemory,newTable,tableGet,tableSet,growTable,tableSize,newGlobal,globalGet,globalSet){
+(function(P,share,setup,allowed,bytesOf,compile,imports,exports,sections,instantiate,isWide,newMemory,bufferOf,growMemory,newTable,tableGet,tableSet,growTable,tableSize,newGlobal,globalGet,globalSet){
     "use strict";
     const def=P.defineProperty,str=P.String,has=P.weakMapGet,G=P.global,TypeErr=P.TypeError,Range=P.RangeError;
     const tag=P.toStringTag,floor=P.floor;
@@ -52,15 +52,29 @@
         if(value===null||typeof value!=="object"&&typeof value!=="function")fail(kind+"(): the argument must be a descriptor");
         return value;
     }
-    function limits(d,kind,most){
+    // The same for an address of 64 bits, which is a BigInt.
+    function wideSize(value,what){
+        const n=typeof value==="bigint"?value:P.bigintAsIntN(65536,value);
+        if(n<0n||n>0xffffffffffffffffn)fail(what+" is out of range");
+        return n;
+    }
+    const address=(s,value,what)=>isWide(s.kind==="Memory",s.value)?wideSize(value,what):size(value,what);
+    // Whether a descriptor asks for 64-bit addresses.
+    function wideOf(d,kind){
+        const type=d.address===undefined?"i32":str(d.address);
+        if(type!=="i32"&&type!=="i64")fail(kind+"(): 'address' must be 'i32' or 'i64'");
+        return type==="i64";
+    }
+    function limits(d,kind,wide){
+        const convert=wide?wideSize:size,most=wide?0x1000000000000n:65536;
         let initial=d.initial,maximum=d.maximum;
         const minimum=d.minimum;
         if(initial!==undefined&&minimum!==undefined)fail(kind+"(): 'initial' and 'minimum' cannot both be given");
         if(initial===undefined)initial=minimum;
         if(initial===undefined)fail(kind+"(): 'initial' is required");
-        initial=size(initial,kind+"(): 'initial'");
-        if(maximum!==undefined)maximum=size(maximum,kind+"(): 'maximum'");
-        if(initial>most||maximum>most)throw kind==="Memory"?new TypeErr("WebAssembly.Memory(): the size is above the limit"):new Range("WebAssembly.Table(): the size is above the limit");
+        initial=convert(initial,kind+"(): 'initial'");
+        if(maximum!==undefined)maximum=convert(maximum,kind+"(): 'maximum'");
+        if(kind==="Memory"&&(initial>most||maximum>most))fail("Memory(): the size is above the limit");
         if(maximum<initial)throw new Range("WebAssembly."+kind+"(): 'maximum' is below 'initial'");
         return {__proto__:null,initial,maximum};
     }
@@ -150,14 +164,14 @@
     }
     class Memory{
         constructor(d){
-            const l=limits(descriptor(d,"Memory"),"Memory",65536);
+            const wide=wideOf(descriptor(d,"Memory"),"Memory"),l=limits(d,"Memory",wide);
             if(d.shared)fail("Memory(): shared memories are not supported");
-            const i=newMemory(l.initial,l.maximum);
+            const i=newMemory(l.initial,l.maximum,wide);
             if(i===undefined)throw new Range("WebAssembly.Memory(): could not allocate memory");
             register("memory",i,this);
         }
         grow(delta){
-            const s=get(this,"Memory"),n=size(delta,"Memory.grow(): Argument 0");
+            const s=get(this,"Memory"),n=address(s,delta,"Memory.grow(): Argument 0");
             const before=growMemory(s.value,n);
             if(before===undefined)throw new Range("WebAssembly.Memory.grow(): Maximum memory size exceeded");
             return before;
@@ -168,27 +182,26 @@
     class Table{
         constructor(d){
             const value=arguments[1];
-            const type=str(descriptor(d,"Table").element);
+            const wide=wideOf(descriptor(d,"Table"),"Table"),type=str(d.element);
             if(type!=="anyfunc"&&type!=="funcref"&&type!=="externref")fail("Table(): 'element' must be a WebAssembly reference type");
-            const l=limits(d,"Table",10000000);
-            const i=newTable(type,l.initial,l.maximum,initial(type,value,value!==undefined));
+            const l=limits(d,"Table",wide);
+            const i=newTable(type,initial(type,value,value!==undefined),l.initial,l.maximum,wide);
             if(i===undefined)throw new Range("WebAssembly.Table(): could not allocate the table");
             register("table",i,this);
-            get(this,"Table").type=type;
         }
         get length(){return tableSize(get(this,"Table").value)}
         get(index){
-            const s=get(this,"Table"),found=tableGet(s.value,size(index,"Table.get(): Argument 0"));
+            const s=get(this,"Table"),found=tableGet(s.value,address(s,index,"Table.get(): Argument 0"));
             if(found===undefined)throw new Range("WebAssembly.Table.get(): invalid address in the table");
             return found[0];
         }
         set(index){
-            const s=get(this,"Table"),i=size(index,"Table.set(): Argument 0");
+            const s=get(this,"Table"),i=address(s,index,"Table.set(): Argument 0");
             if(!tableSet(s.value,i,arguments.length>1?arguments[1]:null))throw new Range("WebAssembly.Table.set(): invalid address in the table");
         }
         grow(delta){
             const value=arguments[1];
-            const s=get(this,"Table"),n=size(delta,"Table.grow(): Argument 0");
+            const s=get(this,"Table"),n=address(s,delta,"Table.grow(): Argument 0");
             const before=growTable(s.value,n,value!==undefined?value:null);
             if(before===undefined)throw new Range("WebAssembly.Table.grow(): failed to grow the table");
             return before;
@@ -201,6 +214,7 @@
             let v=value;
             if(type==="i32"||type==="f32"||type==="f64")v=v===undefined?0:v;
             else if(type==="i64")v=v===undefined?0n:v;
+            else if(type==="v128")fail("Global(): a v128 has no value in JavaScript");
             else if(type==="anyfunc"||type==="funcref"||type==="externref")v=initial(type,v,arguments.length>1&&(v!==undefined||type==="externref"));
             else fail("Global(): 'value' must be a WebAssembly type");
             register("global",newGlobal(type,mutable,v),this);

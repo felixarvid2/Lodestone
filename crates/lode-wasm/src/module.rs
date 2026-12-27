@@ -19,6 +19,7 @@ pub enum ValType {
     I64,
     F32,
     F64,
+    V128,
     FuncRef,
     ExternRef,
 }
@@ -30,9 +31,15 @@ impl ValType {
             Self::I64 => "i64",
             Self::F32 => "f32",
             Self::F64 => "f64",
+            Self::V128 => "v128",
             Self::FuncRef => "funcref",
             Self::ExternRef => "externref",
         }
+    }
+
+    /// How many registers a value takes.
+    pub const fn slots(self) -> usize {
+        if matches!(self, Self::V128) { 2 } else { 1 }
     }
 
     pub const fn is_ref(self) -> bool {
@@ -45,6 +52,7 @@ impl ValType {
             wasmparser::ValType::I64 => Self::I64,
             wasmparser::ValType::F32 => Self::F32,
             wasmparser::ValType::F64 => Self::F64,
+            wasmparser::ValType::V128 => Self::V128,
             wasmparser::ValType::Ref(r) if r.is_func_ref() => Self::FuncRef,
             wasmparser::ValType::Ref(r) if r.is_extern_ref() => Self::ExternRef,
             _ => return Err(Error::unsupported("value type")),
@@ -59,11 +67,18 @@ pub struct FuncType {
     pub results: Box<[ValType]>,
 }
 
+/// The registers that values of these types take.
+pub(crate) fn slots(types: &[ValType]) -> usize {
+    types.iter().map(|ty| ty.slots()).sum()
+}
+
 /// The size of a memory (in pages of 64 KiB) or table (in elements).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    pub min: u32,
-    pub max: Option<u32>,
+    pub min: u64,
+    pub max: Option<u64>,
+    /// Whether its addresses are `i64`s.
+    pub wide: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +133,7 @@ pub struct Export {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Const {
     Value(u64),
+    Vector(u128),
     Global(u32),
     Func(u32),
     Add32,
@@ -133,6 +149,7 @@ pub(crate) type ConstExpr = Box<[Const]>;
 /// Where a segment goes when the module is instantiated.
 #[derive(Clone, Debug)]
 pub(crate) enum Target {
+    /// The table or memory, and where in it.
     Active(u32, ConstExpr),
     Passive,
     /// An element segment that only declares its functions.
@@ -180,8 +197,9 @@ impl From<wasmparser::BinaryReaderError> for Error {
     }
 }
 
-/// The parts of WebAssembly this engine has: 2.0 without vectors, and constant expressions that
-/// calculate. What is not here fails validation, so a page that asks finds out.
+/// The parts of WebAssembly this engine has: 2.0, and of 3.0 constant expressions that calculate,
+/// tail calls, several memories, 64-bit addresses and relaxed vectors. What is not here fails
+/// validation, so a page that asks finds out.
 const FEATURES: WasmFeatures = WasmFeatures::MUTABLE_GLOBAL
     .union(WasmFeatures::SATURATING_FLOAT_TO_INT)
     .union(WasmFeatures::SIGN_EXTENSION)
@@ -190,7 +208,12 @@ const FEATURES: WasmFeatures = WasmFeatures::MUTABLE_GLOBAL
     .union(WasmFeatures::BULK_MEMORY)
     .union(WasmFeatures::FLOATS)
     .union(WasmFeatures::GC_TYPES)
-    .union(WasmFeatures::EXTENDED_CONST);
+    .union(WasmFeatures::EXTENDED_CONST)
+    .union(WasmFeatures::SIMD)
+    .union(WasmFeatures::RELAXED_SIMD)
+    .union(WasmFeatures::TAIL_CALL)
+    .union(WasmFeatures::MULTI_MEMORY)
+    .union(WasmFeatures::MEMORY64);
 
 /// A validated module. Its functions are translated when they are first called.
 pub struct Module {
@@ -217,18 +240,22 @@ impl fmt::Debug for Module {
     }
 }
 
-fn limits(initial: u64, maximum: Option<u64>) -> Limits {
-    let clamp = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
+fn memory_limits(ty: wasmparser::MemoryType) -> Limits {
     Limits {
-        min: clamp(initial),
-        max: maximum.map(clamp),
+        min: ty.initial,
+        max: ty.maximum,
+        wide: ty.memory64,
     }
 }
 
 fn table_type(ty: wasmparser::TableType) -> Result<TableType, Error> {
     Ok(TableType {
         element: ValType::of(wasmparser::ValType::Ref(ty.element_type))?,
-        limits: limits(ty.initial, ty.maximum),
+        limits: Limits {
+            min: ty.initial,
+            max: ty.maximum,
+            wide: ty.table64,
+        },
     })
 }
 
@@ -247,6 +274,7 @@ fn const_expr(expr: &wasmparser::ConstExpr<'_>) -> Result<ConstExpr, Error> {
             Operator::I64Const { value } => Const::Value(value.cast_unsigned()),
             Operator::F32Const { value } => Const::Value(u64::from(value.bits())),
             Operator::F64Const { value } => Const::Value(value.bits()),
+            Operator::V128Const { value } => Const::Vector(value.i128().cast_unsigned()),
             Operator::RefNull { .. } => Const::Value(0),
             Operator::RefFunc { function_index } => Const::Func(function_index),
             Operator::GlobalGet { global_index } => Const::Global(global_index),
@@ -357,7 +385,7 @@ impl Module {
                             ExternType::Table(ty)
                         }
                         TypeRef::Memory(ty) => {
-                            let limits = limits(ty.initial, ty.maximum);
+                            let limits = memory_limits(ty);
                             self.memories.push(limits);
                             ExternType::Memory(limits)
                         }
@@ -393,7 +421,7 @@ impl Module {
             Payload::MemorySection(reader) => {
                 for ty in reader {
                     let ty = ty?;
-                    self.memories.push(limits(ty.initial, ty.maximum));
+                    self.memories.push(memory_limits(ty));
                 }
             }
             Payload::GlobalSection(reader) => {

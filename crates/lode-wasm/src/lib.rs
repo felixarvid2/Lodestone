@@ -5,11 +5,12 @@
 //! embedder adds is a [`Host`]: the functions a module imports, and when to stop.
 //!
 //! A value outside is the 64 bits of a register: an `i32` or `f32` in the low half with zeros
-//! above, a `funcref` as the index of the function plus one, an `externref` as whatever number
+//! above, a `v128` in two registers with the low half first, a `funcref` as the index of the function plus one, an `externref` as whatever number
 //! the host chose; zero is the null reference.
 mod code;
 mod module;
 mod run;
+mod simd;
 mod store;
 mod translate;
 mod trap;

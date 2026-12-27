@@ -38,6 +38,7 @@ pub(in crate::dom) static BINDING: lazy::Binding = lazy::Binding {
         exports,
         sections,
         instantiate,
+        wide,
         memory,
         buffer,
         grow_memory,
@@ -179,6 +180,9 @@ impl Machine {
         args: &[JsValue],
         ctx: &mut Context,
     ) -> JsResult<JsValue> {
+        if holds_vector(ty) {
+            return Err(vectors());
+        }
         let mut values = Vec::with_capacity(ty.params.len());
         for (i, ty) in ty.params.iter().enumerate() {
             values.push(self.lower(args.get_or_undefined(i), *ty, ctx)?);
@@ -252,6 +256,7 @@ impl Machine {
                 };
                 low_bits(&value.to_string_radix(10))
             }
+            ValType::V128 => return Err(vectors()),
             ValType::FuncRef if value.is_null() => 0,
             ValType::FuncRef => {
                 let index = value
@@ -275,6 +280,7 @@ impl Machine {
             ValType::F32 => JsValue::from(f64::from(f32::from_bits(value as u32))),
             ValType::F64 => JsValue::from(f64::from_bits(value)),
             ValType::I64 => JsValue::from(boa_engine::JsBigInt::from(value.cast_signed())),
+            ValType::V128 => return Err(vectors()),
             _ if value == 0 => JsValue::null(),
             ValType::FuncRef => self.function(value as u32 - 1, ctx)?.into(),
             ValType::ExternRef => self.externs.borrow().values[value as usize - 1]
@@ -347,6 +353,20 @@ impl Externs {
     }
 }
 
+/// Script has no value for a vector.
+fn vectors() -> JsError {
+    JsNativeError::typ()
+        .with_message("WebAssembly: a v128 cannot go between WebAssembly and JavaScript")
+        .into()
+}
+
+fn holds_vector(ty: &FuncType) -> bool {
+    ty.params
+        .iter()
+        .chain(&ty.results)
+        .any(|ty| *ty == ValType::V128)
+}
+
 /// The low 64 bits of a decimal integer in two's complement (`ToBigInt64`).
 fn low_bits(decimal: &str) -> u64 {
     let digits = decimal.trim_start_matches('-');
@@ -374,6 +394,9 @@ impl Page<'_, '_> {
     fn call_import(&mut self, id: u32, values: &mut [u64]) -> JsResult<()> {
         let machine = self.machine.clone();
         let import = machine.imports.borrow()[id as usize].clone();
+        if holds_vector(&import.ty) {
+            return Err(vectors());
+        }
         let (params, results) = (&import.ty.params, &import.ty.results);
         let mut args = Vec::with_capacity(params.len());
         for (value, ty) in values.iter().zip(params) {
@@ -425,9 +448,23 @@ fn index(args: &[JsValue], i: usize) -> JsResult<u32> {
     Ok(n as u32)
 }
 
-/// A size that may be left out, as `undefined`.
-fn optional(args: &[JsValue], i: usize) -> Option<u32> {
-    args.get_or_undefined(i).as_number().map(|n| n as u32)
+/// A size: a number, or a `BigInt` for a memory or table with 64-bit addresses. `None` if it is
+/// left out, as `undefined`.
+fn size(args: &[JsValue], i: usize) -> Option<u64> {
+    let value = args.get_or_undefined(i);
+    match value.as_bigint() {
+        Some(value) => Some(low_bits(&value.to_string_radix(10))),
+        None => value.as_number().map(|n| n as u64),
+    }
+}
+
+/// `minimum, maximum, wide` from argument `i` on.
+fn limits(args: &[JsValue], i: usize) -> JsResult<Limits> {
+    Ok(Limits {
+        min: size(args, i).ok_or_else(illegal)?,
+        max: size(args, i + 1),
+        wide: args.get_or_undefined(i + 2).to_boolean(),
+    })
 }
 
 fn type_named(args: &[JsValue], i: usize) -> JsResult<ValType> {
@@ -437,6 +474,7 @@ fn type_named(args: &[JsValue], i: usize) -> JsResult<ValType> {
         "i64" => ValType::I64,
         "f32" => ValType::F32,
         "f64" => ValType::F64,
+        "v128" => ValType::V128,
         "anyfunc" | "funcref" => ValType::FuncRef,
         "externref" => ValType::ExternRef,
         _ => return Err(illegal()),
@@ -451,6 +489,28 @@ fn module(args: &[JsValue]) -> JsResult<Arc<Module>> {
 
 fn maybe(value: Option<u32>) -> JsValue {
     value.map_or_else(JsValue::undefined, JsValue::from)
+}
+
+/// A size of a memory or table: a `BigInt` where its addresses are `i64`s, and else a number.
+fn sized(value: u64, wide: bool) -> JsValue {
+    if wide {
+        boa_engine::JsBigInt::from(value).into()
+    } else {
+        JsValue::from(value as f64)
+    }
+}
+
+/// Whether a memory (or else a table) has 64-bit addresses.
+fn wide(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let machine = machine(ctx)?;
+    let store = machine.store.borrow();
+    let index = index(args, 1)?;
+    Ok(if args.get_or_undefined(0).to_boolean() {
+        store.is_wide(index)
+    } else {
+        store.table_type(index).limits.wide
+    }
+    .into())
 }
 
 fn allowed(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -581,10 +641,7 @@ fn instantiate(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
 }
 
 fn memory(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let limits = Limits {
-        min: index(args, 0)?,
-        max: optional(args, 1),
-    };
+    let limits = limits(args, 0)?;
     Ok(maybe(machine(ctx)?.store.borrow_mut().new_memory(limits)))
 }
 
@@ -605,22 +662,20 @@ fn buffer(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
 fn grow_memory(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let machine = machine(ctx)?;
     let mut store = machine.enter(ctx);
-    let before = store.grow_memory(index(args, 0)?, index(args, 1)?);
+    let grown = store.grow_memory(index(args, 0)?, size(args, 1).ok_or_else(illegal)?);
+    let wide = store.is_wide(index(args, 0)?);
     machine.leave(store, ctx);
-    Ok(maybe(before))
+    Ok(grown.map_or_else(JsValue::undefined, |n| sized(n, wide)))
 }
 
-/// A table, for `(type, minimum, maximum, value)`.
+/// A table, for `(type, value, minimum, maximum, wide)`.
 fn table(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let machine = machine(ctx)?;
     let ty = TableType {
         element: type_named(args, 0)?,
-        limits: Limits {
-            min: index(args, 1)?,
-            max: optional(args, 2),
-        },
+        limits: limits(args, 2)?,
     };
-    let value = machine.lower(args.get_or_undefined(3), ty.element, ctx)?;
+    let value = machine.lower(args.get_or_undefined(1), ty.element, ctx)?;
     Ok(maybe(machine.store.borrow_mut().new_table(ty, value)))
 }
 
@@ -630,8 +685,9 @@ fn table_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     let (machine, table) = (machine(ctx)?, index(args, 0)?);
     let (ty, value) = {
         let mut store = machine.store.borrow_mut();
-        let i = index(args, 1)? as usize;
-        (store.table_type(table), store.table(table).get(i).copied())
+        let i = usize::try_from(size(args, 1).ok_or_else(illegal)?).ok();
+        let value = i.and_then(|i| store.table(table).get(i).copied());
+        (store.table_type(table), value)
     };
     let Some(value) = value else {
         return Ok(JsValue::undefined());
@@ -646,7 +702,8 @@ fn table_set(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     let ty = machine.store.borrow().table_type(table);
     let value = machine.lower(args.get_or_undefined(2), ty.element, ctx)?;
     let mut store = machine.store.borrow_mut();
-    let slot = store.table(table).get_mut(index(args, 1)? as usize);
+    let i = usize::try_from(size(args, 1).ok_or_else(illegal)?).ok();
+    let slot = i.and_then(|i| store.table(table).get_mut(i));
     Ok(slot.map(|slot| *slot = value).is_some().into())
 }
 
@@ -655,13 +712,15 @@ fn grow_table(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     let ty = machine.store.borrow().table_type(table);
     let value = machine.lower(args.get_or_undefined(2), ty.element, ctx)?;
     let mut store = machine.store.borrow_mut();
-    Ok(maybe(store.grow_table(table, index(args, 1)?, value)))
+    let n = size(args, 1).ok_or_else(illegal)?;
+    let grown = store.grow_table(table, n, value);
+    Ok(grown.map_or_else(JsValue::undefined, |n| sized(n, ty.limits.wide)))
 }
 
 fn table_size(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let store = &machine(ctx)?.store;
-    let size = store.borrow().table_type(index(args, 0)?).limits.min;
-    Ok(size.into())
+    let limits = store.borrow().table_type(index(args, 0)?).limits;
+    Ok(sized(limits.min, limits.wide))
 }
 
 /// A global, for `(type, mutable, value)`.
@@ -671,8 +730,13 @@ fn global(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
         value: type_named(args, 0)?,
         mutable: args.get_or_undefined(1).to_boolean(),
     };
-    let value = machine.lower(args.get_or_undefined(2), ty.value, ctx)?;
-    Ok(machine.store.borrow_mut().new_global(ty, value).into())
+    // `wasm.js` has seen that no value is given for a vector.
+    let value = match ty.value {
+        ValType::V128 => 0,
+        _ => machine.lower(args.get_or_undefined(2), ty.value, ctx)?,
+    };
+    let global = machine.store.borrow_mut().new_global(ty, value.into());
+    Ok(global.into())
 }
 
 fn global_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {

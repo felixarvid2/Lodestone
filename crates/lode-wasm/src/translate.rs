@@ -7,8 +7,9 @@
 use wasmparser::{BlockType, FunctionBody, Operator};
 
 use crate::{
-    code::{Code, Op, Reg, operations},
-    module::{Error, FuncType, Module},
+    code::{Code, Far, Op, Reg, operations},
+    module::{Error, FuncType, Module, ValType, slots},
+    simd::{Bin, Lane, Load, Part, Ter, Un, vectors},
 };
 
 /// Where a value on the stack is.
@@ -18,6 +19,8 @@ enum Place {
     Own,
     Local(Reg),
     Const(u64),
+    /// The high half of the vector whose low half is below this; it goes where that goes.
+    High,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -28,12 +31,12 @@ enum Kind {
     Else,
 }
 
-struct Frame {
+struct Frame<'a> {
     kind: Kind,
     /// The stack under the block's parameters.
     height: usize,
-    params: usize,
-    results: usize,
+    params: &'a [ValType],
+    results: &'a [ValType],
     /// A loop's first operation.
     start: u32,
     /// The branches to the end of the block.
@@ -42,13 +45,14 @@ struct Frame {
     other: Option<u32>,
 }
 
-impl Frame {
+impl Frame<'_> {
+    /// The registers of the values a branch takes along.
     fn arity(&self) -> usize {
-        if self.kind == Kind::Loop {
+        slots(if self.kind == Kind::Loop {
             self.params
         } else {
             self.results
-        }
+        })
     }
 }
 
@@ -59,10 +63,15 @@ struct Translator<'a> {
     module: &'a Module,
     ops: Vec<Op>,
     wide: Vec<u64>,
+    far: Vec<Far>,
     stack: Vec<Place>,
     /// Below this the stack holds `Own` places only.
     settled: usize,
-    frames: Vec<Frame>,
+    frames: Vec<Frame<'a>>,
+    /// The register of each local and whether it is a vector, if any is one. Otherwise a local's
+    /// register is its number.
+    map: Option<Vec<(Reg, bool)>>,
+    /// The registers of all locals.
     locals: usize,
     highest: usize,
     /// The last operation calculated the value on top of the stack, and nothing jumps to after it.
@@ -71,30 +80,45 @@ struct Translator<'a> {
     skipping: Option<usize>,
 }
 
-pub(crate) fn function(
-    module: &Module,
-    ty: &FuncType,
+pub(crate) fn function<'a>(
+    module: &'a Module,
+    ty: &'a FuncType,
     body: &FunctionBody<'_>,
 ) -> Result<Code, Error> {
-    let mut locals = ty.params.len();
+    let params = slots(&ty.params);
+    let mut locals = params;
+    let mut vectors = params > ty.params.len();
     for group in body.get_locals_reader()? {
-        locals += group?.0 as usize;
+        let (n, ty) = group?;
+        let vector = ty == wasmparser::ValType::V128;
+        vectors |= vector && n > 0;
+        locals += n as usize * if vector { 2 } else { 1 };
     }
+    if locals > usize::from(Reg::MAX) {
+        return Err(Error::unsupported("function: too many locals"));
+    }
+    let map = if vectors {
+        Some(map_locals(ty, body, locals)?)
+    } else {
+        None
+    };
     let mut t = Translator {
         module,
         ops: Vec::new(),
         wide: Vec::new(),
+        far: Vec::new(),
         stack: Vec::new(),
         settled: 0,
         frames: vec![Frame {
             kind: Kind::Block,
             height: 0,
-            params: 0,
-            results: ty.results.len(),
+            params: &[],
+            results: &ty.results,
             start: 0,
             exits: Vec::new(),
             other: None,
         }],
+        map,
         locals,
         highest: 0,
         fresh: false,
@@ -104,17 +128,43 @@ pub(crate) fn function(
         t.operator(op?)?;
     }
     // A call puts results where its arguments were, which may be more registers.
-    let registers = (t.locals + t.highest).max(ty.results.len());
+    let registers = (t.locals + t.highest).max(slots(&ty.results));
     if registers > usize::from(Reg::MAX) {
         return Err(Error::unsupported("function: too many registers"));
     }
     Ok(Code {
         ops: t.ops.into(),
         wide: t.wide.into(),
-        params: ty.params.len() as u32,
+        far: t.far.into(),
+        params: params as u32,
         locals: t.locals as u32,
         registers: registers as u32,
     })
+}
+
+/// The registers of the parameters and locals of a function that has vectors among them.
+#[cold]
+fn map_locals(
+    ty: &FuncType,
+    body: &FunctionBody<'_>,
+    registers: usize,
+) -> Result<Vec<(Reg, bool)>, Error> {
+    let mut map = Vec::with_capacity(registers);
+    let mut next: Reg = 0;
+    let mut add = |vector: bool| {
+        map.push((next, vector));
+        next += if vector { 2 } else { 1 };
+    };
+    for param in &ty.params {
+        add(*param == ValType::V128);
+    }
+    for group in body.get_locals_reader()? {
+        let (n, ty) = group?;
+        for _ in 0..n {
+            add(ty == wasmparser::ValType::V128);
+        }
+    }
+    Ok(map)
 }
 
 macro_rules! numeric {
@@ -152,13 +202,14 @@ macro_rules! numeric {
                     })*
                     $(Operator::$load { memarg } => {
                         let a = self.pop();
-                        let off = memarg.offset as u32;
+                        let off = self.offset(memarg);
                         self.push_op(|d| Op::$load { d, a, off });
                     })*
                     $(Operator::$store { memarg } => {
                         let v = self.pop();
                         let a = self.pop();
-                        self.emit(Op::$store { a, v, off: memarg.offset as u32 });
+                        let off = self.offset(memarg);
+                        self.emit(Op::$store { a, v, off });
                     })*
                     _ => return false,
                 }
@@ -168,6 +219,75 @@ macro_rules! numeric {
     };
 }
 operations!(numeric);
+
+macro_rules! vector {
+    (
+        un { $(($un:ident, $($_1:tt)*),)* }
+        bin { $(($bin:ident, $($_2:tt)*),)* }
+        ter { $(($ter:ident, $($_3:tt)*),)* }
+        shift { $(($shift:ident, $($_4:tt)*),)* }
+        test { $(($test:ident, $($_5:tt)*),)* }
+        extract { $(($extract:ident, $($_6:tt)*),)* }
+        replace { $(($replace:ident, $($_7:tt)*),)* }
+        splat { $(($splat:ident, $($_8:tt)*),)* }
+        load { $(($load:ident, $($_9:tt)*),)* }
+    ) => {
+        impl Translator<'_> {
+            /// The operations of the table in `simd.rs`. False if `op` is not one.
+            fn vector(&mut self, op: &Operator<'_>) -> bool {
+                match *op {
+                    $(Operator::$un => {
+                        let a = self.pop_vector();
+                        self.push_vector_op(|d| Op::Vector1 { d, a, op: Un::$un });
+                    })*
+                    $(Operator::$bin => {
+                        let b = self.pop_vector();
+                        let a = self.pop_vector();
+                        self.push_vector_op(|d| Op::Vector2 { d, a, b, op: Bin::$bin });
+                    })*
+                    $(Operator::$ter => {
+                        let c = self.pop_vector();
+                        let b = self.pop_vector();
+                        let a = self.pop_vector();
+                        self.push_vector_op(|d| Op::Vector3 { d, a, b, c, op: Ter::$ter });
+                    })*
+                    $(Operator::$shift => {
+                        let b = self.pop();
+                        let a = self.pop_vector();
+                        self.push_vector_op(|d| Op::Vector2 { d, a, b, op: Bin::$shift });
+                    })*
+                    $(Operator::$test => {
+                        let a = self.pop_vector();
+                        self.push_op(|d| Op::Test { d, a, op: Un::$test });
+                    })*
+                    $(Operator::$extract { lane } => {
+                        let a = self.pop_vector();
+                        self.push_op(|d| Op::Extract { d, a, lane, op: Lane::$extract });
+                    })*
+                    $(Operator::$replace { lane } => {
+                        let v = self.pop();
+                        let a = self.pop_vector();
+                        self.push_vector_op(|d| Op::Replace {
+                            d, a, v, lane, op: Lane::$replace,
+                        });
+                    })*
+                    $(Operator::$splat => {
+                        let a = self.pop();
+                        self.push_vector_op(|d| Op::Vector1 { d, a, op: Un::$splat });
+                    })*
+                    $(Operator::$load { memarg } => {
+                        let a = self.pop();
+                        let off = self.offset(&memarg);
+                        self.push_vector_op(|d| Op::LoadLanes { d, a, off, op: Load::$load });
+                    })*
+                    _ => return self.vector_memory(op),
+                }
+                true
+            }
+        }
+    };
+}
+vectors!(vector);
 
 /// A constant operand as an immediate, if it is one: the low 32 bits of a 32-bit value, or a
 /// 64-bit value that is a sign-extended 32-bit one. `wide` says which kind the operation takes.
@@ -179,7 +299,7 @@ fn immediate(value: u64, wide: bool) -> Option<i32> {
     }
 }
 
-impl Translator<'_> {
+impl<'a> Translator<'a> {
     fn emit(&mut self, op: Op) {
         self.fresh = false;
         self.ops.push(op);
@@ -195,6 +315,113 @@ impl Translator<'_> {
         self.stack.push(place);
         self.highest = self.highest.max(self.stack.len());
         self.fresh = false;
+    }
+
+    fn push_vector(&mut self, place: Place) {
+        self.push(place);
+        self.push(Place::High);
+    }
+
+    /// Emits the operation that calculates a vector and pushes it.
+    fn push_vector_op(&mut self, op: impl FnOnce(Reg) -> Op) {
+        let d = self.register(self.stack.len());
+        self.emit(op(d));
+        self.push_vector(Place::Own);
+        self.fresh = true;
+    }
+
+    /// Pops a vector into some registers, and gives the first.
+    fn pop_vector(&mut self) -> Reg {
+        self.pop_place();
+        self.pop()
+    }
+
+    fn is_vector(&self) -> bool {
+        self.stack.last() == Some(&Place::High)
+    }
+
+    /// Whether the value at `index` is a vector.
+    fn is_vector_at(&self, index: usize) -> bool {
+        self.stack.get(index + 1) == Some(&Place::High)
+    }
+
+    /// The offset of an access for its operation. One that is not to a first memory of 32-bit
+    /// addresses has an [`Op::Far`] before it.
+    fn offset(&mut self, memarg: &wasmparser::MemArg) -> u32 {
+        let memory = match memarg.target {
+            wasmparser::MemArgTarget::Memory(memory) => memory,
+            // Not without the proposal, which is off.
+            wasmparser::MemArgTarget::Array(_) => 0,
+        };
+        let wide = self.module.memories[memory as usize].wide;
+        if wide || memory != 0 {
+            self.far.push(Far {
+                memory,
+                offset: memarg.offset,
+                wide,
+            });
+            let i = self.far.len() as u32 - 1;
+            self.emit(Op::Far { i });
+        }
+        memarg.offset as u32
+    }
+
+    /// The vector operations with an operand of their own kind.
+    fn vector_memory(&mut self, op: &Operator<'_>) -> bool {
+        use Operator as O;
+        match *op {
+            O::V128Load { memarg } => {
+                let a = self.pop();
+                let off = self.offset(&memarg);
+                self.push_vector_op(|d| Op::LoadVector { d, a, off });
+            }
+            O::V128Store { memarg } => {
+                let v = self.pop_vector();
+                let a = self.pop();
+                let off = self.offset(&memarg);
+                self.emit(Op::StoreVector { a, v, off });
+            }
+            O::V128Load8Lane { memarg, lane } => self.load_lane(&memarg, Part::new(0, lane)),
+            O::V128Load16Lane { memarg, lane } => self.load_lane(&memarg, Part::new(1, lane)),
+            O::V128Load32Lane { memarg, lane } => self.load_lane(&memarg, Part::new(2, lane)),
+            O::V128Load64Lane { memarg, lane } => self.load_lane(&memarg, Part::new(3, lane)),
+            O::V128Store8Lane { memarg, lane } => self.store_lane(&memarg, Part::new(0, lane)),
+            O::V128Store16Lane { memarg, lane } => self.store_lane(&memarg, Part::new(1, lane)),
+            O::V128Store32Lane { memarg, lane } => self.store_lane(&memarg, Part::new(2, lane)),
+            O::V128Store64Lane { memarg, lane } => self.store_lane(&memarg, Part::new(3, lane)),
+            O::V128Const { value } => {
+                let value = value.i128().cast_unsigned();
+                let d = self.register(self.stack.len());
+                let high = self.register(self.stack.len() + 1);
+                self.constant(d, value as u64);
+                self.constant(high, (value >> 64) as u64);
+                self.push_vector(Place::Own);
+            }
+            O::I8x16Shuffle { lanes } => {
+                let b = self.pop_vector();
+                let a = self.pop_vector();
+                let lanes = u128::from_le_bytes(lanes);
+                let i = self.wide.len() as u32;
+                self.wide.extend([lanes as u64, (lanes >> 64) as u64]);
+                self.push_vector_op(|d| Op::Shuffle { d, a, b, i });
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The address and the vector are in registers side by side.
+    fn load_lane(&mut self, memarg: &wasmparser::MemArg, part: Part) {
+        let at = self.pop_run(3);
+        let off = self.offset(memarg);
+        self.push_vector_op(|d| Op::LoadLane { d, at, off, part });
+    }
+
+    fn store_lane(&mut self, memarg: &wasmparser::MemArg, part: Part) {
+        let v = self.pop_vector();
+        let a = self.pop();
+        let off = self.offset(memarg);
+        self.emit(Op::StoreLane { a, v, off, part });
     }
 
     /// Emits the operation that calculates a value and pushes it.
@@ -230,7 +457,7 @@ impl Translator<'_> {
         let place = self.pop_place();
         let own = self.register(self.stack.len());
         match place {
-            Place::Own => own,
+            Place::Own | Place::High => own,
             Place::Local(r) => r,
             Place::Const(v) => {
                 self.constant(own, v);
@@ -241,8 +468,19 @@ impl Translator<'_> {
 
     fn settle_one(&mut self, index: usize) {
         let d = self.register(index);
-        match std::mem::replace(&mut self.stack[index], Place::Own) {
-            Place::Own => {}
+        let place = self.stack[index];
+        if matches!(place, Place::Own | Place::High) {
+            return;
+        }
+        self.stack[index] = Place::Own;
+        self.put(d, place, self.is_vector_at(index));
+    }
+
+    /// Emits what puts the value at a place in register `d`.
+    fn put(&mut self, d: Reg, place: Place, vector: bool) {
+        match place {
+            Place::Own | Place::High => {}
+            Place::Local(a) if vector => self.emit(Op::CopyVector { d, a }),
             Place::Local(a) => self.emit(Op::Copy { d, a }),
             Place::Const(v) => self.constant(d, v),
         }
@@ -290,15 +528,19 @@ impl Translator<'_> {
         self.register(from)
     }
 
-    fn push_run(&mut self, n: usize) {
-        for _ in 0..n {
+    /// Pushes values of these types that are in their registers.
+    fn push_run(&mut self, types: &[ValType]) {
+        for ty in types {
             self.push(Place::Own);
+            if *ty == ValType::V128 {
+                self.push(Place::High);
+            }
         }
     }
 
-    fn write_local(&mut self, local: Reg, keep: bool) {
+    fn write_local(&mut self, local: Reg, vector: bool, keep: bool) {
         // Notes about the old value become copies of it.
-        let end = self.stack.len() - 1;
+        let end = self.stack.len() - if vector { 2 } else { 1 };
         if self.stack.len() - self.settled > MAX_NOTES {
             self.settle();
         }
@@ -310,24 +552,29 @@ impl Translator<'_> {
             }
         }
         let fresh = self.fresh && !saved;
+        if vector {
+            self.pop_place();
+        }
         let place = self.pop_place();
         match place {
-            Place::Own => {
+            Place::Own | Place::High => {
                 let a = self.register(self.stack.len());
                 match self.ops.last_mut().filter(|_| fresh).and_then(Op::result) {
                     Some(d) => {
                         *d = local;
                         self.fresh = false;
                     }
-                    None => self.emit(Op::Copy { d: local, a }),
+                    None => self.put(local, Place::Local(a), vector),
                 }
             }
             Place::Local(a) if a == local => {}
-            Place::Local(a) => self.emit(Op::Copy { d: local, a }),
-            Place::Const(v) => self.constant(local, v),
+            place => self.put(local, place, vector),
         }
         if keep {
             self.push(Place::Local(local));
+            if vector {
+                self.push(Place::High);
+            }
         }
     }
 
@@ -337,13 +584,16 @@ impl Translator<'_> {
         self.ops.len() as u32
     }
 
-    fn signature(&self, ty: BlockType) -> (usize, usize) {
+    /// The types of a block's parameters and results.
+    fn signature(&self, ty: BlockType) -> (&'a [ValType], &'a [ValType]) {
         match ty {
-            BlockType::Empty => (0, 0),
-            BlockType::Type(_) => (0, 1),
+            BlockType::Empty => (&[], &[]),
+            BlockType::Type(wasmparser::ValType::V128) => (&[], &[ValType::V128]),
+            // Any other takes one register.
+            BlockType::Type(_) => (&[], &[ValType::I64]),
             BlockType::FuncType(i) => {
                 let ty = &self.module.types[i as usize];
-                (ty.params.len(), ty.results.len())
+                (&ty.params, &ty.results)
             }
         }
     }
@@ -352,7 +602,7 @@ impl Translator<'_> {
         let (params, results) = self.signature(ty);
         self.frames.push(Frame {
             kind,
-            height: self.stack.len() - params,
+            height: self.stack.len() - slots(params),
             params,
             results,
             start: self.here(),
@@ -417,14 +667,11 @@ impl Translator<'_> {
     fn move_values(&mut self, (to, from, n): (usize, usize, usize)) {
         for i in 0..n {
             let d = self.register(to + i);
-            match self.stack[from + i] {
-                Place::Own => {
-                    let a = self.register(from + i);
-                    self.emit(Op::Copy { d, a });
-                }
-                Place::Local(a) => self.emit(Op::Copy { d, a }),
-                Place::Const(v) => self.constant(d, v),
-            }
+            let place = match self.stack[from + i] {
+                Place::Own => Place::Local(self.register(from + i)),
+                place => place,
+            };
+            self.put(d, place, self.is_vector_at(from + i));
         }
     }
 
@@ -445,16 +692,18 @@ impl Translator<'_> {
 
     /// Emits code that leaves, when all values are settled, and goes on with the same stack.
     fn aside(&mut self, code: impl FnOnce(&mut Self)) {
-        let height = self.stack.len();
+        let from = self.stack.len() - slots(self.frames[0].results).min(self.stack.len());
+        let taken = self.stack[from..].to_vec();
         code(self);
-        self.push_run(height - self.stack.len());
-        self.settled = height;
+        self.stack.truncate(from);
+        self.stack.extend(taken);
+        self.settled = self.stack.len();
         self.fresh = false;
     }
 
     /// Returns the values on top of the stack.
     fn leave(&mut self) {
-        let n = self.frames[0].results;
+        let n = slots(self.frames[0].results);
         match n {
             0 => self.emit(Op::Return),
             1 => {
@@ -475,7 +724,7 @@ impl Translator<'_> {
     }
 
     /// The stack as it is when a block's branches and its last operation meet.
-    fn meet(&mut self, height: usize, values: usize) {
+    fn meet(&mut self, height: usize, values: &[ValType]) {
         self.stack.truncate(height);
         self.settled = height;
         self.push_run(values);
@@ -561,7 +810,7 @@ impl Translator<'_> {
             });
             return Ok(());
         }
-        if self.numeric(&op) {
+        if self.numeric(&op) || self.vector(&op) {
             return Ok(());
         }
         match op {
@@ -623,11 +872,33 @@ impl Translator<'_> {
             }
             Operator::Call { function_index } => {
                 let ty = self.module.func_type(function_index);
-                let (params, results) = (ty.params.len(), ty.results.len());
-                let at = self.pop_run(params);
+                let at = self.pop_run(slots(&ty.params));
                 let f = function_index;
                 self.emit(Op::Call { at, f });
-                self.push_run(results);
+                self.push_run(&ty.results);
+            }
+            Operator::ReturnCall { function_index } => {
+                let ty = self.module.func_type(function_index);
+                let at = self.pop_run(slots(&ty.params));
+                let f = function_index;
+                self.emit(Op::TailCall { at, f });
+                self.after_tail_call(&ty.results);
+            }
+            Operator::ReturnCallIndirect {
+                type_index,
+                table_index,
+            } => {
+                let i = self.pop();
+                let ty = &self.module.types[type_index as usize];
+                let at = self.pop_run(slots(&ty.params));
+                let table = narrow(table_index)?;
+                self.emit(Op::TailCallIndirect {
+                    i,
+                    at,
+                    table,
+                    ty: type_index,
+                });
+                self.after_tail_call(&ty.results);
             }
             Operator::CallIndirect {
                 type_index,
@@ -635,9 +906,8 @@ impl Translator<'_> {
             } => {
                 let i = self.pop();
                 let ty = &self.module.types[type_index as usize];
-                let (params, results) = (ty.params.len(), ty.results.len());
                 // `i` may be in the register right after the arguments; none is written over it.
-                let at = self.pop_run(params);
+                let at = self.pop_run(slots(&ty.params));
                 let table = narrow(table_index)?;
                 self.emit(Op::CallIndirect {
                     i,
@@ -645,33 +915,59 @@ impl Translator<'_> {
                     table,
                     ty: type_index,
                 });
-                self.push_run(results);
+                self.push_run(&ty.results);
             }
             Operator::Drop => {
+                if self.is_vector() {
+                    self.pop_place();
+                }
                 self.pop_place();
                 self.fresh = false;
             }
             Operator::Select | Operator::TypedSelect { .. } => {
                 let c = self.pop();
-                let b = self.pop();
-                let a = self.pop();
-                self.push_op(|d| Op::Select { d, a, b, c });
+                if self.is_vector() {
+                    let b = self.pop_vector();
+                    let a = self.pop_vector();
+                    self.push_vector_op(|d| Op::SelectVector { d, a, b, c });
+                } else {
+                    let b = self.pop();
+                    let a = self.pop();
+                    self.push_op(|d| Op::Select { d, a, b, c });
+                }
             }
-            Operator::LocalGet { local_index } => self.push(Place::Local(self.local(local_index)?)),
+            Operator::LocalGet { local_index } => {
+                let (local, vector) = self.local(local_index)?;
+                self.push(Place::Local(local));
+                if vector {
+                    self.push(Place::High);
+                }
+            }
             Operator::LocalSet { local_index } => {
-                let local = self.local(local_index)?;
-                self.write_local(local, false);
+                let (local, vector) = self.local(local_index)?;
+                self.write_local(local, vector, false);
             }
             Operator::LocalTee { local_index } => {
-                let local = self.local(local_index)?;
-                self.write_local(local, true);
+                let (local, vector) = self.local(local_index)?;
+                self.write_local(local, vector, true);
             }
             Operator::GlobalGet { global_index } => {
-                self.push_op(|d| Op::GlobalGet { d, g: global_index });
+                let g = global_index;
+                if self.module.globals[g as usize].0.value == ValType::V128 {
+                    self.push_vector_op(|d| Op::GetVector { d, g });
+                } else {
+                    self.push_op(|d| Op::GlobalGet { d, g });
+                }
             }
             Operator::GlobalSet { global_index } => {
-                let a = self.pop();
-                self.emit(Op::GlobalSet { a, g: global_index });
+                let g = global_index;
+                if self.is_vector() {
+                    let a = self.pop_vector();
+                    self.emit(Op::SetVector { a, g });
+                } else {
+                    let a = self.pop();
+                    self.emit(Op::GlobalSet { a, g });
+                }
             }
             Operator::I32Const { value } => {
                 self.push(Place::Const(u64::from(value.cast_unsigned())));
@@ -695,25 +991,31 @@ impl Translator<'_> {
                     f: function_index,
                 });
             }
-            Operator::MemorySize { .. } => self.push_op(|d| Op::MemorySize { d }),
-            Operator::MemoryGrow { .. } => {
+            Operator::MemorySize { mem } => {
+                let m = narrow(mem)?;
+                self.push_op(|d| Op::MemorySize { d, m });
+            }
+            Operator::MemoryGrow { mem } => {
+                let m = narrow(mem)?;
                 let a = self.pop();
-                self.push_op(|d| Op::MemoryGrow { d, a });
+                self.push_op(|d| Op::MemoryGrow { d, a, m });
             }
-            Operator::MemoryFill { .. } => {
+            Operator::MemoryFill { mem } => {
+                let m = narrow(mem)?;
                 let [d, v, n] = self.three();
-                self.emit(Op::MemoryFill { d, v, n });
+                self.emit(Op::MemoryFill { d, v, n, m });
             }
-            Operator::MemoryCopy { .. } => {
+            Operator::MemoryCopy { dst_mem, src_mem } => {
+                let (to, from) = (narrow(dst_mem)?, narrow(src_mem)?);
                 let [d, s, n] = self.three();
-                self.emit(Op::MemoryCopy { d, s, n });
+                self.emit(Op::MemoryCopy { d, s, n, to, from });
             }
-            Operator::MemoryInit { data_index, .. } => {
-                let [d, s, n] = self.three();
+            Operator::MemoryInit { data_index, mem } => {
+                let m = narrow(mem)?;
+                let at = self.pop_run(3);
                 self.emit(Op::MemoryInit {
-                    d,
-                    s,
-                    n,
+                    at,
+                    m,
                     data: data_index,
                 });
             }
@@ -760,8 +1062,19 @@ impl Translator<'_> {
         Ok(())
     }
 
-    fn local(&self, index: u32) -> Result<Reg, Error> {
-        narrow(index)
+    /// The return after a tail call, for a function of the host: that one is called and comes back.
+    fn after_tail_call(&mut self, results: &'a [ValType]) {
+        self.push_run(results);
+        self.leave();
+        self.unreachable();
+    }
+
+    /// The register of a local, and whether it is a vector.
+    fn local(&self, index: u32) -> Result<(Reg, bool), Error> {
+        match &self.map {
+            Some(map) => Ok(map[index as usize]),
+            None => Ok((narrow(index)?, false)),
+        }
     }
 
     fn three(&mut self) -> [Reg; 3] {

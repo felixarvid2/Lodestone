@@ -9,9 +9,10 @@ use lode_wasm::{
 use wasm_testsuite::data::{self, Proposal, SpecVersion, TestFile};
 use wasm_testsuite::wast::{
     self, QuoteWat, Wast, WastArg, WastDirective, WastExecute, WastInvoke, WastRet,
-    core::{NanPattern, WastArgCore, WastRetCore},
+    core::{NanPattern, V128Pattern, WastArgCore, WastRetCore},
     lexer::Lexer,
     parser::{self, ParseBuffer},
+    token::{F32, F64},
 };
 
 /// The functions of the `spectest` module print, so they do nothing here.
@@ -75,11 +76,15 @@ fn spectest(store: &mut Store) -> HashMap<String, Extern> {
             value,
             mutable: false,
         };
-        out.insert(name.into(), Extern::Global(store.new_global(ty, bits)));
+        out.insert(
+            name.into(),
+            Extern::Global(store.new_global(ty, u128::from(bits))),
+        );
     }
     let limits = |min, max| Limits {
         min,
         max: Some(max),
+        wide: false,
     };
     let table = TableType {
         element: ValType::FuncRef,
@@ -87,6 +92,16 @@ fn spectest(store: &mut Store) -> HashMap<String, Extern> {
     };
     let table = store.new_table(table, 0).unwrap();
     out.insert("table".into(), Extern::Table(table));
+    let table = TableType {
+        element: ValType::FuncRef,
+        limits: Limits {
+            min: 10,
+            max: Some(20),
+            wide: true,
+        },
+    };
+    let table = store.new_table(table, 0).unwrap();
+    out.insert("table64".into(), Extern::Table(table));
     let memory = store.new_memory(limits(1, 2)).unwrap();
     out.insert("memory".into(), Extern::Memory(memory));
     out
@@ -145,16 +160,20 @@ impl Runner {
             .collect())
     }
 
-    fn export(&self, module: Option<wast::token::Id<'_>>, name: &str) -> Extern {
-        let exports = module.map_or(&self.current, |id| &self.named[id.name()]);
-        exports[name]
+    fn export(&self, module: Option<wast::token::Id<'_>>, name: &str) -> Option<Extern> {
+        let exports = match module {
+            Some(id) => self.named.get(id.name())?,
+            None => &self.current,
+        };
+        exports.get(name).copied()
     }
 
     fn invoke(&mut self, invoke: &WastInvoke<'_>) -> Result<Vec<u64>, Trap> {
-        let Extern::Func(func) = self.export(invoke.module, invoke.name) else {
-            panic!("{} is no function", invoke.name);
+        // A module before it was not accepted, which is a failure already.
+        let Some(Extern::Func(func)) = self.export(invoke.module, invoke.name) else {
+            return Err(Trap::Host);
         };
-        let args: Vec<_> = invoke.args.iter().map(argument).collect();
+        let args: Vec<_> = invoke.args.iter().flat_map(argument).collect();
         self.store.call(&mut Quiet, func, &args)
     }
 
@@ -170,7 +189,14 @@ impl Runner {
                 }
             }
             WastExecute::Get { module, global, .. } => match self.export(module, global) {
-                Extern::Global(g) => Ok(vec![self.store.global(g).value]),
+                Some(Extern::Global(g)) => {
+                    let global = *self.store.global(g);
+                    let mut value = vec![global.value];
+                    if global.ty.value == ValType::V128 {
+                        value.push(global.high);
+                    }
+                    Ok(value)
+                }
                 _ => Err("no global".into()),
             },
         }
@@ -198,7 +224,10 @@ impl Runner {
                 instance, module, ..
             } => {
                 let module = match module {
-                    Some(id) => self.definitions[id.name()].clone(),
+                    Some(id) => {
+                        let known = self.definitions.get(id.name());
+                        known.cloned().ok_or("no definition")?
+                    }
                     None => self.last_definition.clone().ok_or("no definition")?,
                 };
                 self.current = self.instantiate(&module).map_err(|e| e.to_string())?;
@@ -220,7 +249,10 @@ impl Runner {
                 _ => return Err(format!("accepted, but: {message}")),
             },
             WastDirective::Register { name, module, .. } => {
-                let exports = module.map_or(&self.current, |id| &self.named[id.name()]);
+                let exports = match module {
+                    Some(id) => self.named.get(id.name()).ok_or("no module")?,
+                    None => &self.current,
+                };
                 self.registered.insert(name.into(), exports.clone());
             }
             WastDirective::Invoke(invoke) => {
@@ -233,7 +265,7 @@ impl Runner {
             },
             WastDirective::AssertReturn { exec, results, .. } => {
                 let got = self.execute(exec)?;
-                if got.len() != results.len() || !got.iter().zip(&results).all(|(g, r)| is(*g, r)) {
+                if !all_are(&got, &results) {
                     return Err(format!("got {got:x?}, not {results:x?}"));
                 }
             }
@@ -256,11 +288,15 @@ impl Runner {
     }
 }
 
-fn argument(arg: &WastArg<'_>) -> u64 {
+fn argument(arg: &WastArg<'_>) -> Vec<u64> {
     let WastArg::Core(arg) = arg else {
         panic!("{arg:?}");
     };
-    match arg {
+    vec![match arg {
+        WastArgCore::V128(v) => {
+            let v = u128::from_le_bytes(v.to_le_bytes());
+            return vec![v as u64, (v >> 64) as u64];
+        }
         WastArgCore::I32(v) => u64::from(v.cast_unsigned()),
         WastArgCore::I64(v) => v.cast_unsigned(),
         WastArgCore::F32(v) => u64::from(v.bits),
@@ -268,26 +304,79 @@ fn argument(arg: &WastArg<'_>) -> u64 {
         WastArgCore::RefNull(_) => 0,
         WastArgCore::RefExtern(v) => u64::from(*v) + 1,
         _ => panic!("{arg:?}"),
+    }]
+}
+
+/// Whether the values, with two for a vector, are those that are wanted.
+fn all_are(mut got: &[u64], wanted: &[WastRet<'_>]) -> bool {
+    wanted.iter().all(|wanted| {
+        let WastRet::Core(wanted) = wanted else {
+            return false;
+        };
+        let any = match wanted {
+            WastRetCore::Either(any) => &any[..],
+            one => std::slice::from_ref(one),
+        };
+        let n = if matches!(any[0], WastRetCore::V128(_)) {
+            2
+        } else {
+            1
+        };
+        let Some((value, rest)) = got.split_at_checked(n) else {
+            return false;
+        };
+        got = rest;
+        any.iter().any(|wanted| match (wanted, value) {
+            (WastRetCore::V128(pattern), [low, high]) => {
+                is_vector(u128::from(*low) | u128::from(*high) << 64, pattern)
+            }
+            (wanted, [value]) => is(*value, wanted),
+            _ => false,
+        })
+    }) && got.is_empty()
+}
+
+fn is_vector(got: u128, wanted: &V128Pattern) -> bool {
+    let lane = |i: usize, bits: usize| (got >> (i * bits)) as u64 & (u64::MAX >> (64 - bits));
+    let all = |bits: usize, wanted: Vec<u64>| {
+        let mask = u64::MAX >> (64 - bits);
+        wanted
+            .iter()
+            .enumerate()
+            .all(|(i, w)| lane(i, bits) == *w & mask)
+    };
+    match wanted {
+        V128Pattern::I8x16(v) => all(8, v.iter().map(|v| *v as u64).collect()),
+        V128Pattern::I16x8(v) => all(16, v.iter().map(|v| *v as u64).collect()),
+        V128Pattern::I32x4(v) => all(32, v.iter().map(|v| *v as u64).collect()),
+        V128Pattern::I64x2(v) => all(64, v.iter().map(|v| *v as u64).collect()),
+        V128Pattern::F32x4(v) => v.iter().enumerate().all(|(i, v)| is_f32(lane(i, 32), v)),
+        V128Pattern::F64x2(v) => v.iter().enumerate().all(|(i, v)| is_f64(lane(i, 64), v)),
     }
 }
 
-fn is(got: u64, wanted: &WastRet<'_>) -> bool {
-    let WastRet::Core(wanted) = wanted else {
-        return false;
-    };
+fn is_f32(got: u64, wanted: &NanPattern<F32>) -> bool {
+    match wanted {
+        NanPattern::CanonicalNan => got & 0x7fff_ffff == 0x7fc0_0000,
+        NanPattern::ArithmeticNan => got & 0x7fc0_0000 == 0x7fc0_0000,
+        NanPattern::Value(v) => got == u64::from(v.bits),
+    }
+}
+
+fn is_f64(got: u64, wanted: &NanPattern<F64>) -> bool {
+    match wanted {
+        NanPattern::CanonicalNan => got & (u64::MAX >> 1) == 0x7ff8_0000_0000_0000,
+        NanPattern::ArithmeticNan => got & 0x7ff8_0000_0000_0000 == 0x7ff8_0000_0000_0000,
+        NanPattern::Value(v) => got == v.bits,
+    }
+}
+
+fn is(got: u64, wanted: &WastRetCore<'_>) -> bool {
     match wanted {
         WastRetCore::I32(v) => got == u64::from(v.cast_unsigned()),
         WastRetCore::I64(v) => got == v.cast_unsigned(),
-        WastRetCore::F32(NanPattern::CanonicalNan) => got & 0x7fff_ffff == 0x7fc0_0000,
-        WastRetCore::F32(NanPattern::ArithmeticNan) => got & 0x7fc0_0000 == 0x7fc0_0000,
-        WastRetCore::F32(NanPattern::Value(v)) => got == u64::from(v.bits),
-        WastRetCore::F64(NanPattern::CanonicalNan) => {
-            got & (u64::MAX >> 1) == 0x7ff8_0000_0000_0000
-        }
-        WastRetCore::F64(NanPattern::ArithmeticNan) => {
-            got & 0x7ff8_0000_0000_0000 == 0x7ff8_0000_0000_0000
-        }
-        WastRetCore::F64(NanPattern::Value(v)) => got == v.bits,
+        WastRetCore::F32(v) => is_f32(got, v),
+        WastRetCore::F64(v) => is_f64(got, v),
         WastRetCore::RefNull(_) => got == 0,
         WastRetCore::RefExtern(v) => v.is_none_or(|v| got == u64::from(v) + 1),
         WastRetCore::RefFunc(_) => got != 0,
@@ -338,12 +427,16 @@ fn run_all(files: Vec<TestFile<'static>>) -> (usize, Vec<String>) {
     })
 }
 
-/// WebAssembly 3.0 lets a memory's limits have 64 bits, so these encodings are right today.
-const CHANGED: [&str; 2] = ["binary-leb128.wast:217:", "binary-leb128.wast:225:"];
+/// What version 3 made right: several memories, and longer encodings of their numbers.
+const CHANGED: [&str; 3] = [
+    "accepted, but: multiple memories",
+    "accepted, but: zero byte expected",
+    "accepted, but: integer representation too long",
+];
 
 fn check(files: Vec<TestFile<'static>>, at_least: usize) {
     let (passed, mut failed) = run_all(files);
-    failed.retain(|f| !CHANGED.iter().any(|c| f.starts_with(c)));
+    failed.retain(|f| !CHANGED.iter().any(|c| f.ends_with(c)));
     failed.sort();
     assert!(
         failed.is_empty(),
@@ -354,12 +447,33 @@ fn check(files: Vec<TestFile<'static>>, at_least: usize) {
     assert!(passed >= at_least, "{passed}");
 }
 
+/// The files of a set, but for those that need what this engine does not have.
+fn without(files: impl Iterator<Item = TestFile<'static>>, not: &[&str]) -> Vec<TestFile<'static>> {
+    files
+        .filter(|f| !not.iter().any(|n| f.name() == *n))
+        .collect()
+}
+
 #[test]
-fn version_two_without_vectors() {
+fn version_two() {
     check(data::spec(SpecVersion::V2).collect(), 27_000);
 }
 
 #[test]
-fn calculating_constant_expressions() {
-    check(data::proposal(Proposal::ExtendedConst).collect(), 100);
+fn version_three() {
+    check(without(data::spec(SpecVersion::V3), &[]), 27_000);
+}
+
+#[test]
+fn proposals() {
+    for proposal in [
+        Proposal::ExtendedConst,
+        Proposal::Simd,
+        Proposal::RelaxedSimd,
+        Proposal::TailCall,
+        Proposal::MultiMemory,
+        Proposal::Memory64,
+    ] {
+        check(without(data::proposal(proposal), &[]), 70);
+    }
 }

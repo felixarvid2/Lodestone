@@ -1,7 +1,9 @@
 //! The interpreter.
 use crate::{
     Host, Store, Trap,
-    code::{Code, Float, Immediate, Op, Slot, div_s, operations, rem, trunc},
+    code::{Code, Far, Float, Immediate, Op, Reg, Slot, div_s, operations, rem, trunc},
+    module::slots,
+    simd::shuffle,
     store::{Func, FuncKind, copy_in, copy_within, fill, grow},
 };
 
@@ -34,6 +36,11 @@ enum Exit {
     },
 }
 
+/// What growing gives that fails.
+fn minus_one(wide: bool) -> u64 {
+    if wide { u64::MAX } else { u64::from(u32::MAX) }
+}
+
 fn code_of(funcs: &[Func], func: u32) -> Result<(&Code, u32), Trap> {
     match &funcs[func as usize].kind {
         FuncKind::Wasm {
@@ -57,8 +64,12 @@ fn window(stack: &mut [u64], base: usize) -> Result<&mut [u64; WINDOW], Trap> {
 }
 
 #[inline(always)]
-fn chunk<const N: usize>(bytes: &[u8], address: u64, off: u32) -> Result<[u8; N], Trap> {
-    let at = (address & 0xffff_ffff) as usize + off as usize;
+fn address(address: u64, off: u32) -> usize {
+    (address & 0xffff_ffff) as usize + off as usize
+}
+
+#[inline(always)]
+fn chunk<const N: usize>(bytes: &[u8], at: usize) -> Result<[u8; N], Trap> {
     bytes
         .get(at..)
         .and_then(|rest| rest.first_chunk())
@@ -67,13 +78,7 @@ fn chunk<const N: usize>(bytes: &[u8], address: u64, off: u32) -> Result<[u8; N]
 }
 
 #[inline(always)]
-fn put_chunk<const N: usize>(
-    bytes: &mut [u8],
-    address: u64,
-    off: u32,
-    value: [u8; N],
-) -> Result<(), Trap> {
-    let at = (address & 0xffff_ffff) as usize + off as usize;
+fn put_chunk<const N: usize>(bytes: &mut [u8], at: usize, value: [u8; N]) -> Result<(), Trap> {
     *bytes
         .get_mut(at..)
         .and_then(|rest| rest.first_chunk_mut())
@@ -81,11 +86,37 @@ fn put_chunk<const N: usize>(
     Ok(())
 }
 
+/// The vector in register `at` and the one after it. A function has no register so high that the
+/// mask changes it.
+#[inline(always)]
+fn vector(r: &[u64; WINDOW], at: Reg) -> u128 {
+    let at = usize::from(at);
+    u128::from(r[at]) | u128::from(r[(at + 1) & (WINDOW - 1)]) << 64
+}
+
+#[inline(always)]
+fn put_vector(r: &mut [u64; WINDOW], at: Reg, value: u128) {
+    let at = usize::from(at);
+    r[at] = value as u64;
+    r[(at + 1) & (WINDOW - 1)] = (value >> 64) as u64;
+}
+
+impl Far {
+    /// Where register `base` and the offset are in the memory.
+    fn at(&self, base: u64) -> Result<usize, Trap> {
+        let base = if self.wide { base } else { base & 0xffff_ffff };
+        base.checked_add(self.offset)
+            .and_then(|at| usize::try_from(at).ok())
+            .ok_or(Trap::MemoryOutOfBounds)
+    }
+}
+
 impl Store {
-    /// Calls a function with values of its parameters' types, and gives its results.
+    /// Calls a function with values of its parameters' types, and gives its results. A `v128` is
+    /// two values, the low half first.
     pub fn call(&mut self, host: &mut dyn Host, func: u32, args: &[u64]) -> Result<Vec<u64>, Trap> {
         let ty = self.func_type(func);
-        let (params, results) = (ty.params.len(), ty.results.len());
+        let (params, results) = (slots(&ty.params), slots(&ty.results));
         debug_assert_eq!(args.len(), params);
         if let Some(id) = self.host_id(func) {
             let mut values = args.to_vec();
@@ -146,7 +177,7 @@ impl Store {
                 Exit::Done => return Ok(()),
                 Exit::Call { id, func, at, top } => {
                     let ty = self.func_type(func);
-                    let n = ty.params.len().max(ty.results.len());
+                    let n = slots(&ty.params).max(slots(&ty.results));
                     let mut values = [0; 16];
                     let mut many = Vec::new();
                     let values = match values.get_mut(..n) {
@@ -286,6 +317,58 @@ macro_rules! interpreter {
                         }
                     }};
                 }
+                /// Gives the frame of the running function to `$callee`.
+                macro_rules! tail_call {
+                    ($callee:expr, $at:expr) => {{
+                        let callee: u32 = $callee;
+                        match &funcs[callee as usize].kind {
+                            FuncKind::Wasm { instance: id, module, index } => {
+                                code = match module.code(*index as usize) {
+                                    Ok(code) => code,
+                                    Err(_) => return Err(Trap::TooLarge),
+                                };
+                                func = callee;
+                                ops = &code.ops[..];
+                                let at = $at as usize;
+                                r.copy_within(at..at + code.params as usize, 0);
+                                for zero in &mut r[code.params as usize..code.locals as usize] {
+                                    *zero = 0;
+                                }
+                                switch!(*id);
+                                spend!((code.locals - code.params) as u32 / 64);
+                                jump!(0);
+                            }
+                            FuncKind::Host(_) => call!(callee, $at),
+                        }
+                    }};
+                }
+                /// The function of an indirect call, which must have the type.
+                macro_rules! element {
+                    ($i:expr, $table:expr, $ty:expr) => {{
+                        let table = &tables[instance.tables[$table as usize] as usize];
+                        let callee = usize::try_from(r[$i as usize])
+                            .ok()
+                            .and_then(|i| table.elements.get(i))
+                            .ok_or(Trap::UndefinedElement)?;
+                        let callee =
+                            callee.checked_sub(1).ok_or(Trap::UninitializedElement)? as u32;
+                        if funcs[callee as usize].ty != instance.types[$ty as usize] {
+                            return Err(Trap::SignatureMismatch);
+                        }
+                        callee
+                    }};
+                }
+                /// The bytes of memory `$m` of the instance, which may be the current one.
+                macro_rules! memory {
+                    ($m:expr) => {{
+                        let m = instance.memories[$m as usize];
+                        if Some(m) == *memory {
+                            &mut *mem
+                        } else {
+                            &mut memories[m as usize].bytes[..]
+                        }
+                    }};
+                }
                 macro_rules! leave {
                     () => {{
                         let Some(frame) = frames.pop() else {
@@ -364,12 +447,12 @@ macro_rules! interpreter {
                             set!(d, $ve?);
                         })*
                         $(Op::$load { d, a, off } => {
-                            let $la = <$load_t>::from_le_bytes(chunk(mem, r[a as usize], off)?);
+                            let $la = <$load_t>::from_le_bytes(chunk(mem, address(r[a as usize], off))?);
                             set!(d, $le);
                         })*
                         $(Op::$store { a, v, off } => {
                             let value = (r[v as usize] as $store_t).to_le_bytes();
-                            put_chunk(mem, r[a as usize], off, value)?;
+                            put_chunk(mem, address(r[a as usize], off), value)?;
                         })*
                         Op::Copy { d, a } => r[d as usize] = r[a as usize],
                         Op::Const { d, v } => set!(d, i64::from(v)),
@@ -395,18 +478,18 @@ macro_rules! interpreter {
                         }
                         Op::Call { at, f } => call!(instance.funcs[f as usize], at),
                         Op::CallIndirect { i, at, table, ty } => {
-                            let i: u32 = get!(i);
-                            let table = &tables[instance.tables[table as usize] as usize];
-                            let callee = *table
-                                .elements
-                                .get(i as usize)
-                                .ok_or(Trap::UndefinedElement)?;
-                            let callee =
-                                callee.checked_sub(1).ok_or(Trap::UninitializedElement)? as u32;
-                            if funcs[callee as usize].ty != instance.types[ty as usize] {
-                                return Err(Trap::SignatureMismatch);
-                            }
+                            let callee = element!(i, table, ty);
                             call!(callee, at);
+                        }
+                        Op::TailCall { at, f } => tail_call!(instance.funcs[f as usize], at),
+                        Op::TailCallIndirect { i, at, table, ty } => {
+                            let callee = element!(i, table, ty);
+                            tail_call!(callee, at);
+                        }
+                        Op::Far { i } => {
+                            let far = &code.far[i as usize];
+                            access(ops[pc], far, memory!(far.memory), r)?;
+                            pc += 1;
                         }
                         Op::Return => leave!(),
                         Op::ReturnOne { a } => {
@@ -429,30 +512,51 @@ macro_rules! interpreter {
                         Op::RefFunc { d, f } => {
                             set!(d, u64::from(instance.funcs[f as usize]) + 1);
                         }
-                        Op::MemorySize { d } => set!(d, (mem.len() / crate::PAGE) as u32),
-                        Op::MemoryGrow { d, a } => {
-                            let pages: u32 = get!(a);
-                            let current = memory.map(|m| &mut memories[m as usize]);
-                            let before = current.and_then(|current| {
-                                let before = grow(bytes, current.max, room, pages)?;
-                                current.grown = true;
-                                Some(before)
-                            });
-                            mem = &mut bytes[..];
-                            set!(d, before.unwrap_or(u32::MAX));
+                        Op::MemorySize { d, m } => {
+                            set!(d, (memory!(m).len() / crate::PAGE) as u64);
                         }
-                        Op::MemoryFill { d, v, n } => {
+                        Op::MemoryGrow { d, a, m } => {
+                            let pages: u64 = get!(a);
+                            let m = instance.memories[m as usize];
+                            let grown = &mut memories[m as usize];
+                            let before = if Some(m) == *memory {
+                                let before = grow(bytes, grown.max, room, pages);
+                                mem = &mut bytes[..];
+                                before
+                            } else {
+                                grow(&mut grown.bytes, grown.max, room, pages)
+                            };
+                            grown.grown |= before.is_some();
+                            set!(d, before.unwrap_or(minus_one(grown.wide)));
+                        }
+                        Op::MemoryFill { d, v, n, m } => {
                             let value: u32 = get!(v);
-                            fill(mem, get!(d), value as u8, get!(n))
+                            let n: u64 = get!(n);
+                            fill(memory!(m), get!(d), value as u8, n)
                                 .ok_or(Trap::MemoryOutOfBounds)?;
-                            spend!(<u32 as Slot>::get(r[n as usize]) / 1024);
+                            spend!((n / 1024) as u32);
                         }
-                        Op::MemoryCopy { d, s, n } => {
-                            copy_within(mem, get!(d), get!(s), get!(n))
-                                .ok_or(Trap::MemoryOutOfBounds)?;
-                            spend!(<u32 as Slot>::get(r[n as usize]) / 1024);
+                        Op::MemoryCopy { d, s, n, to, from } => {
+                            let n: u64 = get!(n);
+                            let (d, s) = (get!(d), get!(s));
+                            let source = instance.memories[from as usize];
+                            if instance.memories[to as usize] == source {
+                                copy_within(memory!(to), d, s, n)
+                            } else if Some(source) == *memory {
+                                let target = instance.memories[to as usize];
+                                copy_in(&mut memories[target as usize].bytes, mem, d, s, n)
+                            } else {
+                                let bytes = std::mem::take(&mut memories[source as usize].bytes);
+                                let copied = copy_in(memory!(to), &bytes, d, s, n);
+                                memories[source as usize].bytes = bytes;
+                                copied
+                            }
+                            .ok_or(Trap::MemoryOutOfBounds)?;
+                            spend!((n / 1024) as u32);
                         }
-                        Op::MemoryInit { d, s, n, data } => {
+                        Op::MemoryInit { at, m, data } => {
+                            let (d, s, n): (u64, u64, u64) =
+                                (get!(at), get!(at + 1), get!(at + 2));
                             let dropped = instance.dropped_data.borrow()[data as usize];
                             let module = &instance.module;
                             let source = if dropped {
@@ -460,46 +564,46 @@ macro_rules! interpreter {
                             } else {
                                 &module.bytes[module.data[data as usize].bytes.clone()]
                             };
-                            copy_in(mem, source, get!(d), get!(s), get!(n))
-                                .ok_or(Trap::MemoryOutOfBounds)?;
-                            spend!(<u32 as Slot>::get(r[n as usize]) / 1024);
+                            copy_in(memory!(m), source, d, s, n).ok_or(Trap::MemoryOutOfBounds)?;
+                            spend!((n / 1024) as u32);
                         }
                         Op::DataDrop { data } => {
                             instance.dropped_data.borrow_mut()[data as usize] = true;
                         }
                         Op::TableGet { d, i, table } => {
-                            let i: u32 = get!(i);
+                            let i: u64 = get!(i);
                             let table = &tables[instance.tables[table as usize] as usize];
-                            r[d as usize] = *table
-                                .elements
-                                .get(i as usize)
+                            r[d as usize] = *usize::try_from(i)
+                                .ok()
+                                .and_then(|i| table.elements.get(i))
                                 .ok_or(Trap::TableOutOfBounds)?;
                         }
                         Op::TableSet { i, v, table } => {
-                            let i: u32 = get!(i);
+                            let i: u64 = get!(i);
                             let table = &mut tables[instance.tables[table as usize] as usize];
-                            *table
-                                .elements
-                                .get_mut(i as usize)
+                            *usize::try_from(i)
+                                .ok()
+                                .and_then(|i| table.elements.get_mut(i))
                                 .ok_or(Trap::TableOutOfBounds)? = r[v as usize];
                         }
                         Op::TableSize { d, table } => {
                             let table = &tables[instance.tables[table as usize] as usize];
-                            set!(d, table.elements.len() as u32);
+                            set!(d, table.elements.len() as u64);
                         }
                         Op::TableGrow { d, v, n, table } => {
                             let table = &mut tables[instance.tables[table as usize] as usize];
                             let before = table.grow(get!(n), r[v as usize]);
-                            set!(d, before.unwrap_or(u32::MAX));
+                            set!(d, before.unwrap_or(minus_one(table.wide)));
                         }
                         Op::TableFill { i, v, n, table } => {
                             let table = &mut tables[instance.tables[table as usize] as usize];
-                            fill(&mut table.elements, get!(i), r[v as usize], get!(n))
+                            let n: u64 = get!(n);
+                            fill(&mut table.elements, get!(i), r[v as usize], n)
                                 .ok_or(Trap::TableOutOfBounds)?;
-                            spend!(<u32 as Slot>::get(r[n as usize]) / 128);
+                            spend!((n / 128) as u32);
                         }
                         Op::TableCopy { at, dst, src } => {
-                            let (to, from, n): (u32, u32, u32) =
+                            let (to, from, n): (u64, u64, u64) =
                                 (get!(at), get!(at + 1), get!(at + 2));
                             let dst = instance.tables[dst as usize] as usize;
                             let src = instance.tables[src as usize] as usize;
@@ -513,23 +617,118 @@ macro_rules! interpreter {
                                 copied
                             }
                             .ok_or(Trap::TableOutOfBounds)?;
-                            spend!(n / 128);
+                            spend!((n / 128) as u32);
                         }
                         Op::TableInit { at, table, elem } => {
-                            let (to, from, n): (u32, u32, u32) =
+                            let (to, from, n): (u64, u64, u64) =
                                 (get!(at), get!(at + 1), get!(at + 2));
                             let table = &mut tables[instance.tables[table as usize] as usize];
                             let source = &instance.elements.borrow()[elem as usize];
                             copy_in(&mut table.elements, source, to, from, n)
                                 .ok_or(Trap::TableOutOfBounds)?;
-                            spend!(n / 128);
+                            spend!((n / 128) as u32);
                         }
                         Op::ElemDrop { elem } => {
                             instance.elements.borrow_mut()[elem as usize] = Box::default();
                         }
+                        Op::CopyVector { d, a } => put_vector(r, d, vector(r, a)),
+                        Op::SelectVector { d, a, b, c } => {
+                            let from = if r[c as usize] != 0 { a } else { b };
+                            put_vector(r, d, vector(r, from));
+                        }
+                        Op::GetVector { d, g } => {
+                            let global = &globals[instance.globals[g as usize] as usize];
+                            let value = u128::from(global.value) | u128::from(global.high) << 64;
+                            put_vector(r, d, value);
+                        }
+                        Op::SetVector { a, g } => {
+                            let global = &mut globals[instance.globals[g as usize] as usize];
+                            let value = vector(r, a);
+                            (global.value, global.high) = (value as u64, (value >> 64) as u64);
+                        }
+                        Op::Vector1 { d, a, op } => put_vector(r, d, op.run(vector(r, a))),
+                        Op::Vector2 { d, a, b, op } => {
+                            put_vector(r, d, op.run(vector(r, a), vector(r, b)));
+                        }
+                        Op::Vector3 { d, a, b, c, op } => {
+                            put_vector(r, d, op.run(vector(r, a), vector(r, b), vector(r, c)));
+                        }
+                        Op::Shuffle { d, a, b, i } => {
+                            let i = i as usize;
+                            let lanes = u128::from(code.wide[i]) | u128::from(code.wide[i + 1]) << 64;
+                            put_vector(r, d, shuffle(vector(r, a), vector(r, b), lanes));
+                        }
+                        Op::Test { d, a, op } => r[d as usize] = op.run(vector(r, a)) as u64,
+                        Op::Extract { d, a, lane, op } => {
+                            r[d as usize] = op.run(vector(r, a), 0, lane) as u64;
+                        }
+                        Op::Replace { d, a, v, lane, op } => {
+                            put_vector(r, d, op.run(vector(r, a), r[v as usize], lane));
+                        }
+                        Op::LoadVector { d, a, off } => {
+                            let bytes = chunk(mem, address(r[a as usize], off))?;
+                            put_vector(r, d, u128::from_le_bytes(bytes));
+                        }
+                        Op::StoreVector { a, v, off } => {
+                            let value = vector(r, v).to_le_bytes();
+                            put_chunk(mem, address(r[a as usize], off), value)?;
+                        }
+                        Op::LoadLanes { d, a, off, op } => {
+                            put_vector(r, d, op.run(mem, address(r[a as usize], off))?);
+                        }
+                        Op::LoadLane { d, at, off, part } => {
+                            let from = address(r[at as usize], off);
+                            put_vector(r, d, part.load(vector(r, at + 1), mem, from)?);
+                        }
+                        Op::StoreLane { a, v, off, part } => {
+                            part.store(vector(r, v), mem, address(r[a as usize], off))?;
+                        }
                     }
                 }
             }
+        }
+
+        /// The access `op`, but at another place than it says.
+        #[cold]
+        #[inline(never)]
+        #[allow(clippy::cast_lossless, clippy::unnecessary_cast)]
+        fn access(
+            op: Op,
+            far: &Far,
+            bytes: &mut [u8],
+            r: &mut [u64; WINDOW],
+        ) -> Result<(), Trap> {
+            match op {
+                $(Op::$load { d, a, .. } => {
+                    let $la = <$load_t>::from_le_bytes(chunk(bytes, far.at(r[a as usize])?)?);
+                    r[d as usize] = Slot::put($le);
+                })*
+                $(Op::$store { a, v, .. } => {
+                    let value = (r[v as usize] as $store_t).to_le_bytes();
+                    put_chunk(bytes, far.at(r[a as usize])?, value)?;
+                })*
+                Op::LoadVector { d, a, .. } => {
+                    let value = chunk(bytes, far.at(r[a as usize])?)?;
+                    put_vector(r, d, u128::from_le_bytes(value));
+                }
+                Op::StoreVector { a, v, .. } => {
+                    let value = vector(r, v).to_le_bytes();
+                    put_chunk(bytes, far.at(r[a as usize])?, value)?;
+                }
+                Op::LoadLanes { d, a, op, .. } => {
+                    put_vector(r, d, op.run(bytes, far.at(r[a as usize])?)?);
+                }
+                Op::LoadLane { d, at, part, .. } => {
+                    let from = far.at(r[at as usize])?;
+                    put_vector(r, d, part.load(vector(r, at + 1), bytes, from)?);
+                }
+                Op::StoreLane { a, v, part, .. } => {
+                    part.store(vector(r, v), bytes, far.at(r[a as usize])?)?;
+                }
+                // The translator puts one of those after it.
+                _ => return Err(Trap::Unreachable),
+            }
+            Ok(())
         }
     };
 }
