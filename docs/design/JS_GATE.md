@@ -1818,7 +1818,9 @@ entries. Geometry's 3D math does not imply 3D page rendering.
 CSS.supports shares the @supports parser. Layer, supports, container and page
 rules round-trip through the sheet mutation path. Page rules have no print
 renderer. OffscreenCanvas runs on the page thread, with a transferred HTML
-canvas acting as the visible backing surface. No worker transfer is exposed.
+canvas acting as the visible backing surface. An ImageBitmap can be cloned and
+transferred, also to a worker, and so can an OffscreenCanvas that was made by a script
+and has no context. One that an element handed over stays in its context.
 
 ### Pointer, IME and selection
 

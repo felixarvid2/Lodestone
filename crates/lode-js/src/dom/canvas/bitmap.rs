@@ -14,8 +14,47 @@ use std::{
 
 const PIXELS: u64 = 4 * 1024 * 1024;
 struct Usage(Rc<Cell<u64>>);
-pub(super) fn install(ctx: &mut Context) {
-    ctx.insert_data(Usage(Rc::default()));
+fn usage(ctx: &mut Context) -> Rc<Cell<u64>> {
+    if let Some(usage) = ctx.get_data::<Usage>() {
+        return usage.0.clone();
+    }
+    let usage = Rc::<Cell<u64>>::default();
+    ctx.insert_data(Usage(usage.clone()));
+    usage
+}
+
+/// What the handle `o` holds, for a structured clone: the pixels and whether they may be read.
+pub(in crate::dom) fn held(o: &JsObject) -> Option<Option<(Arc<DecodedImage>, bool)>> {
+    Some(o.downcast_ref::<Bitmap>()?.source())
+}
+
+/// A handle in this realm for pixels that may be read.
+pub(in crate::dom) fn handle(img: Arc<DecodedImage>, ctx: &mut Context) -> Option<JsObject> {
+    let usage = room(area(img.width(), img.height()), ctx)?;
+    Some(made(img, true, usage))
+}
+
+/// Counts `pixels` more, if there is room for them.
+fn room(pixels: u64, ctx: &mut Context) -> Option<Rc<Cell<u64>>> {
+    let usage = usage(ctx);
+    if usage.get() + pixels > 4 * PIXELS {
+        // Bitmaps that the page dropped count until they are collected.
+        ctx.collect_garbage();
+        if usage.get() + pixels > 4 * PIXELS {
+            return None;
+        }
+    }
+    usage.set(usage.get() + pixels);
+    Some(usage)
+}
+
+fn made(img: Arc<DecodedImage>, clean: bool, usage: Rc<Cell<u64>>) -> JsObject {
+    let bitmap = Bitmap {
+        data: RefCell::new(Some(img)),
+        clean,
+        usage,
+    };
+    JsObject::from_proto_and_data(None, bitmap)
 }
 #[derive(JsData, Trace)]
 pub(super) struct Bitmap {
@@ -50,7 +89,7 @@ fn area(w: u32, h: u32) -> u64 {
 pub(super) fn create(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let s = events::shared_of(ctx)?;
     let bad = || s.exc("InvalidStateError", "Invalid bitmap");
-    let limit = || s.exc("QuotaExceededError", "ImageBitmap budget");
+    let limit = || s.exc("InvalidStateError", "The bitmap is too large");
     let kind = a[0].as_string().ok_or_else(illegal)?.to_std_string_lossy();
     let n = |i: usize| a.get(i).and_then(JsValue::as_number).unwrap_or_default() as i32;
     if kind == "close" {
@@ -100,8 +139,16 @@ pub(super) fn create(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<
             };
             (Arc::new(decoded.map_err(|_| bad())?), true)
         }
-        _ => image(&a[1], &s)?,
+        _ => match image(&a[1], &s)? {
+            Some(source) => source,
+            None => return Ok(JsValue::null()),
+        },
     };
+    let source = match a.get(12).is_some_and(JsValue::to_boolean) {
+        true => source.stored().unwrap_or(source),
+        false => source,
+    };
+    let flip = a.get(11).is_some_and(JsValue::to_boolean);
     let (mut x, mut y, mut w, mut h) = (0i64, 0i64, source.width() as i64, source.height() as i64);
     if a[4].to_boolean() {
         x = n(5) as i64;
@@ -118,7 +165,7 @@ pub(super) fn create(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<
         }
     }
     if w == 0 || h == 0 {
-        return Err(s.exc("IndexSizeError", "Empty crop"));
+        return Err(bad());
     }
     let (rw, rh) = (n(9), n(10));
     let (ow, oh) = match (rw, rh) {
@@ -131,12 +178,8 @@ pub(super) fn create(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<
         return Err(limit());
     }
     let (ow, oh) = (ow as u32, oh as u32);
-    let usage = ctx.get_data::<Usage>().ok_or_else(illegal)?.0.clone();
-    let total = usage.get() + area(ow, oh);
-    if total > 4 * PIXELS {
-        return Err(limit());
-    }
-    let img = if x == 0
+    let img = if !flip
+        && x == 0
         && y == 0
         && w == ow as i64
         && h == oh as i64
@@ -147,7 +190,8 @@ pub(super) fn create(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<
     } else {
         let mut pixels = vec![0; area(ow, oh) as usize * 4];
         for j in 0..oh as i64 {
-            let sy = y + (2 * j + 1) * h / (oh as i64 * 2);
+            let from = if flip { oh as i64 - 1 - j } else { j };
+            let sy = y + (2 * from + 1) * h / (oh as i64 * 2);
             if !(0..source.height() as i64).contains(&sy) {
                 continue;
             }
@@ -163,14 +207,7 @@ pub(super) fn create(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<
         }
         Arc::new(DecodedImage::from_premultiplied(ow, oh, pixels).ok_or_else(bad)?)
     };
-    usage.set(total);
-    let obj = JsObject::from_proto_and_data(
-        None,
-        Bitmap {
-            data: RefCell::new(Some(img)),
-            clean,
-            usage,
-        },
-    );
+    let usage = room(area(ow, oh), ctx).ok_or_else(limit)?;
+    let obj = made(img, clean, usage);
     Ok(JsArray::from_iter([obj.into(), ow.into(), oh.into()], ctx).into())
 }

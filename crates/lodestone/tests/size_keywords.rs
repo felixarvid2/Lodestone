@@ -157,3 +157,27 @@ fn inline_block_with_keyword_width() {
     assert_eq!(w, 80);
     assert_eq!(px(&f, 20, 15), WHITE);
 }
+
+/// The `width` and `height` of a canvas are the size of its bitmap and no lengths of its style:
+/// its box has them as natural sizes, and the limits of its width go by its proportions.
+#[test]
+fn a_canvas_has_the_size_of_its_bitmap_as_its_natural_one() {
+    let red = |style: &str, around: &str| {
+        let f = render(&format!(
+            "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+             canvas{{background:red;vertical-align:top}}</style>\
+             <div style='{around}'><canvas width=100 height=50 style='{style}'></canvas></div>"
+        ));
+        let wide = (0..f.width).take_while(|&x| px(&f, x, 1) == RED).count();
+        let high = (0..f.height).take_while(|&y| px(&f, 1, y) == RED).count();
+        (wide, high)
+    };
+    assert_eq!(red("", ""), (100, 50));
+    assert_eq!(red("max-width:100%", "width:40px"), (40, 20));
+    assert_eq!(red("height:100px", ""), (200, 100));
+    // The size that `min-content` names is the natural one, whatever `width` says.
+    assert_eq!(red("width:200px;max-width:min-content", ""), (100, 50));
+    // The flex base size is the natural width without the limit.
+    let row = "display:flex;align-items:flex-start;width:300px";
+    assert_eq!(red("max-width:60px", row), (60, 30));
+}

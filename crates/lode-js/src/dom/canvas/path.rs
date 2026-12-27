@@ -157,23 +157,33 @@ impl Track {
         }
         let [x, y, rx, ry, angle, start, end] = a;
         let (sin, cos) = angle.sin_cos();
-        let delta = end - start;
-        let delta = match counter {
-            true if delta <= -TAU => -TAU,
-            true if delta > 0. => (delta % TAU - TAU) % TAU,
-            false if delta >= TAU => TAU,
-            false if delta < 0. => (delta % TAU + TAU) % TAU,
-            _ => delta,
+        // The other way round from what the angles say, it goes on to the end angle: from 0 to a
+        // whole turn, a circle in both directions.
+        let delta = match (counter, end - start) {
+            (false, d) if d >= TAU => TAU,
+            (true, d) if d <= -TAU => -TAU,
+            (false, d) if d < 0. => TAU - (-d % TAU),
+            (true, d) if d > 0. => (d % TAU) - TAU,
+            (_, d) => d,
         };
-        let count = (delta.abs() * (rx.max(ry).max(1.) * 2.).sqrt())
-            .ceil()
-            .clamp(1., 512.);
-        self.room(count as usize + 1)?;
-        for i in 0..=count as usize {
-            let t = start + delta * i as f64 / count;
-            let (b, a) = t.sin_cos();
-            let (a, b) = (rx * a, ry * b);
-            self.line(m, [x + cos * a - sin * b, y + sin * a + cos * b])?;
+        // Angles so large that a turn is lost in them.
+        let start = start % TAU;
+        let at = |t: f64, along: f64| {
+            // The point at the angle `t`, moved along the tangent there.
+            let (s, c) = t.sin_cos();
+            let (a, b) = (rx * (c - along * s), ry * (s + along * c));
+            [x + cos * a - sin * b, y + sin * a + cos * b]
+        };
+        // A curve for an eighth of a turn is within 5e-6 of the radius.
+        let count = (delta.abs() / (TAU / 8.) - 1e-9).ceil().max(0.) as usize;
+        self.room(count + 1)?;
+        self.line(m, at(start, 0.))?;
+        let step = delta / count.max(1) as f64;
+        let along = 4. / 3. * (step / 4.).tan();
+        for i in 0..count {
+            let (from, to) = (start + step * i as f64, start + step * (i + 1) as f64);
+            let points = [at(from, along), at(to, -along), at(to, 0.)];
+            self.add(m, Verb::Cubic, &points)?;
         }
         Ok(())
     }

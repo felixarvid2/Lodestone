@@ -31,13 +31,18 @@ pub struct CanvasFont {
 
 /// Parses the text assigned to `ctx.font`; `None` when it is not a `font` shorthand.
 pub fn canvas_font(text: &str) -> Option<CanvasFont> {
+    canvas_font_in(text, INITIAL_SIZE, 16.0)
+}
+
+/// [`canvas_font`] of a canvas element: its font has the size `parent`, that of the document `root`.
+pub fn canvas_font_in(text: &str, parent: f32, root: f32) -> Option<CanvasFont> {
     if text.len() > 1024 {
         return None;
     }
     let mut out = Vec::new();
     let toks = sizes::without_ws(&tokenizer::tokenize(text));
     parse_font_shorthand(&toks, &mut out)?;
-    let ctx = Ctx::new(INITIAL_SIZE, 16.0, Viewport::default());
+    let ctx = Ctx::new(parent, root, Viewport::default());
     let mut font = CanvasFont {
         size: INITIAL_SIZE,
         weight: 400,
@@ -64,12 +69,12 @@ pub fn canvas_font(text: &str) -> Option<CanvasFont> {
             Value::FontSize(s) => {
                 font.size = match s {
                     FontSizeValue::Length(l) => l.resolve(&ctx),
-                    FontSizeValue::Percent(p) => p / 100.0 * INITIAL_SIZE,
-                    FontSizeValue::Calc(c) => crate::cascade::calc_px(&c, &ctx, INITIAL_SIZE),
+                    FontSizeValue::Percent(p) => p / 100.0 * parent,
+                    FontSizeValue::Calc(c) => crate::cascade::calc_px(&c, &ctx, parent),
                     FontSizeValue::Absolute(px) => px,
-                    FontSizeValue::Smaller => INITIAL_SIZE / 1.2,
-                    FontSizeValue::Larger => INITIAL_SIZE * 1.2,
-                    FontSizeValue::Math => INITIAL_SIZE,
+                    FontSizeValue::Smaller => parent / 1.2,
+                    FontSizeValue::Larger => parent * 1.2,
+                    FontSizeValue::Math => parent,
                 }
             }
             Value::FontVariantCaps(c) => font.small_caps = c == FontVariantCaps::SmallCaps,

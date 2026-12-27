@@ -670,6 +670,10 @@ impl PageImages {
             .get(&key)
             .and_then(Option::as_ref)
             .is_some_and(|loaded| Arc::ptr_eq(loaded, image));
+        // Until a new source arrives the page shows the old one, but scripts have none.
+        if !same && self.loading.contains(&key) {
+            return None;
+        }
         let clean = same
             && match c.url.scheme() {
                 "data" => true,

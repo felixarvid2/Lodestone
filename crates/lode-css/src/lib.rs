@@ -8401,16 +8401,21 @@ impl Default for Viewport {
     }
 }
 
-pub use canvas_font::{CanvasFont, canvas_font};
+pub use canvas_font::{CanvasFont, canvas_font, canvas_font_in};
 
 /// Canvas uses the same colour grammar as CSS declarations.
 pub fn canvas_color(text: &str) -> Option<Color> {
+    canvas_color_in(text, Color::BLACK, false)
+}
+
+/// [`canvas_color`] of a canvas element with the colour `current`, in the dark colour scheme or not.
+pub fn canvas_color_in(text: &str, current: Color, dark: bool) -> Option<Color> {
     if text.len() > 1024 {
         return None;
     }
     // As for a declaration, whose value comes without its white space.
     let toks = sizes::without_ws(&tokenizer::tokenize(text));
-    values::parse_single_color(&toks).map(|c| c.resolve(Color::BLACK, false))
+    values::parse_single_color(&toks).map(|c| c.resolve(current, dark))
 }
 
 /// Parse the Canvas 2D filter state with the same bounded grammar as CSS.

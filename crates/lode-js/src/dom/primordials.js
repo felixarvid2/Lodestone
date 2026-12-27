@@ -39,7 +39,7 @@
         Date, dateTime:uncurry(Date.prototype.getTime),dateOffset:uncurry(Date.prototype.getTimezoneOffset),
         year:uncurry(Date.prototype.getUTCFullYear),month:uncurry(Date.prototype.getUTCMonth),day:uncurry(Date.prototype.getUTCDate),
         hours:uncurry(Date.prototype.getUTCHours),minutes:uncurry(Date.prototype.getUTCMinutes),seconds:uncurry(Date.prototype.getUTCSeconds),
-        fixed:uncurry(Number.prototype.toFixed),abs:Math.abs, floor:Math.floor,
+        fixed:uncurry(Number.prototype.toFixed),abs:Math.abs, floor:Math.floor, trunc:Math.trunc,
         min:Math.min, max:Math.max, sin:Math.sin, cos:Math.cos, tan:Math.tan, atan2:Math.atan2,
         sqrt:Math.sqrt, fround:Math.fround, toPrecision:uncurry(Number.prototype.toPrecision),
         stringSlice:uncurry(String.prototype.slice),toLower:uncurry(String.prototype.toLowerCase),trim:uncurry(String.prototype.trim),

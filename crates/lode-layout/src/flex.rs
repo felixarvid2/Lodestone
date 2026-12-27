@@ -2122,10 +2122,19 @@ fn replaced_main_size(it: &Item, area: FlexArea, wrap: bool) -> Option<f32> {
         let height = clamp_size(height, height_limits(st, area));
         return Some(non_negative(finite(height * ratio)));
     }
-    fills_line(it.node).then(|| {
+    if fills_line(it.node) {
         let around = it.main_pb + it.margins.ms.unwrap_or(0.0) + it.margins.me.unwrap_or(0.0);
-        fill_width(it.node, area, non_negative(area.width - around))
-    })
+        let avail = non_negative(area.width - around);
+        return Some(fill_width(it.node, area, avail));
+    }
+    // The limits of its width count after the flex base size is known.
+    if (auto(&st.min_width) && auto(&st.max_width)) || st.size_keywords.any() {
+        return None;
+    }
+    let mut free = (**st).clone();
+    (free.min_width, free.max_width) = (LengthPercentageAuto::Auto, LengthPercentageAuto::Auto);
+    let natural = replaced.natural(st);
+    Some(crate::replaced::used_size(&free, natural, Some(area.width), area.height).0)
 }
 
 /// The width a replaced item without one gets from its percentage height and its ratio, when the

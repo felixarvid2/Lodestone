@@ -10,12 +10,22 @@ pub struct Canvas {
     pub tainted: bool,
 }
 
+/// The rules for parsing non-negative integers (HTML): what follows the digits does not matter.
+fn non_negative(text: &str) -> Option<u32> {
+    let text = text.trim_start_matches([' ', '\t', '\n', '\x0c', '\r']);
+    let digits = text.strip_prefix('+').unwrap_or(text);
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(digits.len());
+    digits[..end].parse().ok()
+}
+
 impl Document {
     pub fn canvas_size(&self, id: NodeId) -> (u32, u32) {
         let dim = |name: &str, default| {
             self.element(id)
                 .and_then(|e| e.attr(name))
-                .and_then(|s| s.trim().parse::<u32>().ok())
+                .and_then(non_negative)
                 .unwrap_or(default)
         };
         (dim("width", 300), dim("height", 150))

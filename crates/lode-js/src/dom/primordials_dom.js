@@ -10,6 +10,7 @@
     // Made by the event loop, when there is one, before the document is attached.
     record.raf = globalThis.requestAnimationFrame;
     record.promiseCtor = Promise;
+    record.matches = base.uncurry(Element.prototype.matches);
     record.containsNode = base.uncurry(Node.prototype.contains);
     record.queueMicrotask = globalThis.queueMicrotask;
     record.Blob = Blob;
