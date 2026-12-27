@@ -1265,6 +1265,8 @@ fn pseudo_element_at(toks: &[Token], pos: usize) -> Option<(PseudoElement, usize
         "marker" if len == 3 => Some((PseudoElement::Marker, len)),
         "backdrop" if len == 3 => Some((PseudoElement::Backdrop, len)),
         "selection" if len == 3 => Some((PseudoElement::Selection, len)),
+        // `::target-text` (CSS Pseudo-Elements 4): the passage a `#:~:text=` fragment names.
+        "target-text" if len == 3 => Some((PseudoElement::TargetText, len)),
         // `::placeholder` (CSS Pseudo-Elements 4 §3.4): only the double-colon form.
         "placeholder" | "-webkit-input-placeholder"
             if len == 3 && toks.get(pos + 3) != Some(&Token::Colon) =>
@@ -1317,7 +1319,6 @@ fn unrendered_at(toks: &[Token], pos: usize) -> Option<usize> {
                 | "scroll-marker-group"
                 | "search-text"
                 | "spelling-error"
-                | "target-text"
                 | "view-transition"
         ))
     .then_some(len)

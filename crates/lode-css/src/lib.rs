@@ -5999,6 +5999,9 @@ pub struct StyledDocument {
     first_line_roots: lode_dom::NodeSet,
     /// `::selection` colours by element (see [`StyledDocument::selection_style`]).
     selection: lode_dom::NodeMap<SelectionStyle>,
+    /// `::target-text` highlight styles by element
+    /// (see [`StyledDocument::target_text_style`]).
+    target_text: lode_dom::NodeMap<std::sync::Arc<HighlightStyle>>,
     highlights: lode_dom::NodeMap<HighlightStyles>,
     /// The first-line styles of `::before` / `::after` boxes (see
     /// [`StyledDocument::first_line_pseudo`]).
@@ -6105,6 +6108,7 @@ impl PseudoSet {
         }
         let mut same_selection = old.clone();
         same_selection.selection = new.selection.clone();
+        same_selection.target_text = new.target_text.clone();
         same_selection.highlights.clone_from(&new.highlights);
         let mut kind = ChangeKind::Paint;
         for (a, b) in [(&old.before, &new.before), (&old.after, &new.after)] {
@@ -6136,6 +6140,7 @@ pub(crate) struct PseudoSet {
     backdrop: Option<SharedStyle>,
     first_letter: Option<Box<FirstLetterEntry>>,
     selection: Option<SelectionStyle>,
+    target_text: Option<std::sync::Arc<HighlightStyle>>,
     highlights: Option<HighlightStyles>,
     placeholder: Option<SharedStyle>,
 }
@@ -6170,6 +6175,7 @@ impl PseudoSet {
     pub(crate) fn only_boxes(&self) -> bool {
         self.first_letter.is_none()
             && self.selection.is_none()
+            && self.target_text.is_none()
             && self.highlights.is_none()
             && self.placeholder.is_none()
     }
@@ -6274,6 +6280,10 @@ pub enum PseudoElement {
     /// The selected part of an element's text (CSS Pseudo-Elements 4 §3.2); only `color` and
     /// `background-color` apply (see [`StyledDocument::selection_style`]).
     Selection,
+    /// The passage a `#:~:text=` fragment names (CSS Pseudo-Elements 4 `::target-text`). The
+    /// highlight properties apply and are inherited down the tree (see
+    /// [`StyledDocument::target_text_style`]).
+    TargetText,
     /// The placeholder text of a text field or `textarea` (CSS Pseudo-Elements 4 §3.4). Only
     /// `color`, the font properties and `opacity` apply; it inherits from the control. Present
     /// whenever a rule matches a text field or `textarea` (see
@@ -6297,6 +6307,7 @@ impl StyledDocument {
             first_line: Default::default(),
             first_line_roots: Default::default(),
             selection: Default::default(),
+            target_text: Default::default(),
             highlights: Default::default(),
             first_line_pseudo: Default::default(),
             counter_styles: Arc::new(CounterStyles::default()),
@@ -6713,6 +6724,15 @@ impl StyledDocument {
     }
     pub(crate) fn set_selection(&mut self, id: NodeId, style: SelectionStyle) {
         self.selection.insert(id, style);
+    }
+    pub(crate) fn set_target_text(&mut self, id: NodeId, style: std::sync::Arc<HighlightStyle>) {
+        self.target_text.insert(id, style);
+    }
+    /// The style of the `::target-text` rules that match the element `id` itself (not
+    /// inherited: the highlight pseudo-element inherits from its parent's). `None` when no rule
+    /// matched.
+    pub fn target_text_style(&self, id: NodeId) -> Option<&HighlightStyle> {
+        self.target_text.get(&id).map(|s| s.as_ref())
     }
     /// The colours the `::selection` rules that match the element `id` itself declare (not
     /// inherited: the caller walks up the ancestors, as the highlight pseudo-element inherits
@@ -7333,6 +7353,7 @@ impl StyledDocument {
         self.font_units.retain(live);
         self.sampled.retain(live);
         self.selection.retain(|id, _| live(id));
+        self.target_text.retain(|id, _| live(id));
         self.highlights.retain(|id, _| live(id));
         self.first_line_pseudo.retain(|(id, _), _| live(id));
         let stale = |i: usize, g: u32| doc.id_at(i).is_none_or(|id| id.generation() != g);
@@ -7413,6 +7434,7 @@ impl StyledDocument {
             backdrop: take(&mut self.pseudo, &(i, PseudoElement::Backdrop)),
             first_letter: take(&mut self.first_letter, &i),
             selection: take(&mut self.selection, &i),
+            target_text: take(&mut self.target_text, &i),
             highlights: take(&mut self.highlights, &i),
             placeholder: take(&mut self.pseudo, &(i, PseudoElement::Placeholder)),
         }
@@ -7436,6 +7458,7 @@ impl StyledDocument {
             backdrop: self.pseudo.get(&(i, PseudoElement::Backdrop)).cloned(),
             first_letter: self.first_letter.get(&i).cloned(),
             selection: self.selection.get(&i).cloned(),
+            target_text: self.target_text.get(&i).cloned(),
             highlights: self.highlights.get(&i).cloned(),
             placeholder: self.pseudo.get(&(i, PseudoElement::Placeholder)).cloned(),
         }

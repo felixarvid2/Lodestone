@@ -140,10 +140,12 @@ pub(crate) struct KeptSets {
     pub(crate) layer_keys: LayerKeys,
     /// The custom highlights that rules name (`::highlight(x)`).
     pub(crate) highlights: Vec<Arc<str>>,
-    /// Whether any `@starting-style` selector, `::first-line` or `::selection` rule is indexed.
+    /// Whether any `@starting-style` selector, `::first-line`, `::selection` or `::target-text`
+    /// rule is indexed.
     pub(crate) has_starting: bool,
     pub(crate) has_first_line: bool,
     pub(crate) has_selection: bool,
+    pub(crate) has_target_text: bool,
     /// What the selectors of the sheets depend on.
     pub(crate) features: Arc<crate::selector::Features>,
     /// Numbers for the sheets that later indexes in the same document give to them too: a rule
@@ -226,6 +228,7 @@ impl KeptSets {
             has_starting: any(|i| i.has_starting),
             has_first_line: any(|i| i.has_first_line),
             has_selection: any(|i| i.has_selection()),
+            has_target_text: any(|i| i.has_target_text()),
             sheets: sheets.iter().map(|&s| s.clone()).collect(),
             features: Arc::new(crate::restyle::scan_features(sheets)),
             lists: (list.document, list.lists.clone()),

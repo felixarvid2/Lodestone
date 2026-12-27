@@ -163,23 +163,58 @@ fn marks(p: &Page) -> Marks {
     }
     result
 }
+
+/// The `::target-text` style of the passage fragment from `node` (a text node, or the form
+/// control whose value it is): the rules on it and its ancestors, nearer ones first, with the
+/// default passage colours where none is declared.
+fn target_text_style(
+    doc: &Document,
+    styles: &StyledDocument,
+    node: NodeId,
+    work: &mut usize,
+) -> Arc<HighlightStyle> {
+    let mut result = HighlightStyle {
+        color: None,
+        background: None,
+        decoration: None,
+        shadows: None,
+    };
+    for ancestor in std::iter::once(node).chain(doc.flat_ancestors(node)) {
+        if *work == 0 {
+            break;
+        }
+        *work -= 1;
+        if let Some(s) = styles.target_text_style(ancestor) {
+            result.color = result.color.or(s.color);
+            result.background = result.background.or(s.background);
+            result.decoration = result.decoration.or(s.decoration);
+            if result.shadows.is_none() {
+                result.shadows.clone_from(&s.shadows);
+            }
+        }
+    }
+    result.color.get_or_insert(crate::text_fragment::TEXT);
+    result
+        .background
+        .get_or_insert(crate::text_fragment::BACKGROUND);
+    Arc::new(result)
+}
+
 /// Marks the text the URL names, above the page's own highlights.
 fn mark_passages(p: &Page, marks: &mut Marks) {
     let mut wanted: HashMap<NodeId, Vec<(usize, usize)>> = HashMap::new();
     for piece in p.text_fragments.found().iter().flatten() {
         wanted.entry(piece.node()).or_default().push(piece.range());
     }
-    let style = Arc::new(HighlightStyle {
-        color: Some(crate::text_fragment::TEXT),
-        background: Some(crate::text_fragment::BACKGROUND),
-        decoration: None,
-        shadows: None,
-    });
-    let runs = collect_runs(&p.document, &p.styles, &p.layout);
+    // The find walk covers the text of form controls too (the selection walk leaves its
+    // fragments out), matching what the text search itself found.
+    let runs = crate::find::collect_runs(&p.document, &p.styles, &p.layout);
+    let mut work = 2_000_000usize;
     for (i, r) in runs.iter().enumerate().filter(|(_, r)| r.len > 0) {
         let Some(ranges) = wanted.get(&r.node) else {
             continue;
         };
+        let style = target_text_style(&p.document, &p.styles, r.node, &mut work);
         let stops = boundaries(r.frag);
         for &(a, b) in ranges {
             let (a, b) = (

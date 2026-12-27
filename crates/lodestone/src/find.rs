@@ -370,7 +370,7 @@ pub(crate) fn pieces(cells: &[Cell]) -> Match {
 
 // Keep exactly the same run order as selection for painting. Only the find
 // walk assigns character offsets to visible, non-secret control values.
-fn collect_runs<'a>(
+pub(crate) fn collect_runs<'a>(
     doc: &'a Document,
     styles: &'a lode_css::StyledDocument,
     layout: &'a LayoutTree,

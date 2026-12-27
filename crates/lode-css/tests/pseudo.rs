@@ -296,6 +296,39 @@ fn supports_selector_accepts_the_pseudo_elements() {
 }
 
 #[test]
+fn target_text_is_a_highlight_pseudo_element() {
+    let (mut d, body) = skeleton();
+    let p = el(&mut d, body, "p", &[("class", "x")]);
+    let child = el(&mut d, p, "span", &[]);
+    let s = author(
+        "::target-text { color: red; background-color: #00ff00; \
+         text-decoration: underline blue; text-shadow: 1px 1px black; width: 99px } \
+         .x::target-text { background-color: blue }",
+    );
+    let st = compute_styles(&d, &[&s]);
+    let mark = st.target_text_style(p).expect("target-text style");
+    assert_eq!(mark.background, Some(Color::rgb(0, 0, 255)));
+    assert_eq!(mark.color, Some(Color::rgb(255, 0, 0)));
+    assert!(mark.decoration.is_some());
+    assert!(mark.shadows.is_some());
+    assert_eq!(st.get(p).unwrap().width, LengthPercentageAuto::Auto);
+    assert_eq!(st.get(p).unwrap().color, Color::rgb(0, 0, 0));
+    let child_mark = st.target_text_style(child).expect("universal target-text");
+    assert_eq!(child_mark.background, Some(Color::rgb(0, 255, 0)));
+    // Only the double-colon form is valid, and a target-text rule selects no box of its own.
+    let s = author(
+        "p:target-text { color: red } p::target-text b { color: red } p::target-text { color: lime }",
+    );
+    assert_eq!(s.rule_count(), 1);
+    assert_eq!(s.diagnostics().len(), 2, "{:?}", s.diagnostics());
+    // `@supports selector()` knows the pseudo-element.
+    let (mut d, body) = skeleton();
+    let p = el(&mut d, body, "p", &[]);
+    let s = author("@supports selector(::target-text) { p { width: 4px } }");
+    assert_eq!(compute_styles(&d, &[&s]).get(p).unwrap().width, px(4.0));
+}
+
+#[test]
 fn placeholder_applies_to_text_fields_and_textareas() {
     let (mut d, body) = skeleton();
     let text = el(&mut d, body, "input", &[("placeholder", "Name")]);
