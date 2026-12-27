@@ -590,11 +590,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   supply a computationally independent registered initial value.
 - `@property`: **Implemented** (Properties and Values API 1 §2, §3 and §4). `syntax` is `*` or
   `|`-separated `<length>`, `<number>`, `<percentage>`, `<length-percentage>`, `<color>`, `<integer>`,
-  `<angle>`, `<custom-ident>` and literal keyword components (an `<ident>` that is not a CSS-wide
+  `<angle>`, `<custom-ident>`, `<url>` and literal keyword components (an `<ident>` that is not a CSS-wide
   keyword or `default`) with `+` and `#`; keywords match identifiers ASCII case-insensitively and
   compute to the lowercase keyword. Any other syntax string, a missing `syntax` or
   `inherits`, a missing `initial-value` (unless `*`) and a non-absolute or `var()` initial value make
-  the rule invalid. `CSS.registerProperty({name, syntax, inherits, initialValue})` validates the
+  the rule invalid (except that a relative `<url>` initial value is accepted and resolved against
+  the sheet or document base URL). `CSS.registerProperty({name, syntax, inherits, initialValue})` validates the
   descriptor through the same parser into an `@property` rule of the document's registry: missing
   required members and symbol conversions throw `TypeError`; a missing `initialValue` is accepted
   for any syntax and makes the initial value the guaranteed-invalid value (recorded by the internal
@@ -606,15 +607,20 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   valid `@property` rule in the document's sheets counts as registered for duplicate checks, also
   inside `@media`. Unset properties take the initial value (found by `var()`, else the
   guaranteed-invalid value), `inherits: false`
-  resets children to it, declared values are computed (lengths in px, colours resolved) before they
-  are inherited, and a value that does not match is invalid at computed-value time (`unset`). The
-  last rule wins, also inside `@media` and `@supports`. Math functions are accepted for
+  resets children to it, declared values are computed (lengths in px, colours resolved, URLs as
+  canonical quoted `url("...")` tokens, absolute when the sheet parser resolved them against the
+  sheet or document base; a relative URL from a style attribute or CSSOM stays as written, as for
+  other URL properties) before they are inherited, and a value that does not match is invalid at
+  computed-value time (`unset`). A `<url>` accepts a url token or `url(<string>)` without
+  modifiers, and a tainted `attr()` URL is invalid at computed-value time. The last rule wins,
+  also inside `@media` and `@supports`. Math functions are accepted for
   `<percentage>` (pure percentage math folds to one percentage), `<angle>` (canonical degrees),
   `<integer>` (rounded to the nearest integer, ties toward +infinity) and `<length-percentage>`
   values that mix lengths and percentages (a canonical `calc()`, relative units resolved at
   computed-value time); initial values must be computationally independent (absolute units only). Not supported:
-  other syntax components such as `<url>`, `<image>` and `<transform-list>`, and a `font-size` set
-  with `var()` for the `em` of registered values on the same element. Caps: 256 rules per
+  other syntax components such as `<image>`, `<string>` and `<transform-list>`, `<url>`
+  modifiers, and a `font-size` set with `var()` for the `em` of registered values on the same
+  element. Caps: 256 rules per
   stylesheet and 256 registrations per document, 256-byte name and syntax, 1024-token and 64 KiB
   initial value, 256 KiB of script registration source
   ([SECURITY_MODEL.md](SECURITY_MODEL.md)).- `@media`: **Implemented**. Media types `all`, `screen` and `print`, with `only` and `not`.
