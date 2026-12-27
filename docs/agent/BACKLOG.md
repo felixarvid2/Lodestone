@@ -6196,11 +6196,18 @@ that grows past about 800 changed lines.
   with the previous propagation rules. Tests in `crates/lode-css/tests/text_box.rs`,
   `crates/lode-layout/src/tests.rs` (`text_box`), `crates/lode-text/src/lib.rs` and
   `crates/lodestone/tests/text_box_trim.rs`; roadmap, security model and feature note updated.
-- [ ] `@font-face` ranged `font-feature-settings` entries
+- [x] `@font-face` ranged `font-feature-settings` entries
   Accept `[<string> [<integer> | on | off]? [<start> <end>]?]` entries in the `@font-face`
   `font-feature-settings` descriptor (CSS Fonts 4) and apply the face's default features only
   to the code points in their ranges, with the element's settings still winning per tag.
   Tests in `lode-css` and through `lodestone`; update docs and the feature note.
+  Done: `lode-css` parses the descriptor with the property's range grammar, bounds and 32-entry
+  cap; `lode-text::ShapingFeature` ranges are carried on web faces and applied per code point in
+  shaping by splitting the face's text at range boundaries (bounded by `MAX_RANGE_RUNS`) with
+  emoji variation selectors following their base character, while a style feature for a tag
+  replaces the face default (and its range) for that tag. Tests in `font_face.rs`,
+  `web_tests.rs`, `lodestone/tests/web_fonts.rs` and `lode-fuzz`; roadmap, security model,
+  README and feature note updated.
 - [ ] Nested anchor functions as fallback arguments
   Allow `anchor-size()` (and nested `anchor()`) inside an `anchor()` fallback value in the
   properties CSS Anchor Positioning 1 §5.1 permits, resolving them against the chosen anchor

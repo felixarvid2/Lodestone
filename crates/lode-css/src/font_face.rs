@@ -14,8 +14,8 @@
 //! face's outlines, advances and all its metrics, the metric overrides included),
 //! `font-feature-settings` and `font-variation-settings` (the properties' values, used as
 //! defaults for the face unless an element property sets the same feature or axis; CSS Fonts 4
-//! §7.2; ranged `font-feature-settings` entries are not supported in the descriptor and make it
-//! invalid). Other descriptors are dropped with a diagnostic.
+//! §7.2; ranged `font-feature-settings` entries apply their default only to the code points in
+//! their inclusive range). Other descriptors are dropped with a diagnostic.
 //!
 //! A descriptor with an invalid value is dropped and the default stays, except `font-family`
 //! and `src`, which make the rule invalid. `@font-face` follows `@media` and `@supports` (the
@@ -545,11 +545,9 @@ pub(crate) fn parse_font_face_rule(
             "font-stretch" | "font-width" => parse_stretch(v)
                 .map(|s| (rule.stretch, rule.auto.stretch) = (s, is_auto(v)))
                 .is_some(),
-            "font-feature-settings" => {
-                crate::font_features::parse_feature_settings_allowing_ranges(v, false)
-                    .map(|f| rule.features = f)
-                    .is_some()
-            }
+            "font-feature-settings" => crate::font_features::parse_feature_settings(v)
+                .map(|f| rule.features = f)
+                .is_some(),
             "font-variation-settings" => crate::font_features::parse_variation_settings(v)
                 .map(|f| rule.variations = f)
                 .is_some(),
@@ -875,6 +873,31 @@ mod tests {
             r[0].variations.iter().map(|v| v.value).collect::<Vec<_>>(),
             [MAX_FONT_VARIATION_VALUE, -MAX_FONT_VARIATION_VALUE]
         );
+        // Inclusive code point ranges are accepted in the descriptor; the value defaults to 1.
+        let r = rules(
+            "@font-face{font-family:x;src:url(a);\
+             font-feature-settings:'liga' 0 65 90,'dlig' 49 57,'smcp' 2 0 1114111}",
+        );
+        assert_eq!(
+            r[0].features,
+            [
+                FontFeatureSetting {
+                    tag: *b"liga",
+                    value: 0,
+                    range: Some((65, 90))
+                },
+                FontFeatureSetting {
+                    tag: *b"dlig",
+                    value: 1,
+                    range: Some((49, 57))
+                },
+                FontFeatureSetting {
+                    tag: *b"smcp",
+                    value: 2,
+                    range: Some((0, 0x10FFFF))
+                }
+            ]
+        );
         // An invalid value drops only that descriptor and keeps the earlier one.
         for bad in [
             "",
@@ -902,7 +925,11 @@ mod tests {
             "'ligas' 0",
             "'liga' -1",
             "1",
-            "'liga' 65 90",
+            "'liga' 90 65",
+            "'liga' 0 1114112",
+            "'liga' 1.5 65 90",
+            "'liga' -1 5",
+            "'liga' 1 2 3 4",
         ] {
             let r = rules(&format!(
                 "@font-face{{font-family:x;src:url(a);\
@@ -925,6 +952,23 @@ mod tests {
         let r = rules(&format!(
             "@font-face{{font-family:x;src:url(a);font-feature-settings:{}}}",
             list(33, "'liga' 0")
+        ));
+        assert!(r[0].features.is_empty());
+        // Ranged entries count toward the same 32-entry cap; a huge malformed list is bounded.
+        let r = rules(&format!(
+            "@font-face{{font-family:x;src:url(a);font-feature-settings:{}}}",
+            list(32, "'liga' 0 65 90")
+        ));
+        assert_eq!(r[0].features.len(), 32);
+        assert!(r[0].features.iter().all(|f| f.range == Some((65, 90))));
+        let r = rules(&format!(
+            "@font-face{{font-family:x;src:url(a);font-feature-settings:{}}}",
+            list(33, "'liga' 0 65 90")
+        ));
+        assert!(r[0].features.is_empty());
+        let r = rules(&format!(
+            "@font-face{{font-family:x;src:url(a);font-feature-settings:{}}}",
+            list(5000, "'liga' 0 65 90")
         ));
         assert!(r[0].features.is_empty());
         let r = rules(&format!(

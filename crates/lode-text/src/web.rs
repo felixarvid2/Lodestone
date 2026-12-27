@@ -38,7 +38,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::sync::Arc;
 
-use crate::{Face, FontId};
+use crate::{Face, FontId, ShapingFeature};
 
 /// Largest decoded web font (the `sfnt` after a WOFF container is unpacked), in bytes.
 pub const MAX_WEB_FONT_BYTES: usize = 64 * 1024 * 1024;
@@ -535,8 +535,8 @@ pub struct WebFaceDesc {
     pub width: Option<(f32, f32)>,
     /// Inclusive range of slants in degrees (`font-style`); `None` without the descriptor.
     pub slant: Option<(f32, f32)>,
-    /// `font-feature-settings` of the rule.
-    pub features: Vec<([u8; 4], u32)>,
+    /// `font-feature-settings` of the rule, with optional inclusive Unicode code point ranges.
+    pub features: Vec<ShapingFeature>,
     /// `font-variation-settings` of the rule: default axis values (tag, value), finite and
     /// clamped to ±[`MAX_WEB_VARIATION_VALUE`], at most [`MAX_WEB_VARIATION_SETTINGS`].
     pub variations: Vec<([u8; 4], f32)>,
@@ -565,7 +565,7 @@ pub(crate) struct WebFace {
     pub(crate) auto_weight: bool,
     pub(crate) width: Option<(f32, f32)>,
     pub(crate) slant: Option<(f32, f32)>,
-    pub(crate) features: Vec<([u8; 4], u32)>,
+    pub(crate) features: Vec<ShapingFeature>,
     pub(crate) variations: Vec<([u8; 4], f32)>,
     ranges: Vec<(u32, u32)>,
     pub(crate) order: u32,

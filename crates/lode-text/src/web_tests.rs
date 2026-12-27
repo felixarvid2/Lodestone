@@ -928,7 +928,11 @@ fn width_and_features_of_the_rule() {
     // `liga` off in the rule, on again in the style.
     let sans = include_bytes!("../fonts/DejaVuSans.ttf");
     let d = WebFaceDesc {
-        features: vec![(*b"liga", 0)],
+        features: vec![ShapingFeature {
+            tag: *b"liga",
+            value: 0,
+            range: None,
+        }],
         ..desc("L", (400, 400), WebStyle::Normal, &[])
     };
     ctx.add_web_face(d, &font(sans)).unwrap();
@@ -940,6 +944,95 @@ fn width_and_features_of_the_rule() {
     };
     assert_eq!(glyphs(&[]), 2);
     assert_eq!(glyphs(&[(*b"liga", 1)]), 1);
+}
+
+#[test]
+fn ranged_descriptor_features_apply_only_to_their_code_points() {
+    let ctx = FontContext::with_bundled_fonts();
+    let sans = include_bytes!("../fonts/DejaVuSans.ttf");
+    let feat = |tag: &[u8; 4], value: u32, range: Option<(u32, u32)>| ShapingFeature {
+        tag: *tag,
+        value,
+        range,
+    };
+    let add = |family: &str, features: Vec<ShapingFeature>| {
+        let d = WebFaceDesc {
+            features,
+            ..desc(family, (400, 400), WebStyle::Normal, &[])
+        };
+        ctx.add_web_face(d, &font(sans)).unwrap();
+        styled(&ctx, &[family], 400, 100.0, 0.0)
+    };
+    let count = |f, text: &str, features: &[([u8; 4], u32)]| {
+        ctx.shape_features(f, 20.0, text, false, features)
+            .glyphs
+            .len()
+    };
+    // `liga` off only for `f` (U+0066): "fi" splits at the range boundary and does not ligate.
+    let f_only = add("FOnly", vec![feat(b"liga", 0, Some((0x66, 0x66)))]);
+    assert_eq!(count(f_only, "fi", &[]), 2);
+    // Outside the range the face's own default stays, so "fi" still ligates.
+    let upper = add("Upper", vec![feat(b"liga", 0, Some((0x41, 0x5A)))]);
+    assert_eq!(count(upper, "fi", &[]), 1);
+    // `dlig` on only for `s` and `t`: the ligature forms in their range and nowhere else.
+    let st = add("ST", vec![feat(b"dlig", 1, Some((0x73, 0x74)))]);
+    assert_eq!(count(st, "fist", &[]), 2);
+    let st_outside = add("STOutside", vec![feat(b"dlig", 1, Some((0x41, 0x5A)))]);
+    assert_eq!(count(st_outside, "st", &[]), 2);
+    // The style's setting wins for the same tag, inside and outside the range.
+    assert_eq!(count(f_only, "fi", &[(*b"liga", 1)]), 1);
+    assert_eq!(count(upper, "fi", &[(*b"liga", 0)]), 2);
+    // Ranged style features combine with the face's ranged defaults; clusters stay offsets.
+    let style = [feat(b"liga", 0, Some((0x66, 0x69)))];
+    let run =
+        ctx.shape_features_ranged(f_only, 20.0, "fist fi", false, &style, EmojiVariant::Normal);
+    assert!(run.glyphs.iter().all(|g| {
+        usize::try_from(g.cluster).is_ok_and(|c| c <= 7 && "fist fi".is_char_boundary(c))
+    }));
+    // Emoji variation selectors stay with their base character's range.
+    let heart = add("Heart", vec![feat(b"liga", 1, Some((0x2764, 0x2764)))]);
+    let run = ctx.shape_features_ranged(heart, 20.0, "a\u{2764}b", false, &[], EmojiVariant::Text);
+    assert!(run.glyphs.iter().all(|g| {
+        usize::try_from(g.cluster).is_ok_and(|c| c <= 5 && "a\u{2764}b".is_char_boundary(c))
+    }));
+    // RTL sub-runs keep every glyph and a finite width.
+    let rtl = ctx.shape_features(f_only, 20.0, "fist", true, &[]);
+    assert_eq!(
+        rtl.glyphs.len(),
+        ctx.shape_features(f_only, 20.0, "fist", false, &[])
+            .glyphs
+            .len()
+    );
+    assert!(rtl.width.is_finite());
+    // Many alternating range boundaries and more than 64 descriptor entries are bounded.
+    let long: String = std::iter::repeat_n("f1", 5000).collect();
+    let many = add(
+        "Many",
+        vec![
+            feat(b"liga", 0, Some((0x66, 0x66))),
+            feat(b"tnum", 1, Some((0x31, 0x31))),
+        ],
+    );
+    assert!(
+        !ctx.shape_features(many, 20.0, &long, false, &[])
+            .glyphs
+            .is_empty()
+    );
+    let mut extra = Vec::new();
+    for i in 0..100u32 {
+        let n = i.to_be_bytes();
+        extra.push(ShapingFeature {
+            tag: [b'f', n[1], n[2], n[3]],
+            value: 1,
+            range: Some((0x61, 0x7A)),
+        });
+    }
+    let capped = add("Capped", extra);
+    assert!(
+        !ctx.shape_features(capped, 20.0, "abc", false, &[])
+            .glyphs
+            .is_empty()
+    );
 }
 
 #[test]
