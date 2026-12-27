@@ -178,8 +178,9 @@ pub(crate) struct IndexCore {
 }
 
 /// A style rule that matches an element: `(sheet, rule, specificity, scope proximity, rank)`.
-/// The rank orders the trees the rules come from (see [`crate::trees::OWN_RANK`]). The proximity is the number of generations to the scoping root, [`NO_SCOPE`] for a rule
-/// outside `@scope` (infinite proximity).
+/// The rank orders the trees the rules come from (see [`crate::trees::OWN_RANK`]). The proximity
+/// is the number of generations or sibling-element hops to the scoping root, [`NO_SCOPE`] for a
+/// rule outside `@scope` (infinite proximity).
 pub(crate) type Hit = (usize, usize, Specificity, u32, u8);
 pub(crate) const NO_SCOPE: u32 = u32::MAX;
 
@@ -625,17 +626,25 @@ impl<'a> RuleIndex<'a> {
                         }
                     }
                     // A scoped rule: tried against each scoping root the element is in scope
-                    // of, nearest first; the first that matches gives the proximity.
+                    // of; the nearest root that matches gives the (smallest) proximity.
                     Some(local) => {
                         let Some(g) = view.scopes.global(si, local) else {
                             continue;
                         };
-                        for &r in view.scopes.roots(g, depth).iter().rev() {
-                            if holds(Some(path[r as usize].node)) {
-                                let near = depth as u32 - r;
-                                hits.push((si, ri, sel.specificity, near, view.rank));
+                        let mut nearest: Option<u32> = None;
+                        for r in view.scopes.roots(g, depth) {
+                            if nearest == Some(0) {
                                 break;
                             }
+                            if holds(Some(r.node)) {
+                                let near = r.proximity(depth as u32);
+                                if nearest.is_none_or(|n| near < n) {
+                                    nearest = Some(near);
+                                }
+                            }
+                        }
+                        if let Some(near) = nearest {
+                            hits.push((si, ri, sel.specificity, near, view.rank));
                         }
                     }
                 }

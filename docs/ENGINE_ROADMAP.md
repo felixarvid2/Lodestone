@@ -666,15 +666,20 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   descendants minus the limit elements (and their subtrees; a root inside a limit starts a new
   scope); selectors without `:scope` get an implicit `:scope ` descendant combinator (specificity
   zero, so the root itself only matches through `:scope`), and a leading `>`, `+` or `~` is
-  relative to the root. The scope-start selector adds nothing to the specificity. Scope
-  proximity (generations to the nearest root the selector matches through) sorts after layers
-  and specificity and before order of appearance; unscoped rules have infinite proximity. Nests
-  in `@media`, `@supports`, `@layer`, `@container` and itself (an inner `@scope` is rooted at
-  elements in the outer scope and its start is relative to the outer root). The CSSOM exposes
-  kept blocks as `CSSScopeRule` (§2.5.1) with `start`, `end`, `cssRules` and `cssText`;
-  malformed preludes are dropped when parsing and throw `SyntaxError` from `insertRule`.
-  Not supported: sibling hops in proximity. Caps: 64 `@scope` blocks per sheet (256 tracked per
-  document), 8 nested levels, 8 roots remembered per scope and element, and a
+  relative to the root. Relative selectors in the `to` prelude and a nested `<scope-start>`
+  accept the same leading combinators: `>` stays in the root's subtree, while `+` and `~` establish horizontal scope
+  over the root's following element siblings (and their descendants); a sibling limit (`to
+  (+ .b)` or `to (~ .b)`) excludes the limit and cuts off later siblings' horizontal scope, and
+  a nested `<scope-start>` may root an inner scope at a following sibling. The scope-start
+  selector adds nothing to the specificity. Scope proximity counts generational and
+  sibling-element hops to the nearest root the selector matches through (a root itself is 0, a
+  child or next sibling 1); it sorts after layers and specificity and before order of
+  appearance; unscoped rules have infinite proximity. Nests in `@media`, `@supports`, `@layer`,
+  `@container` and itself (an inner `@scope` is rooted at elements in the outer scope and its
+  start is relative to the outer root). The CSSOM exposes kept blocks as `CSSScopeRule`
+  (§2.5.1) with `start`, `end`, `cssRules` and `cssText`; malformed preludes are dropped when
+  parsing and throw `SyntaxError` from `insertRule`. Caps: 64 `@scope` blocks per sheet (256
+  tracked per document), 8 nested levels, 8 roots remembered per scope and element, and a
   match/evaluation budget (see `SECURITY_MODEL.md`).
 - CSS Nesting Module 1: **Implemented** (lode-css parser, no cascade changes: nested rules are
   flattened into ordinary rules in source order). Style rules nest inside style rules
@@ -3096,7 +3101,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   [design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)) and a change that
   only alters a block's `background-color` skips layout. Simple explicit `@scope` boundaries invalidate the affected subtree.
   Nested roots and limits count up to eight checks per selector toward a 32-check
-  budget per tree entry. Complex, implicit-owner and over-budget scopes, unsupported
+  budget per tree entry. Complex, implicit-owner and over-budget scopes (including scoped
+  selectors whose sibling combinator after `:scope` leaves the root's subtree), unsupported
   sheet or container changes, `::first-line` rules, unanchored
   `:has()` and viewport changes restyle everything. Parent-relative layout coordinates are **Implemented**
   (step 5: the layout tree stores every position relative to the content-box origin of the box that

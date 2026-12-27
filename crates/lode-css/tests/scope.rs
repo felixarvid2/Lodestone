@@ -591,6 +591,7 @@ fn incremental_scope_keeps_full_fallback_for_complex_or_excessive_boundaries() {
     }
     for css in [
         "@scope (.a + .b) { p { color:red } }".to_owned(),
+        "@scope (.a) { + .b { color:red } }".to_owned(),
         "@scope (:nth-child(2 of .a)) { p { color:red } }".to_owned(),
         format!("@scope ({excessive}) {{ p {{color:red}} }}").repeat(2),
     ] {
@@ -603,4 +604,146 @@ fn incremental_scope_keeps_full_fallback_for_complex_or_excessive_boundaries() {
         assert!(restyle(&d, &[&sheet], Viewport::default(), &mut st, &roots).is_none());
         d.remove_attribute(p, "class");
     }
+}
+
+#[test]
+fn sibling_combinators_reach_following_siblings() {
+    let (mut d, body) = skeleton();
+    let holder = el(&mut d, body, "div", "holder");
+    let a = el(&mut d, holder, "div", "a");
+    let pa = el(&mut d, a, "p", "");
+    let s1 = el(&mut d, holder, "div", "sib");
+    let p1 = el(&mut d, s1, "p", "");
+    let s2 = el(&mut d, holder, "div", "sib");
+    let p2 = el(&mut d, s2, "p", "");
+    let s3 = el(&mut d, holder, "div", "sib");
+    let p3 = el(&mut d, s3, "p", "");
+    // `~ .sib` reaches every following sibling with the class, not the root or earlier nodes.
+    let css = "@scope (.a) { ~ .sib { width: 3px } ~ .sib p { width: 5px } > p { width: 6px } }";
+    assert_eq!(
+        widths(&d, css, &[a, pa, s1, p1, s2, p2, s3, p3]),
+        [-1.0, 6.0, 3.0, 5.0, 3.0, 5.0, 3.0, 5.0]
+    );
+    // `+` matches only the next sibling.
+    let css = "@scope (.a) { + .sib { width: 4px } :scope + .sib { width: 7px } }";
+    assert_eq!(widths(&d, css, &[s1, s2, s3]), [7.0, -1.0, -1.0]);
+    // A sibling limit excludes the limit and cuts off the following siblings' horizontal scope.
+    let css = "@scope (.a) to (+ .sib) { ~ .sib { width: 8px } }";
+    assert_eq!(widths(&d, css, &[s1, s2, s3]), [-1.0, -1.0, -1.0]);
+    // The root itself stays in scope, and its descendants are unaffected by a sibling limit.
+    let css = "@scope (.a) to (+ .sib) { :scope { width: 9px } > p { width: 2px } }";
+    assert_eq!(widths(&d, css, &[a, pa]), [9.0, 2.0]);
+}
+
+#[test]
+fn nested_scope_start_and_end_accept_relative_combinators() {
+    let (mut d, body) = skeleton();
+    let holder = el(&mut d, body, "div", "holder");
+    let a = el(&mut d, holder, "div", "a");
+    let pa = el(&mut d, a, "p", "");
+    let s1 = el(&mut d, holder, "div", "b");
+    let p1 = el(&mut d, s1, "p", "");
+    let s2 = el(&mut d, holder, "div", "b");
+    let p2 = el(&mut d, s2, "p", "");
+    let out = el(&mut d, holder, "div", "out");
+    let pout = el(&mut d, out, "p", "");
+    // `+ .b` roots the inner scope at the root's next sibling; `~ .b` at all later .b siblings.
+    let css = "@scope (.a) { @scope (+ .b) { p { width: 3px } } }";
+    assert_eq!(
+        widths(&d, css, &[pa, p1, p2, pout]),
+        [-1.0, 3.0, -1.0, -1.0]
+    );
+    let css = "@scope (.a) { @scope (~ .b) { p { width: 4px } } }";
+    assert_eq!(widths(&d, css, &[pa, p1, p2, pout]), [-1.0, 4.0, 4.0, -1.0]);
+    // Without a leading combinator the inner start is still a descendant of the outer root.
+    let css = "@scope (.a) { @scope (.b) { p { width: 5px } } }";
+    assert_eq!(
+        widths(&d, css, &[pa, p1, p2, pout]),
+        [-1.0, -1.0, -1.0, -1.0]
+    );
+    // A non-relative scope-start may itself use sibling combinators.
+    let css = "@scope (.a + .b) { p { width: 6px } }";
+    assert_eq!(widths(&d, css, &[p1, p2, pout]), [6.0, -1.0, -1.0]);
+    let css = "@scope (.a ~ .b) { p { width: 7px } }";
+    assert_eq!(widths(&d, css, &[p1, p2, pout]), [7.0, 7.0, -1.0]);
+}
+
+#[test]
+fn scope_end_tilde_limiter_cuts_off_later_siblings() {
+    let (mut d, body) = skeleton();
+    let a = el(&mut d, body, "div", "a");
+    let keep = el(&mut d, a, "p", "");
+    let x = el(&mut d, body, "div", "sib");
+    let stop = el(&mut d, body, "div", "stop");
+    let pstop = el(&mut d, stop, "p", "");
+    let z = el(&mut d, body, "div", "sib");
+    let css = "@scope (.a) to (~ .stop) { ~ .sib { width: 1px } }";
+    // `.x` is before the first `.stop` limit and stays; `.stop` and the `.sib` after it are cut.
+    assert_eq!(
+        widths(&d, css, &[keep, x, stop, pstop, z]),
+        [-1.0, 1.0, -1.0, -1.0, -1.0]
+    );
+}
+
+#[test]
+fn scope_end_child_combinator_is_relative_to_the_root() {
+    let (mut d, body) = skeleton();
+    let a = el(&mut d, body, "div", "a");
+    let lim = el(&mut d, a, "div", "lim");
+    let plim = el(&mut d, lim, "p", "");
+    let deep = el(&mut d, plim, "span", "");
+    let keep = el(&mut d, a, "div", "keep");
+    let pkeep = el(&mut d, keep, "p", "");
+    let css = "@scope (.a) to (> .lim) { p { width: 4px } }";
+    assert_eq!(widths(&d, css, &[pkeep, plim, deep]), [4.0, -1.0, -1.0]);
+}
+
+#[test]
+fn sibling_hops_count_toward_proximity() {
+    let (mut d, body) = skeleton();
+    let holder = el(&mut d, body, "div", "holder");
+    let r1 = el(&mut d, holder, "div", "r1");
+    let r2 = el(&mut d, holder, "div", "r2");
+    let mid = el(&mut d, holder, "div", "");
+    let t = el(&mut d, holder, "div", "t");
+    // Both roots reach `.t` via `~ .t`; `.r2` is fewer sibling hops away, so it wins in either
+    // source order (proximity sorts before order of appearance).
+    let css = "@scope (.r1) { ~ .t { width: 1px } } @scope (.r2) { ~ .t { width: 2px } }";
+    assert_eq!(w(&d, css, t), 2.0);
+    let css = "@scope (.r2) { ~ .t { width: 2px } } @scope (.r1) { ~ .t { width: 1px } }";
+    assert_eq!(w(&d, css, t), 2.0);
+    // A generation from an ancestor root is one hop, fewer than three sibling hops.
+    let css = "@scope (.holder) { .t { width: 5px } } @scope (.r1) { ~ .t { width: 1px } }";
+    assert_eq!(w(&d, css, t), 5.0);
+    // The root itself has proximity 0 and beats any sibling hop.
+    let css = "@scope (.r1) { ~ .t { width: 1px } } @scope (.t) { :scope { width: 3px } }";
+    assert_eq!(w(&d, css, t), 3.0);
+    let _ = (r1, r2, mid);
+}
+
+#[test]
+fn hostile_sibling_scopes_stay_fast() {
+    use std::time::{Duration, Instant};
+    let (mut d, body) = skeleton();
+    let holder = el(&mut d, body, "div", "holder");
+    let mut cur = holder;
+    for i in 0..600 {
+        cur = el(&mut d, cur, "div", if i % 2 == 0 { "a" } else { "b" });
+    }
+    let mut css = String::new();
+    for i in 0..16 {
+        css.push_str(&format!(
+            "@scope (.a, .b{i}) to (+ .b) {{ ~ .b div, + .b div {{ width: {}px }} @scope (~ .a) to (> .b) {{ div {{ width: 2px }} }} }}",
+            i + 1
+        ));
+    }
+    let sheet = parse_stylesheet(&css, Origin::Author);
+    let start = Instant::now();
+    let st = compute_styles(&d, &[&sheet]);
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(60),
+        "hostile sibling @scope took {elapsed:?}"
+    );
+    assert!(st.get(cur).is_some());
 }

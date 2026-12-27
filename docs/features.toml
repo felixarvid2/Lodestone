@@ -226,7 +226,7 @@ demo = "layout"
 [[category.feature]]
 name = "`@scope`"
 status = "supported"
-note = "`@scope [(<scope-start>)] [to (<scope-end>)] { rules }` with selector lists, donut scopes, the prelude-less form (rooted at the `<style>` parent), `:scope`, implicit relative selectors, nesting in `@media`/`@supports`/`@layer`/`@scope`, and scope proximity after specificity; proximity counts generations only; the CSSOM exposes kept blocks as `CSSScopeRule` (`start`, `end`, `cssRules`, `cssText`; malformed preludes are dropped or throw `SyntaxError` from `insertRule`); at most 64 `@scope` blocks per sheet, 8 levels, 8 roots per scope"
+note = "`@scope [(<scope-start>)] [to (<scope-end>)] { rules }` with selector lists, donut scopes, the prelude-less form (rooted at the `<style>` parent), `:scope`, implicit relative selectors, nesting in `@media`/`@supports`/`@layer`/`@scope`, and scope proximity after specificity; relative selectors in scoped rules and in the `to` and nested scope-start preludes accept leading `>`, `+` and `~`: sibling combinators give horizontal scope over following siblings and their descendants, sibling limits cut off later siblings, and proximity counts generational and sibling-element hops; the CSSOM exposes kept blocks as `CSSScopeRule` (`start`, `end`, `cssRules`, `cssText`; malformed preludes are dropped or throw `SyntaxError` from `insertRule`); at most 64 `@scope` blocks per sheet, 8 levels, 8 roots per scope"
 demo = "nesting"
 
 [[category.feature]]
