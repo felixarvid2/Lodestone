@@ -588,7 +588,7 @@ fn show_members(o: &JsObject, ctx: &mut Context) -> JsResult<()> {
 
 /// The constructors of the language: their members are not enumerable, and they have the
 /// `Symbol.toStringTag` they should have.
-const LANGUAGE: [&str; 36] = [
+const LANGUAGE: [&str; 34] = [
     "AggregateError",
     "Array",
     "ArrayBuffer",
@@ -612,7 +612,6 @@ const LANGUAGE: [&str; 36] = [
     "ReferenceError",
     "RegExp",
     "Set",
-    "SharedArrayBuffer",
     "String",
     "SuppressedError",
     "Symbol",
@@ -624,5 +623,4 @@ const LANGUAGE: [&str; 36] = [
     "WeakSet",
     "Temporal",
     "Intl",
-    "InternalError",
 ];

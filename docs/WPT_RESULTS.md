@@ -77,8 +77,9 @@ From `api_gaps.py --all`, against Chromium 159. What Chromium, Firefox and Safar
   `HTMLElement.prototype.offsetWidth`, `style`, the properties of events and `MutationRecord`. Scripts that
   look at or patch the prototype miss them.
 
-The other way round, our pages have `SharedArrayBuffer` without cross-origin isolation, and
-`InternalError`, which only Firefox has and browser detection can take for it.
+The other way round, our pages had `SharedArrayBuffer` without cross-origin isolation, and
+`InternalError`, which only Firefox has and browser detection can take for it. Both are hidden since
+2026-12-27.
 
 ## Since then
 

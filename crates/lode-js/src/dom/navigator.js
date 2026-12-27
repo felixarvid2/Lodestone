@@ -1,6 +1,11 @@
 (function (agent,touches,online,estimate,cookies) {
     "use strict";
-    const define = Object.defineProperty;
+    const define = Object.defineProperty, Type = TypeError, Refused = DOMException, document = globalThis.document;
+    // The script engine's own kind of error, which only Firefox shows pages: some take it for Firefox.
+    delete globalThis.InternalError;
+    // Memory shared between threads makes an exact clock. Pages that are not isolated from other
+    // origins do not have it, and none is here (`crossOriginIsolated`).
+    delete globalThis.SharedArrayBuffer;
     class Navigator { constructor() { throw new TypeError("Illegal constructor"); } }
     const nav = Object.create(Navigator.prototype);
     const ua = agent();
@@ -20,6 +25,18 @@
     for (const [k,v] of Object.entries(fields))
         attribute(k,()=>v);
     attribute("cookieEnabled",()=>cookies());
+    // Whether this document has its cookies and storage. The host decides that alone: asking for them
+    // changes nothing, so a frame of another site is refused as a user who says no would.
+    const inner=typeof Document==="function"&&Document.prototype;
+    const asks={
+        async hasStorageAccess(){if(this!==document)throw new Type("Illegal invocation");return cookies()},
+        async requestStorageAccess(){
+            if(this!==document)throw new Type("Illegal invocation");
+            if(!cookies())throw new Refused("Storage access is refused","NotAllowedError");
+        },
+    };
+    if(inner)for(const k of ["hasStorageAccess","requestStorageAccess"])
+        define(inner,k,{__proto__:null,value:asks[k],writable:true,configurable:true,enumerable:true});
     define(Navigator.prototype,"javaEnabled",{__proto__:null,value:{javaEnabled(){return false}}.javaEnabled,
         writable:true,configurable:true,enumerable:true});
     // There is no plugin and no PDF viewer: both lists are empty.

@@ -126,6 +126,13 @@ sync_main() {
   git -c core.hooksPath=/dev/null fetch -q "$remote" main
   git merge-base --is-ancestor FETCH_HEAD HEAD && return 0
   if ! git -c core.hooksPath=/dev/null merge -q --no-edit -m "Merge main into $branch" FETCH_HEAD; then
+    # Where only the backlog clashes, mostly a task ticked next to one that main added, choose.py
+    # merges it task by task. CI runs on the result as on any other.
+    if [ "$(git diff --name-only --diff-filter=U)" = docs/agent/BACKLOG.md ] &&
+      python3 -I "$CHOOSE" merge-backlog && git add docs/agent/BACKLOG.md &&
+      git -c core.hooksPath=/dev/null commit -q --no-edit; then
+      return 0
+    fi
     git merge --abort 2>/dev/null || git reset -q --hard HEAD
     return 1
   fi
