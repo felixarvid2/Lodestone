@@ -117,6 +117,7 @@ pub(crate) enum Prop {
     TextWrapStyle,
     TextBoxTrim,
     TextBoxEdge,
+    LineFitEdge,
     LineClamp,
     WebkitBox,
     WebkitBoxOrient,
@@ -455,6 +456,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::TextWrapStyle,
     Prop::TextBoxTrim,
     Prop::TextBoxEdge,
+    Prop::LineFitEdge,
     Prop::LineClamp,
     Prop::WebkitBox,
     Prop::WebkitBoxOrient,
@@ -827,6 +829,7 @@ impl Prop {
                 | Prop::TextWrapMode
                 | Prop::TextWrapStyle
                 | Prop::TextBoxEdge
+                | Prop::LineFitEdge
                 | Prop::TextTransform
                 | Prop::FontPalette
                 | Prop::FontVariantCaps
@@ -1173,6 +1176,7 @@ pub(crate) enum Value {
     TextWrapStyle(TextWrapStyle),
     TextBoxTrim(crate::TextBoxTrim),
     TextBoxEdge(crate::TextBoxEdge),
+    LineFitEdge(crate::LineFitEdge),
     /// `line-clamp` / `-webkit-line-clamp`: `None` is `none`; the flag is set by the prefixed name.
     LineClamp(Option<u32>, bool, TextOverflowSide),
     /// `line-clamp: auto` (the standard name only).
@@ -2329,36 +2333,65 @@ fn trim_keyword(tok: &Token) -> Option<crate::TextBoxTrim> {
     }
 }
 
-/// `text-box-edge`: `auto | <text-edge>` with the supported keywords `text`, `cap`, `ex` and
-/// `alphabetic`. The `<text-edge>` grammar allows one keyword from the over set alone (the
-/// under edge is then `text`), or an over keyword and an under keyword; `cap` and `ex` alone
-/// are valid and imply `text` for the under edge (CSS Inline Layout 3 §6.3).
-fn parse_text_box_edge_tokens(toks: &[&Token]) -> Option<crate::TextBoxEdge> {
-    use crate::{TextBoxEdge, TextBoxOver, TextBoxUnder};
+/// The `<text-edge>` grammar of `text-box-edge` and `line-fit-edge` (CSS Inline Layout 3
+/// §5.2): an over keyword (`text`, `cap`, `ex`, `ideographic`, `ideographic-ink`), an under
+/// keyword (`text`, `alphabetic`, `ideographic`, `ideographic-ink`), or a single keyword. A
+/// single `text`, `ideographic` or `ideographic-ink` sets both edges to it; a single `cap` or
+/// `ex` implies `text` for the under edge. A lone `alphabetic` is invalid.
+fn parse_text_edge_tokens(toks: &[&Token]) -> Option<(crate::TextBoxOver, crate::TextBoxUnder)> {
+    use crate::{TextBoxOver, TextBoxUnder};
     let word = |t: &Token| kw(t);
-    let over = |w: &str| match w {
-        "text" => Some(TextBoxOver::Text),
-        "cap" => Some(TextBoxOver::Cap),
-        "ex" => Some(TextBoxOver::Ex),
-        _ => None,
-    };
-    let under = |w: &str| match w {
-        "text" => Some(TextBoxUnder::Text),
-        "alphabetic" => Some(TextBoxUnder::Alphabetic),
-        _ => None,
-    };
     match toks {
-        [t] if word(t).as_deref() == Some("auto") => Some(TextBoxEdge::Auto),
-        [t] => Some(TextBoxEdge::Edges {
-            over: over(word(t)?.as_str())?,
-            under: TextBoxUnder::Text,
-        }),
-        [o, u] => Some(TextBoxEdge::Edges {
-            over: over(word(o)?.as_str())?,
-            under: under(word(u)?.as_str())?,
-        }),
+        [t] => match word(t)?.as_str() {
+            "text" => Some((TextBoxOver::Text, TextBoxUnder::Text)),
+            "ideographic" => Some((TextBoxOver::Ideographic, TextBoxUnder::Ideographic)),
+            "ideographic-ink" => Some((TextBoxOver::IdeographicInk, TextBoxUnder::IdeographicInk)),
+            "cap" => Some((TextBoxOver::Cap, TextBoxUnder::Text)),
+            "ex" => Some((TextBoxOver::Ex, TextBoxUnder::Text)),
+            _ => None,
+        },
+        [o, u] => {
+            let over = match word(o)?.as_str() {
+                "text" => TextBoxOver::Text,
+                "cap" => TextBoxOver::Cap,
+                "ex" => TextBoxOver::Ex,
+                "ideographic" => TextBoxOver::Ideographic,
+                "ideographic-ink" => TextBoxOver::IdeographicInk,
+                _ => return None,
+            };
+            let under = match word(u)?.as_str() {
+                "text" => TextBoxUnder::Text,
+                "alphabetic" => TextBoxUnder::Alphabetic,
+                "ideographic" => TextBoxUnder::Ideographic,
+                "ideographic-ink" => TextBoxUnder::IdeographicInk,
+                _ => return None,
+            };
+            Some((over, under))
+        }
         _ => None,
     }
+}
+
+/// `text-box-edge`: `auto | <text-edge>` (CSS Inline Layout 3 §6.3).
+fn parse_text_box_edge_tokens(toks: &[&Token]) -> Option<crate::TextBoxEdge> {
+    if let [t] = toks
+        && kw(t).as_deref() == Some("auto")
+    {
+        return Some(crate::TextBoxEdge::Auto);
+    }
+    let (over, under) = parse_text_edge_tokens(toks)?;
+    Some(crate::TextBoxEdge::Edges { over, under })
+}
+
+/// `line-fit-edge`: `leading | <text-edge>` (CSS Inline Layout 3 §5.2).
+fn parse_line_fit_edge_tokens(toks: &[&Token]) -> Option<crate::LineFitEdge> {
+    if let [t] = toks
+        && kw(t).as_deref() == Some("leading")
+    {
+        return Some(crate::LineFitEdge::Leading);
+    }
+    let (over, under) = parse_text_edge_tokens(toks)?;
+    Some(crate::LineFitEdge::Edges { over, under })
 }
 
 /// A legacy `<compat-auto>` keyword of `appearance`; all of them behave like `auto`.
@@ -2620,6 +2653,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-box-trim" => vec![Prop::TextBoxTrim],
         "text-box-edge" => vec![Prop::TextBoxEdge],
         "text-box" => vec![Prop::TextBoxTrim, Prop::TextBoxEdge],
+        "line-fit-edge" => vec![Prop::LineFitEdge],
         "line-clamp" | "-webkit-line-clamp" => vec![Prop::LineClamp],
         "-webkit-box-orient" => vec![Prop::WebkitBoxOrient],
         "-webkit-box-align" => vec![Prop::WebkitBoxAlign],
@@ -6834,6 +6868,13 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             out,
             Prop::TextBoxEdge,
             Value::TextBoxEdge(parse_text_box_edge_tokens(
+                &toks.iter().collect::<Vec<_>>(),
+            )?),
+        ),
+        "line-fit-edge" => spec(
+            out,
+            Prop::LineFitEdge,
+            Value::LineFitEdge(parse_line_fit_edge_tokens(
                 &toks.iter().collect::<Vec<_>>(),
             )?),
         ),

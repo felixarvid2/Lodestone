@@ -728,7 +728,11 @@ In place or being built:
   adds at most one `opsz` setting. `@font-face` metric overrides clamp each percentage to 1000%
   of the font size (`lode_css::MAX_METRIC_OVERRIDE`), and `size-adjust` clamps its multiplier to
   1000% (`lode_css::MAX_SIZE_ADJUST_DESCRIPTOR`), keeping outlines, advances and line metrics
-  finite and at most 10 times the font size.
+  finite and at most 10 times the font size. Ideographic metrics for `text-box-edge` and
+  `line-fit-edge` read at most the four horizontal BASE entries (`idtp`, `ideo`, `icft`, `icfb`)
+  through the bounds-checked font parser; values outside 0..=2 em are ignored, the U+6C38
+  outline is measured at most once per trimmed block, and missing metrics fall back to the
+  finite ascent and descent.
 - `font-feature-settings`: at most 32 settings per value (`lode_css::MAX_FONT_FEATURES`; a longer
   list makes the declaration invalid, so no partial list is kept); the `@font-face` descriptor
   shares that cap (and accepts no character ranges); the shaper takes at most 64 features per call

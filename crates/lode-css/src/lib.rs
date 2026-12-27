@@ -2937,31 +2937,50 @@ impl TextBoxTrim {
 }
 
 /// The over-edge metric of `text-box-edge`: `text` is the font's ascent (the top of the text
-/// content area), `cap` its cap height and `ex` its x-height.
+/// content area), `cap` its cap height, `ex` its x-height, and `ideographic` /
+/// `ideographic-ink` the ideographic em-box and ink edges (CSS Inline Layout 3 §3.2).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum TextBoxOver {
     #[default]
     Text,
     Cap,
     Ex,
+    Ideographic,
+    IdeographicInk,
 }
 
 /// The under-edge metric of `text-box-edge`: `text` is the font's descent (the bottom of the
-/// text content area) and `alphabetic` the alphabetic baseline.
+/// text content area), `alphabetic` the alphabetic baseline, and `ideographic` /
+/// `ideographic-ink` the ideographic em-box and ink edges (CSS Inline Layout 3 §3.2).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum TextBoxUnder {
     #[default]
     Text,
     Alphabetic,
+    Ideographic,
+    IdeographicInk,
 }
 
 /// `text-box-edge` (CSS Inline Layout 3 §6.3): the metrics the over and under edges of a
-/// trimmed line are placed at. Inherited. `auto` uses `text` for both edges (`line-fit-edge`
-/// is not supported; its initial `leading` reads as `text`).
+/// trimmed line are placed at. Inherited. `auto` uses the `line-fit-edge` of the affected
+/// line box, interpreting `leading` as `text`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum TextBoxEdge {
     #[default]
     Auto,
+    Edges {
+        over: TextBoxOver,
+        under: TextBoxUnder,
+    },
+}
+
+/// `line-fit-edge` (CSS Inline Layout 3 §5.2): the metrics used for text-box trimming by
+/// default (`text-box-edge: auto`), and the default edge for line box sizing. Inherited;
+/// `leading` uses the line-height's leading edge, read as `text` for trimming.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum LineFitEdge {
+    #[default]
+    Leading,
     Edges {
         over: TextBoxOver,
         under: TextBoxUnder,
@@ -4493,6 +4512,8 @@ pub struct ComputedStyle {
     pub text_box_trim: TextBoxTrim,
     /// `text-box-edge` (inherited).
     pub text_box_edge: TextBoxEdge,
+    /// `line-fit-edge` (inherited).
+    pub line_fit_edge: LineFitEdge,
     /// `line-clamp` / `-webkit-line-clamp` (not inherited): `None` is `none`.
     pub line_clamp: Option<u32>,
     /// `line_clamp` was set through `-webkit-line-clamp`, which works only on a `-webkit-box`.
@@ -5224,6 +5245,7 @@ impl Default for ComputedStyle {
             text_wrap_style: TextWrapStyle::Auto,
             text_box_trim: TextBoxTrim::None,
             text_box_edge: TextBoxEdge::Auto,
+            line_fit_edge: LineFitEdge::Leading,
             line_clamp: None,
             line_clamp_legacy: false,
             line_clamp_auto: false,
@@ -5813,6 +5835,7 @@ impl ComputedStyle {
             text_wrap_mode: parent.text_wrap_mode,
             text_wrap_style: parent.text_wrap_style,
             text_box_edge: parent.text_box_edge,
+            line_fit_edge: parent.line_fit_edge,
             visibility: parent.visibility,
             image_rendering: parent.image_rendering,
             image_orientation: parent.image_orientation,

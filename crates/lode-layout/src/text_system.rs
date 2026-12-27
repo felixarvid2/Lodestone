@@ -7,7 +7,7 @@ use lode_css::{
 };
 use lode_text::{
     BreakOpportunity, DecorationMetrics, EmojiVariant, Family, FontContext, FontId, FontMetrics,
-    FontQuery, ShapedRun,
+    FontQuery, IdeographicMetrics, ShapedRun,
 };
 
 pub(crate) trait TextSystem {
@@ -87,6 +87,12 @@ pub(crate) trait TextSystem {
     /// to 0.7 em.
     fn cap_height(&self, font: FontId, size_px: f32) -> Option<f32> {
         let _ = (font, size_px);
+        None
+    }
+    /// The ideographic em-box and ink edges of `font` at `size_px` (CSS Inline Layout 3 §3.2),
+    /// for `text-box-edge` and `line-fit-edge`. The default is `None` (test text systems have
+    /// no font table), and layout uses the ascent and descent as the em-box fallback.
+    fn ideographic_metrics(&self, _font: FontId, _size_px: f32) -> Option<IdeographicMetrics> {
         None
     }
     fn ideographic_advance(&self, _font: FontId, size: f32, _vertical: bool) -> f32 {
@@ -238,6 +244,9 @@ impl TextSystem for FontContext {
     }
     fn cap_height(&self, font: FontId, size_px: f32) -> Option<f32> {
         Some(FontContext::cap_height(self, font, size_px))
+    }
+    fn ideographic_metrics(&self, font: FontId, size_px: f32) -> Option<IdeographicMetrics> {
+        Some(FontContext::ideographic_metrics(self, font, size_px))
     }
     fn ideographic_advance(&self, font: FontId, size: f32, vertical: bool) -> f32 {
         FontContext::ideographic_advance(self, font, size, vertical)
