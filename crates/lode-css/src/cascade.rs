@@ -2409,6 +2409,18 @@ fn resolve_calc_size_kw(
     resolve_calc_size_value(spec, basis, ctx)
 }
 
+/// A resolved `<length-percentage> | auto` as a computed `flex-basis`.
+fn flex_basis_of(v: LengthPercentageAuto) -> FlexBasis {
+    match v {
+        LengthPercentageAuto::Auto
+        | LengthPercentageAuto::Anchor(_)
+        | LengthPercentageAuto::AnchorSize(_) => FlexBasis::Auto,
+        LengthPercentageAuto::Px(px) => FlexBasis::Size(LengthPercentage::Px(px)),
+        LengthPercentageAuto::Percent(p) => FlexBasis::Size(LengthPercentage::Percent(p)),
+        LengthPercentageAuto::Calc(c) => FlexBasis::Size(LengthPercentage::Calc(c)),
+    }
+}
+
 /// Resolves a specified `calc-size()` (CSS Values 5 §10.5) to its computed value: a plain
 /// length-percentage or keyword when it simplifies, else `SizeKeyword::CalcSize`.
 fn resolve_calc_size(spec: &SpecCalcSize, ctx: &Ctx) -> (LengthPercentageAuto, SizeKeyword) {
@@ -4241,15 +4253,14 @@ fn compute_element_into(
         Act::Inherit => parent.flex_basis.clone(),
         Act::Initial => FlexBasis::Auto,
         Act::Value(Value::Size(k)) => FlexBasis::Intrinsic(resolve_size_kw(k, &ctx)),
-        Act::Value(Value::FlexBasis(None)) => FlexBasis::Content,
-        Act::Value(Value::FlexBasis(Some(v))) => match resolve_lpa(v, &ctx) {
-            LengthPercentageAuto::Auto
-            | LengthPercentageAuto::Anchor(_)
-            | LengthPercentageAuto::AnchorSize(_) => FlexBasis::Auto,
-            LengthPercentageAuto::Px(px) => FlexBasis::Size(LengthPercentage::Px(px)),
-            LengthPercentageAuto::Percent(p) => FlexBasis::Size(LengthPercentage::Percent(p)),
-            LengthPercentageAuto::Calc(c) => FlexBasis::Size(LengthPercentage::Calc(c)),
+        // A `calc-size()` that simplified is a length-percentage; otherwise it stays a
+        // size keyword that layout resolves against the item's main size.
+        Act::Value(Value::CalcSize(k)) => match resolve_calc_size(k, &ctx) {
+            (lpa, SizeKeyword::None) => flex_basis_of(lpa),
+            (_, kw) => FlexBasis::Intrinsic(kw),
         },
+        Act::Value(Value::FlexBasis(None)) => FlexBasis::Content,
+        Act::Value(Value::FlexBasis(Some(v))) => flex_basis_of(resolve_lpa(v, &ctx)),
         Act::Value(_) => FlexBasis::Auto,
     };
     s.flex_wrap = match act(cascaded, Prop::FlexWrap) {

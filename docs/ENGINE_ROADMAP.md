@@ -514,8 +514,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `any` or a de-percentified percentage basis as `100%`; the linear calculations then interpolate
   and the result is a `calc-size()` in the non-`any` basis (or `any`). **Not supported:**
   transitions with a bounded or `round()`-like calculation or with `fit-content()` /
-  `stretch()` keyword values (discrete), `calc-size()` in `flex-basis`, in grid tracks and in
-  other length properties. Caps: nesting 8, the usual 16-level and 64-term calculation limits;
+  `stretch()` keyword values (discrete), `calc-size()` in grid tracks and in other length
+  properties. `flex-basis` accepts `calc-size()` (also in the `flex` shorthand): a row item resolves
+  it like a width, a column item uses its measured content size for a keyword basis. Caps: nesting 8, the usual 16-level and 64-term calculation limits;
   values clamp to ±1e7 px ([SECURITY_MODEL.md](SECURITY_MODEL.md)).
 - CSS keyframe animations and scroll-driven timelines (`lode_css::animation`, CSS Animations 1,
   CSS Scroll-driven Animations 1): **partial** (not inherited). The `animation-*` longhands and
