@@ -1369,9 +1369,9 @@ pub(crate) enum Value {
     BgPosAxis(Vec<SpecAxis>),
     /// A `vertical-align` keyword; a length or percentage is a [`Value::Lp`].
     VerticalAlign(VerticalAlign),
-    /// `content`: `None` for `normal` and `none`, else the concatenated strings (at most
-    /// [`MAX_CONTENT_BYTES`]).
-    Content(Option<Arc<[crate::ContentItem]>>),
+    /// `content`: `None` for `normal` and `none`, else the parsed item list (strings at most
+    /// [`MAX_CONTENT_BYTES`]); gradients and `image-set()` are resolved by the cascade.
+    Content(Option<Arc<[crate::content::SpecContentItem]>>),
     /// `counter-reset` / `counter-increment` / `counter-set`: empty for `none`.
     CounterOps(Vec<crate::CounterOp>),
     Quotes(crate::Quotes),

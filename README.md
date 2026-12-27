@@ -87,6 +87,14 @@ Last updated: 2026-12-27
 - CSS `if()` (CSS Values 5) also substitutes in generated `content` (`::before` / `::after`):
   its `style()`, `media()` and `supports()` conditions select a content list at computed-value
   time, keeping untyped `attr()` lazy and the existing branch, nesting and token caps.
+- Gradient images in generated content (CSS Generated Content 3 §2, CSS Images 3 §3):
+  `linear-gradient()`, `radial-gradient()`, `conic-gradient()` and their `repeating-` forms are
+  `content` items of `::before` / `::after` and of elements. Each is an inline replaced box sized
+  by the replaced-element rules (the default object size, 300 x 150 CSS px, when no size is
+  given), filled in its content box and clipped by `border-radius`; `currentcolor`,
+  `light-dark()` and zoomed lengths resolve at computed-value time under the existing
+  content-item, gradient-stop and paint caps. An element whose `content` is one gradient is
+  replaced by it; gradient items in `::marker` content are not painted.
 - Block containers apply `justify-items` to normal-flow block children whose `justify-self` is
   `auto`, and resolve `justify-self`'s `left`, `right`, `self-start` and `self-end` against the
   containing block's and item's directions (CSS Box Alignment 3 §6.1). A non-`stretch` effective

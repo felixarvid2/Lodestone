@@ -188,6 +188,7 @@ fn replaced_box(rect: Rect, image: Option<Arc<DecodedImage>>) -> LayoutBox {
         marker: None,
         replaced: Some(ReplacedContent {
             image,
+            gradient: None,
             canvas_size: None,
             control: None,
             density: 1.0,
@@ -237,6 +238,80 @@ fn a_broken_or_hidden_replaced_box_emits_no_image() {
     hidden.style.visibility = lode_css::Visibility::Hidden;
     assert!(build_display_list(&tree(hidden)).items.is_empty());
     let empty = replaced_box(r(5.0, 5.0, 0.0, 10.0), Some(halves(2, 2, RED, BLUE)));
+    assert!(build_display_list(&tree(empty)).items.is_empty());
+}
+
+fn linear_gradient() -> lode_css::Gradient {
+    lode_css::Gradient {
+        interpolation: None,
+        kind: lode_css::GradientKind::Linear(lode_css::GradientDirection::Angle(90.0)),
+        repeating: false,
+        items: vec![
+            lode_css::GradientItem::Stop {
+                color: Color::rgb(255, 0, 0),
+                position: None,
+            },
+            lode_css::GradientItem::Stop {
+                color: Color::rgb(0, 0, 255),
+                position: None,
+            },
+        ],
+    }
+}
+
+#[test]
+fn a_replaced_box_emits_a_gradient_item_in_its_content_box() {
+    let mut b = replaced_box(r(5.0, 5.0, 20.0, 10.0), None);
+    b.style.background_color = Color::rgb(0, 255, 0);
+    b.replaced.as_mut().unwrap().gradient = Some(Arc::new(linear_gradient()));
+    let list = build_display_list(&tree(b));
+    let kinds: Vec<&str> = list
+        .items
+        .iter()
+        .map(|i| match i {
+            DisplayItem::SolidRect { .. } => "rect",
+            DisplayItem::Gradient { .. } => "gradient",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(kinds, ["rect", "gradient"]);
+    let img = rasterize(&list, &FontContext::with_bundled_fonts(), 40, 30, 1.0);
+    let left = img.pixel(6, 10);
+    let right = img.pixel(23, 10);
+    assert!(left[0] > 200 && left[2] < 55, "{left:?}");
+    assert!(right[2] > 200 && right[0] < 55, "{right:?}");
+    assert_eq!(img.pixel(4, 10), WHITE);
+    assert_eq!(img.pixel(26, 10), WHITE);
+}
+
+#[test]
+fn a_replaced_gradient_is_clipped_by_border_radius_and_hidden_by_visibility() {
+    let mut b = replaced_box(r(5.0, 5.0, 20.0, 20.0), None);
+    b.replaced.as_mut().unwrap().gradient = Some(Arc::new(linear_gradient()));
+    let c = lode_css::CornerRadius {
+        horizontal: lode_css::LengthPercentage::Px(10.0),
+        vertical: lode_css::LengthPercentage::Px(10.0),
+    };
+    b.style.border_radius = lode_css::BorderRadius {
+        top_left: c.clone(),
+        top_right: c.clone(),
+        bottom_right: c.clone(),
+        bottom_left: c,
+    };
+    let list = build_display_list(&tree(b));
+    let Some(DisplayItem::Gradient { radii, .. }) = list.items.last() else {
+        panic!("{:?}", list.items);
+    };
+    assert!(!radii.is_zero());
+    let img = rasterize(&list, &FontContext::with_bundled_fonts(), 40, 30, 1.0);
+    assert_eq!(img.pixel(5, 5), WHITE);
+
+    let mut hidden = replaced_box(r(5.0, 5.0, 20.0, 20.0), None);
+    hidden.replaced.as_mut().unwrap().gradient = Some(Arc::new(linear_gradient()));
+    hidden.style.visibility = lode_css::Visibility::Hidden;
+    assert!(build_display_list(&tree(hidden)).items.is_empty());
+    let mut empty = replaced_box(r(5.0, 5.0, 0.0, 20.0), None);
+    empty.replaced.as_mut().unwrap().gradient = Some(Arc::new(linear_gradient()));
     assert!(build_display_list(&tree(empty)).items.is_empty());
 }
 

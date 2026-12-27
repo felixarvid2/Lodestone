@@ -3294,6 +3294,23 @@ fn paint_own(
             out.pop_group();
         }
     }
+    // A replaced element's gradient (`content: linear-gradient(...)`) fills the content box,
+    // above the background and border, like an image with no intrinsic dimensions.
+    if visible
+        && paints
+        && let Some(gradient) = b.replaced.as_ref().and_then(|r| r.gradient.as_ref())
+    {
+        let content = dims.content;
+        if content.width > 0.0 && content.height > 0.0 {
+            let radii = CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height)
+                .inset(dims.border)
+                .inset(dims.padding)
+                .scaled_to_fit(content.width, content.height);
+            if let Some(item) = replaced_gradient_item(gradient, content, radii) {
+                out.push(item, Extent::of_rect(content));
+            }
+        }
+    }
     // A replaced element's image fills the content box, above the background and border.
     if visible
         && paints
@@ -4251,6 +4268,37 @@ fn local_origin(origin: lode_css::BackgroundBox, area: Rect, d: &lode_layout::Di
         lode_css::BackgroundBox::BorderBox => area.expanded_by(d.border),
         lode_css::BackgroundBox::ContentBox => area.expanded_by(neg(d.padding)),
     }
+}
+
+/// The [`DisplayItem::Gradient`] of a replaced box showing a gradient image (`content:
+/// linear-gradient(...)`, CSS Generated Content 3 §2, CSS Images 3 §3): the gradient fills its
+/// content box `rect` (rounded by `radii`). A gradient has no intrinsic dimensions or ratio, so
+/// `object-fit` and `object-position` leave it filling the box. `None` when the box has no
+/// area.
+fn replaced_gradient_item(
+    g: &lode_css::Gradient,
+    rect: Rect,
+    radii: CornerRadii,
+) -> Option<DisplayItem> {
+    if !(rect.width > 0.0 && rect.height > 0.0) {
+        return None;
+    }
+    let r = gradient::resolve(g, rect.width, rect.height)?;
+    Some(DisplayItem::Gradient {
+        rect,
+        tile: rect,
+        tiling: Tiling {
+            step_x: rect.width,
+            step_y: rect.height,
+            repeat_x: false,
+            repeat_y: false,
+        },
+        radii,
+        shape: r.shape.translated(rect.x, rect.y),
+        repeat: r.repeat,
+        stops: r.stops,
+        fixed: false,
+    })
 }
 
 /// A gradient layer painted in `clip` (rounded by `radii`), placed in the positioning area

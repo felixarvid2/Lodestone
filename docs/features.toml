@@ -9,7 +9,7 @@
 #   unsupported - not implemented and not planned for the current milestone
 # `demo` names a page in .github/pages/demo/ that shows the feature, rendered by Lodestone in CI.
 
-updated = "2026-12-24"
+updated = "2026-12-27"
 
 [[category]]
 name = "HTML parsing"
@@ -113,7 +113,7 @@ note = "`:hover` and `:active` (the element under the pointer or being pressed, 
 [[category.feature]]
 name = "Pseudo-elements (`::before`, `::after`, `::marker`, `::first-letter`, `::first-line`, `::placeholder`, `::file-selector-button`)"
 status = "supported"
-note = "`::before` and `::after` with `content` of strings, counters, `attr()`, quotes, `if()` substitution and `url()` / `image-set()` images, each an inline image of its natural size (gradients are not supported, and the alternative text after `/` is dropped; `if()` selects its branch at computed-value time, see the `if()` entry); an element whose `content` is one image is replaced by it once it has loaded; `::marker` (color, font, white-space, text-transform, letter-spacing, content, custom properties, transitions and `display: none`, outside and inside); `::first-letter` of block containers (punctuation, `::before` text, nested blocks; `initial-letter` drop caps and `float` drop caps, see their entries); `::first-line` of block containers and their first block child (font, color, background-color, line-height, text-transform, spacing, text-decoration, text-shadow; a bigger font moves the break; gradient backgrounds with inline positioning, sizing and repeat, no separate vertical alignment of the line wrapper); `::selection` (color, background-color and inherited text-shadow overrides); `::placeholder` on text fields and `textarea` (first-line properties and opacity, with #757575 as the UA default. Layout geometry is ignored.); `::file-selector-button` on `<input type=file>` (every supported property cascaded from the input, including custom properties, with `:hover`, `:active`, `:focus`, `:focus-visible` and `:focus-within` after it matched on the input's state; the UA sheet keeps the default button look and disabled colours, `display: none` hides the button, other `display` values keep it an atomic inline box, and `getComputedStyle` reads it)"
+note = "`::before` and `::after` with `content` of strings, counters, `attr()`, quotes, `if()` substitution, `url()` / `image-set()` images and linear/radial/conic (repeating) gradients, each an inline image (a gradient uses the default 300 x 150 CSS px object size; the alternative text after `/` is dropped; `if()` selects its branch at computed-value time, see the `if()` entry); an element whose `content` is one image or gradient is replaced by it once an image has loaded (a gradient is there at once); `::marker` (color, font, white-space, text-transform, letter-spacing, content, custom properties, transitions and `display: none`, outside and inside; gradient content items are not painted); `::first-letter` of block containers (punctuation, `::before` text, nested blocks; `initial-letter` drop caps and `float` drop caps, see their entries); `::first-line` of block containers and their first block child (font, color, background-color, line-height, text-transform, spacing, text-decoration, text-shadow; a bigger font moves the break; gradient backgrounds with inline positioning, sizing and repeat, no separate vertical alignment of the line wrapper); `::selection` (color, background-color and inherited text-shadow overrides); `::placeholder` on text fields and `textarea` (first-line properties and opacity, with #757575 as the UA default. Layout geometry is ignored.); `::file-selector-button` on `<input type=file>` (every supported property cascaded from the input, including custom properties, with `:hover`, `:active`, `:focus`, `:focus-visible` and `:focus-within` after it matched on the input's state; the UA sheet keeps the default button look and disabled colours, `display: none` hides the button, other `display` values keep it an atomic inline box, and `getComputedStyle` reads it)"
 
 [[category]]
 name = "CSS cascade and values"
@@ -856,6 +856,12 @@ name = "Radial, conic and repeating gradients"
 status = "supported"
 note = "radial-gradient() (circle/ellipse, side/corner keywords or explicit sizes, at <position>), conic-gradient() (from, at, angle/percent stops) and repeating-linear/radial/conic-gradient() (a zero-length pattern paints the average colour); Calculated stops and hints preserve a percentage and up to two length units. Conic calculations take angles or percentages separately. An explicit color space and hue direction use the color-mix conversions in 32 steps per segment between resolved sRGB stops. The default is sRGB. Conic is painted per pixel (no anti-aliasing between hard stops); same layer, tile and background-* support and limits as linear"
 demo = "tables"
+
+[[category.feature]]
+name = "Gradient images in generated `content`"
+status = "supported"
+note = "linear-gradient(), radial-gradient(), conic-gradient() and the repeating forms are content items in ::before, ::after and on elements (CSS Generated Content 3 §2, CSS Images 3 §3): lengths, currentcolor and light-dark() resolve at computed-value time and scale with zoom; each is an inline replaced box of the default 300 x 150 CSS px object size or the element's own size, fills its content box and is clipped by border-radius (object-fit and object-position do not resize it); an element whose content is one gradient is replaced by it; gradient items in ::marker content are not painted. Caps: the existing 64 content items, 256 stops per gradient, calculation limits and paint gradient caps"
+demo = "paint"
 
 [[category.feature]]
 name = "`border-image` with gradient and image sources"

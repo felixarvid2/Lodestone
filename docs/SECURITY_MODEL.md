@@ -2,7 +2,7 @@
 
 ## Status
 
-Last updated: 2026-12-22
+Last updated: 2026-12-27
 
 - Current state: **not safe for general web browsing**.
 - The default engine runs in the host process. The Linux shell has an opt-in
@@ -881,6 +881,11 @@ In place or being built:
   charged to the match budget), its content is charged to the same 4 MiB `MAX_GENERATED_BYTES`
   budget (past it the marker keeps the default `list-style-type` marker) and only the allowed
   properties are cascaded, so a marker can add no box, size or paint beyond one text run per item.
+  Gradient images in `content` are bounded by the same gradient caps as backgrounds (at most
+  `MAX_GRADIENT_STOPS` 256 per gradient, with the calculation and nesting limits) and the 64
+  content items; each gradient is one replaced box painted once in its content box as one display
+  item, `zoom` scales its stop lengths and its default 300 x 150 CSS px natural size, and
+  `::marker` ignores gradient content items, so they add no marker paint.
   `::placeholder` adds one selector match per text field and `textarea` (charged to the same
   match budget), cascades only `color`, the font properties and `opacity` in one computed style
   per such control, and the placeholder text stays one text run capped by `MAX_LABEL_CHARS` (2000).

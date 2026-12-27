@@ -119,7 +119,6 @@ fn invalid_content_values_drop_the_declaration() {
         "counters(n, '.', default)",
         "attr()",
         "attr(ns|title)",
-        "linear-gradient(red, blue)",
         "open-quotes",
         "'a' none",
         "none 'a'",
@@ -398,6 +397,123 @@ fn content_mixes_images_and_text_and_takes_an_alternative_text() {
         "url(a.png), url(b.png)",
     ] {
         assert_eq!(content(invalid), None, "{invalid}");
+    }
+}
+
+#[test]
+fn content_gradients_are_computed_gradient_images() {
+    let (mut d, body) = skeleton();
+    let p = el(&mut d, body, "p", &[]);
+    let gradient = |value: &str| {
+        let css = format!("p{{font-size:10px;color:#123456}}p::before{{content:{value}}}");
+        let st = only(&d, &css);
+        let before = st.pseudo(p, PseudoElement::Before)?;
+        match before.content.as_deref() {
+            Some([ContentItem::Gradient(g)]) => Some(g.clone()),
+            _ => None,
+        }
+    };
+    let g = gradient("linear-gradient(to right, currentcolor 1em, blue 50%)").unwrap();
+    assert_eq!(g.kind, GradientKind::Linear(GradientDirection::Angle(90.0)));
+    assert_eq!(
+        g.items[0],
+        GradientItem::Stop {
+            color: Color::rgb(0x12, 0x34, 0x56),
+            position: Some(GradientPosition::Px(10.0)),
+        }
+    );
+    assert_eq!(
+        g.items[1],
+        GradientItem::Stop {
+            color: Color::rgb(0, 0, 255),
+            position: Some(GradientPosition::Percent(50.0)),
+        }
+    );
+    for value in [
+        "radial-gradient(circle, red, blue)",
+        "conic-gradient(red, blue)",
+        "repeating-linear-gradient(red, blue 10px)",
+        "repeating-radial-gradient(circle, red, blue)",
+        "repeating-conic-gradient(red, blue)",
+    ] {
+        assert!(gradient(value).is_some(), "{value}");
+    }
+    // The computed value serializes like a background gradient.
+    let st = only(
+        &d,
+        "p::before{content:linear-gradient(to right,red,blue 50%)}",
+    );
+    assert_eq!(
+        computed_property_value(
+            st.pseudo(p, PseudoElement::Before).unwrap(),
+            "content",
+            None
+        )
+        .as_deref(),
+        Some("linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255) 50%)")
+    );
+    // Mixed with text and images; the alternative text after `/` is dropped.
+    let st = only(
+        &d,
+        "p::before{content:'a' linear-gradient(red, blue) url(x.png) / 'alt'}",
+    );
+    let items = st
+        .pseudo(p, PseudoElement::Before)
+        .unwrap()
+        .content
+        .clone()
+        .unwrap();
+    assert_eq!(items.len(), 3);
+    assert!(matches!(items[1], ContentItem::Gradient(_)));
+    // An invalid gradient invalidates the declaration, and gradients are not alternative text.
+    for bad in [
+        "linear-gradient(red)",
+        "linear-gradient(red, blue) 1",
+        "linear-gradient(red, blue) / linear-gradient(blue, red)",
+    ] {
+        let css = format!("p::before{{content:'ok';content:{bad}}}");
+        assert_eq!(
+            content_of(&css, PseudoElement::Before).as_deref(),
+            Some("ok"),
+            "{bad}"
+        );
+    }
+    // Stops keep the gradient parser's cap.
+    let stops: Vec<&str> = vec!["red"; MAX_GRADIENT_STOPS + 1];
+    let many = format!("linear-gradient({})", stops.join(","));
+    let css = format!("p::before{{content:'ok';content:{many}}}");
+    assert_eq!(
+        content_of(&css, PseudoElement::Before).as_deref(),
+        Some("ok")
+    );
+    let stops: Vec<&str> = vec!["red"; MAX_GRADIENT_STOPS];
+    let most = format!("linear-gradient({})", stops.join(","));
+    let css = format!("p::before{{content:{most}}}");
+    let st = only(&d, &css);
+    assert!(
+        st.pseudo(p, PseudoElement::Before)
+            .and_then(|s| s.content.clone())
+            .is_some()
+    );
+    // `light-dark()` resolves against the used colour scheme like a background gradient.
+    let st = only(
+        &d,
+        "p{color-scheme:dark}p::before{content:linear-gradient(light-dark(red, blue), green)}",
+    );
+    match st
+        .pseudo(p, PseudoElement::Before)
+        .unwrap()
+        .content
+        .as_deref()
+    {
+        Some([ContentItem::Gradient(g)]) => assert_eq!(
+            g.items[0],
+            GradientItem::Stop {
+                color: Color::rgb(0, 0, 255),
+                position: None,
+            }
+        ),
+        _ => panic!("not a gradient"),
     }
 }
 

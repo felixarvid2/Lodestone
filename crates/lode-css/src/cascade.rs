@@ -5257,10 +5257,38 @@ fn compute_element_into(
             let items: Vec<crate::ContentItem> = items
                 .iter()
                 .map(|item| match item {
-                    crate::ContentItem::ImageSet(set) => {
+                    crate::content::SpecContentItem::Image(url) => {
+                        crate::ContentItem::Image(url.clone())
+                    }
+                    crate::content::SpecContentItem::ImageSet(set) => {
                         crate::ContentItem::ImageSet(select_image_set(set, ctx.dpr))
                     }
-                    other => other.clone(),
+                    crate::content::SpecContentItem::Gradient(g) => {
+                        crate::ContentItem::Gradient(Arc::new(g.compute(&ctx, s.color, dark)))
+                    }
+                    crate::content::SpecContentItem::Text(t) => crate::ContentItem::Text(t.clone()),
+                    crate::content::SpecContentItem::Counter { name, style } => {
+                        crate::ContentItem::Counter {
+                            name: name.clone(),
+                            style: style.clone(),
+                        }
+                    }
+                    crate::content::SpecContentItem::Counters {
+                        name,
+                        separator,
+                        style,
+                    } => crate::ContentItem::Counters {
+                        name: name.clone(),
+                        separator: separator.clone(),
+                        style: style.clone(),
+                    },
+                    crate::content::SpecContentItem::Attr(n) => crate::ContentItem::Attr(n.clone()),
+                    crate::content::SpecContentItem::OpenQuote => crate::ContentItem::OpenQuote,
+                    crate::content::SpecContentItem::CloseQuote => crate::ContentItem::CloseQuote,
+                    crate::content::SpecContentItem::NoOpenQuote => crate::ContentItem::NoOpenQuote,
+                    crate::content::SpecContentItem::NoCloseQuote => {
+                        crate::ContentItem::NoCloseQuote
+                    }
                 })
                 .collect();
             Arc::from(items)
