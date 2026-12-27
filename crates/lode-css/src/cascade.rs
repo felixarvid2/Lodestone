@@ -3694,6 +3694,12 @@ fn compute_element_into(
         Act::Value(Value::TextBoxEdge(v)) => *v,
         Act::Value(_) => parent.text_box_edge,
     };
+    s.line_fit_edge = match act(cascaded, Prop::LineFitEdge) {
+        Act::Inherit => parent.line_fit_edge,
+        Act::Initial => crate::LineFitEdge::Leading,
+        Act::Value(Value::LineFitEdge(v)) => *v,
+        Act::Value(_) => parent.line_fit_edge,
+    };
     (
         s.line_clamp,
         s.line_clamp_legacy,

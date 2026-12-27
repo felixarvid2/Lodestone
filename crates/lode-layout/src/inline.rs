@@ -787,6 +787,35 @@ pub(crate) fn edge_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -> (f
     (finite(x_height), finite(cap_height))
 }
 
+/// The ideographic em-box and ink edges of `style` in px above and below the baseline, for
+/// `text-box-edge` and `line-fit-edge` (CSS Inline Layout 3 §3.2). Uses the text system's
+/// metrics when it has them and they are within 0..=2 em, else the text ascent and descent
+/// as §A.2 suggests.
+pub(crate) fn ideographic_edges<T: TextSystem>(
+    text: &T,
+    style: &ComputedStyle,
+    m: &ItemFont,
+) -> ((f32, f32), (f32, f32)) {
+    let font = select_font(text, style);
+    let size = used_font_size(text, font, style);
+    let over = non_negative(finite(m.ascent));
+    let under = non_negative(finite(m.descent));
+    let clean = |v: f32, fallback: f32| {
+        if v.is_finite() && v >= 0.0 && v <= 2.0 * size {
+            v
+        } else {
+            fallback
+        }
+    };
+    match text.ideographic_metrics(font, size) {
+        Some(im) => (
+            (clean(im.over, over), clean(im.under, under)),
+            (clean(im.ink_over, over), clean(im.ink_under, under)),
+        ),
+        None => ((over, under), (over, under)),
+    }
+}
+
 /// Widths of the start and end edges (padding + border + margin on that side) of an inline element
 /// whose containing block is `cbw` wide. Auto margins are 0; a negative margin may make an edge
 /// negative.
