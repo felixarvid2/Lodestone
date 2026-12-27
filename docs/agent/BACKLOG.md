@@ -6233,12 +6233,29 @@ that grows past about 800 changed lines.
   only. Tests in `lode-css/tests/text_spacing.rs`, `lode-layout/src/tests/text_spacing.rs` and
   `lodestone/tests/text_spacing_trim.rs` (with a small in-memory test face carrying `halt`);
   roadmap, security model and feature note updated.
-- [ ] `calc-size()` in `flex-basis` and grid tracks
+- [x] `calc-size()` in `flex-basis` and grid tracks
   Accept `calc-size()` on `flex-basis` and in grid track sizes (CSS Box Sizing 4 §7), resolving
   the keyword bases and `size` in the flex and grid sizing algorithms under the existing
   calculation caps; keep `fit-content()`/`stretch()` keyword transitions documented as
   unsupported. Tests in `lode-css`, `lode-layout` and `lodestone`; update docs and the feature
   note.
+  Done: `flex-basis` accepts `calc-size()` with `content` as an extra basis keyword and
+  `flex-basis` / flex-item sizing resolve every keyword basis (`auto` as the main size or
+  content, automatic minimum on `min-*`, `stretch` as the available main size, `fit-content`
+  clamped to available space) and `size` in the flex sizing algorithm, including `width` /
+  `height` / `min-` / `max-` calc-size on flex items; grid track breadths (`grid-template-*`,
+  `grid-auto-*`, `minmax()` and repeats) accept `calc-size()`, resolve a definite basis once
+  to a fixed size, size an intrinsic basis as its keyword and apply its calculation to that
+  breadth's own contribution (base size for a `minmax()` minimum, growth limit for a maximum)
+  before tracks are maximized and flexible tracks expanded, and let a lone `auto` basis
+  stretch as `auto` before resolving at the final track size; percentages in the calculation
+  resolve against the container's definite axis size or 0, and a percentage basis of an
+  indefinite axis acts as `auto` until the axis is definite. Nested bases stay capped at 8
+  deep and calculations at the existing 16-level / 64-term caps. Tests in
+  `lode-css/tests/calc_size.rs`, `lode-layout` (`size_keywords`, `grid_tests`) and
+  `lodestone/tests/calc_size.rs`; roadmap, security model and feature note updated. Not
+  supported: `fit-content()` (as a function) as a `calc-size()` basis, `calc-size()` in other
+  length properties, and transitions with `fit-content()` / `stretch()` keyword values.
 - [ ] Gradient images in generated content
   Support `linear-gradient()`/`radial-gradient()`/`conic-gradient()` images in the `content`
   property (CSS Generated Content 3, CSS Images 3), painting them in the generated box with

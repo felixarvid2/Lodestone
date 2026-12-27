@@ -500,9 +500,24 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   layout (`lode_layout::block`): `auto` is the available width (or the content's block size), the
   intrinsic keywords the content measure, `fit-content` the clamp of the available space,
   `stretch` the available dimension less margins and edges; percentages in the calculation
-  resolve against the property's percentage basis and `size` against the basis. Flex, grid, table
-  and replaced boxes treat the keyword bases as `auto` / none (their own algorithms size them),
-  with `stretch` available on both axes in block layout. `interpolate-size: numeric-only | allow-keywords` is
+  resolve against the property's percentage basis and `size` against the basis. `flex-basis`
+  accepts `calc-size()` too, with `content` as an extra basis keyword: flex layout resolves
+  keyword bases (`auto` as the main size or content, `content` / `min-content` / `max-content`
+  as the content measure, `fit-content` clamped to the available space, `stretch` as the
+  available main size, and `auto` on `min-width` / `min-height` as the automatic minimum size)
+  and `size` in the flex sizing algorithm, also for `width` / `height` / `min-` / `max-`
+  calc-size on flex items. Grid track breadths (`grid-template-*`, `grid-auto-*`, `minmax()`
+  and repeats) accept `calc-size()`: a definite basis resolves once to a fixed size; an
+  intrinsic keyword basis sizes the track as that keyword and its calculation applies to that
+  breadth's own result (the base size for a `minmax()` minimum, the growth limit for a
+  maximum) before tracks are maximized and flexible tracks expanded, so free space and `fr`
+  distribution see the calculated size; a track whose single breadth is `calc-size()` with an
+  `auto` basis still acts as an `auto` track through stretching and resolves its calculation
+  at the final track size. A percentage basis of an indefinite axis acts as `auto` and
+  resolves when the axis becomes definite; percentages in the calculation are of the
+  container's definite axis size, or 0 when indefinite. Table and replaced boxes still treat
+  keyword bases as `auto` / none.
+  `interpolate-size: numeric-only | allow-keywords` is
   inherited, parsed, computed and serialized. Transitions (`lode_css::transition`, CSS Transitions
   1 / CSS Box Sizing 4 §7.2, §7.3) interpolate sizing values: a `<length-percentage>` and a sizing
   keyword (`auto`, `min-content`, `max-content`, `fit-content`, `stretch`) go
@@ -514,8 +529,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `any` or a de-percentified percentage basis as `100%`; the linear calculations then interpolate
   and the result is a `calc-size()` in the non-`any` basis (or `any`). **Not supported:**
   transitions with a bounded or `round()`-like calculation or with `fit-content()` /
-  `stretch()` keyword values (discrete), `calc-size()` in `flex-basis`, in grid tracks and in
-  other length properties. Caps: nesting 8, the usual 16-level and 64-term calculation limits;
+  `stretch()` keyword values (discrete), `calc-size()` in other length properties (margins,
+  padding, insets) and `fit-content()` (the function) as a `calc-size()` basis. Caps: nesting 8,
+  the usual 16-level and 64-term calculation limits;
   values clamp to ±1e7 px ([SECURITY_MODEL.md](SECURITY_MODEL.md)).
 - CSS keyframe animations and scroll-driven timelines (`lode_css::animation`, CSS Animations 1,
   CSS Scroll-driven Animations 1): **partial** (not inherited). The `animation-*` longhands and

@@ -972,7 +972,8 @@ impl Geometry {
             lode_css::CalcSizeBasis::Auto
             | lode_css::CalcSizeBasis::MinContent
             | lode_css::CalcSizeBasis::MaxContent
-            | lode_css::CalcSizeBasis::FitContent => content,
+            | lode_css::CalcSizeBasis::FitContent
+            | lode_css::CalcSizeBasis::Content => content,
             lode_css::CalcSizeBasis::Stretch => self.stretch_height().unwrap_or(content),
             // `any` is a definite size: the calculation cannot use `size`.
             lode_css::CalcSizeBasis::Any => 0.0,
@@ -2819,7 +2820,7 @@ fn calc_size_width(
     let basis = match &cs.basis {
         lode_css::CalcSizeBasis::Auto => avail.unwrap_or(c.max),
         lode_css::CalcSizeBasis::MinContent => c.min,
-        lode_css::CalcSizeBasis::MaxContent => c.max,
+        lode_css::CalcSizeBasis::MaxContent | lode_css::CalcSizeBasis::Content => c.max,
         lode_css::CalcSizeBasis::FitContent => avail.map_or(c.max, fit),
         // The available space already excludes margins and box edges.
         lode_css::CalcSizeBasis::Stretch => avail.map_or(c.max, non_negative),

@@ -1241,3 +1241,210 @@ fn abs_text_width(outer: f32, text: &str, f: impl FnOnce(&mut ComputedStyle)) ->
     let t = d.layout();
     get(&t, div).dimensions.content.width
 }
+
+// ---------- calc-size() in flex layout ----------
+
+use lode_css::{compute_styles, user_agent_stylesheet};
+use lode_dom::Attribute;
+
+fn flex_page(
+    container_style: &str,
+    item_style: &str,
+    text: Option<&str>,
+    child_style: &str,
+    viewport: Size,
+) -> (LayoutTree, NodeId) {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = d.create_element("html", vec![Attribute::new("style", "margin:0;padding:0")]);
+    d.append_child(root, html).unwrap();
+    let body = d.create_element("body", vec![Attribute::new("style", "margin:0;padding:0")]);
+    d.append_child(html, body).unwrap();
+    let container = d.create_element("div", vec![Attribute::new("style", container_style)]);
+    d.append_child(body, container).unwrap();
+    let item = d.create_element("div", vec![Attribute::new("style", item_style)]);
+    d.append_child(container, item).unwrap();
+    if let Some(text) = text {
+        let t = d.create_text(text);
+        d.append_child(item, t).unwrap();
+    } else if !child_style.is_empty() {
+        let child = d.create_element("div", vec![Attribute::new("style", child_style)]);
+        d.append_child(item, child).unwrap();
+    }
+    let styles = compute_styles(&d, &[user_agent_stylesheet()]);
+    let tree = layout_with(&d, &styles, &FakeText, viewport, None);
+    (tree, item)
+}
+
+const FLEX_VIEW: Size = Size {
+    width: 500.0,
+    height: 300.0,
+};
+
+#[test]
+fn flex_basis_calc_size_resolves_each_row_basis() {
+    let container = "display:flex;width:500px;height:100px;font-size:16px;line-height:1";
+    // The fake text gives "aa bbbb c" a 72px max-content and 32px min-content width.
+    let cases: &[(&str, f32)] = &[
+        ("calc-size(content, size)", 72.0),
+        ("calc-size(content, size * 2)", 144.0),
+        ("calc-size(auto, size)", 125.0),
+        ("calc-size(min-content, size / 2)", 16.0),
+        ("calc-size(max-content, size * 2)", 144.0),
+        ("calc-size(fit-content, size / 2)", 36.0),
+        ("calc-size(stretch, size / 2 - 10%)", 200.0),
+        ("calc-size(any, 100px + 10%)", 150.0),
+        ("calc-size(83px, size * 3)", 249.0),
+        (
+            "calc-size(calc-size(min-content, size * 2), size + 10px)",
+            74.0,
+        ),
+    ];
+    for (decl, want) in cases {
+        let item_style = format!("flex:0 0 {decl};width:125px;height:10px;min-width:0");
+        let (t, item) = flex_page(container, &item_style, Some("aa bbbb c"), "", FLEX_VIEW);
+        let got = get(&t, item).dimensions.content.width;
+        assert!(approx(got, *want), "{decl}: got {got}, want {want}");
+    }
+}
+
+#[test]
+fn flex_item_width_calc_size_uses_the_flex_basis() {
+    let container = "display:flex;width:500px;height:100px;font-size:16px;line-height:1";
+    let cases: &[(&str, f32)] = &[
+        ("width:calc-size(auto, size * 1.5)", 108.0),
+        ("width:calc-size(fit-content, size + 12px)", 84.0),
+        ("width:calc-size(max-content, size + 12px)", 84.0),
+    ];
+    for (width_decl, want) in cases {
+        let item_style = format!("flex:0 0 auto;height:10px;{width_decl}");
+        let (t, item) = flex_page(container, &item_style, Some("aa bbbb c"), "", FLEX_VIEW);
+        let got = get(&t, item).dimensions.content.width;
+        assert!(approx(got, *want), "{width_decl}: got {got}, want {want}");
+    }
+}
+
+#[test]
+fn flex_item_min_width_calc_size_auto_uses_the_automatic_minimum() {
+    let container = "display:flex;width:0;height:100px;font-size:16px;line-height:1";
+    // One 10-character word: 80px min-content and max-content width.
+    let cases: &[(&str, f32)] = &[
+        ("flex:0 0 0;min-width:calc-size(auto, size + 20px)", 100.0),
+        (
+            "flex:0 0 0;width:60px;min-width:calc-size(auto, size + 40px)",
+            100.0,
+        ),
+        (
+            "flex:0 0 0;width:90px;min-width:calc-size(auto, size * 2)",
+            160.0,
+        ),
+        (
+            "flex:0 0 0;overflow:hidden;min-width:calc-size(auto, size + 20px)",
+            20.0,
+        ),
+    ];
+    for (style, want) in cases {
+        let (t, item) = flex_page(container, style, Some("abcdefghij"), "", FLEX_VIEW);
+        let got = get(&t, item).dimensions.content.width;
+        assert!(approx(got, *want), "{style}: got {got}, want {want}");
+    }
+}
+
+#[test]
+fn flex_basis_calc_size_resolves_each_column_basis() {
+    let container =
+        "display:flex;flex-direction:column;width:100px;height:200px;font-size:16px;line-height:1";
+    // A 20px tall child gives the item a 20px content height.
+    let cases: &[(&str, &str, f32)] = &[
+        (
+            "flex:0 0 calc-size(content, size * 2 + 4px);height:50px",
+            "",
+            44.0,
+        ),
+        ("flex:0 0 calc-size(auto, size);height:50px", "", 50.0),
+        (
+            "flex:0 0 calc-size(auto, size * 1.6 + 23px);height:50px",
+            "",
+            103.0,
+        ),
+        (
+            "flex:0 0 calc-size(min-content, size * 3);height:50px",
+            "",
+            60.0,
+        ),
+        (
+            "flex:0 0 calc-size(stretch, size * 2 - 10%);height:50px",
+            "",
+            380.0,
+        ),
+        (
+            "flex:0 0 calc-size(max-content, 350%);height:50px",
+            "",
+            700.0,
+        ),
+        (
+            "flex:0 0 calc-size(calc-size(stretch, size / 2), size + 10px);height:50px",
+            "",
+            110.0,
+        ),
+        ("flex:0 0 auto;height:calc-size(auto, size * 3)", "", 60.0),
+        (
+            "flex:0 0 calc-size(auto, size * 7);height:calc-size(auto, size * 3)",
+            "",
+            420.0,
+        ),
+        (
+            "flex:0 0 calc-size(content, size * 7);height:321px",
+            "",
+            140.0,
+        ),
+        (
+            "flex:0 0 calc-size(content, size * 7);height:321px",
+            "height:20px",
+            140.0,
+        ),
+    ];
+    for (item_style, child_style, want) in cases {
+        let (t, item) = flex_page(
+            container,
+            item_style,
+            None,
+            if child_style.is_empty() {
+                "display:block;height:20px"
+            } else {
+                child_style
+            },
+            FLEX_VIEW,
+        );
+        let got = get(&t, item).dimensions.content.height;
+        assert!(approx(got, *want), "{item_style}: got {got}, want {want}");
+    }
+}
+
+#[test]
+fn flex_item_min_height_calc_size_auto_uses_the_automatic_minimum() {
+    let container =
+        "display:flex;flex-direction:column;width:100px;height:0;font-size:16px;line-height:1";
+    let cases: &[(&str, &str, f32)] = &[
+        (
+            "flex:0 0 0;min-height:calc-size(auto, size + 20px);width:20px",
+            "display:block;height:80px",
+            100.0,
+        ),
+        (
+            "flex:0 0 0;height:60px;min-height:calc-size(auto, size + 40px);width:20px",
+            "display:block;height:80px",
+            100.0,
+        ),
+        (
+            "flex:0 0 0;overflow:hidden;min-height:calc-size(auto, size + 20px);width:20px",
+            "display:block;height:80px",
+            20.0,
+        ),
+    ];
+    for (item_style, child_style, want) in cases {
+        let (t, item) = flex_page(container, item_style, None, child_style, FLEX_VIEW);
+        let got = get(&t, item).dimensions.content.height;
+        assert!(approx(got, *want), "{item_style}: got {got}, want {want}");
+    }
+}

@@ -224,7 +224,11 @@ and the rescaling of `font-size: math`.
 (`auto`, `min-content`, `max-content`, `fit-content`, `min-` / `max-` forms) and `calc-size()`
 values through `interpolate-size: allow-keywords` and checks the used width and height half
 way through, that the after-change `interpolate-size` is the one used, and that
-`numeric-only` keeps the discrete jump.
+`numeric-only` keeps the discrete jump. The same files (`calc_size.rs` in `lode-css`,
+`lodestone` and the `size_keywords` / `grid_tests` layout modules) check `calc-size()` on
+`flex-basis` (including the `content` basis and automatic minimum size) and on grid track
+breadths, their computed serialization, layout results (including `minmax()` breadths, `fr`
+distribution and indefinite-axis percentages) and hostile nesting.
 `an_edit_examines_only_the_restyled_transition_elements` checks through
 `Transitions::last_scanned` that an edit on a page with 300 transition elements examines only
 what the update restyled. `a_pump_that_starts_a_transition_lays_out_once` counts layouts

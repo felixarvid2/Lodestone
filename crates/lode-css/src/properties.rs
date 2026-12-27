@@ -969,6 +969,8 @@ pub(crate) enum SpecCalcSizeBasis {
     MaxContent,
     FitContent,
     Stretch,
+    /// `content`: the flex-basis content keyword (CSS Flexbox 1 §7.2.3).
+    Content,
     Any,
     Length(Lp),
     CalcSize(Box<SpecCalcSize>),
@@ -984,10 +986,22 @@ pub(crate) struct SpecCalcSize {
 /// Deepest nested `calc-size()` basis accepted in one value.
 const MAX_CALC_SIZE_DEPTH: usize = 8;
 
-/// `calc-size(<calc-size-basis>, <calc-sum>)`: the basis is an intrinsic size keyword, a
+/// The property context of a `calc-size()` value: which sizing keywords are allowed as its
+/// basis (CSS Box Sizing 4 §7: the keywords of the context where the function is used).
+#[derive(Copy, Clone)]
+pub(crate) enum CalcSizeContext {
+    /// `width`, `height` and their `min-` / `max-` forms.
+    Size,
+    /// `flex-basis`, which also allows `content`.
+    FlexBasis,
+    /// Grid track breadths.
+    Track,
+}
+
+/// `calc-size(<calc-size-basis>, <calc-sum>)`: the basis is a size keyword of the context, a
 /// nested `calc-size()` or a `<length-percentage>`; the calculation is a `<calc-sum>` in
 /// which `size` stands for the basis.
-fn parse_calc_size(toks: &[Token], depth: usize) -> Option<SpecCalcSize> {
+fn parse_calc_size(toks: &[Token], depth: usize, ctx: CalcSizeContext) -> Option<SpecCalcSize> {
     if depth > MAX_CALC_SIZE_DEPTH {
         return None;
     }
@@ -1009,7 +1023,7 @@ fn parse_calc_size(toks: &[Token], depth: usize) -> Option<SpecCalcSize> {
     let calc_toks = crate::custom::trim_whitespace(calc_toks);
     let basis = if matches!(basis_toks.first(), Some(Token::Function(n)) if n.eq_ignore_ascii_case("calc-size"))
     {
-        SpecCalcSizeBasis::CalcSize(Box::new(parse_calc_size(basis_toks, depth + 1)?))
+        SpecCalcSizeBasis::CalcSize(Box::new(parse_calc_size(basis_toks, depth + 1, ctx)?))
     } else if let [Token::Ident(i)] = basis_toks {
         match i.to_ascii_lowercase().as_str() {
             "auto" => SpecCalcSizeBasis::Auto,
@@ -1017,6 +1031,7 @@ fn parse_calc_size(toks: &[Token], depth: usize) -> Option<SpecCalcSize> {
             "max-content" => SpecCalcSizeBasis::MaxContent,
             "fit-content" => SpecCalcSizeBasis::FitContent,
             "stretch" => SpecCalcSizeBasis::Stretch,
+            "content" if matches!(ctx, CalcSizeContext::FlexBasis) => SpecCalcSizeBasis::Content,
             "any" => SpecCalcSizeBasis::Any,
             _ => SpecCalcSizeBasis::Length(parse_lp(basis_toks, false)?),
         }
@@ -1045,7 +1060,11 @@ fn parse_size(toks: &[Token], max: bool) -> Option<Value> {
     if let [Token::Function(name), ..] = toks
         && name.eq_ignore_ascii_case("calc-size")
     {
-        return Some(Value::CalcSize(Box::new(parse_calc_size(toks, 0)?)));
+        return Some(Value::CalcSize(Box::new(parse_calc_size(
+            toks,
+            0,
+            CalcSizeContext::Size,
+        )?)));
     }
     if let [Token::Ident(i)] = toks {
         let k = i.to_ascii_lowercase();
@@ -2257,6 +2276,8 @@ pub(crate) enum SpecBreadth {
     MinContent,
     MaxContent,
     Auto,
+    /// A `calc-size()` track breadth (CSS Box Sizing 4 §7).
+    CalcSize(Box<SpecCalcSize>),
 }
 
 /// A specified `grid-template-columns` / `-rows` value.
@@ -4218,6 +4239,15 @@ fn parse_fr(tok: &Token) -> Option<f32> {
 
 /// One `<track-breadth>` (`flexible` allows `<flex>`) or `<inflexible-breadth>`.
 fn parse_breadth(toks: &[Token], flexible: bool) -> Option<SpecBreadth> {
+    if let [Token::Function(name), ..] = toks
+        && name.eq_ignore_ascii_case("calc-size")
+    {
+        return Some(SpecBreadth::CalcSize(Box::new(parse_calc_size(
+            toks,
+            0,
+            CalcSizeContext::Track,
+        )?)));
+    }
     if let [t] = toks {
         if let Some(k) = kw(t) {
             return Some(match k.as_str() {
@@ -4279,15 +4309,27 @@ fn is_fixed_size(t: &SpecTrack) -> bool {
     matches!(t.min, SpecBreadth::Length(_)) || matches!(t.max, SpecBreadth::Length(_))
 }
 
+/// Whether a `calc-size()` breadth has a content-based keyword basis (`auto`, `min-content`,
+/// `max-content` or `fit-content`), including through nested bases.
+fn calc_size_is_content_sized(c: &SpecCalcSize) -> bool {
+    match &c.basis {
+        SpecCalcSizeBasis::Auto
+        | SpecCalcSizeBasis::MinContent
+        | SpecCalcSizeBasis::MaxContent
+        | SpecCalcSizeBasis::FitContent => true,
+        SpecCalcSizeBasis::CalcSize(inner) => calc_size_is_content_sized(inner),
+        _ => false,
+    }
+}
+
 /// A track of an auto repeat whose size the items' content gives (CSS Grid 3 §3.1.1): neither
 /// breadth is a length, percentage or flex, so the track has no definite size. Its size comes
 /// from its items (see `axis_template` in `lode-layout`).
 fn is_content_sized(t: &SpecTrack) -> bool {
-    let content = |b: &SpecBreadth| {
-        matches!(
-            b,
-            SpecBreadth::Auto | SpecBreadth::MinContent | SpecBreadth::MaxContent
-        )
+    let content = |b: &SpecBreadth| match b {
+        SpecBreadth::Auto | SpecBreadth::MinContent | SpecBreadth::MaxContent => true,
+        SpecBreadth::CalcSize(c) => calc_size_is_content_sized(c),
+        _ => false,
     };
     content(&t.min) && content(&t.max)
 }
@@ -5109,12 +5151,22 @@ fn justify_keyword(toks: &[Token]) -> Option<AlignItems> {
     }
 }
 
-/// `flex-basis`: `auto`, `content` (`None`), or a non-negative length-percentage.
+/// `flex-basis`: `auto`, `content` (`None`), a non-negative length-percentage or a
+/// `calc-size()` (whose basis may be `content`).
 fn parse_flex_basis(toks: &[Token]) -> Option<Value> {
     if let [t] = toks
         && kw(t).as_deref() == Some("content")
     {
         return Some(Value::FlexBasis(None));
+    }
+    if let [Token::Function(name), ..] = toks
+        && name.eq_ignore_ascii_case("calc-size")
+    {
+        return Some(Value::CalcSize(Box::new(parse_calc_size(
+            toks,
+            0,
+            CalcSizeContext::FlexBasis,
+        )?)));
     }
     if let Some(size @ Value::Size(_)) = parse_size(toks, false) {
         return Some(size);

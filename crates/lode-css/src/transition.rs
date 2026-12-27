@@ -2624,7 +2624,8 @@ fn prepare_calc_size(c: &CalcSize) -> Option<(PrepBasis, crate::calc::SCalc)> {
         | CalcSizeBasis::MinContent
         | CalcSizeBasis::MaxContent
         | CalcSizeBasis::FitContent
-        | CalcSizeBasis::Stretch => Some((PrepBasis::Basis(c.basis.clone()), c.calc.clone())),
+        | CalcSizeBasis::Stretch
+        | CalcSizeBasis::Content => Some((PrepBasis::Basis(c.basis.clone()), c.calc.clone())),
         CalcSizeBasis::CalcSize(inner) => {
             let (ib, ic) = prepare_calc_size(inner)?;
             Some((ib, substitute_calc(&c.calc, &ic)?))

@@ -53,6 +53,14 @@ Last updated: 2026-12-26
   `style` scoping counters and quotes to the subtree. Size containment from `contain` or
   `container-type` does not apply to non-atomic inline, internal table/ruby, table or cell
   boxes; atomic replaced inline boxes keep it.
+- `calc-size()` also works on `flex-basis` (with `content` as an extra basis) and on grid
+  track sizes (`grid-template-*`, `grid-auto-*`, `minmax()` and repeats): flex layout resolves
+  keyword bases against the item's main size, content measure, available space or automatic
+  minimum; in grid layout a definite basis resolves to a fixed size, an intrinsic basis sizes
+  the track as that keyword and applies its calculation to the breadth's own result (base size
+  for a `minmax()` minimum, growth limit for a maximum) before tracks are maximized and
+  flexible tracks expanded, while a lone `auto` basis stretches as `auto` before resolving at
+  the final track size.
 - CSS `zoom` (CSS Viewport 1 §4) scales layout used lengths and replaced, background and
   border-image natural sizes by the effective zoom; computed values stay unscaled, script CSSOM
   reports unscaled values (`getBoundingClientRect` uses the zoomed boxes and `currentCSSZoom`

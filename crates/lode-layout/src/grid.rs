@@ -1153,6 +1153,13 @@ pub(crate) struct AxisTemplate<'a> {
 fn repeat_size(t: &TrackSize, avail: f32) -> f64 {
     let breadth = |b: &TrackBreadth| match b {
         TrackBreadth::Length(lp) => Some(f64::from(resolve_lp(lp, avail))),
+        TrackBreadth::CalcSize(c) => {
+            let mut percent_auto = false;
+            match classify_calc_size(c, Some(avail), &mut percent_auto) {
+                CalcSizeKind::Definite(v) => Some(f64::from(v)),
+                _ => None,
+            }
+        }
         _ => None,
     };
     breadth(&t.max).or(breadth(&t.min)).unwrap_or(0.0).max(0.0)
@@ -1161,7 +1168,22 @@ fn repeat_size(t: &TrackSize, avail: f32) -> f64 {
 /// Whether a track has a definite size (§7.2.3.2): a length or percentage (a flex track never
 /// reaches an auto repeat, see `lode-css`).
 fn is_definite(t: &TrackSize) -> bool {
-    matches!(t.max, TrackBreadth::Length(_)) || matches!(t.min, TrackBreadth::Length(_))
+    let one = |b: &TrackBreadth| match b {
+        TrackBreadth::Length(_) => true,
+        TrackBreadth::CalcSize(c) => calc_size_has_definite_basis(c),
+        _ => false,
+    };
+    one(&t.max) || one(&t.min)
+}
+
+/// Whether a `calc-size()` breadth's basis is independent of the track's intrinsic size (a
+/// length, percentage, `any` or a nested basis that is).
+fn calc_size_has_definite_basis(cs: &lode_css::CalcSize) -> bool {
+    match &cs.basis {
+        lode_css::CalcSizeBasis::Length(_) | lode_css::CalcSizeBasis::Any => true,
+        lode_css::CalcSizeBasis::CalcSize(inner) => calc_size_has_definite_basis(inner),
+        _ => false,
+    }
 }
 
 /// CSS Grid 3 §3.1.1: the size each track of an auto repeat with content-sized tracks counts
@@ -1538,38 +1560,163 @@ pub(crate) enum Space {
     MaxContent,
 }
 
-fn fun_of(b: &TrackBreadth, avail: Option<f32>, percent_auto: &mut bool, min: bool) -> Fun {
-    match *b {
-        TrackBreadth::Length(LengthPercentage::Px(p)) => Fun::Fixed(non_negative(p)),
-        TrackBreadth::Length(ref lp) => match avail {
-            Some(a) => Fun::Fixed(resolve_lp(lp, a)),
-            None => {
-                *percent_auto = true;
-                Fun::Auto
-            }
-        },
-        TrackBreadth::Fr(f) if !min => Fun::Flex(non_negative(f)),
-        TrackBreadth::Fr(_) | TrackBreadth::Auto => Fun::Auto,
-        TrackBreadth::MinContent => Fun::MinContent,
-        TrackBreadth::MaxContent | TrackBreadth::FitContent(_) => Fun::MaxContent,
+/// The basis of a `calc-size()` at the bottom of its nested bases.
+fn calc_size_innermost_basis(cs: &lode_css::CalcSize) -> &lode_css::CalcSizeBasis {
+    match &cs.basis {
+        lode_css::CalcSizeBasis::CalcSize(inner) => calc_size_innermost_basis(inner),
+        other => other,
     }
 }
 
+/// A `calc-size()` breadth's basis classification (CSS Box Sizing 4 §7.1).
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum CalcSizeKind {
+    /// The basis is independent of the track's content and resolves now, with its whole
+    /// calculation chain applied.
+    Definite(f32),
+    /// A percentage basis on an indefinite axis: it acts as `auto` and is re-resolved when
+    /// the axis becomes definite (`percent_auto` is set).
+    IndefinitePercent,
+    /// An intrinsic keyword basis: its sizing function gives the basis size and the pending
+    /// calculation chain applies to that size.
+    Intrinsic,
+}
+
+/// Classifies a `calc-size()` track breadth. A definite basis (a length, `any`, `stretch` on
+/// a definite axis, a nested definite basis, or a percentage of a definite axis) resolves its
+/// whole calculation chain now; an intrinsic basis keeps it.
+fn classify_calc_size(
+    cs: &lode_css::CalcSize,
+    avail: Option<f32>,
+    percent_auto: &mut bool,
+) -> CalcSizeKind {
+    let base = avail.unwrap_or(0.0);
+    let apply = |size: f32, base: f32| {
+        let v = cs.resolve(Some(base), size).unwrap_or(size);
+        CalcSizeKind::Definite(non_negative(finite(v)))
+    };
+    match &cs.basis {
+        // `any` cannot use `size`; its calculation resolves against a zero basis.
+        lode_css::CalcSizeBasis::Any => apply(0.0, base),
+        lode_css::CalcSizeBasis::Length(LengthPercentage::Px(p)) => apply(non_negative(*p), base),
+        lode_css::CalcSizeBasis::Length(lp) => match avail {
+            Some(a) => apply(resolve_lp(lp, a), a),
+            None => {
+                *percent_auto = true;
+                CalcSizeKind::IndefinitePercent
+            }
+        },
+        lode_css::CalcSizeBasis::Stretch => match avail {
+            Some(a) => apply(non_negative(a), a),
+            None => CalcSizeKind::Intrinsic,
+        },
+        lode_css::CalcSizeBasis::CalcSize(inner) => {
+            match classify_calc_size(inner, avail, percent_auto) {
+                CalcSizeKind::Definite(size) => apply(size, base),
+                other => other,
+            }
+        }
+        _ => CalcSizeKind::Intrinsic,
+    }
+}
+
+/// The sizing function a `calc-size()` intrinsic keyword basis acts as: its keyword's
+/// function. `auto`, `content` and `stretch` on an indefinite axis size from content.
+fn calc_size_basis_fun(basis: &lode_css::CalcSizeBasis) -> Fun {
+    match basis {
+        lode_css::CalcSizeBasis::MinContent => Fun::MinContent,
+        lode_css::CalcSizeBasis::MaxContent | lode_css::CalcSizeBasis::FitContent => {
+            Fun::MaxContent
+        }
+        _ => Fun::Auto,
+    }
+}
+
+/// The nested `calc-size()` calculations of one breadth, innermost first.
+type CalcChain = Vec<Arc<lode_css::CalcSize>>;
+
+/// The sizing function and pending calculation chain of a `calc-size()` breadth. The flag is
+/// true for an `auto` basis, whose track stretches as `auto` before the chain resolves at its
+/// final used size.
+fn calc_size_sizing(
+    cs: &Arc<lode_css::CalcSize>,
+    avail: Option<f32>,
+    percent_auto: &mut bool,
+) -> (Fun, CalcChain, bool) {
+    match classify_calc_size(cs, avail, percent_auto) {
+        CalcSizeKind::Definite(v) => (Fun::Fixed(v), Vec::new(), false),
+        CalcSizeKind::IndefinitePercent => (Fun::Auto, Vec::new(), false),
+        CalcSizeKind::Intrinsic => {
+            let basis = calc_size_innermost_basis(cs);
+            let mut chain = Vec::new();
+            calc_size_chain(cs, &mut chain);
+            let deferred = matches!(basis, lode_css::CalcSizeBasis::Auto);
+            (calc_size_basis_fun(basis), chain, deferred)
+        }
+    }
+}
+
+/// A plain `<track-breadth>` or a `calc-size()` one as its basis sizing function and the
+/// calculation chain still to apply to the size that basis produces.
+fn breadth_sizing(
+    b: &TrackBreadth,
+    avail: Option<f32>,
+    percent_auto: &mut bool,
+    min: bool,
+) -> (Fun, CalcChain) {
+    match *b {
+        TrackBreadth::Length(LengthPercentage::Px(p)) => (Fun::Fixed(non_negative(p)), Vec::new()),
+        TrackBreadth::Length(ref lp) => match avail {
+            Some(a) => (Fun::Fixed(resolve_lp(lp, a)), Vec::new()),
+            None => {
+                *percent_auto = true;
+                (Fun::Auto, Vec::new())
+            }
+        },
+        TrackBreadth::Fr(f) if !min => (Fun::Flex(non_negative(f)), Vec::new()),
+        TrackBreadth::Fr(_) | TrackBreadth::Auto => (Fun::Auto, Vec::new()),
+        TrackBreadth::MinContent => (Fun::MinContent, Vec::new()),
+        TrackBreadth::MaxContent | TrackBreadth::FitContent(_) => (Fun::MaxContent, Vec::new()),
+        TrackBreadth::CalcSize(ref cs) => match classify_calc_size(cs, avail, percent_auto) {
+            CalcSizeKind::Definite(v) => (Fun::Fixed(v), Vec::new()),
+            CalcSizeKind::IndefinitePercent => (Fun::Auto, Vec::new()),
+            CalcSizeKind::Intrinsic => {
+                let mut chain = Vec::new();
+                calc_size_chain(cs, &mut chain);
+                (calc_size_basis_fun(calc_size_innermost_basis(cs)), chain)
+            }
+        },
+    }
+}
+
+/// Whether a `calc-size()` track breadth has a `fit-content` basis, whose track is capped by
+/// the available space.
+fn calc_size_is_fit_content(cs: &lode_css::CalcSize) -> bool {
+    matches!(
+        calc_size_innermost_basis(cs),
+        lode_css::CalcSizeBasis::FitContent
+    )
+}
+
+/// The `calc-size()` calculations of one track still to apply: to its base size or growth
+/// limit after intrinsic sizing (before tracks are maximized and flexible tracks expanded), or
+/// to its final used size (an `auto` basis stretches first).
+#[derive(Default)]
+struct CalcPlan {
+    base: CalcChain,
+    limit: CalcChain,
+    final_size: CalcChain,
+}
+
 /// §11.4: the initial base sizes and growth limits. The flag says whether a percentage met an
-/// indefinite size and was treated as `auto`.
-fn init_tracks(defs: &[TrackSize], avail: Option<f32>) -> (Vec<Trk>, bool) {
+/// indefinite size and was treated as `auto`. Each track also gets the `calc-size()`
+/// calculations that apply to its base, its growth limit, or its final size.
+fn init_tracks(defs: &[TrackSize], avail: Option<f32>) -> (Vec<Trk>, bool, Vec<CalcPlan>) {
     let mut percent_auto = false;
+    let mut plans = Vec::with_capacity(defs.len());
     let tracks = defs
         .iter()
         .map(|d| {
-            let min = fun_of(&d.min, avail, &mut percent_auto, true);
-            let max = fun_of(&d.max, avail, &mut percent_auto, false);
-            let base = if let Fun::Fixed(v) = min { v } else { 0.0 };
-            let limit = if let Fun::Fixed(v) = max {
-                v.max(base)
-            } else {
-                f32::INFINITY
-            };
             // The automatic minimum can exceed the fit-content maximum.
             // Revisit a percentage cap when the axis becomes definite.
             let fit_cap = match &d.max {
@@ -1581,8 +1728,45 @@ fn init_tracks(defs: &[TrackSize], avail: Option<f32>) -> (Vec<Trk>, bool) {
                         f32::INFINITY
                     }
                 },
+                TrackBreadth::CalcSize(c) if calc_size_is_fit_content(c) => match avail {
+                    Some(a) => non_negative(a),
+                    None => {
+                        percent_auto = true;
+                        f32::INFINITY
+                    }
+                },
                 _ => f32::INFINITY,
             };
+            let mut plan = CalcPlan::default();
+            // A lone `calc-size()` breadth is both sizing functions of its track, so its basis
+            // and chain apply to that one function, not twice to the track.
+            let lone = match (&d.min, &d.max) {
+                (TrackBreadth::CalcSize(a), TrackBreadth::CalcSize(b)) if a == b => Some(a),
+                _ => None,
+            };
+            let (min, max) = if let Some(c) = lone {
+                let (fun, chain, deferred) = calc_size_sizing(c, avail, &mut percent_auto);
+                if deferred {
+                    plan.final_size = chain;
+                } else {
+                    plan.base = chain.clone();
+                    plan.limit = chain;
+                }
+                (fun, fun)
+            } else {
+                let (min, min_chain) = breadth_sizing(&d.min, avail, &mut percent_auto, true);
+                let (max, max_chain) = breadth_sizing(&d.max, avail, &mut percent_auto, false);
+                plan.base = min_chain;
+                plan.limit = max_chain;
+                (min, max)
+            };
+            let base = if let Fun::Fixed(v) = min { v } else { 0.0 };
+            let limit = if let Fun::Fixed(v) = max {
+                v.max(base)
+            } else {
+                f32::INFINITY
+            };
+            plans.push(plan);
             Trk {
                 fit_cap,
                 min,
@@ -1593,7 +1777,7 @@ fn init_tracks(defs: &[TrackSize], avail: Option<f32>) -> (Vec<Trk>, bool) {
             }
         })
         .collect();
-    (tracks, percent_auto)
+    (tracks, percent_auto, plans)
 }
 
 /// The minimum contribution of `it` (§6.6): the automatic minimum size only for an item that
@@ -2067,13 +2251,63 @@ pub(crate) fn size_tracks(
         Space::Definite(a) => Some(a),
         _ => None,
     };
-    let (mut tracks, percent_auto) = init_tracks(defs, avail);
+    let (mut tracks, percent_auto, plans) = init_tracks(defs, avail);
     resolve_intrinsic(&mut tracks, items, gap, work);
+    apply_calc_chains(&mut tracks, &plans, avail);
     finish_tracks(&mut tracks, items, gap, space, stretch, work);
-    (
-        tracks.iter().map(|t| non_negative(t.base)).collect(),
-        percent_auto,
-    )
+    let mut sizes: Vec<f32> = tracks.iter().map(|t| non_negative(t.base)).collect();
+    apply_final_calc(&mut sizes, &plans, avail);
+    (sizes, percent_auto)
+}
+
+/// Appends the nested `calc-size()` calculations of `cs` from the innermost outwards.
+fn calc_size_chain(cs: &Arc<lode_css::CalcSize>, out: &mut CalcChain) {
+    if let lode_css::CalcSizeBasis::CalcSize(inner) = &cs.basis {
+        calc_size_chain(inner, out);
+    }
+    out.push(cs.clone());
+}
+
+/// Applies a chain of `calc-size()` calculations to a track size, with `size` standing for the
+/// running result; percentages resolve against the grid container's definite size along the
+/// axis, or 0 when it is indefinite (CSS Box Sizing 4 §7.1).
+fn apply_calc_chain(chain: &[Arc<lode_css::CalcSize>], size: f32, avail: Option<f32>) -> f32 {
+    let base = Some(avail.unwrap_or(0.0));
+    let mut v = size;
+    for cs in chain {
+        v = cs.resolve(base, v).unwrap_or(v);
+        v = finite(v);
+    }
+    non_negative(v)
+}
+
+/// Applies each track breadth's pending `calc-size()` calculations to the base size or growth
+/// limit it belongs to, before tracks are maximized and flexible tracks expanded (CSS Box
+/// Sizing 4 §7.1).
+fn apply_calc_chains(tracks: &mut [Trk], plans: &[CalcPlan], avail: Option<f32>) {
+    for (t, plan) in tracks.iter_mut().zip(plans) {
+        if plan.base.is_empty() && plan.limit.is_empty() {
+            continue;
+        }
+        if !plan.base.is_empty() {
+            t.base = apply_calc_chain(&plan.base, t.base, avail);
+        }
+        // An unresolved (infinite) growth limit has no size for `calc-size()` to work on.
+        if !plan.limit.is_empty() && t.limit.is_finite() {
+            t.limit = apply_calc_chain(&plan.limit, t.limit, avail);
+        }
+        t.limit = t.limit.max(t.base);
+    }
+}
+
+/// Resolves a `calc-size()` with an `auto` basis on the track's final used size: the track
+/// sized and stretched as `auto` first (CSS Box Sizing 4 §7.1).
+fn apply_final_calc(sizes: &mut [f32], plans: &[CalcPlan], avail: Option<f32>) {
+    for (size, plan) in sizes.iter_mut().zip(plans) {
+        if !plan.final_size.is_empty() {
+            *size = apply_calc_chain(&plan.final_size, *size, avail);
+        }
+    }
 }
 
 /// Offsets of the tracks from the start of the first one, and the total size.

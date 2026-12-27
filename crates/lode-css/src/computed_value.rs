@@ -1096,6 +1096,7 @@ fn calc_size_basis_text(b: &crate::CalcSizeBasis) -> String {
         crate::CalcSizeBasis::MaxContent => "max-content".into(),
         crate::CalcSizeBasis::FitContent => "fit-content".into(),
         crate::CalcSizeBasis::Stretch => "stretch".into(),
+        crate::CalcSizeBasis::Content => "content".into(),
         crate::CalcSizeBasis::Any => "any".into(),
         crate::CalcSizeBasis::Length(v) => lp(v.clone()),
         crate::CalcSizeBasis::CalcSize(c) => calc_size_text(c),

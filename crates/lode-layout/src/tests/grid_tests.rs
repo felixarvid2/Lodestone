@@ -1865,3 +1865,218 @@ fn nested_stretching_grids_are_bounded() {
     });
     assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
 }
+
+// ---------- calc-size() grid tracks ----------
+
+use lode_css::{compute_styles, user_agent_stylesheet};
+use lode_dom::Attribute;
+
+fn grid_css_page(
+    grid_style: &str,
+    items: &[&str],
+    viewport: Size,
+) -> (LayoutTree, NodeId, Vec<NodeId>) {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = d.create_element("html", vec![Attribute::new("style", "margin:0;padding:0")]);
+    d.append_child(root, html).unwrap();
+    let body = d.create_element("body", vec![Attribute::new("style", "margin:0;padding:0")]);
+    d.append_child(html, body).unwrap();
+    let grid = d.create_element("div", vec![Attribute::new("style", grid_style)]);
+    d.append_child(body, grid).unwrap();
+    let mut ids = Vec::new();
+    for &style in items {
+        let item = d.create_element("div", vec![Attribute::new("style", style)]);
+        d.append_child(grid, item).unwrap();
+        ids.push(item);
+    }
+    let styles = compute_styles(&d, &[user_agent_stylesheet()]);
+    let tree = layout_with(&d, &styles, &FakeText, viewport, None);
+    (tree, grid, ids)
+}
+
+const GRID_VIEW: Size = Size {
+    width: 400.0,
+    height: 400.0,
+};
+
+#[test]
+fn calc_size_grid_tracks_resolve_their_basis() {
+    // Two columns, so the x of the second item reveals the first track's size.
+    let cases: &[(&str, usize, f32)] = &[
+        (
+            "display:grid;width:400px;height:100px;\
+             grid-template-columns:calc-size(max-content, size * 0.5) 100px",
+            1,
+            50.0,
+        ),
+        (
+            "display:grid;width:400px;height:100px;\
+             grid-template-columns:calc-size(calc-size(max-content, size / 2), size + 10px) 100px",
+            1,
+            60.0,
+        ),
+        (
+            "display:grid;width:400px;height:100px;\
+             grid-template-columns:calc-size(max-content, size + 10%) 100px",
+            1,
+            140.0,
+        ),
+        (
+            "display:grid;width:400px;height:100px;\
+             grid-template-columns:calc-size(stretch, size / 2) 100px",
+            1,
+            200.0,
+        ),
+        (
+            "display:grid;width:400px;height:100px;\
+             grid-template-columns:calc-size(100px, size + 50px) 10px",
+            1,
+            150.0,
+        ),
+        (
+            "display:grid;width:400px;height:100px;\
+             grid-template-columns:calc-size(any, 120px) 10px",
+            1,
+            120.0,
+        ),
+    ];
+    for (grid_style, which, want) in cases {
+        let (t, _, items) = grid_css_page(
+            grid_style,
+            &["width:100px;height:10px", "width:10px;height:10px"],
+            GRID_VIEW,
+        );
+        let got = bb(&t, items[*which]).x;
+        assert!(approx(got, *want), "{grid_style}: x {got}, want {want}");
+    }
+}
+
+#[test]
+fn calc_size_grid_min_content_track_adds_to_its_min_content_size() {
+    let (t, _, items) = grid_css_page(
+        "display:grid;width:400px;height:100px;\
+         grid-template-columns:100px calc-size(min-content, size + 20px) 10px",
+        &[
+            "width:100px;height:10px",
+            "width:50px;height:10px",
+            "width:10px;height:10px",
+        ],
+        GRID_VIEW,
+    );
+    // Track 1 = 100px, track 2 = min-content 50px + 20px; item 3 starts after both.
+    assert!(approx(bb(&t, items[2]).x, 170.0));
+}
+
+#[test]
+fn calc_size_grid_auto_track_acts_as_auto_then_resolves() {
+    // An `auto` track stretches to fill the container (300px), then `size / 2` halves it.
+    let (t, _, items) = grid_css_page(
+        "display:grid;width:400px;height:100px;\
+         grid-template-columns:calc-size(auto, size / 2) 100px",
+        &["width:100px;height:10px", "width:10px;height:10px"],
+        GRID_VIEW,
+    );
+    assert!(approx(bb(&t, items[1]).x, 150.0));
+}
+
+#[test]
+fn calc_size_grid_rows_and_auto_tracks() {
+    let (t, _, items) = grid_css_page(
+        "display:grid;width:100px;height:100px;\
+         grid-template-rows:calc-size(max-content, size * 2) 10px",
+        &["width:10px;height:20px", "width:10px;height:10px"],
+        GRID_VIEW,
+    );
+    assert!(approx(bb(&t, items[1]).y, 40.0));
+    let (t, _, items) = grid_css_page(
+        "display:grid;width:400px;height:100px;grid-template-columns:50px;\
+         grid-auto-columns:calc-size(max-content, size * 0.5)",
+        &[
+            "grid-column:2;width:100px;height:10px",
+            "grid-column:3;width:10px;height:10px",
+        ],
+        GRID_VIEW,
+    );
+    // Implicit column 2 is half of its item's 100px max-content contribution.
+    assert!(approx(bb(&t, items[1]).x, 100.0));
+}
+
+#[test]
+fn calc_size_grid_definite_basis_applies_its_calculation_once() {
+    // A bounded basis keeps the `calc-size()` in layout with a definite basis once the axis is
+    // definite: `min(10%, 20px)` is 20px in the 400px container, then `size + 5px` is 25px.
+    // The chain must not be applied a second time (30px).
+    for decl in [
+        "calc-size(min(10%, 20px), size + 5px)",
+        "calc-size(calc-size(100px, min(10%, 20px)), size + 5px)",
+    ] {
+        let (t, _, items) = grid_css_page(
+            &format!("display:grid;width:400px;height:100px;grid-template-columns:{decl} 10px"),
+            &["width:100px;height:10px", "width:10px;height:10px"],
+            GRID_VIEW,
+        );
+        let got = bb(&t, items[1]).x;
+        assert!(approx(got, 25.0), "{decl}: x {got}, want 25");
+    }
+}
+
+#[test]
+fn calc_size_grid_percentage_basis_is_resolved_when_the_axis_is_definite() {
+    // In an auto-height grid a percentage row basis acts as auto while the height is found
+    // (40px content, plus the 10px second row: 50px), then resolves against that height:
+    // `max(25px, 10px) + 5px = 30px`. It must not first add 5px to the 40px content size.
+    let (t, _, items) = grid_css_page(
+        "display:grid;width:100px;\
+         grid-template-rows:calc-size(50%, max(size, 10px) + 5px) 10px",
+        &["width:10px;height:40px", "width:10px;height:10px"],
+        GRID_VIEW,
+    );
+    let got = bb(&t, items[1]).y;
+    assert!(approx(got, 30.0), "y {got}, want 30");
+}
+
+#[test]
+fn calc_size_grid_minmax_breadths_apply_to_their_own_side() {
+    // The min breadth's calculation halves the min-content base (100px -> 50px), and the
+    // 200px growth limit still lets free space maximize the track to 200px.
+    let (t, _, items) = grid_css_page(
+        "display:grid;width:400px;height:100px;\
+         grid-template-columns:minmax(calc-size(min-content, size / 2), 200px) 100px",
+        &["width:100px;height:10px", "width:10px;height:10px"],
+        GRID_VIEW,
+    );
+    assert!(approx(bb(&t, items[1]).x, 200.0));
+    // Conversely the max breadth's calculation caps growth: with no free space the 50px base
+    // stays 50px, not halved to 25px.
+    let (t, _, items) = grid_css_page(
+        "display:grid;width:150px;height:100px;\
+         grid-template-columns:minmax(50px, calc-size(max-content, size / 2)) 100px",
+        &["width:200px;height:10px", "width:10px;height:10px"],
+        GRID_VIEW,
+    );
+    assert!(approx(bb(&t, items[1]).x, 50.0));
+    // Two different breadths each apply their own calculation once to their own side:
+    // base 100px + 10px = 110px and limit 100px + 10px = 110px (not 120px).
+    let (t, _, items) = grid_css_page(
+        "display:grid;width:400px;height:100px;\
+         grid-template-columns:minmax(calc-size(min-content, size + 10px), \
+         calc-size(max-content, size + 10px)) 100px",
+        &["width:100px;height:10px", "width:10px;height:10px"],
+        GRID_VIEW,
+    );
+    assert!(approx(bb(&t, items[1]).x, 110.0));
+}
+
+#[test]
+fn calc_size_grid_flexible_tracks_see_the_calculated_size() {
+    // `calc-size(max-content, size * 2)` is 200px before flexible tracks expand, so the 1fr
+    // track gets the remaining 200px of the 400px container (not 300px with 100px left over).
+    let (t, _, items) = grid_css_page(
+        "display:grid;width:400px;height:100px;\
+         grid-template-columns:calc-size(max-content, size * 2) 1fr",
+        &["width:100px;height:10px", "width:10px;height:10px"],
+        GRID_VIEW,
+    );
+    assert!(approx(bb(&t, items[1]).x, 200.0));
+}

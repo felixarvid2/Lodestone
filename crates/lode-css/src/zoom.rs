@@ -365,8 +365,10 @@ fn scale_calc_size(c: &mut CalcSize, z: f32) {
 
 fn scale_track(t: &mut TrackSize, z: f32) {
     for b in [&mut t.min, &mut t.max] {
-        if let TrackBreadth::Length(l) | TrackBreadth::FitContent(l) = b {
-            scale_lp(l, z);
+        match b {
+            TrackBreadth::Length(l) | TrackBreadth::FitContent(l) => scale_lp(l, z),
+            TrackBreadth::CalcSize(c) => scale_calc_size(Arc::make_mut(c), z),
+            _ => {}
         }
     }
 }

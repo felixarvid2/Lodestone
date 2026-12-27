@@ -544,3 +544,52 @@ fn intrinsic_fallback_height_in_item_and_positioned_layout() {
         }
     }
 }
+
+// ---------- flex-basis and grid tracks ----------
+
+#[test]
+fn flex_basis_calc_size_is_used_in_flex_layout() {
+    // `stretch` is the 400px flex container, 10% is 40px: 400 / 2 - 40 = 160.
+    let frame = render(
+        "<!doctype html><style>body{margin:0;background:#fff}\
+         .f{display:flex;width:400px}\
+         .i{background:red;height:10px;flex:0 0 calc-size(stretch, size / 2 - 10%)}\
+         </style><div class=f><div class=i></div></div>",
+    );
+    assert_eq!(red_width_of(&frame), 160);
+    // `content` is the 80px max-content width of the two inline-block children; its half is
+    // 40px and overrides the item's 300px width.
+    let frame = render(
+        "<!doctype html><style>body{margin:0;background:#fff}\
+         .f{display:flex;width:400px}\
+         .i{background:red;height:10px;width:300px;font-size:0;line-height:0;\
+         flex:0 0 calc-size(content, size / 2)}\
+         .c{display:inline-block;width:40px;height:10px;vertical-align:top}\
+         </style><div class=f><div class=i><span class=c></span><span class=c></span></div></div>",
+    );
+    assert_eq!(red_width_of(&frame), 40);
+}
+
+#[test]
+fn grid_track_calc_size_is_used_in_layout() {
+    // `stretch` is the 400px grid container; half of it is the 200px first track, and the item
+    // stretches to that track.
+    let frame = render(
+        "<!doctype html><style>body{margin:0;background:#fff}\
+         .g{display:grid;width:400px;\
+         grid-template-columns:calc-size(stretch, size / 2) 100px}\
+         .i{background:red;height:10px}\
+         </style><div class=g><div class=i></div><div></div></div>",
+    );
+    assert_eq!(red_width_of(&frame), 200);
+    // The item's 80px max-content contribution is the track's basis; half of it is 40px.
+    let frame = render(
+        "<!doctype html><style>body{margin:0;background:#fff}\
+         .g{display:grid;width:400px;\
+         grid-template-columns:calc-size(max-content, size / 2) 100px}\
+         .i{background:red;height:10px;font-size:0;line-height:0}\
+         .c{display:inline-block;width:80px;height:10px;vertical-align:top}\
+         </style><div class=g><div class=i><span class=c></span></div><div></div></div>",
+    );
+    assert_eq!(red_width_of(&frame), 40);
+}
