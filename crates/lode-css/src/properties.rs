@@ -3500,13 +3500,164 @@ fn oblique_angle(tok: &Token) -> Option<f32> {
     }
 }
 
+/// The fixed longhands of a system font keyword (`caption`, `icon`, `menu`, `message-box`,
+/// `small-caption`, `status-bar`; CSS Fonts 4 §7). The specification leaves the values to the
+/// platform; this engine uses bundled `sans-serif` faces and fixed sizes so that output is
+/// independent of the host (`caption`, `menu` and `message-box` are 13px, `icon` and
+/// `status-bar` 12px and `small-caption` 10px, all upright at weight 400).
+struct SystemFont {
+    size: f32,
+    weight: u16,
+    style: FontStyle,
+    family: GenericFamily,
+}
+
+/// The system font keywords and their fixed sizes, in declaration order.
+const SYSTEM_FONTS: [(&str, f32); 6] = [
+    ("caption", 13.0),
+    ("icon", 12.0),
+    ("menu", 13.0),
+    ("message-box", 13.0),
+    ("small-caption", 10.0),
+    ("status-bar", 12.0),
+];
+
+/// The canonical spelling of the system font keyword `keyword`, matched ASCII case-insensitively.
+pub(crate) fn system_font_keyword(keyword: &str) -> Option<&'static str> {
+    SYSTEM_FONTS
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(keyword))
+        .map(|(k, _)| *k)
+}
+
+fn system_font(keyword: &str) -> Option<SystemFont> {
+    let (_, size) = SYSTEM_FONTS
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(keyword))?;
+    Some(SystemFont {
+        size: *size,
+        weight: 400,
+        style: FontStyle::Normal,
+        family: GenericFamily::SansSerif,
+    })
+}
+
+/// Sets the font subproperties that `font` resets to their initial values when a value does not
+/// give them; `stretch` is the specified `font-stretch` percentage (`None` for `normal`).
+fn reset_font_longhands(out: &mut Out, stretch: Option<f32>) {
+    spec(
+        out,
+        Prop::FontPalette,
+        Value::FontPalette(crate::FontPalette::Normal),
+    );
+    spec(
+        out,
+        Prop::FontVariantAlternates,
+        Value::FontVariantAlternates(FontVariantAlternates::default()),
+    );
+    spec(
+        out,
+        Prop::FontVariantLigatures,
+        Value::FontVariantLigatures(FontVariantLigatures::default()),
+    );
+    spec(
+        out,
+        Prop::FontVariantNumeric,
+        Value::FontVariantNumeric(FontVariantNumeric::default()),
+    );
+    spec(
+        out,
+        Prop::FontVariantEastAsian,
+        Value::FontVariantEastAsian(FontVariantEastAsian::default()),
+    );
+    spec(
+        out,
+        Prop::FontVariantPosition,
+        Value::FontVariantPosition(FontVariantPosition::Normal),
+    );
+    spec(
+        out,
+        Prop::FontVariantEmoji,
+        Value::FontVariantEmoji(FontVariantEmoji::Normal),
+    );
+    spec(
+        out,
+        Prop::FontFeatureSettings,
+        Value::FontFeatureSettings(Vec::new()),
+    );
+    spec(
+        out,
+        Prop::FontKerning,
+        Value::FontKerning(FontKerning::Auto),
+    );
+    spec(
+        out,
+        Prop::FontStretch,
+        Value::Number(stretch.unwrap_or(100.0)),
+    );
+    spec(
+        out,
+        Prop::FontOpticalSizing,
+        Value::FontOpticalSizing(FontOpticalSizing::Auto),
+    );
+    spec(
+        out,
+        Prop::FontVariationSettings,
+        Value::FontVariationSettings(Vec::new()),
+    );
+    spec(
+        out,
+        Prop::FontSizeAdjust,
+        Value::FontSizeAdjust(FontSizeAdjust::None),
+    );
+}
+
 /// `font` (CSS Fonts 4): `[ <style> || <variant> || <weight> || <stretch> ]? <size>
-/// [ / <line-height> ]? <family>`. The optional prefix items may come in any order, each at
-/// most once; `normal` stands for any of them. `small-caps` (the only `font-variant` value the
-/// shorthand accepts) sets `font-variant-caps`; `font-stretch` keywords select the preferred width. System font keywords (`caption`, `menu`, ...) are
-/// not font sizes, so they make the declaration invalid. Longhands not set explicitly reset
-/// to their initial values.
+/// [ / <line-height> ]? <family>`, or one of the system font keywords as the whole value. The
+/// optional prefix items may come in any order, each at most once; `normal` stands for any of
+/// them. `small-caps` (the only `font-variant` value the shorthand accepts) sets
+/// `font-variant-caps`; `font-stretch` keywords select the preferred width. A system font
+/// keyword (`caption`, `icon`, `menu`, `message-box`, `small-caption` or `status-bar`) maps to
+/// fixed longhands (see [`system_font`]) and cannot be mixed with other components. Longhands
+/// not set explicitly reset to their initial values.
 pub(crate) fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
+    if let [tok] = toks
+        && let Some(k) = kw(tok)
+        && let Some(system) = system_font(&k)
+    {
+        spec(out, Prop::FontStyle, Value::FontStyle(system.style));
+        spec(
+            out,
+            Prop::FontWeight,
+            Value::FontWeight(FontWeightValue::Absolute(system.weight)),
+        );
+        spec(
+            out,
+            Prop::FontSize,
+            Value::FontSize(FontSizeValue::Absolute(system.size)),
+        );
+        spec(
+            out,
+            Prop::FontVariantCaps,
+            Value::FontVariantCaps(FontVariantCaps::Normal),
+        );
+        spec(
+            out,
+            Prop::LineHeight,
+            Value::LineHeight(LineHeightValue::Normal),
+        );
+        spec(
+            out,
+            Prop::FontFamily,
+            Value::FontFamily(
+                system.family,
+                Arc::from(Vec::new()),
+                Arc::from("sans-serif"),
+            ),
+        );
+        reset_font_longhands(out, None);
+        return Some(());
+    }
     let mut style = None;
     let mut weight = None;
     let (mut variant, mut stretch) = (false, None);
@@ -3603,71 +3754,7 @@ pub(crate) fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> 
         Value::FontFamily(family, names, list),
     );
     // The shorthand resets the other font properties it covers to their initial values.
-    spec(
-        out,
-        Prop::FontPalette,
-        Value::FontPalette(crate::FontPalette::Normal),
-    );
-    spec(
-        out,
-        Prop::FontVariantAlternates,
-        Value::FontVariantAlternates(FontVariantAlternates::default()),
-    );
-    spec(
-        out,
-        Prop::FontVariantLigatures,
-        Value::FontVariantLigatures(FontVariantLigatures::default()),
-    );
-    spec(
-        out,
-        Prop::FontVariantNumeric,
-        Value::FontVariantNumeric(FontVariantNumeric::default()),
-    );
-    spec(
-        out,
-        Prop::FontVariantEastAsian,
-        Value::FontVariantEastAsian(FontVariantEastAsian::default()),
-    );
-    spec(
-        out,
-        Prop::FontVariantPosition,
-        Value::FontVariantPosition(FontVariantPosition::Normal),
-    );
-    spec(
-        out,
-        Prop::FontVariantEmoji,
-        Value::FontVariantEmoji(FontVariantEmoji::Normal),
-    );
-    spec(
-        out,
-        Prop::FontFeatureSettings,
-        Value::FontFeatureSettings(Vec::new()),
-    );
-    spec(
-        out,
-        Prop::FontKerning,
-        Value::FontKerning(FontKerning::Auto),
-    );
-    spec(
-        out,
-        Prop::FontStretch,
-        Value::Number(stretch.unwrap_or(100.0)),
-    );
-    spec(
-        out,
-        Prop::FontOpticalSizing,
-        Value::FontOpticalSizing(FontOpticalSizing::Auto),
-    );
-    spec(
-        out,
-        Prop::FontVariationSettings,
-        Value::FontVariationSettings(Vec::new()),
-    );
-    spec(
-        out,
-        Prop::FontSizeAdjust,
-        Value::FontSizeAdjust(FontSizeAdjust::None),
-    );
+    reset_font_longhands(out, stretch);
     Some(())
 }
 
@@ -7765,17 +7852,17 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
         "counter-reset" => spec(
             out,
             Prop::CounterReset,
-            Value::CounterOps(crate::content::parse_counter_ops(toks, 0)?),
+            Value::CounterOps(crate::content::parse_counter_ops(toks, 0, true)?),
         ),
         "counter-increment" => spec(
             out,
             Prop::CounterIncrement,
-            Value::CounterOps(crate::content::parse_counter_ops(toks, 1)?),
+            Value::CounterOps(crate::content::parse_counter_ops(toks, 1, false)?),
         ),
         "counter-set" => spec(
             out,
             Prop::CounterSet,
-            Value::CounterOps(crate::content::parse_counter_ops(toks, 0)?),
+            Value::CounterOps(crate::content::parse_counter_ops(toks, 0, false)?),
         ),
         "quotes" => spec(
             out,

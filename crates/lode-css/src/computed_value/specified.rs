@@ -477,6 +477,35 @@ fn font_variant_emoji_values() {
         &[("font-variant-emoji", "normal"), ("font-variant", "normal")],
     );
 }
+#[test]
+fn system_font_keywords_serialize() {
+    for (keyword, size) in [
+        ("caption", "13px"),
+        ("icon", "12px"),
+        ("menu", "13px"),
+        ("message-box", "13px"),
+        ("small-caption", "10px"),
+        ("status-bar", "12px"),
+    ] {
+        let shorthand = format!("{size} sans-serif");
+        check(
+            &format!("font: {keyword}"),
+            &[
+                ("font", &shorthand),
+                ("font-family", "sans-serif"),
+                ("font-style", "normal"),
+                ("font-variant", "normal"),
+                ("font-weight", "400"),
+                ("font-size", size),
+                ("line-height", "normal"),
+            ],
+        );
+    }
+    check(
+        "font: menu; font-weight: 700",
+        &[("font", "700 13px sans-serif"), ("font-weight", "700")],
+    );
+}
 
 #[test]
 fn generated_content_counters_and_escapes() {

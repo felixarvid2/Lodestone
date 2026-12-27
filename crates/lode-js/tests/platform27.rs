@@ -755,6 +755,9 @@ const r=sheet.cssRules[0];ok(r instanceof CSSPropertyRule&&r.name==="--base"&&r.
 const spec={name:"--weight",syntax:"<number>",inherits:true,initialValue:"2"};CSS.registerProperty(spec);
 throws("InvalidModificationError",()=>CSS.registerProperty(spec));
 throws("SyntaxError",()=>CSS.registerProperty({...spec,name:"--bad",initialValue:"red"}));
+CSS.registerProperty({name:"--noinit",syntax:"<length>",inherits:false});
+throws("InvalidModificationError",()=>CSS.registerProperty({name:"--noinit",syntax:"<color>",inherits:false}));
+throws("SyntaxError",()=>CSS.registerProperty({name:"--badmissing",syntax:"<url>",inherits:false}));
 throws("SyntaxError",()=>sheet.insertRule('@property --bad {syntax:"<length>";inherits:true;initial-value:1em}'));"###,
     );
 }

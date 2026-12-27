@@ -868,11 +868,15 @@ In place or being built:
   `::file-selector-button` adds one selector match per HTML file input (charged to the same
   match budget), cascades one computed style per such input (every supported property, no extra
   cap), and layout builds one inline button box from it; `display: none` omits the box.
-- Counters, `attr()` and quotes in `content` (`lode-layout` `counters.rs`, evaluated in the single
-  tree-order box generation pass): at most 64 `<name> <integer>` entries per `counter-reset` /
-  `counter-increment` / `counter-set` and 64 items per `content` (`lode_css::MAX_COUNTER_ENTRIES`,
-  `MAX_CONTENT_ITEMS`), at most 16 pairs of at most 256 bytes in `quotes` and 256 bytes per
-  `counters()` separator (over a cap the declaration is invalid); at most 65 536 counters in scope
+- Counters, `attr()` and quotes in `content` (`lode-layout` `counters.rs`, evaluated in tree-order
+  box generation; a document with a `counter-reset: reversed(<name>)` without a starting value is
+  generated twice, the first pass recording the counter operations): at most 64 `<name> <integer>`
+  entries per `counter-reset` / `counter-increment` / `counter-set` and 64 items per `content`
+  (`lode_css::MAX_COUNTER_ENTRIES`, `MAX_CONTENT_ITEMS`), at most 16 pairs of at most 256 bytes
+  in `quotes` and 256 bytes per `counters()` separator (over a cap the declaration is invalid);
+  the reversed-counter lookahead log holds at most `MAX_REVERSED_LOG_EVENTS` (262 144) events
+  and `MAX_REVERSED_LOG_OPS` (1 048 576) counter operations, after which later reversed counters
+  without a starting value start at 0; at most 65 536 counters in scope
   at once (`MAX_LIVE_COUNTERS`; further instantiations are ignored and read as 0), and one counter
   per name and nesting level, so `counters()` joins at most 256 values (the box generation depth
   limit); a generated string is cut at 64 KiB, and the computed text of a document (counter,
@@ -899,9 +903,11 @@ In place or being built:
   initial value through the same parser: a name over 256 bytes (`MAX_PROPERTY_NAME_BYTES`), a
   syntax over 256 bytes, an initial value over 1024 tokens or 64 KiB (`MAX_INITIAL_BYTES`), or a
   non-computationally-independent or mismatching initial value is a `SyntaxError`; a missing
-  `initialValue` with a non-universal syntax is a `TypeError`. The registration
-  is stored as one serialized `@property` rule per call (the descriptor tokens are re-escaped, so
-  they cannot inject CSS); all script registrations of a document share a 256 KiB cap
+  `initialValue` is accepted for any syntax and registers the guaranteed-invalid initial value
+  (recorded by the internal `-lodestone-initial-value: guaranteed-invalid` descriptor, since an
+  authored `@property` rule still requires `initial-value` unless the syntax is `*`). The
+  registration is stored as one serialized `@property` rule per call (the descriptor tokens are
+  re-escaped, so they cannot inject CSS); all script registrations of a document share a 256 KiB cap
   (`MAX_REGISTERED_SOURCE_BYTES`) and the 256-name cap with the document's stylesheets (every valid
   `@property` rule in the document's sheets counts as registered, including ones in non-matching
   `@media` blocks), and reaching either throws `QuotaExceededError`. Duplicate checks scan the

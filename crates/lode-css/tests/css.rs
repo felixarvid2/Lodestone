@@ -2153,10 +2153,18 @@ fn font_shorthand_css_wide_keywords() {
 #[test]
 fn font_shorthand_invalid_forms_are_dropped() {
     for bad in [
-        "font: caption",
-        "font: menu",
-        "font: small-caption",
-        "font: status-bar",
+        "font: bold caption",
+        "font: italic menu",
+        "font: caption 12px serif",
+        "font: caption 12px",
+        "font: caption serif",
+        "font: caption/1.5",
+        "font: caption small-caption",
+        "font: menu 12px",
+        "font: message-box 12px",
+        "font: small-caption bold",
+        "font: status-bar icon",
+        "font: caption caption",
         "font: 12px",
         "font: serif",
         "font: bold",
@@ -2179,8 +2187,74 @@ fn font_shorthand_invalid_forms_are_dropped() {
         assert_eq!(b.diagnostics.len(), 1, "`{bad}`");
     }
     // a dropped declaration leaves earlier values alone
-    let s = font_of("font-weight: bold; font: caption");
+    let s = font_of("font-weight: bold; font: bold caption");
     assert_eq!(s.font_weight, 700);
+}
+
+#[test]
+fn font_shorthand_system_keywords_map_to_fixed_longhands() {
+    // The fixed mapping is documented in the roadmap and does not depend on the host.
+    for (keyword, size) in [
+        ("caption", 13.0),
+        ("icon", 12.0),
+        ("menu", 13.0),
+        ("message-box", 13.0),
+        ("small-caption", 10.0),
+        ("status-bar", 12.0),
+    ] {
+        let s = font_of(&format!("font: {keyword}"));
+        assert_eq!(s.font_size, size, "{keyword}");
+        assert_eq!(s.font_family, GenericFamily::SansSerif, "{keyword}");
+        assert_eq!(s.font_weight, 400, "{keyword}");
+        assert_eq!(s.font_style, FontStyle::Normal, "{keyword}");
+        assert_eq!(s.line_height, LineHeight::Normal, "{keyword}");
+        assert_eq!(s.font_variant_caps, FontVariantCaps::Normal, "{keyword}");
+        assert_eq!(s.font_stretch, 100.0, "{keyword}");
+        // Case-insensitive keywords are the same value.
+        let upper = keyword.to_ascii_uppercase();
+        let s = font_of(&format!("font: {upper}"));
+        assert_eq!(s.font_size, size, "{upper}");
+        assert_eq!(s.font_family, GenericFamily::SansSerif, "{upper}");
+    }
+    // Earlier longhands are reset; a later longhand still wins.
+    let s = font_of(
+        "font-style: italic; font-weight: bold; line-height: 40px; \
+         font-variant-caps: small-caps; font-variant-ligatures: none; \
+         font-variant-numeric: ordinal; font-feature-settings: 'liga'; \
+         font-kerning: none; font-size-adjust: .5; font-stretch: expanded; \
+         font: menu; font-weight: 700",
+    );
+    assert_eq!(s.font_size, 13.0);
+    assert_eq!(s.font_weight, 700);
+    assert_eq!(s.font_style, FontStyle::Normal);
+    assert_eq!(s.line_height, LineHeight::Normal);
+    assert_eq!(s.font_variant_caps, FontVariantCaps::Normal);
+    assert_eq!(s.font_variant_ligatures, FontVariantLigatures::default());
+    assert_eq!(s.font_variant_numeric, FontVariantNumeric::default());
+    assert!(s.font_feature_settings.is_empty());
+    assert_eq!(s.font_kerning, FontKerning::Auto);
+    assert_eq!(s.font_size_adjust, FontSizeAdjust::None);
+    assert_eq!(s.font_stretch, 100.0);
+}
+
+#[test]
+fn font_shorthand_system_keyword_inputs_are_bounded() {
+    // CSS escapes decode to the keyword; hostile inputs stay bounded and invalid.
+    let s = font_of("font: \\63 aption");
+    assert_eq!(s.font_size, 13.0);
+    assert_eq!(s.font_family, GenericFamily::SansSerif);
+    for bad in [
+        format!("font: {}", "a".repeat(100_000)),
+        format!("font: {}", "caption ".repeat(1_000)),
+        format!("font: bold {}", "menu ".repeat(500)),
+        "font: \\110000 caption".to_string(),
+    ] {
+        assert!(
+            parse_declaration_list(&bad).declarations.is_empty(),
+            "{:?}",
+            &bad[..bad.len().min(80)]
+        );
+    }
 }
 
 // ---------- border-radius ----------

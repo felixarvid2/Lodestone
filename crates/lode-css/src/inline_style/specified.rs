@@ -282,6 +282,13 @@ pub(super) fn value(
     {
         return Some(source.to_owned());
     }
+    // A system font keyword is a keyword, not a family name, so it serializes in lower case.
+    if property == "font"
+        && let [Token::Ident(v)] = tokens
+        && let Some(keyword) = crate::properties::system_font_keyword(v)
+    {
+        return Some(keyword.to_owned());
+    }
     // A descriptor of an at-rule has names of its own.
     let own_names = names(property)
         || !matches!(property, "size" | "inherits")

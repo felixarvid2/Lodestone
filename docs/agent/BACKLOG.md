@@ -6127,19 +6127,63 @@ that grows past about 800 changed lines.
   `lodestone/tests/counters.rs` (parsing, formatting of every system, fallback, shorthand,
   `counter()`/`counters()`, malformed input and caps); roadmap, security model and `features.toml`
   updated.
-- [ ] `counter-reset: reversed(<counter-name>)` reversed counters
+- [x] `CSS.registerProperty()` without `initialValue` for any syntax
+  Fix the regression from #877: `CSS.registerProperty({name, syntax: "<length>"})` throws
+  `TypeError` (`RegistrationError::MissingInitialValue`), but CSS Properties and Values API 1
+  §4 (registerProperty, current draft) says a missing `initialValue` makes the initial value the
+  guaranteed-invalid value for every syntax, and WPT
+  `css/css-properties-values-api/register-property.html` ("registerProperty allows omitting
+  initialValue for any syntax", "registerProperty defaults initialValue to guaranteed-invalid")
+  expects no exception. Neither TypeError nor SyntaxError is right. Let a script registration of
+  a typed syntax carry no initial value (the registration is serialized as an `@property` rule
+  today, and `@property` itself must keep requiring `initial-value` for a non-universal
+  syntax, so the script path needs its own way to record "no initial value"): the property
+  then computes to the guaranteed-invalid value when not set, `var()` uses its fallback, and
+  the registration still validates the syntax and keeps the existing caps. Remove or rework
+  `MissingInitialValue`, update the `lode-css`, `lode-js` and `lodestone` tests that assert the
+  exception, and correct the docs.
+  Done: `register_property()` accepts a missing `initialValue` for every syntax and serializes a
+  typed registration without one with the internal `-lodestone-initial-value:
+  guaranteed-invalid` descriptor, which `parse_property_rule` recognizes while authored
+  `@property` rules still require `initial-value` unless the syntax is `*`. The
+  `MissingInitialValue` error is removed and `CSS.registerProperty` no longer throws `TypeError`
+  for it; unset or invalid values compute to the guaranteed-invalid value so `var()` uses its
+  fallback. Tests in `lode-css/src/registered.rs`, `lode-css/tests/property_rule.rs`,
+  `lodestone/tests/register_property.rs` and `lode-js/tests/platform27.rs`; roadmap, security
+  model and the feature note updated.
+- [x] `counter-reset: reversed(<counter-name>)` reversed counters
   Support the `reversed(<counter-name>)` entries of CSS Lists 3 §4.1 in `counter-reset`: parse
   and compute them, keep the counter's value descending from the reset value through
   `counter-increment`/`counter-set`, and interact with `counter()`, `counters()`, list markers
   and `ol reversed` as the spec requires, under the existing counter caps. Tests in `lode-css`,
   `lode-layout` and `lodestone`; update docs and the feature note.
-- [ ] `font` shorthand system font keywords
+  Done: `CounterOp` keeps `value: Option<i32>` and `reversed: bool`; `parse_counter_ops` accepts
+  `reversed(<name>) <integer>?` in `counter-reset` only (WPT grammar), and computed serialization
+  writes it back. In `lode-layout` a reversed counter is instantiated with increment step -1
+  (the implicit `list-item` increment), and an omitted starting value is calculated per CSS Lists
+  3 §4.4.2: a recording box generation pass logs the counter operations and frames (at most
+  `MAX_REVERSED_LOG_EVENTS` 262 144 events and `MAX_REVERSED_LOG_OPS` 1 048 576 operations), a linear replay computes
+  each starting value with `counter-set` stopping the sum and nested same-name counters and
+  style containment scopes shadowing it, and a second pass uses those values. Box reuse is off
+  for documents with a dynamic reversed counter, since its starting value depends on later
+  siblings. Tests in `lode-css/tests/counters.rs`, `lode-layout/src/counters.rs`,
+  `lode-layout/src/tests/box_reuse.rs` and `lodestone/tests/counters.rs`; roadmap, security model
+  and `features.toml` updated.
+- [x] `font` shorthand system font keywords
   Accept the system font keywords `caption`, `icon`, `menu`, `message-box`, `small-caption` and
   `status-bar` as the whole `font` shorthand value (CSS Fonts 4 §7), mapping each to fixed
   system-font longhands (family, size, weight, style and resets of the other font subproperties)
   independent of the host, reject mixing them with other font components, and serialize them.
   Tests in `lode-css` and through `lodestone`; document the fixed mapping as a deviation and
   update the feature note.
+  Done: `parse_font_shorthand` accepts the six keywords only as the whole value and emits the
+  fixed longhands (bundled `sans-serif`, 13px for `caption`/`menu`/`message-box`, 12px for
+  `icon`/`status-bar`, 10px for `small-caption`, weight 400, upright) with the other font
+  subproperties reset; specified values serialize the keyword in lower case and computed values
+  serialize as the resulting longhands. Tests in `lode-css/src/computed_value/specified.rs`,
+  `lode-css/tests/css.rs`, `lode-css/tests/specified_values.rs`,
+  `lodestone/tests/font_shorthand_keywords.rs` and `lode-fuzz/tests/regressions.rs`; roadmap,
+  README and the feature note updated.
 - [ ] `text-box-edge: ideographic | ideographic-ink` and `line-fit-edge`
   Add the `ideographic` and `ideographic-ink` edges of CSS Inline Layout 3 §6 and the
   `line-fit-edge` property of CSS Text 5 to `text-box-trim`/`text-box-edge`/`text-box` and line

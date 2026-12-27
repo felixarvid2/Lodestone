@@ -576,12 +576,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `inherits`, a missing `initial-value` (unless `*`) and a non-absolute or `var()` initial value make
   the rule invalid. `CSS.registerProperty({name, syntax, inherits, initialValue})` validates the
   descriptor through the same parser into an `@property` rule of the document's registry: missing
-  required members, a missing `initialValue` when the syntax is not `*`, and symbol conversions
-  throw `TypeError`; an invalid name, syntax or initial value `SyntaxError`; a name already
+  required members and symbol conversions throw `TypeError`; a missing `initialValue` is accepted
+  for any syntax and makes the initial value the guaranteed-invalid value (recorded by the internal
+  `-lodestone-initial-value: guaranteed-invalid` descriptor, since an authored `@property` rule
+  still requires `initial-value` unless the syntax is `*`); an invalid name, syntax or initial
+  value `SyntaxError`; a name already
   registered by script or an `@property` rule `InvalidModificationError`; and the caps
   `QuotaExceededError`. Any
   valid `@property` rule in the document's sheets counts as registered for duplicate checks, also
-  inside `@media`. Unset properties take the initial value (found by `var()`), `inherits: false`
+  inside `@media`. Unset properties take the initial value (found by `var()`, else the
+  guaranteed-invalid value), `inherits: false`
   resets children to it, declared values are computed (lengths in px, colours resolved) before they
   are inherited, and a value that does not match is invalid at computed-value time (`unset`). The
   last rule wins, also inside `@media` and `@supports`. Math functions are accepted for
@@ -844,7 +848,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `font` shorthand: **Implemented**. Style, variant (`normal` and `small-caps`; `small-caps` sets
   `font-variant-caps`), weight, stretch (ignored), size with optional `/line-height`, and family.
   It resets the unset subproperties (including `font-variant-caps`, `font-variant-ligatures`,
-  `font-variant-numeric` and `font-feature-settings`). System font keywords are not supported.
+  `font-variant-numeric` and `font-feature-settings`). The system font keywords `caption`, `icon`,
+  `menu`, `message-box`, `small-caption` and `status-bar` are accepted only as the whole value
+  (mixing them with other font components is invalid) and map to fixed longhands independent of
+  the host: the bundled `sans-serif` family at 13px (`caption`, `menu`, `message-box`), 12px
+  (`icon`, `status-bar`) or 10px (`small-caption`), weight 400, upright, with the other font
+  subproperties reset to their initial values. The fixed mapping is a deliberate deviation from
+  CSS Fonts 4 §7, which leaves system fonts to the platform. Computed values serialize as the
+  resulting longhands.
 - `font-feature-settings`, `font-variant-ligatures`, `font-variant-numeric`: **Implemented**
   (partial; inherited). `font-feature-settings: normal | <string> [<integer >= 0> | on | off]?
   [<start> <end>]?` (comma list; the string is exactly 4 printable ASCII characters; more than 32
@@ -1039,9 +1050,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   through the platform's fallback list for a rough script of the character (regular weight, upright).
   Caps: 64 system faces, 32 MiB per file, unparsable files skipped (`docs/SECURITY_MODEL.md`). Named faces
   support synthetic bold on static regular faces and variable wght and wdth axes, with explicit
-  variation settings taking priority. Remaining limitations include `font-family` names
-  in `font` for system UI keywords, locale-aware fallback. Output with system fonts on depends on the
-  machine; tests, reftests and demos use the bundled fonts only.
+  variation settings taking priority. Remaining limitations: locale-aware fallback. Output with
+  system fonts on depends on the machine; tests, reftests and demos use the bundled fonts only.
 - `@font-face` (phase 6 / long-term plan C, part 1): **Implemented** (partial). `lode-css` parses the rule
   (`font_face.rs`; also inside `@media`, `@supports` and `@layer`, dropped in `@container`) with `font-family`,
   `src` (`url()` with `format()` and `tech()`, `local()`), `font-weight` and `font-style` ranges, `font-stretch`
@@ -1276,8 +1286,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   and `letter-spacing` only take effect for `inside` markers); bullets scale with the marker's
   `font-size`; `::marker` has no pseudo-classes and no box properties.
 - CSS counters and quotes (CSS Lists 3 §4, CSS Content 3 §2): **Implemented**.
-  `counter-reset`, `counter-increment` and `counter-set` (`none | [<name> <integer>?]+`, at most
-  64 entries, integers saturate at the `i32` range, applied in that order), `counter()` /
+  `counter-reset` (`none | [<name> <integer>? | reversed(<name>) <integer>?]+`), `counter-increment`
+  and `counter-set` (`none | [<name> <integer>?]+`, at most 64 entries, integers saturate at the
+  `i32` range, applied in that order), `counter()` /
   `counters()` in `content` with any counter style (see "CSS Counter Styles 3" below; `none`
   gives nothing, an unknown name is decimal), `attr(<name>)` (string form: the
   originating element's attribute, empty when missing), `open-quote`, `close-quote`,
@@ -1289,9 +1300,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   pseudo-elements of `display: none` elements, neither reset nor increment), which the cascade
   does not know, and generation is already the single document-order walk. A counter lives in
   its parent's child list (the element, later siblings, their descendants, and the parent's
-  `::before` / `::after`); a reset by a sibling replaces it, a reset in a descendant nests. Not
-  supported: `reversed()`, and counters on elements deeper than the 256-level box
-  generation limit (they generate nothing). Caps: 64 counter entries per property, 64 `content`
+  `::before` / `::after`); a reset by a sibling replaces it, a reset in a descendant nests.
+  `reversed(<name>)` creates a reversed counter (CSS Lists 3 §4.1): it counts down on the
+  implicit `list-item` increment of `display: list-item` (including `ol reversed`), and without
+  an `<integer>` its starting value is calculated at layout time per §4.4.2 from the negated
+  increments of its whole scope up to the first `counter-set` (a document with such a counter is
+  generated twice: a recording pass and the pass using the calculated values; its boxes are not
+  reused across passes while it has one). Reversed counters without a starting value use a
+  lookahead log of at most `MAX_REVERSED_LOG_EVENTS` (262 144) events and
+  `MAX_REVERSED_LOG_OPS` (1 048 576) operations; beyond it later starting values are 0.
+  Not supported: counters on elements deeper than the 256-level box generation limit (they
+  generate nothing). Caps: 64 counter entries per property, 64 `content`
   items, 64 KiB per generated string, 65 536 counters in scope at once, `counters()` joins at
   most 256 nested counters (one per frame), 4 MiB of computed generated text per document
   (later computed items generate nothing).

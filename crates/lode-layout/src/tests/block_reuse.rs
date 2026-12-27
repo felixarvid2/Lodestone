@@ -898,7 +898,8 @@ fn text_blocks_with_inline_boxes_are_reused_in_place() {
         ComputedStyle {
             counter_reset: vec![lode_css::CounterOp {
                 name: "n".into(),
-                value: 0,
+                value: Some(0),
+                reversed: false,
             }]
             .into(),
             ..boxed()
@@ -971,7 +972,8 @@ fn inline_box_keys_hold_the_element_its_opacity_and_its_end() {
         ComputedStyle {
             counter_reset: vec![lode_css::CounterOp {
                 name: "n".into(),
-                value: 0,
+                value: Some(0),
+                reversed: false,
             }]
             .into(),
             ..boxed()
@@ -1694,7 +1696,8 @@ fn containers_with_list_items_are_reused_with_their_markers() {
     let reset = |value: i32| ComputedStyle {
         counter_reset: vec![lode_css::CounterOp {
             name: "list-item".into(),
-            value,
+            value: Some(value),
+            reversed: false,
         }]
         .into(),
         ..block()
