@@ -355,6 +355,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     elements keep their normal style on the line; later blocks with rules get none); the search
     for the block of the first line visits at most 100 000 boxes and items.
     `::selection` supports `color`, `background-color` and `text-shadow` (inherited down the tree).
+    `::target-text` styles the passages a `#:~:text=` fragment names with `color`, `background-color`,
+    `text-decoration-*` and `text-shadow`, inherited down the flat tree with Chromium's violet
+    background and black text as defaults (see links to text in `docs/features.toml`).
     `::placeholder` (CSS Pseudo-Elements 4 §3.4) styles the placeholder text of text fields
     (`input` of a text type) and `textarea`; first-line properties and `opacity` apply.
     Layout geometry is ignored, it inherits from the control, and the UA default is

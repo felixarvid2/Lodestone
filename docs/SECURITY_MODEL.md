@@ -3038,7 +3038,9 @@ highlight declarations for up to 4,096 elements at a time. Painting has
 a two-million-step projection budget (boundary conversion, interval tests
 and ancestor style lookup), at most 16,384 spans, and at most 32 spans
 per shaped fragment. Excess spans are omitted. Only text paint properties
-are taken from these rules.
+are taken from these rules. `::target-text` passage marks look up their
+inherited highlight style along the flat tree under a two-million-step budget
+(the same limit, charged separately per marking pass).
 
 ### HTML collections and image events
 

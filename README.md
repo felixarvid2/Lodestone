@@ -27,6 +27,9 @@ Last updated: 2026-12-27
   estimated from the pace so far ([LONG_TERM_PLAN.md](docs/LONG_TERM_PLAN.md#pace-and-timeline)).
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
+- `::target-text` (CSS Pseudo-Elements 4) styles the passages a `#:~:text=` fragment
+  names with `color`, `background-color`, `text-decoration-*` and `text-shadow`, inherited
+  along the flat tree, falling back to the default violet background and black text.
 - `<meta name="theme-color">`: the first valid meta outside `<template>` contents in the page
   document whose `content` is a CSS colour and whose optional `media` query matches the
   viewport and environment is reported through `ViewEvent::ThemeColorChanged` (also on

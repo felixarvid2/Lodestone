@@ -6272,3 +6272,57 @@ that grows past about 800 changed lines.
   border-radius clipping; tests in lode-css/pseudo.rs, zoom.rs, computed_value/specified.rs,
   lode-paint/image_tests.rs, lodestone/generated_content.rs and lode-fuzz/regressions.rs; docs and
   the feature table updated.
+
+## CSS, layout and paint, part 38
+
+Seven tasks for the DeepSeek agent drawn from the **Planned** items in `docs/ENGINE_ROADMAP.md`
+(further selectors and properties, other replaced elements, and permission decisions in
+`EmbedderDelegate`). The rules of part 37 apply: parsing and computed-value tests in `lode-css`,
+layout or pixel tests where the feature draws, a robustness test for every new parser path,
+bounded work with any new caps in `docs/SECURITY_MODEL.md`, an entry in `docs/features.toml`, and
+a plain note of what is not supported instead of a stub. Split a task that grows past about 800
+changed lines.
+
+- [x] `::target-text` highlight styling for `#:~:text=` passages
+  Implement the `::target-text` highlight pseudo-element of CSS Pseudo-Elements 4: parse it as a
+  pseudo-element (not an unrendered one), share the highlight property set of named highlights
+  (`color`, `background-color`, `text-decoration-*`, `text-shadow`), inherit rules along the flat
+  tree in painting, and keep the default passage colours. Update the cascade/share tests, the
+  text fragment tests, docs and the feature note.
+  Done: `::target-text` is a cascade pseudo-element with its own rule buckets and highlight style
+  entry, inherited down the flat tree in `selection/highlight.rs` under a two-million-step budget;
+  tests in `lode-css/tests/pseudo.rs` and `lodestone/tests/text_fragments.rs`; roadmap, security
+  model, README and feature note updated.
+- [ ] `@scope` sibling hops in proximity
+  Implement the sibling combinators after a `@scope` root (`>`, `+`, `~` in the scope start and
+  `to` selectors) in proximity evaluation, with the existing scope-test and nesting caps, so
+  `@scope (.a) to (+ .b)` scopes as CSS Cascading 6 requires. Tests in `lode-css`; update docs and
+  the feature note.
+- [ ] `@property` `<url>` syntax component
+  Support `<url>` in `@property` `syntax` and `CSS.registerProperty()`, including computed
+  absolute URL resolution, serialization, `var()` substitution, invalid-at-computed-value-time
+  handling and the existing registration caps. Tests in `lode-css` and `lodestone`; document
+  unsupported syntax components and update the feature note.
+- [ ] `text-spacing-trim: normal` allow-end fit trimming
+  Implement the `allow-end` fit trimming of CSS Text 4 §8.6 for `text-spacing-trim: normal`: at a
+  line end, trim fullwidth closing punctuation only when the line would otherwise not fit, under
+  the existing shape and line-breaking caps. Tests in `lode-css` and `lode-layout`; update docs
+  and the feature note.
+- [ ] `<canvas>` replaced element sizing and fallback content
+  Treat `<canvas>` as a replaced element in layout and painting: intrinsic size from the
+  `width` / `height` attributes (non-negative integers, default 300 x 150), CSS sizing and
+  `object-fit` as for `<img>`, transparent paint without a drawing context, pixels scaled to the
+  intrinsic size, and the fallback content not laid out when scripting is enabled (HTML
+  §4.12.5). Tests in `lode-layout` and `lodestone`; document the absent 2D context and update
+  the feature note.
+- [ ] `<video>` replaced element layout and fallback content
+  Treat `<video>` as a replaced element in layout: intrinsic dimensions from its `width` /
+  `height` attributes (default 300 x 150), `poster` image or transparent box, child sources and
+  fallback content not laid out, and media controls left to a later task. Tests in `lode-layout`
+  and `lodestone`; document what is not supported and update the feature note.
+- [ ] `EmbedderDelegate` permission decisions
+  Add a permission decision hook to `EmbedderDelegate` that answers `WebRequest` requests for an
+  origin before a page's script receives a result, with `Allow` / `Deny` outcomes and a bounded
+  record of decisions, and route the existing `WebPermission` paths through it (keeping the event
+  stream). Tests for allow, deny, origin-specific answers, cloned frames and the request caps;
+  add the new cap to `docs/SECURITY_MODEL.md` and update the feature note.

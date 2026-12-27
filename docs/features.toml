@@ -914,7 +914,7 @@ note = "Each entry remembers its scroll position; back and forward restore it (r
 [[category.feature]]
 name = "Links to text (`#:~:text=`)"
 status = "partial"
-note = "`text=[prefix-,]start[,end][,-suffix]`, several joined with `&`: the first passage found is scrolled to the middle of the viewport and every one found is marked (violet, black text); whole words, whatever the case and accents; text that scripts bring is waited for up to 5 s unless the user scrolls; text in a closed `<details>` or `hidden=until-found` is revealed. `document.fragmentDirective`; `location`, `document.URL` and `hashchange` never have the directive. Not in frames, and not when script, a form or a refresh leads to another origin. `::target-text` parses but has no effect"
+note = "`text=[prefix-,]start[,end][,-suffix]`, several joined with `&`: the first passage found is scrolled to the middle of the viewport and every one found is marked (by default violet background, black text); whole words, whatever the case and accents; text that scripts bring is waited for up to 5 s unless the user scrolls; text in a closed `<details>` or `hidden=until-found` is revealed. `document.fragmentDirective`; `location`, `document.URL` and `hashchange` never have the directive. Not in frames, and not when script, a form or a refresh leads to another origin. `::target-text` highlights style the passages with color, background-color, text-decoration-* and text-shadow, inherited down the flat tree "
 
 [[category.feature]]
 name = "Networking (HTTP/HTTPS)"

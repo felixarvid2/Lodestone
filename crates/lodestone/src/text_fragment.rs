@@ -21,8 +21,10 @@
 //! - **Caps**: [`MAX_DIRECTIVES`] directives, terms of [`crate::find::MAX_QUERY_CHARS`] chars, and
 //!   [`MAX_WORK`] compared chars per search.
 //!
-//! Not supported: `::target-text` (the passage has the usual colours), and word boundaries by
-//! dictionary.
+//! - **Style**: the highlight properties of `::target-text` rules on the passage's element and
+//!   its ancestors style the mark (CSS Pseudo-Elements 4); the defaults are Chromium's violet
+//!   background and black text. Rules are inherited along the flat tree, nearer ancestors first.
+//! - **Not supported**: word boundaries by dictionary.
 
 use std::time::Duration;
 

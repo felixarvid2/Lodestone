@@ -155,6 +155,7 @@ pub(crate) struct IndexCore {
     first_letter: Buckets,
     first_line: Buckets,
     selection: Buckets,
+    target_text: Buckets,
     placeholder: Buckets,
     /// By the numbers of [`RuleSets::highlights`].
     highlights: Vec<Buckets>,
@@ -372,6 +373,10 @@ impl IndexCore {
     pub(crate) fn has_selection(&self) -> bool {
         !self.selection.is_empty()
     }
+
+    pub(crate) fn has_target_text(&self) -> bool {
+        !self.target_text.is_empty()
+    }
 }
 
 impl<'a> RuleIndex<'a> {
@@ -397,6 +402,7 @@ impl<'a> RuleIndex<'a> {
             first_letter: Buckets::default(),
             first_line: Buckets::default(),
             selection: Buckets::default(),
+            target_text: Buckets::default(),
             placeholder: Buckets::default(),
             highlights: vec![],
             backdrop: Buckets::default(),
@@ -462,6 +468,7 @@ impl<'a> RuleIndex<'a> {
                         Some(PseudoElement::FileSelectorButton) => &mut ix.file_selector_button,
                         Some(PseudoElement::FirstLetter) => &mut ix.first_letter,
                         Some(PseudoElement::Selection) => &mut ix.selection,
+                        Some(PseudoElement::TargetText) => &mut ix.target_text,
                         Some(PseudoElement::Placeholder) => &mut ix.placeholder,
                         Some(PseudoElement::Highlight(_)) => {
                             let Some(name) = &sel.highlight_name else {
@@ -570,6 +577,7 @@ impl<'a> RuleIndex<'a> {
             Some(PseudoElement::FirstLetter) => &self.first_letter,
             Some(PseudoElement::FirstLine) => &self.first_line,
             Some(PseudoElement::Selection) => &self.selection,
+            Some(PseudoElement::TargetText) => &self.target_text,
             Some(PseudoElement::Placeholder) => &self.placeholder,
             Some(PseudoElement::Highlight(i)) => match self.highlights.get(i as usize) {
                 Some(b) => b,
@@ -6864,6 +6872,7 @@ const PART_HIGHLIGHT: u8 = 6;
 const PART_SELECTION: u8 = 7;
 const PART_DETAILS_CONTENT: u8 = 8;
 const PART_FILE_SELECTOR_BUTTON: u8 = 9;
+const PART_TARGET_TEXT: u8 = 10;
 
 /// What a later incremental restyle needs to know about the walk that built a
 /// [`StyledDocument`] (see [`crate::restyle`]).
@@ -7589,6 +7598,9 @@ impl<'a, 'o> Pass<'a, 'o> {
             }
             if sets.has_selection {
                 add(PART_SELECTION, PseudoElement::Selection);
+            }
+            if sets.has_target_text {
+                add(PART_TARGET_TEXT, PseudoElement::TargetText);
             }
             if h.finish() == before.parts {
                 let hidden = style.display == Display::None;
@@ -8954,6 +8966,78 @@ impl<'a, 'o> Pass<'a, 'o> {
                         background_color: has_background.then_some(ps.background_color),
                     },
                 );
+            }
+        }
+        // `::target-text`: the highlight pseudo-element of a `#:~:text=` passage. The same
+        // highlight properties as a named highlight apply; the engine inherits them down the
+        // tree and falls back to the default passage colours.
+        if sets.has_target_text {
+            let mut matched = views.matching(&mut *budget, Some(PseudoElement::TargetText));
+            cq.filter(sheets, &mut matched, vp, rem, &*registry, &*hasher);
+            parts.add(PART_TARGET_TEXT, &matched, &sets.sheet_ids);
+            plain &= !read_element_data(&matched);
+            if !matched.is_empty() {
+                let (mut pc, _, _) = cascade_declarations(
+                    sheets,
+                    &matched,
+                    &sets.layer_keys,
+                    (&[], &[]),
+                    false,
+                    &VarEnv {
+                        samples: None,
+                        vars: &vars,
+                        reg: &*registry,
+                        parent: &style,
+                        rem,
+                        vp,
+                        cq: cq.units(vp),
+                        fonts,
+                        env,
+                        doc,
+                        el,
+                        sibling_index,
+                    },
+                    &*hasher,
+                    &mut *var_budget,
+                    &mut *spare,
+                );
+                let mut allowed = spare.take();
+                for prop in [
+                    Prop::Color,
+                    Prop::BackgroundColor,
+                    Prop::TextDecorationLine,
+                    Prop::TextDecorationStyle,
+                    Prop::TextDecorationColor,
+                    Prop::TextDecorationThickness,
+                    Prop::TextShadow,
+                ] {
+                    allowed[prop as usize] = pc[prop as usize].take();
+                }
+                spare.give(pc);
+                let (ps, _) = compute_element(
+                    &allowed,
+                    &style,
+                    &extra,
+                    rem,
+                    vp,
+                    cq.units(vp),
+                    fonts,
+                    palette_rules,
+                );
+                let has = |p: Prop| allowed[p as usize].is_some();
+                let mark = crate::HighlightStyle {
+                    color: has(Prop::Color).then_some(ps.color),
+                    background: has(Prop::BackgroundColor).then_some(ps.background_color),
+                    decoration: has(Prop::TextDecorationLine).then_some((
+                        ps.text_decoration_line,
+                        ps.text_decoration_color,
+                        ps.text_decoration_style,
+                        ps.text_decoration_thickness,
+                    )),
+                    shadows: has(Prop::TextShadow).then_some(ps.text_shadow),
+                };
+                spare.give(allowed);
+                out.set_target_text(el, std::sync::Arc::new(mark));
             }
         }
         if pseudo_noted && !noted {
