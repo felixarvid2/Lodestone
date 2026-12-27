@@ -2119,18 +2119,47 @@ fn track_list(a: Act<'_>, inherited: &[TrackSize], ctx: &Ctx) -> Vec<TrackSize> 
     }
 }
 
-fn track_size(t: &SpecTrack, ctx: &Ctx) -> TrackSize {
-    let breadth = |b: &SpecBreadth| match b {
+/// A computed grid track breadth: a simplified `calc-size()` becomes a keyword or
+/// length-percentage; a keyword basis stays a `TrackBreadth::CalcSize` for layout. A
+/// `fit-content` basis matches the `fit-content(100%)` track function (available space clamp)
+/// and a `stretch` basis an `auto` track.
+fn track_breadth(b: &SpecBreadth, ctx: &Ctx, min: bool) -> TrackBreadth {
+    match b {
         SpecBreadth::Length(lp) => TrackBreadth::Length(resolve_lp(lp, ctx)),
         SpecBreadth::FitContent(lp) => TrackBreadth::FitContent(resolve_lp(lp, ctx)),
         SpecBreadth::Fr(f) => TrackBreadth::Fr(clamp_non_negative(*f)),
         SpecBreadth::MinContent => TrackBreadth::MinContent,
         SpecBreadth::MaxContent => TrackBreadth::MaxContent,
         SpecBreadth::Auto => TrackBreadth::Auto,
-    };
+        SpecBreadth::CalcSize(cs) => match resolve_calc_size(cs, ctx) {
+            (lpa, SizeKeyword::None) => match lpa {
+                LengthPercentageAuto::Auto => TrackBreadth::Auto,
+                LengthPercentageAuto::Px(p) => TrackBreadth::Length(LengthPercentage::Px(p)),
+                LengthPercentageAuto::Percent(p) => {
+                    TrackBreadth::Length(LengthPercentage::Percent(p))
+                }
+                LengthPercentageAuto::Calc(c) => TrackBreadth::Length(LengthPercentage::Calc(c)),
+                LengthPercentageAuto::Anchor(_) | LengthPercentageAuto::AnchorSize(_) => {
+                    TrackBreadth::Auto
+                }
+            },
+            (_, SizeKeyword::MinContent) => TrackBreadth::MinContent,
+            (_, SizeKeyword::MaxContent) => TrackBreadth::MaxContent,
+            (_, SizeKeyword::FitContent) if min => TrackBreadth::Auto,
+            (_, SizeKeyword::FitContent) => {
+                TrackBreadth::FitContent(LengthPercentage::Percent(100.0))
+            }
+            (_, SizeKeyword::Stretch) => TrackBreadth::Auto,
+            (_, SizeKeyword::CalcSize(c)) => TrackBreadth::CalcSize(c),
+            (_, SizeKeyword::FitContentLp(_) | SizeKeyword::StretchLp(_)) => TrackBreadth::Auto,
+        },
+    }
+}
+
+fn track_size(t: &SpecTrack, ctx: &Ctx) -> TrackSize {
     TrackSize {
-        min: breadth(&t.min),
-        max: breadth(&t.max),
+        min: track_breadth(&t.min, ctx, true),
+        max: track_breadth(&t.max, ctx, false),
     }
 }
 

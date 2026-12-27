@@ -14,7 +14,7 @@ Progress page: <https://felixarvid2.github.io/Lodestone/> (backlog, tests, agent
 
 ## Status
 
-Last updated: 2026-12-26
+Last updated: 2026-12-27
 
 - Milestones: **M1 (minimal pipeline)** is functionally complete; most of **M2 (static web)** and
   **M3 (interactive static web)** is implemented; **M4 (scripted basics)** passes both
@@ -53,6 +53,13 @@ Last updated: 2026-12-26
   `style` scoping counters and quotes to the subtree. Size containment from `contain` or
   `container-type` does not apply to non-atomic inline, internal table/ruby, table or cell
   boxes; atomic replaced inline boxes keep it.
+- `calc-size()` in grid track breadths (`grid-template-columns`/`rows`, `grid-auto-columns`/`rows`,
+  `minmax()` and `repeat()`): a definite basis evaluates once at layout, an intrinsic basis maps
+  to its track sizing function with the calculation applied once to the base size (minimum
+  breadth) or finite growth limit (maximum breadth); `auto` and `stretch` use the grid
+  container's content box when definite, and `fit-content` caps at the available space;
+  `fit-content()` arguments do not accept `calc-size()`, and table/replaced boxes still treat
+  keyword bases as `auto` / none.
 - CSS `zoom` (CSS Viewport 1 §4) scales layout used lengths and replaced, background and
   border-image natural sizes by the effective zoom; computed values stay unscaled, script CSSOM
   reports unscaled values (`getBoundingClientRect` uses the zoomed boxes and `currentCSSZoom`

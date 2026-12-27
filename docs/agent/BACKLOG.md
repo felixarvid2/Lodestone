@@ -6245,11 +6245,21 @@ that grows past about 800 changed lines.
   plain basis, a keyword basis is kept and resolved by the existing row-item width path
   (column items use the measured content size). Tests in `lode-css/tests/calc_size.rs` and
   `lodestone/tests/calc_size.rs`.
-- [ ] `calc-size()` in grid track sizes
+- [x] `calc-size()` in grid track sizes
   Accept `calc-size()` in grid track breadths (`grid-template-columns`/`rows`,
   `grid-auto-columns`/`rows`, `minmax()` and `repeat()`), resolving keyword bases and `size`
   in the grid track sizing algorithm under the existing calculation caps. Tests in `lode-css`,
   `lode-layout` and `lodestone`; update docs and the feature note.
+  Done: `lode-css` parses `calc-size()` in track breadths (`minmax()`, `repeat()` and
+  `grid-auto-*` included), simplifies length bases, maps simplified keyword bases to track
+  keywords and keeps keyword bases as `TrackBreadth::CalcSize` with serialization and zoom
+  scaling. `lode-layout` resolves each breadth once: a definite basis is evaluated at track
+  setup and an intrinsic basis applies its calculation to the base size (minimum breadth) or
+  finite growth limit (maximum breadth), with auto-repeat hypothetical sizes transformed,
+  bounds on nesting depth 8 and the existing calculation/grid caps. Tests in
+  `lode-css/tests/calc_size.rs`, `lode-layout/src/tests/grid_calc_size.rs` and
+  `lodestone/tests/calc_size.rs`; roadmap, testing doc, security model and feature note
+  updated.
 - [ ] Gradient images in generated content
   Support `linear-gradient()`/`radial-gradient()`/`conic-gradient()` images in the `content`
   property (CSS Generated Content 3, CSS Images 3), painting them in the generated box with

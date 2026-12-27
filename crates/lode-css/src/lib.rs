@@ -1109,6 +1109,9 @@ pub enum TrackBreadth {
     FitContent(LengthPercentage),
     /// A length or percentage (a percentage of an indefinite size behaves as `auto`).
     Length(LengthPercentage),
+    /// A `calc-size()` breadth (CSS Box Sizing 4 §7): a keyword basis stays here and the grid
+    /// track sizing algorithm applies its calculation to the basis size.
+    CalcSize(std::sync::Arc<CalcSize>),
     /// A flexible `<flex>` factor (`fr`), finite and >= 0; only valid as a maximum.
     Fr(f32),
     MinContent,

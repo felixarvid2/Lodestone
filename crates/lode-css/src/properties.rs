@@ -2253,6 +2253,9 @@ fn parse_container_type(toks: &[Token]) -> Option<crate::ContainerType> {
 pub(crate) enum SpecBreadth {
     FitContent(Lp),
     Length(Lp),
+    /// A `calc-size()` breadth (CSS Box Sizing 4 §7), resolved by the grid track sizing
+    /// algorithm.
+    CalcSize(Box<SpecCalcSize>),
     Fr(f32),
     MinContent,
     MaxContent,
@@ -4218,6 +4221,11 @@ fn parse_fr(tok: &Token) -> Option<f32> {
 
 /// One `<track-breadth>` (`flexible` allows `<flex>`) or `<inflexible-breadth>`.
 fn parse_breadth(toks: &[Token], flexible: bool) -> Option<SpecBreadth> {
+    if let [Token::Function(name), ..] = toks
+        && name.eq_ignore_ascii_case("calc-size")
+    {
+        return Some(SpecBreadth::CalcSize(Box::new(parse_calc_size(toks, 0)?)));
+    }
     if let [t] = toks {
         if let Some(k) = kw(t) {
             return Some(match k.as_str() {
@@ -4274,20 +4282,54 @@ fn parse_track_size(toks: &[Token]) -> Option<SpecTrack> {
     })
 }
 
-/// A `<fixed-size>` (CSS Grid 1 §7.2.3): one of its two breadths is a length or percentage.
+/// Whether a `calc-size()` track breadth has a definite basis, the nested bases resolved to
+/// the innermost one (at most 8 deep, as `parse_calc_size` caps it).
+fn calc_size_definite(cs: &SpecCalcSize, depth: usize) -> bool {
+    if depth > MAX_CALC_SIZE_DEPTH {
+        return false;
+    }
+    match &cs.basis {
+        SpecCalcSizeBasis::Length(_) | SpecCalcSizeBasis::Any => true,
+        SpecCalcSizeBasis::CalcSize(inner) => calc_size_definite(inner, depth + 1),
+        _ => false,
+    }
+}
+
+/// Whether a `calc-size()` track breadth takes its size from the items' content.
+fn calc_size_content(cs: &SpecCalcSize, depth: usize) -> bool {
+    if depth > MAX_CALC_SIZE_DEPTH {
+        return false;
+    }
+    match &cs.basis {
+        SpecCalcSizeBasis::Auto
+        | SpecCalcSizeBasis::MinContent
+        | SpecCalcSizeBasis::MaxContent
+        | SpecCalcSizeBasis::FitContent
+        | SpecCalcSizeBasis::Stretch => true,
+        SpecCalcSizeBasis::CalcSize(inner) => calc_size_content(inner, depth + 1),
+        _ => false,
+    }
+}
+
+/// A `<fixed-size>` (CSS Grid 1 §7.2.3): one of its two breadths is a length or percentage,
+/// or a `calc-size()` with a definite basis.
 fn is_fixed_size(t: &SpecTrack) -> bool {
-    matches!(t.min, SpecBreadth::Length(_)) || matches!(t.max, SpecBreadth::Length(_))
+    let fixed = |b: &SpecBreadth| match b {
+        SpecBreadth::Length(_) => true,
+        SpecBreadth::CalcSize(cs) => calc_size_definite(cs, 0),
+        _ => false,
+    };
+    fixed(&t.min) || fixed(&t.max)
 }
 
 /// A track of an auto repeat whose size the items' content gives (CSS Grid 3 §3.1.1): neither
 /// breadth is a length, percentage or flex, so the track has no definite size. Its size comes
 /// from its items (see `axis_template` in `lode-layout`).
 fn is_content_sized(t: &SpecTrack) -> bool {
-    let content = |b: &SpecBreadth| {
-        matches!(
-            b,
-            SpecBreadth::Auto | SpecBreadth::MinContent | SpecBreadth::MaxContent
-        )
+    let content = |b: &SpecBreadth| match b {
+        SpecBreadth::Auto | SpecBreadth::MinContent | SpecBreadth::MaxContent => true,
+        SpecBreadth::CalcSize(cs) => calc_size_content(cs, 0),
+        _ => false,
     };
     content(&t.min) && content(&t.max)
 }

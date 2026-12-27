@@ -224,7 +224,9 @@ and the rescaling of `font-size: math`.
 (`auto`, `min-content`, `max-content`, `fit-content`, `min-` / `max-` forms) and `calc-size()`
 values through `interpolate-size: allow-keywords` and checks the used width and height half
 way through, that the after-change `interpolate-size` is the one used, and that
-`numeric-only` keeps the discrete jump.
+`numeric-only` keeps the discrete jump. It also checks `calc-size()` in flex-basis and grid
+tracks end to end; `crates/lode-layout/src/tests/grid_calc_size.rs` covers each keyword basis,
+`minmax()` breadth separation, `fit-content` capping, auto repeats and `grid-auto-columns`.
 `an_edit_examines_only_the_restyled_transition_elements` checks through
 `Transitions::last_scanned` that an edit on a page with 300 transition elements examines only
 what the update restyled. `a_pump_that_starts_a_transition_lays_out_once` counts layouts
