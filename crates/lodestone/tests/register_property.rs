@@ -163,7 +163,7 @@ console.log(JSON.stringify([cs.getPropertyValue("--w")]));
         assert_eq!(
             messages(&ev),
             [
-                "ok,ok,ok,ok,ok,ok,ok,ok,ok,ok,ok,ok,SyntaxError,SyntaxError",
+                "ok,ok,ok,ok,ok,ok,ok,ok,ok,ok,ok,ok,ok,SyntaxError",
                 r#"["","","25px"]"#,
                 "50px",
                 r#"[""]"#,
@@ -375,5 +375,64 @@ console.log([
                 "SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError",
             ]
         );
+    })
+}
+
+#[test]
+fn url_syntax_component_in_script() {
+    big_stack(|| {
+        let (mut v, ev) = load(
+            r#"<div class=b id=box></div>
+            <div id=parent style="--u: url(parent.png)"><div id=child></div></div>
+            <script>
+const t = f => { try { f(); return "ok"; } catch (e) { return e.name; } };
+const cs = el => getComputedStyle(document.getElementById(el));
+const r = [];
+r.push(t(() => CSS.registerProperty({name:"--u", syntax:"<url>", inherits:false, initialValue:"url(pic.png)"})));
+r.push(t(() => CSS.registerProperty({name:"--abs", syntax:"<url>", inherits:false, initialValue:"url('https://cdn.test/a.png')"})));
+r.push(t(() => CSS.registerProperty({name:"--list", syntax:"<url>+", inherits:false, initialValue:"url(a.png) url(b.png)"})));
+r.push(t(() => CSS.registerProperty({name:"--bad", syntax:"<url>", inherits:false, initialValue:"none"})));
+r.push(t(() => CSS.registerProperty({name:"--none", syntax:"none | <url>", inherits:false, initialValue:"none"})));
+console.log(r.join(","));
+const el = document.getElementById("box");
+const box = getComputedStyle(el);
+console.log(box.getPropertyValue("--u"), box.getPropertyValue("--abs"),
+            box.getPropertyValue("--list"), box.getPropertyValue("--none"));
+el.style.setProperty("--u", "url(../img/b.png)");
+console.log(box.getPropertyValue("--u"));
+el.style.setProperty("--u", "url('https://cdn.test/c.png')");
+console.log(box.getPropertyValue("--u"));
+el.style.setProperty("--u", "red");
+console.log(box.getPropertyValue("--u"));
+el.style.setProperty("--u", "url(a b)");
+console.log(box.getPropertyValue("--u"));
+el.style.setProperty("--u", "url(\"https://cdn.test/d.png\")");
+el.style.setProperty("--abs", "var(--u)");
+console.log(box.getPropertyValue("--abs"));
+console.log(cs("parent").getPropertyValue("--u"), cs("child").getPropertyValue("--u"));
+// A tainted attribute that produces a URL is invalid at computed-value time.
+el.setAttribute("data-u", "url(https://evil.test/x.png)");
+el.style.setProperty("--abs", "attr(data-u type(*))");
+console.log(box.getPropertyValue("--abs"));
+// Relative URLs from a style attribute stay as written without a base-aware sheet parse.
+console.log(cs("parent").getPropertyValue("--u"));
+</script>"#,
+        );
+        assert_eq!(
+            messages(&ev),
+            [
+                "ok,ok,ok,SyntaxError,ok",
+                r#"url("https://a.test/pic.png") url("https://cdn.test/a.png") url("https://a.test/a.png") url("https://a.test/b.png") none"#,
+                r#"url("../img/b.png")"#,
+                r#"url("https://cdn.test/c.png")"#,
+                r#"url("https://a.test/pic.png")"#,
+                r#"url("https://a.test/pic.png")"#,
+                r#"url("https://cdn.test/d.png")"#,
+                r#"url("parent.png") url("https://a.test/pic.png")"#,
+                r#"url("https://cdn.test/a.png")"#,
+                r#"url("parent.png")"#,
+            ]
+        );
+        let _ = v.render();
     })
 }

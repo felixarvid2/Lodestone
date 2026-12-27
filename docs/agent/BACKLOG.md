@@ -6303,11 +6303,19 @@ changed lines.
   limits and nested starts, and `cascade.rs` picks the smallest generational-plus-sibling
   proximity; incremental restyle falls back when a scoped selector can leave the root subtree.
   Tests in `lode-css/tests/scope.rs`; roadmap, security model and feature note updated.
-- [ ] `@property` `<url>` syntax component
+- [x] `@property` `<url>` syntax component
   Support `<url>` in `@property` `syntax` and `CSS.registerProperty()`, including computed
   absolute URL resolution, serialization, `var()` substitution, invalid-at-computed-value-time
   handling and the existing registration caps. Tests in `lode-css` and `lodestone`; document
   unsupported syntax components and update the feature note.
+  Done: `crates/lode-css/src/registered.rs` parses `<url>` (also with `+` and `#`), accepts a
+  url token or `url(<string>)` without modifiers, and computes the canonical quoted
+  `url("...")` token (absolute when the sheet or document base resolved it); relative URLs in
+  sheet and `CSS.registerProperty()` initial values resolve through the existing parser base,
+  while a style attribute or CSSOM URL stays as written (as for other URL properties). Taint
+  from `attr()` invalidates the value at computed-value time; tests in `registered.rs`,
+  `lode-css/tests/property_rule.rs` and `lodestone/tests/register_property.rs`; roadmap, security
+  model and feature note updated.
 - [ ] `text-spacing-trim: normal` allow-end fit trimming
   Implement the `allow-end` fit trimming of CSS Text 4 §8.6 for `text-spacing-trim: normal`: at a
   line end, trim fullwidth closing punctuation only when the line would otherwise not fit, under

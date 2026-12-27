@@ -15,10 +15,10 @@
 //!   `@property` rule still requires `initial-value` unless the syntax is `"*"`.
 //! - Syntax strings: `"*"` (universal), or `|`-separated alternatives of `<length>`,
 //!   `<number>`, `<percentage>`, `<length-percentage>`, `<color>`, `<integer>`, `<angle>`,
-//!   `<custom-ident>` and literal keyword components (an `<ident>` that is not a CSS-wide
-//!   keyword or `default`), each optionally followed by `+` (space-separated list) or `#`
-//!   (comma-separated list). Keywords match identifiers ASCII case-insensitively and compute
-//!   to the lowercase keyword. Anything else (`<url>`, `<image>`, `<transform-function>`,
+//!   `<custom-ident>`, `<url>` and literal keyword components (an `<ident>` that is not a
+//!   CSS-wide keyword or `default`), each optionally followed by `+` (space-separated list)
+//!   or `#` (comma-separated list). Keywords match identifiers ASCII case-insensitively and
+//!   compute to the lowercase keyword. Anything else (`<image>`, `<transform-function>`,
 //!   `<string>`, ...) makes the rule invalid: it is never accepted and ignored.
 //! - The registry of a document is built from all sheets in order (user agent first) and
 //!   skips rules in `@media` blocks that do not match; `@supports` and `@layer` are
@@ -30,13 +30,16 @@
 //!   value, as tokens: lengths in `px` (`em`, `rem`, viewport units and `calc()` are resolved
 //!   against the element), percentages and angles folded to a single token (`calc(10% + 20%)`
 //!   is `30%`, angle units become `deg`), integers rounded per CSS Values 4 §10.12, colours
-//!   as `#rrggbbaa` (`currentcolor` stays), a list per component. A `<length-percentage>`
+//!   as `#rrggbbaa` (`currentcolor` stays), URLs as a quoted `url("...")` token (the absolute
+//!   URL a stylesheet parser resolved a relative `url()` to against the sheet's base URL;
+//!   a URL with no base stays as written), a list per component. A `<length-percentage>`
 //!   `calc()` keeps its canonical calculation when it mixes px and percentages
 //!   (`calc(50% + 16px)`), with relative units resolved. A value that does not match is invalid
 //!   at computed-value time: it behaves as `unset` (inherited for `inherits: true`, the
 //!   initial value otherwise). Initial values may use math functions over absolute units only
 //!   (CSS Values 4 §10); `calc()` limits are those of `calc.rs` (`MAX_DEPTH`, `MAX_TERMS`,
-//!   `MAX_PARTS`).
+//!   `MAX_PARTS`). A `<url>` initial value may be relative: a stylesheet parser resolves it
+//!   against its base URL (for `CSS.registerProperty()`, the document base URL).
 //!
 //! # Caps (all page input is hostile)
 //!
@@ -54,7 +57,8 @@
 //!
 //! # Not supported
 //!
-//! - Syntax components other than those above, including `<transform-list>`.
+//! - Syntax components other than those above, including `<image>`, `<string>` and
+//!   `<transform-list>`, and `<url>` modifiers (`url("..." cross-origin)`).
 //! - `ch` / `ex` in a registered property use the parent's font family.
 //! - A registered property in `em` that the element's own `font-size` depends on makes the
 //!   `font-size` invalid, as it should be, but keeps a value of its own (in the parent's `em`).
@@ -140,6 +144,7 @@ pub(crate) enum Type {
     Integer,
     Angle,
     CustomIdent,
+    Url,
     /// A literal keyword component, stored lowercase so matching canonicalizes the value.
     Keyword(Arc<str>),
 }
@@ -193,6 +198,7 @@ fn parse_component(part: &str) -> Result<(Type, Mult), String> {
             "integer" => Type::Integer,
             "angle" => Type::Angle,
             "custom-ident" => Type::CustomIdent,
+            "url" => Type::Url,
             _ => return Err(format!("unsupported syntax type `<{name}>`")),
         };
         let mult = match tail {
@@ -247,6 +253,7 @@ impl Syntax {
                         Type::Integer => "<integer>".to_string(),
                         Type::Angle => "<angle>".to_string(),
                         Type::CustomIdent => "<custom-ident>".to_string(),
+                        Type::Url => "<url>".to_string(),
                         Type::Keyword(k) => ident_text(k),
                     };
                     match mult {
@@ -345,6 +352,29 @@ fn serialize_number(value: f64, is_int: bool) -> String {
         s.push_str(".0");
     }
     s
+}
+
+/// A `<url>` value in the canonical token form `url("<url>")` (CSS Values 4 §4.5.1).
+fn url_tokens(u: &str) -> Vec<Token> {
+    vec![
+        Token::Function("url".into()),
+        Token::String(u.to_string()),
+        Token::RParen,
+    ]
+}
+
+/// A `<url>` component: the unquoted `url(a.png)` token, or `url(` with one string and `)`.
+/// URL modifiers are not supported and make the component invalid (CSS Values 4 §4.5.1).
+fn url_value(c: &[Token]) -> Option<&str> {
+    match c {
+        [Token::Url(u)] => Some(u.as_str()),
+        [Token::Function(name), Token::String(u), Token::RParen]
+            if name.eq_ignore_ascii_case("url") =>
+        {
+            Some(u.as_str())
+        }
+        _ => None,
+    }
 }
 
 /// Serializes tokens so that the stylesheet tokenizer reads the same tokens back.
@@ -1124,6 +1154,7 @@ fn compute_one(ty: &Type, c: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> 
                 unit: "deg".into(),
             }]
         }),
+        Type::Url => url_value(c).map(url_tokens),
         Type::CustomIdent => match single? {
             Token::Ident(i)
                 if ![
@@ -1180,6 +1211,7 @@ mod tests {
             "length-percentage",
             "angle",
             "custom-ident",
+            "url",
         ] {
             assert!(syn(&format!("<{ty}>")).is_ok(), "{ty}");
         }
@@ -1212,7 +1244,6 @@ mod tests {
         for s in [
             "",
             "<string>",
-            "<url>",
             "<image>",
             "<transform-list>",
             "<time>",
@@ -1485,6 +1516,110 @@ mod tests {
         assert!(val("auto#", "AUTO, auto").is_some());
         assert_eq!(val("none | auto", "initial"), None);
         assert!(val("*", "anything { goes }").is_some());
+    }
+
+    #[test]
+    fn url_values_are_canonicalized() {
+        let url = |syntax: &str, v: &str| {
+            let toks: Vec<Token> = tokenize(v)
+                .into_iter()
+                .filter(|t| *t != Token::Whitespace)
+                .collect();
+            compute(
+                &syn(syntax).unwrap(),
+                &toks,
+                Some(&Ctx::new(10.0, 16.0, Viewport::default())),
+            )
+            .map(|t| crate::computed_value::tokens_text(&t))
+        };
+        assert_eq!(
+            url("<url>", "url(a.png)").as_deref(),
+            Some(r#"url("a.png")"#)
+        );
+        assert_eq!(
+            url("<url>", "url('a.png')").as_deref(),
+            Some(r#"url("a.png")"#)
+        );
+        assert_eq!(
+            url("<url>", "URL( https://x.test/a b )"),
+            None,
+            "a space in an unquoted url is a bad-url token"
+        );
+        assert_eq!(
+            url("<url>", r#"url("https://x.test/a b.png")"#).as_deref(),
+            Some(r#"url("https://x.test/a b.png")"#)
+        );
+        assert_eq!(
+            url("<url>", r#"url("a\"b.png")"#).as_deref(),
+            Some(r#"url("a\"b.png")"#),
+            "quotes are escaped when serialized"
+        );
+        assert_eq!(url("<url>", "url()").as_deref(), Some(r#"url("")"#));
+        assert_eq!(url("<url>", "url(a b)"), None, "bad url token");
+        assert_eq!(url("<url>", r#"url("a" cross-origin)"#), None, "modifiers");
+        assert_eq!(url("<url>", "red"), None);
+        assert_eq!(url("<url>", r#""a.png""#), None);
+        assert_eq!(url("<url>", "linear-gradient(red, blue)"), None);
+        assert_eq!(url("<url>", "url(a) url(b)"), None);
+        assert_eq!(
+            url("<url>+", "url(a) url(b)").as_deref(),
+            Some(r#"url("a") url("b")"#)
+        );
+        assert_eq!(
+            url("<url>#", "url(a), url(b)").as_deref(),
+            Some(r#"url("a"),url("b")"#)
+        );
+        assert_eq!(url("<url>#", "url(a) url(b)"), None);
+        assert_eq!(
+            url("none | <url>", "url(a)").as_deref(),
+            Some(r#"url("a")"#)
+        );
+        assert_eq!(url("none | <url>", "none").as_deref(), Some("none"));
+        // Relative URLs are accepted at computed-value time; a sheet's parser resolves them
+        // against its base URL before the value is matched.
+        assert_eq!(
+            url("<url>", "url(img/a.png)").as_deref(),
+            Some(r#"url("img/a.png")"#)
+        );
+        // A URL initial value may be relative.
+        for init in ["url(a.png)", "url('a.png')", r#"url("a.png")"#] {
+            let body = format!("syntax: '<url>'; inherits: true; initial-value: {init}");
+            assert!(rule("--u", &body).is_some(), "{init:?}");
+        }
+        assert!(
+            rule(
+                "--u",
+                "syntax: '<url>'; inherits: true; initial-value: none"
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn url_robustness() {
+        let long = format!("url({})", "a".repeat(20000));
+        let hostile = [
+            "url(",
+            "url(a b)",
+            "url(a\n)",
+            r#"url("\0\7f")"#,
+            r#"url("a" "b")"#,
+            "url(a) url(",
+            "url()",
+            "url(())",
+            "url(#frag)",
+            "url(data:image/png;base64,AA==)",
+            long.as_str(),
+        ];
+        for v in hostile {
+            let _ = val("<url>", v);
+            let _ = val("<url>+", v);
+            let _ = val("<url>#", v);
+            let _ = rule(
+                "--u",
+                &format!("syntax: '<url>'; inherits: true; initial-value: {v}"),
+            );
+        }
     }
 
     #[test]

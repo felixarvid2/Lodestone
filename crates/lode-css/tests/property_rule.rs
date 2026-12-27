@@ -675,7 +675,7 @@ fn register_property_reports_each_invalid_descriptor() {
             "{name:?}"
         );
     }
-    for syntax in ["", "<url>", "<length", "<length> |", "auto auto", "\"x\""] {
+    for syntax in ["", "<image>", "<length", "<length> |", "auto auto", "\"x\""] {
         assert_eq!(
             register_property("--w", syntax, true, Some("1px")),
             Err(RegistrationError::Syntax),
@@ -684,7 +684,7 @@ fn register_property_reports_each_invalid_descriptor() {
     }
     // Syntax and name are still validated without an initial value.
     assert_eq!(
-        register_property("--w", "<url>", true, None),
+        register_property("--w", "<image>", true, None),
         Err(RegistrationError::Syntax)
     );
     assert_eq!(
@@ -1023,4 +1023,199 @@ fn register_property_accepts_math_functions() {
             "{syn} {init}"
         );
     }
+}
+
+// ---- `@property` `<url>` syntax component ----
+
+fn url_document() -> (Document, NodeId) {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let p = el(&mut d, body, "p", &[]);
+    (d, p)
+}
+
+fn computed_url(
+    doc: &Document,
+    p: NodeId,
+    css: &str,
+    base: Option<&url::Url>,
+    name: &str,
+) -> Option<String> {
+    let sheet = parse_stylesheet_with_base(css, Origin::Author, &[], base);
+    compute_styles(doc, &[&sheet]).custom_property(p, name)
+}
+
+#[test]
+fn url_syntax_component() {
+    let (d, p) = url_document();
+    let base = url::Url::parse("https://x.test/css/style.css").unwrap();
+    let b = Some(&base);
+
+    // The initial value is a computed absolute URL, serialized as a quoted url().
+    let rule = reg("--u", "<url>", false, "url(pic.png)");
+    let css = format!("{rule} p {{ width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--u").as_deref(),
+        Some(r#"url("https://x.test/css/pic.png")"#)
+    );
+    // Without a base the URL stays as written, still canonicalized.
+    assert_eq!(
+        computed_url(&d, p, &css, None, "--u").as_deref(),
+        Some(r#"url("pic.png")"#)
+    );
+
+    // A declared value resolves against the sheet's base too.
+    let css = format!("{rule} p {{ --u: url(../img/a.png); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--u").as_deref(),
+        Some(r#"url("https://x.test/img/a.png")"#)
+    );
+    let css = format!(r#"{rule} p {{ --u: url("https://cdn.test/x.png"); width: 1px }}"#);
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--u").as_deref(),
+        Some(r#"url("https://cdn.test/x.png")"#)
+    );
+    // A quoted URL with a space is percent-encoded by resolution and serialized quoted.
+    let css = format!(r#"{rule} p {{ --u: url("https://cdn.test/a b.png"); width: 1px }}"#);
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--u").as_deref(),
+        Some(r#"url("https://cdn.test/a%20b.png")"#)
+    );
+
+    // var() substitution: an unregistered URL and another registered one are both typed.
+    let css = format!("{rule} p {{ --a: url(../a.png); --u: var(--a); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--u").as_deref(),
+        Some(r#"url("https://x.test/a.png")"#)
+    );
+    let reg_a = reg("--a", "<url>", true, "url(a.png)");
+    let css = format!("{rule} {reg_a} p {{ --u: var(--a); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--u").as_deref(),
+        Some(r#"url("https://x.test/css/a.png")"#)
+    );
+    // The computed canonical URL tokens substitute into another property's longhand.
+    let css = format!("{rule} p {{ background-image: var(--u); width: 1px }}");
+    let sheet = parse_stylesheet_with_base(&css, Origin::Author, &[], b);
+    let styled = compute_styles(&d, &[&sheet]);
+    assert_eq!(
+        styled
+            .get(p)
+            .unwrap()
+            .background_urls
+            .iter()
+            .map(|u| u.as_deref().map(str::to_string))
+            .collect::<Vec<_>>(),
+        vec![Some("https://x.test/css/pic.png".to_string())]
+    );
+    // A substituted value that is not a URL is invalid at computed-value time.
+    let css = format!("{rule} p {{ --a: 10px; --u: var(--a); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--u").as_deref(),
+        Some(r#"url("https://x.test/css/pic.png")"#)
+    );
+
+    // Invalid values (bad URL, modifiers, another type) are invalid at computed-value time and
+    // behave as `unset`: the initial value for inherits:false, the parent's for inherits:true.
+    for bad in [
+        "red",
+        "10px",
+        "url(a b)",
+        "url(\"a\" cross-origin)",
+        "\"a.png\"",
+        "linear-gradient(red, blue)",
+    ] {
+        let css = format!("{rule} p {{ --u: {bad}; width: 1px }}");
+        assert_eq!(
+            computed_url(&d, p, &css, b, "--u").as_deref(),
+            Some(r#"url("https://x.test/css/pic.png")"#),
+            "{bad}"
+        );
+    }
+    let inheriting = reg("--u", "<url>", true, "url(init.png)");
+    let css =
+        format!("{inheriting} div {{ --u: url(parent.png) }} p {{ --u: url(a b); width: 1px }}");
+    let (d2, p2) = {
+        let mut d2 = Document::new();
+        let root = d2.root();
+        let html = el(&mut d2, root, "html", &[]);
+        let body = el(&mut d2, html, "body", &[]);
+        let div = el(&mut d2, body, "div", &[]);
+        let p = el(&mut d2, div, "p", &[]);
+        (d2, p)
+    };
+    assert_eq!(
+        computed_url(&d2, p2, &css, b, "--u").as_deref(),
+        Some(r#"url("https://x.test/css/parent.png")"#)
+    );
+
+    // Alternatives and lists.
+    let alt = reg("--u", "none | <url>", false, "none");
+    let css = format!("{alt} p {{ --u: url(a.png); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--u").as_deref(),
+        Some(r#"url("https://x.test/css/a.png")"#)
+    );
+    let css = format!("{alt} p {{ --u: NONE; width: 1px }}");
+    assert_eq!(computed_url(&d, p, &css, b, "--u").as_deref(), Some("none"));
+    let space = reg("--u", "<url>+", false, "url(a.png)");
+    let css = format!("{space} p {{ --u: url(b.png) url(c.png); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--u").as_deref(),
+        Some(r#"url("https://x.test/css/b.png") url("https://x.test/css/c.png")"#)
+    );
+    let comma = reg("--u", "<url>#", false, "url(a.png)");
+    let css = format!("{comma} p {{ --u: url(b.png), url(c.png); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--u").as_deref(),
+        Some(r#"url("https://x.test/css/b.png"),url("https://x.test/css/c.png")"#)
+    );
+    // A comma list with the wrong separator is invalid.
+    let css = format!("{comma} p {{ --u: url(b.png) url(c.png); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--u").as_deref(),
+        Some(r#"url("https://x.test/css/a.png")"#)
+    );
+
+    // The rule source of registerProperty() composes and round-trips with relative URLs,
+    // resolved when the rule is parsed with the document base.
+    let r = register_property("--u", "<url>", true, Some("url(a.png)")).unwrap();
+    assert_eq!(r.syntax, "<url>");
+    assert_eq!(
+        computed_url(&d, p, &r.source, b, "--u").as_deref(),
+        Some(r#"url("https://x.test/css/a.png")"#)
+    );
+    assert_eq!(
+        register_property("--u", "<url>", true, Some("none")),
+        Err(RegistrationError::InitialValue)
+    );
+    let r = register_property("--u", "<url>+", true, None).unwrap();
+    assert_eq!(r.initial_value, None);
+    assert_eq!(r.syntax, "<url>+");
+}
+
+#[test]
+fn url_syntax_taint_is_invalid_at_computed_value_time() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let p = el(&mut d, body, "p", &[("data-u", "url(evil.png)")]);
+    let base = url::Url::parse("https://x.test/").unwrap();
+    let rule = reg("--u", "<url>", false, "url(init.png)");
+    // A tainted attribute that produces a url token makes the declaration invalid at
+    // computed-value time.
+    let css = format!("{rule} p {{ --u: attr(data-u type(*)); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, Some(&base), "--u").as_deref(),
+        Some(r#"url("https://x.test/init.png")"#)
+    );
+    // Taint follows through registered and unregistered custom properties.
+    let css = format!("{rule} p {{ --s: attr(data-u type(*)); --u: var(--s); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, Some(&base), "--u").as_deref(),
+        Some(r#"url("https://x.test/init.png")"#)
+    );
 }

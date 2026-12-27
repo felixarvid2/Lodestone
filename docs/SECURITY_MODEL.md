@@ -924,7 +924,11 @@ In place or being built:
   angles, integers and length-percentages) use the existing `calc()` limits (`MAX_DEPTH` 16,
   `MAX_TERMS` 64, `MAX_PARTS` 128), fold to canonical tokens or a canonical `calc()` whose
   serialization is linear in the parsed expression, and an initial value that depends on a relative
-  unit is rejected as not computationally independent.
+  unit is rejected as not computationally independent. `<url>` values accept a single URL token
+  or `url(<string>)` (no modifiers); matching and canonical `url("...")` serialization are linear
+  in the URL length, relative URLs are resolved only by the existing stylesheet parser (which has
+  its own base) or not at all, registration and computation fetch nothing, and a tainted `attr()`
+  URL is invalid at computed-value time.
   `CSS.registerProperty` (`lode-js` `dom/sheets.rs`) reads the descriptor members once in IDL order,
   caps each string conversion at 2 MiB (`QuotaExceededError`), then validates the name, syntax and
   initial value through the same parser: a name over 256 bytes (`MAX_PROPERTY_NAME_BYTES`), a
