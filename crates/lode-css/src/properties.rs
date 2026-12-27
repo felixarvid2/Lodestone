@@ -1038,7 +1038,9 @@ fn parse_size(toks: &[Token], max: bool) -> Option<Value> {
     if let [Token::Function(name), ..] = toks
         && name.eq_ignore_ascii_case("anchor-size")
     {
-        return Some(Value::AnchorSize(parse_anchor_size(toks, false)?));
+        return Some(Value::AnchorSize(parse_anchor_size_direct(
+            toks, false, false,
+        )?));
     }
     if let [Token::Function(name), ..] = toks
         && name.eq_ignore_ascii_case("calc-size")
@@ -1079,8 +1081,40 @@ fn parse_size_lpa(toks: &[Token], max: bool) -> Option<Value> {
     Some(Value::Lpa(if max {
         parse_max(toks)?
     } else {
-        crate::values::parse_lpa_anchored(toks, false)?
+        crate::values::parse_lpa_anchored(toks, false, false)?
     }))
+}
+
+/// The parsing context of an anchor function and its fallback: which anchor functions the
+/// property allows, whether fallbacks may be negative, and how many anchor functions already
+/// enclose it.
+#[derive(Copy, Clone)]
+pub(crate) struct AnchorCtx {
+    /// `anchor()` is valid (inset properties).
+    pub allow_anchor: bool,
+    /// `anchor-size()` is valid (sizing, margin and inset properties).
+    pub allow_anchor_size: bool,
+    /// Fallbacks may be negative (margins and insets).
+    pub negative: bool,
+    /// Number of enclosing anchor functions (checked against
+    /// [`MAX_ANCHOR_DEPTH`](crate::MAX_ANCHOR_DEPTH)).
+    pub depth: usize,
+}
+
+/// A specified anchor-function fallback: a `<length-percentage>` (whose `calc()` may contain
+/// anchor terms) or another anchor function.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum AnchorValue {
+    Lp(Lp),
+    Anchor(Box<AnchorSpec>),
+    AnchorSize(Box<AnchorSizeSpec>),
+}
+
+/// One anchor-function term in a specified math expression.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum AnchorTermSpec {
+    Anchor(AnchorSpec),
+    AnchorSize(AnchorSizeSpec),
 }
 
 /// A specified `anchor()` function in an inset property (CSS Anchor Positioning 1 §3.1).
@@ -1089,8 +1123,8 @@ pub(crate) struct AnchorSpec {
     /// `None` when omitted: the default anchor element (`position-anchor`).
     pub name: Option<Arc<str>>,
     pub side: crate::AnchorSide,
-    /// The fallback `<length-percentage>` if given.
-    pub fallback: Option<Lp>,
+    /// The fallback `<length-percentage>` (or nested anchor function) if given.
+    pub fallback: Option<AnchorValue>,
 }
 
 /// A specified `anchor-size()` function in a sizing, margin or inset property (CSS Anchor
@@ -1101,8 +1135,8 @@ pub(crate) struct AnchorSizeSpec {
     pub name: Option<Arc<str>>,
     /// `None` when omitted: the axis of the property the function is used in.
     pub size: Option<crate::AnchorSize>,
-    /// The fallback `<length-percentage>` if given.
-    pub fallback: Option<Lp>,
+    /// The fallback `<length-percentage>` (or nested anchor function) if given.
+    pub fallback: Option<AnchorValue>,
 }
 
 /// A specified value for one longhand.
@@ -1566,10 +1600,13 @@ fn parse_anchor_component(toks: &[Token]) -> Option<Result<Arc<str>, crate::Anch
 /// An `anchor()` function in an inset property: `anchor( <anchor-name>? && <anchor-side>,
 /// <length-percentage>? )` (CSS Anchor Positioning 1 §3.1, §3.2). Supports an explicit
 /// `<dashed-ident>` name or an omitted one (the default anchor from `position-anchor`),
-/// the physical and logical sides, `center`, a `<percentage>` side and a
-/// `<length-percentage>` fallback; functions in the fallback are not supported and make the
-/// declaration invalid.
-fn parse_anchor_spec(toks: &[Token]) -> Option<AnchorSpec> {
+/// the physical and logical sides, `center`, a `<percentage>` side and a fallback that is a
+/// `<length-percentage>` or nested `anchor()` / `anchor-size()` function (possibly inside a
+/// math function); nesting is bounded by [`MAX_ANCHOR_DEPTH`](crate::MAX_ANCHOR_DEPTH).
+pub(crate) fn parse_anchor_spec_with(toks: &[Token], ctx: AnchorCtx) -> Option<AnchorSpec> {
+    if ctx.depth >= crate::MAX_ANCHOR_DEPTH {
+        return None;
+    }
     let [Token::Function(name), ..] = toks else {
         return None;
     };
@@ -1601,7 +1638,13 @@ fn parse_anchor_spec(toks: &[Token]) -> Option<AnchorSpec> {
         _ => return None,
     };
     let fallback = match fallback {
-        Some(t) => Some(parse_lp(t, true)?),
+        Some(t) => Some(parse_anchor_value(
+            t,
+            AnchorCtx {
+                depth: ctx.depth + 1,
+                ..ctx
+            },
+        )?),
         None => None,
     };
     Some(AnchorSpec {
@@ -1611,20 +1654,48 @@ fn parse_anchor_spec(toks: &[Token]) -> Option<AnchorSpec> {
     })
 }
 
+/// An anchor fallback at context `ctx`: an `anchor()` or `anchor-size()` function the
+/// property allows, or a `<length-percentage>` (whose math functions may contain anchor
+/// terms).
+fn parse_anchor_value(toks: &[Token], ctx: AnchorCtx) -> Option<AnchorValue> {
+    if let [Token::Function(name), ..] = toks {
+        if name.eq_ignore_ascii_case("anchor") {
+            if !ctx.allow_anchor {
+                return None;
+            }
+            return parse_anchor_spec_with(toks, ctx).map(|a| AnchorValue::Anchor(Box::new(a)));
+        }
+        if name.eq_ignore_ascii_case("anchor-size") {
+            if !ctx.allow_anchor_size {
+                return None;
+            }
+            return parse_anchor_size_with(toks, ctx).map(|a| AnchorValue::AnchorSize(Box::new(a)));
+        }
+    }
+    crate::values::parse_lp_anchored_ctx(toks, ctx.allow_anchor, ctx.negative, ctx.depth)
+        .map(AnchorValue::Lp)
+}
+
 /// An inset property value: `auto`, a `<length-percentage>`, an `anchor()` function
 /// (CSS Anchor Positioning 1 §3.1) or an `anchor-size()` function (§5.1). `anchor()` is valid
 /// only in `top`, `right`, `bottom`, `left` and `inset`; `anchor-size()` is valid in those and
 /// in the sizing and margin properties.
 fn parse_inset(toks: &[Token], allow_negative: bool) -> Option<Value> {
+    let ctx = AnchorCtx {
+        allow_anchor: true,
+        allow_anchor_size: true,
+        negative: allow_negative,
+        depth: 0,
+    };
     if let [Token::Function(name), ..] = toks {
         if name.eq_ignore_ascii_case("anchor") {
-            return parse_anchor_spec(toks).map(Value::Anchor);
+            return parse_anchor_spec_with(toks, ctx).map(Value::Anchor);
         }
         if name.eq_ignore_ascii_case("anchor-size") {
-            return parse_anchor_size(toks, allow_negative).map(Value::AnchorSize);
+            return parse_anchor_size_with(toks, ctx).map(Value::AnchorSize);
         }
     }
-    crate::values::parse_lpa_anchored(toks, allow_negative).map(Value::Lpa)
+    crate::values::parse_lpa_anchored(toks, true, allow_negative).map(Value::Lpa)
 }
 
 /// A margin property value: `auto`, a `<length-percentage>` or an `anchor-size()` function
@@ -1634,9 +1705,11 @@ fn parse_margin(toks: &[Token]) -> Option<Value> {
     if let [Token::Function(name), ..] = toks
         && name.eq_ignore_ascii_case("anchor-size")
     {
-        return Some(Value::AnchorSize(parse_anchor_size(toks, true)?));
+        return Some(Value::AnchorSize(parse_anchor_size_direct(
+            toks, false, true,
+        )?));
     }
-    crate::values::parse_lpa_anchored(toks, true).map(Value::Lpa)
+    crate::values::parse_lpa_anchored(toks, false, true).map(Value::Lpa)
 }
 
 /// One component of an `anchor-size()` function's first argument: a `<dashed-ident>`
@@ -1680,13 +1753,35 @@ fn parse_anchor_size_first(
     }
 }
 
+/// A direct `anchor-size()` call in a sizing, margin or inset property, at depth 0.
+fn parse_anchor_size_direct(
+    toks: &[Token],
+    allow_anchor: bool,
+    allow_negative: bool,
+) -> Option<AnchorSizeSpec> {
+    parse_anchor_size_with(
+        toks,
+        AnchorCtx {
+            allow_anchor,
+            allow_anchor_size: true,
+            negative: allow_negative,
+            depth: 0,
+        },
+    )
+}
+
 /// An `anchor-size()` function in a sizing, margin or inset property: `anchor-size(
 /// [ <anchor-name> || <anchor-size> ]?, <length-percentage>? )` (CSS Anchor Positioning
 /// 1 §5.1). A lone `<length-percentage>` is the fallback (`anchor-size(10px)`); a lone
-/// `<dashed-ident>` is the anchor name with the size keyword omitted. Functions in the
-/// fallback (`anchor-size()` in `calc()` too) are not supported and make the declaration
-/// invalid.
-pub(crate) fn parse_anchor_size(toks: &[Token], allow_negative: bool) -> Option<AnchorSizeSpec> {
+/// `<dashed-ident>` is the anchor name with the size keyword omitted. The fallback may be a
+/// `<length-percentage>` or nested anchor function (possibly inside a math function);
+/// `anchor()` is allowed inside it only when the property is an inset property
+/// (`ctx.allow_anchor`), and nesting is bounded by
+/// [`MAX_ANCHOR_DEPTH`](crate::MAX_ANCHOR_DEPTH).
+pub(crate) fn parse_anchor_size_with(toks: &[Token], ctx: AnchorCtx) -> Option<AnchorSizeSpec> {
+    if ctx.depth >= crate::MAX_ANCHOR_DEPTH {
+        return None;
+    }
     let [Token::Function(name), ..] = toks else {
         return None;
     };
@@ -1710,14 +1805,18 @@ pub(crate) fn parse_anchor_size(toks: &[Token], allow_negative: bool) -> Option<
         return None;
     }
     let first = args[0];
+    let child = AnchorCtx {
+        depth: ctx.depth + 1,
+        ..ctx
+    };
     let fallback = match args.get(1) {
-        Some(f) => Some(parse_lp(f, allow_negative)?),
+        Some(f) => Some(parse_anchor_value(f, child)?),
         None => None,
     };
     let (name, size) = match parse_anchor_size_first(first) {
         Some(v) => v,
         None if args.len() == 1 => {
-            let f = parse_lp(first, allow_negative)?;
+            let f = parse_anchor_value(first, child)?;
             return Some(AnchorSizeSpec {
                 name: None,
                 size: None,
@@ -5095,7 +5194,7 @@ fn parse_max(toks: &[Token]) -> Option<Lpa> {
     if let [Token::Ident(i)] = toks {
         return i.eq_ignore_ascii_case("none").then_some(Lpa::Auto);
     }
-    match crate::values::parse_lpa_anchored(toks, false)? {
+    match crate::values::parse_lpa_anchored(toks, false, false)? {
         Lpa::Auto => None,
         v => Some(v),
     }

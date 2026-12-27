@@ -1259,12 +1259,22 @@ pub(crate) fn zoom_factor(z: f32) -> f32 {
 /// start side wins, the end side is its negation).
 fn relative_inset(style: &ComputedStyle, width: f32, height: f32) -> [f32; 4] {
     use lode_css::LengthPercentageAuto as L;
-    let fallback = |f: &Option<L>, base: f32| match f.as_ref()? {
-        L::Px(p) => Some(*p),
-        L::Percent(p) => Some(p / 100.0 * base),
-        L::Calc(c) => Some(c.resolve(base)),
-        _ => None,
-    };
+    fn fallback(f: &Option<L>, base: f32) -> Option<f32> {
+        match f.as_ref()? {
+            L::Px(p) => Some(*p),
+            L::Percent(p) => Some(p / 100.0 * base),
+            L::Calc(c) if c.has_anchors() => match c.resolve_with_fallbacks(Some(base)) {
+                L::Px(p) => Some(p),
+                L::Percent(p) => Some(p / 100.0 * base),
+                L::Calc(c) => Some(c.resolve(base)),
+                _ => None,
+            },
+            L::Calc(c) => Some(c.resolve(base)),
+            L::Anchor(a) => fallback(&a.fallback, base),
+            L::AnchorSize(a) => fallback(&a.fallback, base),
+            L::Auto => None,
+        }
+    }
     let resolve = |v: L, base: f32| match v {
         L::Auto => None,
         L::Px(p) => Some(p),

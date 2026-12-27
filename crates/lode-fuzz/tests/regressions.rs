@@ -889,3 +889,44 @@ fn hostile_font_face_feature_ranges() {
         fuzz_style_attr(css.as_bytes());
     }
 }
+
+/// Nested anchor functions in fallbacks: deep nesting, huge token lists and malformed
+/// functions stay bounded and panic-free through parsing, style and layout.
+#[test]
+fn hostile_nested_anchor_fallbacks() {
+    let deep = format!(
+        "{}1px{}",
+        "anchor(--a top, ".repeat(2_000),
+        ")".repeat(2_000)
+    );
+    let deep_size = format!(
+        "{}1px{}",
+        "anchor-size(--a width, ".repeat(2_000),
+        ")".repeat(2_000)
+    );
+    let open = "anchor(--a top, ".repeat(5_000);
+    let calc_terms = format!(
+        "anchor(--a top, calc({}1px))",
+        "anchor(--a top) + ".repeat(1_000)
+    );
+    let many = format!(
+        "anchor(--a top, {})",
+        "anchor-size(--a width, 1px) ".repeat(10_000)
+    );
+    let cases = [
+        format!("p{{inset: 1px; top:{deep}}}"),
+        format!("p{{width: 1px; width: {deep_size}}}"),
+        format!("p{{top: {open}}}"),
+        format!("p{{top: {calc_terms}}}"),
+        format!("p{{top: {many}}}"),
+        "p{top:anchor(--a top, anchor(--a top, anchor-size(--b width, calc(anchor(--c left) + 1px))))}"
+            .into(),
+        "p{width:anchor-size(--a width, anchor-size(--a width, anchor(--b height)))}".into(),
+        "p{top: anchor(--a top, \u{0})}".to_string(),
+    ];
+    for css in cases {
+        run_all("hostile nested anchor fallbacks", &page(&css, "<p>x</p>"));
+        fuzz_css(css.as_bytes());
+        fuzz_style_attr(css.as_bytes());
+    }
+}

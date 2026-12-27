@@ -4453,11 +4453,11 @@ mod tests {
                 anchor: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
                 ..Default::default()
             },
-            anchors: vec![crate::AnchorSizeFunction {
+            anchors: vec![crate::AnchorTerm::AnchorSize(crate::AnchorSizeFunction {
                 name: None,
                 size: None,
                 fallback: None,
-            }],
+            })],
             ..Default::default()
         }));
         let a = size_len(anchored.clone());

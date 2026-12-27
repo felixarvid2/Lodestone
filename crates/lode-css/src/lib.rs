@@ -351,7 +351,10 @@ impl LengthPercentageAuto {
     pub fn has_anchor_size(&self) -> bool {
         match self {
             LengthPercentageAuto::AnchorSize(_) => true,
-            LengthPercentageAuto::Calc(c) => c.has_anchors(),
+            LengthPercentageAuto::Calc(c) => c
+                .anchors
+                .iter()
+                .any(|t| matches!(t, AnchorTerm::AnchorSize(_))),
             _ => false,
         }
     }
@@ -360,6 +363,11 @@ impl LengthPercentageAuto {
 /// Most `anchor-size()` functions accepted in one math function in a sizing, margin or inset
 /// property (CSS Anchor Positioning 1 §5.1). A value with more is invalid.
 pub const MAX_CALC_ANCHORS: usize = 8;
+
+/// Most nested anchor functions (`anchor()` or `anchor-size()` used as another anchor
+/// function's fallback, directly or in a math function) along one value; a deeper value is
+/// invalid. Bounds parsing and layout recursion on hostile input.
+pub const MAX_ANCHOR_DEPTH: usize = 8;
 
 /// The side of an anchor box that `anchor()` measures (CSS Anchor Positioning 1 §3.1).
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -416,7 +424,8 @@ pub enum AnchorSize {
 /// (`None` when omitted: the positioned box's default anchor element from `position-anchor`),
 /// the size keyword (`None` when omitted: the physical axis of the property it is used in),
 /// and the fallback value (a `<length-percentage>`, resolved against the containing block
-/// when the anchor is not acceptable).
+/// when the anchor is not acceptable). A fallback may itself be or contain nested anchor
+/// functions.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnchorSizeFunction {
     pub name: Option<Arc<str>>,
@@ -429,6 +438,25 @@ impl AnchorSizeFunction {
     /// `base` is unknown; a non-linear `calc()` fallback is evaluated when `base` is known).
     pub fn fallback_term(fallback: Option<&LengthPercentageAuto>, base: Option<f32>) -> (f32, f32) {
         fallback_term(fallback, base)
+    }
+}
+
+/// One anchor function in a computed math expression's anchor table (CSS Anchor Positioning 1
+/// §3.1, §5.1): `anchor()` or `anchor-size()`. Layout replaces each term's coefficient with
+/// the resolved length of the function or its fallback.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AnchorTerm {
+    Anchor(AnchorFunction),
+    AnchorSize(AnchorSizeFunction),
+}
+
+impl AnchorTerm {
+    /// The function's fallback value, if given.
+    pub fn fallback(&self) -> Option<&LengthPercentageAuto> {
+        match self {
+            AnchorTerm::Anchor(a) => a.fallback.as_ref(),
+            AnchorTerm::AnchorSize(a) => a.fallback.as_ref(),
+        }
     }
 }
 
@@ -555,8 +583,10 @@ impl SizeKeywords {
     }
 }
 
-/// One `anchor-size()` fallback as `(px, percent)`: a percentage stays a percentage when
+/// One anchor-function fallback as `(px, percent)`: a percentage stays a percentage when
 /// `base` is unknown, and a non-linear `calc()` fallback is evaluated when `base` is known.
+/// A fallback that is or contains another anchor function uses that function's own fallback
+/// recursively (layout resolves the inner function against its anchor first when it can).
 fn fallback_term(f: Option<&LengthPercentageAuto>, base: Option<f32>) -> (f32, f32) {
     match f {
         Some(LengthPercentageAuto::Px(p)) => (*p, 0.0),
@@ -564,12 +594,23 @@ fn fallback_term(f: Option<&LengthPercentageAuto>, base: Option<f32>) -> (f32, f
             Some(b) => (p / 100.0 * b, 0.0),
             None => (0.0, *p),
         },
+        Some(LengthPercentageAuto::Calc(c)) if c.has_anchors() => {
+            let terms: Vec<(f32, f32)> = c
+                .anchors
+                .iter()
+                .map(|t| fallback_term(t.fallback(), base))
+                .collect();
+            let resolved = c.with_anchor_terms(&terms);
+            fallback_term(Some(&resolved), base)
+        }
         Some(LengthPercentageAuto::Calc(c)) => match base {
             Some(b) => (c.resolve(b), 0.0),
             None if c.is_linear() => (c.value.px, c.value.percent),
             None => (c.resolve(0.0), 0.0),
         },
-        _ => (0.0, 0.0),
+        Some(LengthPercentageAuto::Anchor(a)) => fallback_term(a.fallback.as_ref(), base),
+        Some(LengthPercentageAuto::AnchorSize(a)) => fallback_term(a.fallback.as_ref(), base),
+        Some(LengthPercentageAuto::Auto) | None => (0.0, 0.0),
     }
 }
 
@@ -582,7 +623,7 @@ pub struct Linear {
     pub px: f32,
     /// In percent: `50.0` is 50%.
     pub percent: f32,
-    /// Coefficients of the `anchor-size()` functions in `Calc::anchors`, by same index.
+    /// Coefficients of the anchor functions in `Calc::anchors`, by same index.
     pub anchor: [f32; MAX_CALC_ANCHORS],
 }
 
@@ -644,9 +685,9 @@ pub struct Calc {
     /// A term `k * op(args...)` added to `value` before the bounds apply: what the bounds cannot
     /// express, such as `max(1em, min(50%, 420px))`.
     pub term: Option<Box<Term>>,
-    /// The `anchor-size()` functions referenced by the coefficients in each [`Linear`]'s
-    /// `anchor` array (CSS Anchor Positioning 1 §5.1). Empty for a calc without them.
-    pub anchors: Vec<AnchorSizeFunction>,
+    /// The anchor functions referenced by the coefficients in each [`Linear`]'s `anchor`
+    /// array (CSS Anchor Positioning 1 §3.1, §5.1). Empty for a calc without them.
+    pub anchors: Vec<AnchorTerm>,
 }
 
 /// The operation of a [`Term`].
@@ -784,13 +825,13 @@ impl Calc {
             && self.anchors.is_empty()
     }
 
-    /// Whether this value has any `anchor-size()` term left for layout to resolve.
+    /// Whether this value has any anchor-function term left for layout to resolve.
     pub fn has_anchors(&self) -> bool {
         !self.anchors.is_empty()
     }
 
-    /// Replaces each `anchor-size()` term `i` with `terms[i] = (px, percent)` and returns a
-    /// value without anchors. A missing term is `0`.
+    /// Replaces each anchor term `i` with `terms[i] = (px, percent)` and returns a value
+    /// without anchors. A missing term is `0`.
     pub fn with_anchor_terms(&self, terms: &[(f32, f32)]) -> LengthPercentageAuto {
         let c = self.with_anchor_terms_calc(terms);
         if c.lo == [None, None]
@@ -842,13 +883,13 @@ impl Calc {
         }
     }
 
-    /// Replaces each `anchor-size()` term by its own fallback (or `0` without one), against
-    /// `base` for a percentage fallback when the basis is known.
+    /// Replaces each anchor term by its own fallback (or `0` without one), against `base`
+    /// for a percentage fallback when the basis is known.
     pub fn resolve_with_fallbacks(&self, base: Option<f32>) -> LengthPercentageAuto {
         let terms: Vec<(f32, f32)> = self
             .anchors
             .iter()
-            .map(|a| fallback_term(a.fallback.as_ref(), base))
+            .map(|a| fallback_term(a.fallback(), base))
             .collect();
         self.with_anchor_terms(&terms)
     }

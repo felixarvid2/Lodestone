@@ -408,15 +408,21 @@ In place or being built:
     `anchor-size()` (in a sizing, margin or inset property, directly or as a term in `calc()`,
     `min()`, `max()` or `clamp()`) and `position-area` (on a positioned box with a default
     anchor) are resolved by layout only for an absolutely or fixed positioned box; each takes
-    one optional name (at most 256 bytes) and a `<length-percentage>` fallback. A math function
-    takes at most `MAX_CALC_ANCHORS` (8) `anchor-size()` terms; each term is one lookup under
-    the same index, work and DOM budgets, so the work per value is at most 8 lookups and a
-    missing anchor or spent budget uses the term's fallback (else `0`). The anchor index of a containing block is built only when such a box is resolved,
+    one optional name (at most 256 bytes) and a fallback that is a `<length-percentage>` or a
+    nested anchor function. A math function takes at most `MAX_CALC_ANCHORS` (8) anchor
+    terms (`anchor-size()` anywhere it is valid, and `anchor()` in inset properties); each
+    term is one lookup under the same index, work and DOM budgets, so the work per value is
+    at most 8 lookups and a missing anchor or spent budget uses the term's fallback (else
+    `0`). Anchor functions nest in fallbacks at most `MAX_ANCHOR_DEPTH` (8) deep; a deeper
+    value makes the declaration invalid, and layout resolves nested fallbacks with a
+    remaining-depth counter, so recursion and the number of nested lookups are bounded (each
+    nested fallback is evaluated at most once and its lookup spends the same work budget).
+    The anchor index of a containing block is built only when such a box is resolved,
     indexes at most `MAX_ANCHOR_BOXES` (16 384) element boxes and at most `MAX_ANCHOR_ENTRIES`
     (1 024) anchors, and one layout pass spends at most `MAX_ANCHOR_WORK` (1 048 576) box and
     ancestor steps across all anchor lookups; an exhausted budget makes the lookup use its
-    fallback. Resolving an `anchor-size()` value copies the box's style once (it is not resolved
-    recursively) and shares the same index and budget; `position-area` uses the same index
+    fallback. Resolving anchor functions copies the box's style once and shares the same
+    index and budget; `position-area` uses the same index
     and lookup budget. The ancestor walks of a lookup (the DOM
     parents of the anchor and positioned element, the `anchor-scope` ancestors of both, and the
     containing-block chain) each stop after `MAX_ANCHOR_DOM` (1 024) DOM steps or

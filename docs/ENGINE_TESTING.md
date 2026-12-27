@@ -303,12 +303,17 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
   offset to the scrollable overflow. `hostile_scroll_snap_properties` in
   `crates/lode-fuzz/tests/regressions.rs` feeds huge, negative and `calc()` padding and
   margins with every snap axis and stop on 300 nested scroll containers under the budget.
-- `anchor-size()` inside `calc()`, `min()`, `max()` and `clamp()` parsing is bounded: at most
-  `lode_css::MAX_CALC_ANCHORS` (8) terms per math function, each falling back on the existing
-  attribute and token budgets, and layout resolves each term as one anchor lookup under the
-  existing `MAX_ANCHOR_WORK` budget. Tests in `crates/lode-css/tests/anchor.rs`,
+- Anchor functions inside math functions and nested anchor fallbacks are bounded: at most
+  `lode_css::MAX_CALC_ANCHORS` (8) anchor terms per math function and at most
+  `lode_css::MAX_ANCHOR_DEPTH` (8) nested anchor functions per value (a deeper value is
+  invalid), each falling back on the existing attribute and token budgets; layout resolves
+  each term as one anchor lookup and nested fallbacks with a remaining-depth counter under
+  the existing `MAX_ANCHOR_WORK` budget. Tests in `crates/lode-css/tests/anchor.rs`,
   `crates/lode-layout/src/tests/anchor.rs` and `crates/lodestone/tests/anchor_position.rs`
-  cover the functions, missing anchors, self-reference cycles, scope and caps.
+  cover the functions, nested fallbacks in each permitted property, missing anchors,
+  self-reference cycles, scope and caps; `hostile_nested_anchor_fallbacks` in
+  `crates/lode-fuzz/tests/regressions.rs` feeds deep nesting, huge token lists and malformed
+  functions through parsing, style and layout.
 - `image-set()` parsing is bounded: at most 64 options, 8192-byte URLs and 256-byte `type()`
   strings, with one linear pass and one sort of at most 64 resolutions per computed value.
   `hostile_image_set_values` in `crates/lode-fuzz/tests/regressions.rs` feeds 64, 65 and 500
