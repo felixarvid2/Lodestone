@@ -756,6 +756,43 @@ fn hostile_image_set_values() {
     }
 }
 
+/// Gradients in generated `content` (CSS Generated Content 3 §2, CSS Images 3 §3): the
+/// gradient parser's caps, huge and non-finite geometry, malformed functions and long stop
+/// lists stay bounded and panic-free through parsing, style, layout and paint.
+#[test]
+fn hostile_gradient_content_values() {
+    let many = |n: usize, stop: &str| -> String {
+        format!("linear-gradient({})", vec![stop; n].join(","))
+    };
+    let values = [
+        "linear-gradient()".to_string(),
+        "linear-gradient(red,blue,)".to_string(),
+        "linear-gradient(red)".to_string(),
+        many(256, "red"),
+        many(257, "red"),
+        many(1000, "red 50%"),
+        "radial-gradient(circle at 1e308px -1e308px,red -1e308px,blue 1e308px)".to_string(),
+        "radial-gradient(ellipse 1e308px 1e-308px,red,blue)".to_string(),
+        "conic-gradient(from 1e308deg at 1e308% 1e308%,red,blue)".to_string(),
+        "repeating-linear-gradient(red 1e-308px,blue 1e308px)".to_string(),
+        "repeating-conic-gradient(red 0deg,blue 1e-308deg)".to_string(),
+        format!(
+            "{} linear-gradient(red,blue) {}",
+            many(32, "red"),
+            many(33, "blue")
+        ),
+    ];
+    for v in values {
+        let css = format!(
+            "div{{content:{v};width:1e9px;height:1e9px}}\
+             div::before{{content:'a' {v}}}div::after{{content:radial-gradient(circle,red,blue) / 'alt'}}"
+        );
+        run_all("hostile gradient content", &page(&css, "<div>x</div>"));
+        fuzz_css(css.as_bytes());
+        fuzz_style_attr(css.as_bytes());
+    }
+}
+
 /// `::placeholder` (CSS Pseudo-Elements 4 §3.4): huge font sizes and opacity, rules on every
 /// element, malformed single-colon and chained pseudo-elements, and many controls stay
 /// bounded and panic-free.

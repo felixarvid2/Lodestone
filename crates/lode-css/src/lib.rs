@@ -5584,6 +5584,14 @@ impl ComputedStyle {
             _ => None,
         }
     }
+    /// A single generated gradient image (CSS Generated Content 3 §2, CSS Images 3 §3) in
+    /// `content`, if the list is one gradient item.
+    pub fn content_gradient(&self) -> Option<&Arc<Gradient>> {
+        match self.content.as_deref()? {
+            [ContentItem::Gradient(g)] => Some(g),
+            _ => None,
+        }
+    }
     /// The resolution of the generated image chosen from an `image-set()` (1 otherwise), which
     /// divides its intrinsic size.
     pub fn content_image_density(&self) -> f32 {

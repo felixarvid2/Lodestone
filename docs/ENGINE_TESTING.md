@@ -2,7 +2,7 @@
 
 ## Status
 
-Last updated: 2026-12-21
+Last updated: 2026-12-27
 
 - [Isolated renderer](design/RENDERER_ISOLATION.md). Linux tests exercise restricted
   threads, script timers and PNG parity, cross-origin input and navigation, denied loads,
@@ -321,6 +321,15 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
   `hostile_image_set_values` in `crates/lode-fuzz/tests/regressions.rs` feeds 64, 65 and 500
   candidates, huge and tiny resolutions, 5000-byte type strings, nested and unclosed calls
   through `background-image`, `content` and `list-style-image` under the budget.
+- Gradients in generated `content` use the gradient parser's caps (at most 256 stops per
+  gradient and the shared calculation limits) and the content item cap (64 items); a gradient is
+  one replaced box painted once in its content box. `crates/lode-css/tests/pseudo.rs` covers
+  parsing, computation, serialization, zoom scaling and the stop cap; `crates/lode-css/tests/zoom.rs`
+  covers zoomed stop lengths; `crates/lode-paint/src/image_tests.rs` and
+  `crates/lodestone/tests/generated_content.rs` cover layout, paint, the default object size,
+  replaced elements, restyle and malformed values; `hostile_gradient_content_values` in
+  `crates/lode-fuzz/tests/regressions.rs` feeds malformed, deep and huge gradients through
+  parsing, style, layout and paint under the budget.
 - `<meta name="theme-color">` discovery is bounded: the colour parser is capped at 1024-byte
   content, the media query list uses the media parser's query and token caps, and one walk of
   the page document runs per commit, relevant mutation batch or media-affecting change.

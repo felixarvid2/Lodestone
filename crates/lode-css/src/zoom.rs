@@ -15,8 +15,8 @@ use std::sync::Arc;
 use crate::{
     BackgroundLayerStyle, BackgroundSize, BackgroundSizeDim, BasicShape, BorderImage,
     BorderImageOutset, BorderImageWidth, BorderRadius, Calc, CalcSize, CalcSizeBasis,
-    ComputedStyle, CornerRadius, Edges, FilterFunction, FitTolerance, FlexBasis, Gap, Gradient,
-    GradientItem, GradientKind, GradientPoint, GradientPosition, LengthPercentage,
+    ComputedStyle, ContentItem, CornerRadius, Edges, FilterFunction, FitTolerance, FlexBasis, Gap,
+    Gradient, GradientItem, GradientKind, GradientPoint, GradientPosition, LengthPercentage,
     LengthPercentageAuto, Linear, MaskBorder, MaskLayerStyle, Nl, ObjectViewBox, RadialSize,
     ShapeRadius, SizeKeyword, TabSize, TemplateExtra, TextDecoration, TextDecorationThickness,
     TextUnderlineOffset, TrackBreadth, TrackSize, TransformFunction, VerticalAlign,
@@ -452,6 +452,19 @@ impl ComputedStyle {
         }
         for g in &mut s.background_image {
             scale_gradient(g, zoom);
+        }
+        // A gradient in generated content scales like a background gradient: its lengths are in
+        // the layout style's units. Its default natural size is scaled by layout separately.
+        if let Some(items) = &s.content
+            && items.iter().any(|i| matches!(i, ContentItem::Gradient(_)))
+        {
+            let mut scaled_items = items.to_vec();
+            for item in &mut scaled_items {
+                if let ContentItem::Gradient(g) = item {
+                    scale_gradient(Arc::make_mut(g), zoom);
+                }
+            }
+            s.content = Some(Arc::from(scaled_items));
         }
         for l in &mut s.background_layers {
             scale_layer(l, zoom);

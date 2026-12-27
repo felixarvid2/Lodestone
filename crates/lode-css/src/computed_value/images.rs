@@ -59,7 +59,7 @@ fn radial(size: RadialSize) -> String {
     }
 }
 
-fn gradient(g: &Gradient) -> String {
+pub(super) fn gradient(g: &Gradient) -> String {
     let (kind, mut prelude) = match g.kind {
         GradientKind::Linear(dir) => (
             "linear",

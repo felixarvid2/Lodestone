@@ -193,6 +193,11 @@ pub struct ReplacedContent {
     pub canvas_size: Option<(u32, u32)>,
     /// The image; `None` for a broken image (nothing paints).
     pub image: Option<Arc<DecodedImage>>,
+    /// A gradient image shown as generated content (`content: linear-gradient(...)`, CSS
+    /// Generated Content 3 §2, CSS Images 3 §3); `None` for other replaced content. It has no
+    /// intrinsic dimensions or ratio: its natural size is the default object size (300 x 150
+    /// CSS px, [`GRADIENT_WIDTH`] x [`GRADIENT_HEIGHT`]).
+    pub gradient: Option<Arc<lode_css::Gradient>>,
     /// The mark of a form control that paints itself (see [`ControlMark`]); `None` for an image.
     pub control: Option<ControlMark>,
     /// The density of the image (see [`ImageEntry::density`]); 1 without `srcset`.
@@ -334,6 +339,11 @@ pub enum ControlMark {
 pub const FRAME_WIDTH: f32 = 300.0;
 pub const FRAME_HEIGHT: f32 = 150.0;
 
+/// The default object size of a gradient image with no intrinsic dimensions or ratio (CSS
+/// Images 3 §4.3.2, CSS 2.2 §10.3.2 and §10.6.2): 300 x 150 CSS px.
+pub const GRADIENT_WIDTH: f32 = 300.0;
+pub const GRADIENT_HEIGHT: f32 = 150.0;
+
 /// The natural size of a replaced box in CSS px, and whether it also gives a natural ratio (an
 /// image does; an `<iframe>` has a natural size but no ratio, so a lone `width` does not change
 /// its height).
@@ -347,7 +357,8 @@ pub(crate) struct Natural {
 }
 
 impl PartialEq for ReplacedContent {
-    /// Images compare by identity: they are immutable and shared.
+    /// Images compare by identity: they are immutable and shared. Gradients compare by
+    /// identity or value.
     fn eq(&self, other: &Self) -> bool {
         self.canvas_size == other.canvas_size
             && self.control == other.control
@@ -355,6 +366,11 @@ impl PartialEq for ReplacedContent {
             && self.svg == other.svg
             && match (&self.image, &other.image) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b) || (self.canvas_size.is_some() && a == b),
+                (None, None) => true,
+                _ => false,
+            }
+            && match (&self.gradient, &other.gradient) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
                 (None, None) => true,
                 _ => false,
             }
@@ -427,6 +443,15 @@ impl ReplacedContent {
         if self.control == Some(ControlMark::Frame) {
             return Some(Natural {
                 size: (scaled(FRAME_WIDTH), scaled(FRAME_HEIGHT)),
+                has_ratio: false,
+                fills: false,
+            });
+        }
+        // A gradient has no intrinsic dimensions or ratio: its natural size is the default
+        // object size (CSS Images 3 §4.3.2), scaled by `zoom` like any replaced natural size.
+        if self.gradient.is_some() {
+            return Some(Natural {
+                size: (scaled(GRADIENT_WIDTH), scaled(GRADIENT_HEIGHT)),
                 has_ratio: false,
                 fills: false,
             });

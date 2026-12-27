@@ -250,6 +250,11 @@ pub(crate) fn difference(a: &BoxNode, b: &BoxNode) -> Option<String> {
             (Some(BoxExtra::Replaced(x)), Some(BoxExtra::Replaced(y))) => {
                 // The picture of a canvas is made anew for every pass.
                 (x.canvas_size.is_some() || same_image(&x.image, &y.image))
+                    && match (&x.gradient, &y.gradient) {
+                        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+                        (None, None) => true,
+                        _ => false,
+                    }
                     && x.canvas_size == y.canvas_size
                     && x.control == y.control
                     && x.density.to_bits() == y.density.to_bits()

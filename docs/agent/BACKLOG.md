@@ -6260,8 +6260,15 @@ that grows past about 800 changed lines.
   `lode-css/tests/calc_size.rs`, `lode-layout/src/tests/grid_calc_size.rs` and
   `lodestone/tests/calc_size.rs`; roadmap, testing doc, security model and feature note
   updated.
-- [ ] Gradient images in generated content
+- [x] Gradient images in generated content
   Support `linear-gradient()`/`radial-gradient()`/`conic-gradient()` images in the `content`
   property (CSS Generated Content 3, CSS Images 3), painting them in the generated box with
   its normal sizing, under the existing content item, layer and paint caps. Tests in `lode-css`,
   `lode-paint` and `lodestone`; update docs and the feature note.
+  Done: `content` parses linear/radial/conic and repeating gradients as computed gradient items
+  (currentcolor, light-dark(), lengths and zoom resolved in the cascade, existing stop and item caps);
+  layout makes them replaced boxes (default object size 300 x 150 px, element sizes and inline
+  element replacement included) painted once in the content box as `DisplayItem::Gradient` with
+  border-radius clipping; tests in lode-css/pseudo.rs, zoom.rs, computed_value/specified.rs,
+  lode-paint/image_tests.rs, lodestone/generated_content.rs and lode-fuzz/regressions.rs; docs and
+  the feature table updated.

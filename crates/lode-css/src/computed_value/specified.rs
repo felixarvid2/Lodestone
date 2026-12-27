@@ -527,6 +527,34 @@ fn generated_content_counters_and_escapes() {
         "content:none;quotes:none",
         &[("content", "none"), ("quotes", "none")],
     );
+    check(
+        "content: linear-gradient(to right, red, blue 50%)",
+        &[(
+            "content",
+            "linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255) 50%)",
+        )],
+    );
+    check(
+        "content: radial-gradient(circle at 30% 40%, red, blue)",
+        &[(
+            "content",
+            "radial-gradient(circle at 30% 40%, rgb(255, 0, 0), rgb(0, 0, 255))",
+        )],
+    );
+    check(
+        "content: conic-gradient(from 20deg, black, white)",
+        &[(
+            "content",
+            "conic-gradient(from 20deg, rgb(0, 0, 0), rgb(255, 255, 255))",
+        )],
+    );
+    check(
+        "content: repeating-linear-gradient(red, blue 10px)",
+        &[(
+            "content",
+            "repeating-linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255) 10px)",
+        )],
+    );
     assert_eq!(super::ident("23a b"), r#"\32 3a\ b"#);
     assert_eq!(super::ident("-2"), r#"-\32 "#);
     assert_eq!(super::string("\n\r\t\"\\Ø"), r#""\a \d \9 \"\\Ø""#);

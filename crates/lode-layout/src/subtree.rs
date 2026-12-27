@@ -657,6 +657,7 @@ impl Store {
                 h.word(u64::from(w) << 32 | u64::from(ht));
                 // The kept layout holds the image: no other one takes its address.
                 h.word(r.image.as_ref().map_or(0, |i| Arc::as_ptr(i).addr() as u64));
+                h.word(u64::from(r.gradient.is_some()));
                 h.float(r.density);
                 h.word(r.control.map_or(0, control));
                 h.word(u64::from(r.svg.is_some()));

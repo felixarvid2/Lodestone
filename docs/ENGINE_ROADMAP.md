@@ -2,7 +2,7 @@
 
 ## Status
 
-Last updated: 2026-12-22
+Last updated: 2026-12-27
 
 - **M1 (minimal pipeline)** is functionally complete. Most of the scope of **M2 (static web)**
   and **M3 (interactive static web)** in [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md) is implemented.
@@ -300,21 +300,28 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `:visited` parses in selector lists and always matches nothing. Styling and queries never
     consult history. Each counts `(0,1,0)`. **Implemented**.
   - Pseudo-elements `::before` and `::after` (and the legacy `:before` / `:after`) with
-    `content: normal | none | [<string> | counter() | counters() | attr() | open-quote | close-quote |
-    no-open-quote | no-close-quote]+` (CSS Pseudo-Elements 4, CSS Generated Content 3).
-    **Implemented** (partial). They parse only at the end of a complex selector (not inside
-    `:not()`/`:is()`/`:where()`, not followed by a pseudo-class); other pseudo-elements make the
-    rule invalid. Specificity: the pseudo-element counts like a type selector. A box is generated
-    when `content` is not `normal` / `none` (an empty string counts) and `display` is not `none`; it inherits from
-    its originating element and is the first (`::before`) or last (`::after`) child, inline,
-    `inline-block` or block by its `display`. The DOM is untouched (box generation reads the
-    pseudo styles from `StyledDocument::pseudo`). A single `url()` or `image-set()` item is a
-    generated image (a `::before` / `::after` box sized at its font size when `width`/`height` are
-    `auto`, painted with the chosen `image-set()` option's density); typed attributes and fallbacks
-    use the normal substitution and URL taint checks; `content` has no effect on elements. Not
-    generated for `<br>`. Caps: 64 KiB of text per pseudo-element (`MAX_CONTENT_BYTES`, longer
-    strings are cut), 64 items per `content`, and 4 MiB of generated text per document (later
-    pseudo-elements generate no box; computed items are charged 32 bytes each there). `::first-letter` (also `:first-letter`) wraps the first letter of a block container's first
+    `content: normal | none | [<string> | counter() | counters() | attr() | url() | image-set() |
+    <gradient> | open-quote | close-quote | no-open-quote | no-close-quote]+` (CSS Pseudo-Elements 4,
+    CSS Generated Content 3). **Implemented** (partial). They parse only at the end of a complex
+    selector (not inside `:not()`/`:is()`/`:where()`, not followed by a pseudo-class); other
+    pseudo-elements make the rule invalid. Specificity: the pseudo-element counts like a type
+    selector. A box is generated when `content` is not `normal` / `none` (an empty string counts)
+    and `display` is not `none`; it inherits from its originating element and is the first
+    (`::before`) or last (`::after`) child, inline, `inline-block` or block by its `display`. The
+    DOM is untouched (box generation reads the pseudo styles from `StyledDocument::pseudo`). A
+    single `url()`, `image-set()` or gradient item is a generated image (a `::before` / `::after`
+    box sized at its font size when `width`/`height` are `auto`, painted with the chosen
+    `image-set()` option's density; a gradient is an inline replaced box sized by the replaced
+    element rules, the default object size 300 x 150 CSS px when no size is given, filled in its
+    content box and clipped by `border-radius`; `object-fit` and `object-position` leave it
+    filling the box); typed attributes and fallbacks use the normal substitution and URL taint
+    checks. An element whose `content` is one image or gradient is replaced by it (an image once
+    it has loaded, a gradient at once); other `content` values have no effect on elements.
+    Gradient items in `::marker` content are not painted. Not generated for `<br>`. Caps: 64 KiB
+    of text per pseudo-element (`MAX_CONTENT_BYTES`, longer strings are cut), 64 items per
+    `content`, 256 stops per gradient with the shared calculation caps, and 4 MiB of generated
+    text per document (later pseudo-elements generate no box; computed items are charged 32 bytes
+    each there). `::first-letter` (also `:first-letter`) wraps the first letter of a block container's first
     line in an inline box (leading and trailing punctuation included, preceding white space skipped,
     `::before` text counts, plain block children entered; not inline-blocks, tables, flex/grid, list
     items); the allowed properties are font, color, line-height, text-transform, letter/word-spacing,
@@ -1312,7 +1319,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   evaluated at the item, before its children. Works for `outside` and `inside`. Limits: an outside
   marker is one unwrapped run in the marker's font and colour (`white-space`, `text-transform`
   and `letter-spacing` only take effect for `inside` markers); bullets scale with the marker's
-  `font-size`; `::marker` has no pseudo-classes and no box properties.
+  `font-size`; `::marker` has no pseudo-classes and no box properties; gradient items in
+  `::marker` content are not painted.
 - CSS counters and quotes (CSS Lists 3 §4, CSS Content 3 §2): **Implemented**.
   `counter-reset` (`none | [<name> <integer>? | reversed(<name>) <integer>?]+`), `counter-increment`
   and `counter-set` (`none | [<name> <integer>?]+`, at most 64 entries, integers saturate at the
@@ -2584,7 +2592,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the shader). Several comma-separated layers stack, the first on top, over `background-color`. The
   image is sized to the padding box and repeats (the initial `background-origin: padding-box`,
   `background-repeat: repeat`) into the border box (initial `background-clip: border-box`), with
-  `border-radius` clipping. Caps: 256 stops per gradient, 16 layers, 64 repeated tiles per box (conic: also at most the surface's pixels per layer).
+  `border-radius` clipping. Caps: 256 stops per gradient, 16 layers, 64 repeated tiles per box (conic: also at most the surface's pixels per layer). The same gradient images are `<image>` items of generated `content` (CSS Generated Content 3 §2): there a gradient is an inline replaced box of the default 300 x 150 CSS px object size or the element's given size, painted once filling its content box and clipped by `border-radius`, under the 64-content-item cap; `::marker` content gradients are not painted.
   `radial-gradient()` (CSS Images 3 §3.2): `circle | ellipse` with `closest-side | farthest-side |
   closest-corner | farthest-corner` (the corner ellipses keep the side ellipse's aspect ratio) or
   explicit non-negative sizes (one length for a circle, two lengths or percentages of the box for an
