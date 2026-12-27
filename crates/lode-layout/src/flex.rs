@@ -1801,30 +1801,74 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             (&st.height, &st.min_height, &st.max_height)
         };
         let size = |v: &LengthPercentageAuto| content_size(v, main_base, it.main_pb, st.box_sizing);
-        // Width keywords (`min-content`, ...) on a row item need its content measure.
+        // Width keywords (`min-content`, ...) on a row item, and column height keywords, need
+        // the content measure the keyword basis stands for.
         let kw = axis.row
             && (st.size_keywords.any() || matches!(st.flex_basis, FlexBasis::Intrinsic(_)));
-        if kw && it.intrinsic.is_none() {
+        let needs_content = kw
+            || st.size_keywords.any_height()
+            || matches!(
+                st.flex_basis,
+                FlexBasis::Auto | FlexBasis::Content | FlexBasis::Intrinsic(_)
+            )
+            || matches!(min_prop, LengthPercentageAuto::Auto);
+        if needs_content && it.intrinsic.is_none() {
             it.intrinsic = Some(self.content_intrinsic(it.node));
         }
         let main_margins = it.margins.ms.unwrap_or(0.0) + it.margins.me.unwrap_or(0.0);
-        let ws = kw.then(|| {
-            let avail = non_negative(area.width - it.main_pb - main_margins);
-            width_sizes(
-                st,
-                main_base,
-                it.main_pb,
-                Some(avail),
-                it.intrinsic,
-                main_margins,
-            )
-        });
-        let main_size = ws.as_ref().map_or_else(|| size(main_prop), |w| w.width);
-        let basis = match &st.flex_basis {
-            FlexBasis::Content => None,
-            FlexBasis::Intrinsic(k) if axis.row => {
-                let avail = non_negative(area.width - it.main_pb - main_margins);
-                it.intrinsic.and_then(|c| {
+        if axis.row && it.natural.is_none() {
+            it.natural = replaced_main_size(it, area, wrap);
+        }
+        let avail = non_negative(area.width - it.main_pb - main_margins);
+        let scrolls = self.scrolls_content(it.node);
+        let intrinsic = it.intrinsic;
+        let content_max = it.natural.or(intrinsic.map(|i| i.max)).unwrap_or(0.0);
+        let replaced = it.node.replaced().is_some();
+        let least = |i: Intrinsic| if replaced { i.max } else { i.min };
+        let content_min = it.natural.or(intrinsic.map(least)).unwrap_or(0.0);
+        let content_h = non_negative(finite(it.natural.unwrap_or(0.0)));
+        let col_stretch = |natural: f32| -> f32 {
+            match area.height {
+                Some(h) => non_negative(h - it.main_pb - main_margins),
+                None => natural,
+            }
+        };
+        // The values the keyword bases of a `calc-size()` stand for on a row flex item. `auto`
+        // is the item's main size (or its content) for `width` and `flex-basis`, and the
+        // automatic minimum size for `min-width`; available space only enters `fit-content`
+        // and `stretch` (CSS Sizing 4 §7.1).
+        let row_calc = |c: Intrinsic, auto: f32, content: f32| FlexCalcBasis {
+            auto,
+            content,
+            min_content: c.min,
+            max_content: c.max,
+            fit_content: finite(c.max.min(c.min.max(avail))),
+            stretch: avail,
+            base: main_base,
+            edges: it.main_pb,
+            sizing: st.box_sizing,
+        };
+        let col_calc = |auto: f32, content: f32| FlexCalcBasis {
+            auto,
+            content,
+            min_content: content,
+            max_content: content,
+            fit_content: content,
+            stretch: col_stretch(content),
+            base: main_base,
+            edges: it.main_pb,
+            sizing: st.box_sizing,
+        };
+        let main_vals = if axis.row {
+            row_calc(intrinsic.unwrap_or_default(), content_max, content_max)
+        } else {
+            col_calc(content_h, content_h)
+        };
+        let main_size = if axis.row {
+            match &st.size_keywords.width {
+                SizeKeyword::None => size(main_prop),
+                SizeKeyword::CalcSize(cs) => resolve_flex_calc_size(cs, main_vals, 0),
+                k => intrinsic.and_then(|c| {
                     crate::block::keyword_width(
                         k,
                         c,
@@ -1834,19 +1878,115 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                         main_margins,
                         st.box_sizing,
                     )
-                })
+                }),
+            }
+        } else {
+            match &st.size_keywords.height {
+                SizeKeyword::None => size(main_prop),
+                k => resolve_column_keyword(k, main_vals, content_h),
+            }
+        };
+        let max = if axis.row {
+            match &st.size_keywords.max_width {
+                SizeKeyword::None => size(max_prop),
+                SizeKeyword::CalcSize(cs) => {
+                    let c = intrinsic.unwrap_or_default();
+                    let vals = row_calc(c, content_max, content_max);
+                    resolve_flex_calc_size(cs, vals, 0)
+                }
+                k => intrinsic.and_then(|c| {
+                    crate::block::keyword_width(
+                        k,
+                        c,
+                        Some(avail),
+                        main_base,
+                        it.main_pb,
+                        main_margins,
+                        st.box_sizing,
+                    )
+                }),
+            }
+        } else {
+            match &st.size_keywords.max_height {
+                SizeKeyword::None => size(max_prop),
+                k => resolve_column_keyword(k, main_vals, content_h),
+            }
+        };
+        let max = non_negative(finite(max.unwrap_or(MAX_COORD)));
+        // The automatic minimum size (CSS Flexbox 1 §4.5): the content-based minimum unless
+        // the item scrolls its content. A `calc-size(auto, ...)` on `min-width` / `min-height`
+        // uses this as its `auto` basis.
+        let auto_min = non_negative(finite(if scrolls {
+            0.0
+        } else {
+            let suggestion = main_size.map_or(content_min, |s| s.min(content_min));
+            suggestion.min(max)
+        }));
+        let min_auto = matches!(min_prop, LengthPercentageAuto::Auto)
+            && if axis.row {
+                st.size_keywords.min_width == SizeKeyword::None
+            } else {
+                st.size_keywords.min_height == SizeKeyword::None
+            };
+        let min = if min_auto {
+            Some(auto_min)
+        } else if axis.row {
+            match &st.size_keywords.min_width {
+                SizeKeyword::None => {
+                    crate::block::content_min_size(min_prop, main_base, it.main_pb, st.box_sizing)
+                }
+                SizeKeyword::CalcSize(cs) => {
+                    let c = intrinsic.unwrap_or_default();
+                    let vals = row_calc(c, auto_min, content_max);
+                    resolve_flex_calc_size(cs, vals, 0)
+                }
+                k => intrinsic.and_then(|c| {
+                    crate::block::keyword_width(
+                        k,
+                        c,
+                        Some(avail),
+                        main_base,
+                        it.main_pb,
+                        main_margins,
+                        st.box_sizing,
+                    )
+                }),
+            }
+        } else {
+            match &st.size_keywords.min_height {
+                SizeKeyword::None => size(min_prop),
+                k => resolve_column_keyword(k, col_calc(auto_min, content_h), content_h),
+            }
+        };
+        let basis = match &st.flex_basis {
+            FlexBasis::Content => None,
+            FlexBasis::Intrinsic(k) if axis.row => {
+                let c = intrinsic.unwrap_or_default();
+                let vals = row_calc(c, main_size.unwrap_or(content_max), content_max);
+                match k {
+                    SizeKeyword::CalcSize(cs) => resolve_flex_calc_size(cs, vals, 0),
+                    _ => crate::block::keyword_width(
+                        k,
+                        c,
+                        Some(avail),
+                        main_base,
+                        it.main_pb,
+                        main_margins,
+                        st.box_sizing,
+                    ),
+                }
             }
             // Block-axis min/max content coincide at the measured cross width.
-            FlexBasis::Intrinsic(_) => it.natural,
+            FlexBasis::Intrinsic(k) => resolve_column_keyword(
+                k,
+                col_calc(main_size.unwrap_or(content_h), content_h),
+                content_h,
+            ),
             // An item of a `-webkit-box` is no wider than the box where its words allow it.
             _ if it.webkit && axis.row => main_size.or_else(|| {
                 let c = *it
                     .intrinsic
                     .get_or_insert_with(|| self.content_intrinsic(it.node));
-                let avail = area.width
-                    - it.main_pb
-                    - it.margins.ms.unwrap_or(0.0)
-                    - it.margins.me.unwrap_or(0.0);
                 Some(non_negative(avail).max(c.min).min(c.max))
             }),
             FlexBasis::Auto => main_size,
@@ -1878,47 +2018,73 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }),
             _ => None,
         };
-        let max = non_negative(
-            ws.as_ref()
-                .map_or_else(|| size(max_prop), |w| w.max)
-                .unwrap_or(MAX_COORD),
-        );
-        let min_auto = matches!(min_prop, LengthPercentageAuto::Auto)
-            && (!axis.row || st.size_keywords.min_width == SizeKeyword::None);
-        let scrolls = self.scrolls_content(it.node);
-        let wants_content = basis.is_none() || (min_auto && !scrolls);
-        if it.natural.is_none() && it.intrinsic.is_none() && wants_content {
-            it.intrinsic = Some(self.content_intrinsic(it.node));
-        }
-        if axis.row && it.natural.is_none() {
-            it.natural = replaced_main_size(it, area, wrap);
-        }
-        // The content size (max-content width in a row, height in a column) and its minimum.
-        let content_max = it.natural.or(it.intrinsic.map(|i| i.max)).unwrap_or(0.0);
-        // The automatic minimum of a replaced item is its size, also with a percentage `width`.
-        let replaced = it.node.replaced().is_some();
-        let least = |i: Intrinsic| if replaced { i.max } else { i.min };
-        let content_min = it.natural.or(it.intrinsic.map(least)).unwrap_or(0.0);
         let base = non_negative(finite(basis.or(ratio_base).unwrap_or(content_max)));
-        let min = if min_auto {
-            if !scrolls {
-                // Content-based minimum (§4.5).
-                let suggestion = main_size.map_or(content_min, |s| s.min(content_min));
-                suggestion.min(max)
-            } else {
-                0.0
-            }
-        } else {
-            ws.as_ref()
-                .map_or_else(|| size(min_prop), |w| w.min)
-                .unwrap_or(0.0)
-        };
-        let min = non_negative(finite(min));
+        let min = non_negative(finite(min.unwrap_or(0.0)));
         it.base = base;
         it.min = min;
         it.max = max;
         it.hyp = clamp_size(base, (min, max));
         it.target = it.hyp;
+    }
+}
+
+/// The sizes the keyword bases of a `calc-size()` stand for while sizing a flex item.
+#[derive(Clone, Copy)]
+struct FlexCalcBasis {
+    auto: f32,
+    content: f32,
+    min_content: f32,
+    max_content: f32,
+    fit_content: f32,
+    stretch: f32,
+    base: Option<f32>,
+    edges: f32,
+    sizing: lode_css::BoxSizing,
+}
+
+/// Resolves a `calc-size()` on a flex item's main-axis size (CSS Sizing 4 §7.1): the basis is
+/// taken from `vals`, then the calculation resolves with `size` standing for it and
+/// percentages against the flex container's main size (0 when indefinite).
+fn resolve_flex_calc_size(
+    cs: &lode_css::CalcSize,
+    vals: FlexCalcBasis,
+    depth: usize,
+) -> Option<f32> {
+    if depth > 8 {
+        return None;
+    }
+    let basis = match &cs.basis {
+        lode_css::CalcSizeBasis::Auto => vals.auto,
+        lode_css::CalcSizeBasis::Content => vals.content,
+        lode_css::CalcSizeBasis::MinContent => vals.min_content,
+        lode_css::CalcSizeBasis::MaxContent => vals.max_content,
+        lode_css::CalcSizeBasis::FitContent => vals.fit_content,
+        lode_css::CalcSizeBasis::Stretch => vals.stretch,
+        lode_css::CalcSizeBasis::Any => 0.0,
+        lode_css::CalcSizeBasis::Length(lp) => {
+            content_size(&lp_to_lpa(lp), vals.base, vals.edges, vals.sizing)?
+        }
+        lode_css::CalcSizeBasis::CalcSize(inner) => resolve_flex_calc_size(inner, vals, depth + 1)?,
+    };
+    let v = cs.resolve(Some(vals.base.unwrap_or(0.0)), basis)?;
+    Some(non_negative(finite(v)))
+}
+
+/// A block-axis sizing keyword of a column flex item; the content-based keywords all resolve
+/// to the content's block size `content`.
+fn resolve_column_keyword(k: &SizeKeyword, vals: FlexCalcBasis, content: f32) -> Option<f32> {
+    match k {
+        SizeKeyword::None => None,
+        SizeKeyword::CalcSize(cs) => resolve_flex_calc_size(cs, vals, 0),
+        SizeKeyword::MinContent
+        | SizeKeyword::MaxContent
+        | SizeKeyword::FitContent
+        | SizeKeyword::FitContentLp(_) => Some(content),
+        SizeKeyword::Stretch => Some(vals.stretch),
+        SizeKeyword::StretchLp(lp) => {
+            content_size(&lp_to_lpa(lp), vals.base, vals.edges, vals.sizing)
+                .map(|v| non_negative(finite(v - vals.stretch - vals.edges)))
+        }
     }
 }
 

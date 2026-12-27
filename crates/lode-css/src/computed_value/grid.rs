@@ -15,6 +15,7 @@ fn breadth(b: &TrackBreadth) -> String {
         TrackBreadth::Fr(f) => format!("{}fr", scalar(*f)),
         TrackBreadth::MaxContent => "max-content".into(),
         TrackBreadth::MinContent => "min-content".into(),
+        TrackBreadth::CalcSize(c) => super::calc_size_text(c),
     }
 }
 fn track(t: &TrackSize) -> String {

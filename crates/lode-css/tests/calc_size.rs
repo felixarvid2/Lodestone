@@ -450,3 +450,171 @@ fn deep_and_long_calc_size_inputs_do_not_panic() {
         auto()
     );
 }
+
+// ---------- flex-basis and grid tracks ----------
+
+#[test]
+fn flex_basis_accepts_calc_size_and_content_basis() {
+    // `flex-basis` accepts `calc-size()` with the sizing keywords of its own context, including
+    // `content` (CSS Box Sizing 4 §7, CSS Flexbox 1 §7.2.3).
+    let s = one("flex-basis: calc-size(content, size)");
+    assert_eq!(s.flex_basis, FlexBasis::Content);
+    let s = one("flex-basis: calc-size(content, size * 2)");
+    let c = match s.flex_basis {
+        FlexBasis::Intrinsic(SizeKeyword::CalcSize(c)) => c,
+        other => panic!("expected calc-size, got {other:?}"),
+    };
+    assert_eq!(c.basis, CalcSizeBasis::Content);
+    assert_eq!(c.resolve(Some(200.0), 30.0), Some(60.0));
+    let s = one("flex-basis: calc-size(auto, size)");
+    assert_eq!(s.flex_basis, FlexBasis::Auto);
+    let s = one("flex-basis: calc-size(min-content, size + 10px)");
+    match s.flex_basis {
+        FlexBasis::Intrinsic(SizeKeyword::CalcSize(c)) => {
+            assert_eq!(c.basis, CalcSizeBasis::MinContent);
+            assert_eq!(c.resolve(Some(0.0), 40.0), Some(50.0));
+        }
+        other => panic!("expected calc-size, got {other:?}"),
+    }
+    let s = one("flex-basis: calc-size(83px, size * 3)");
+    assert_eq!(s.flex_basis, FlexBasis::Size(LengthPercentage::Px(249.0)));
+    let s = one("flex-basis: calc-size(any, 50px)");
+    assert_eq!(s.flex_basis, FlexBasis::Size(LengthPercentage::Px(50.0)));
+    let s = one("flex-basis: calc-size(fit-content, size)");
+    assert_eq!(s.flex_basis, FlexBasis::Intrinsic(SizeKeyword::FitContent));
+    let s = one("flex-basis: calc-size(calc-size(content, size), size + 5px)");
+    let c = match s.flex_basis {
+        FlexBasis::Intrinsic(SizeKeyword::CalcSize(c)) => c,
+        other => panic!("expected calc-size, got {other:?}"),
+    };
+    assert_eq!(c.resolve(Some(0.0), 40.0), Some(45.0));
+    // Serialization round-trips through the computed value.
+    let s = one("flex-basis: calc-size(content, size * 2)");
+    assert_eq!(
+        computed_property_value(&s, "flex-basis", None).as_deref(),
+        Some("calc-size(content, 2 * size)")
+    );
+    // The `flex` shorthand accepts it as its basis.
+    let s = one("flex: 0 0 calc-size(max-content, size / 2)");
+    assert!(matches!(
+        s.flex_basis,
+        FlexBasis::Intrinsic(SizeKeyword::CalcSize(_))
+    ));
+}
+
+#[test]
+fn calc_size_content_basis_is_only_valid_on_flex_basis() {
+    // `content` is not a size keyword of `width` / `height`.
+    assert_eq!(
+        one("width: 10px; width: calc-size(content, size)").width,
+        px(10.0)
+    );
+    assert_eq!(
+        one("height: 10px; height: calc-size(content, size)").height,
+        px(10.0)
+    );
+    assert_eq!(
+        one("min-width: 10px; min-width: calc-size(content, size)").min_width,
+        px(10.0)
+    );
+    // Invalid `calc-size()` values on `flex-basis` drop the declaration.
+    for bad in [
+        "calc-size(content)",
+        "calc-size(content, size, 10px)",
+        "calc-size(content, 10px +)",
+        "calc-size(size)",
+        "calc-size(none, size)",
+    ] {
+        let s = one(&format!("flex-basis: 10px; flex-basis: {bad}"));
+        assert_eq!(
+            s.flex_basis,
+            FlexBasis::Size(LengthPercentage::Px(10.0)),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn grid_tracks_accept_calc_size_breadths() {
+    use lode_css::TrackBreadth;
+    let s = one("grid-template-columns: calc-size(min-content, size * 2) \
+         calc-size(10px, size + 5px) 100px");
+    assert_eq!(s.grid_template_columns.len(), 3);
+    let c = match &s.grid_template_columns[0].min {
+        TrackBreadth::CalcSize(c) => c,
+        other => panic!("expected calc-size, got {other:?}"),
+    };
+    assert_eq!(c.basis, CalcSizeBasis::MinContent);
+    assert_eq!(c.resolve(Some(0.0), 40.0), Some(80.0));
+    assert_eq!(
+        s.grid_template_columns[1].min,
+        TrackBreadth::Length(LengthPercentage::Px(15.0))
+    );
+    assert_eq!(
+        s.grid_template_columns[2].max,
+        TrackBreadth::Length(LengthPercentage::Px(100.0))
+    );
+    // In `minmax()` both breadths accept it, and in the auto track lists.
+    let s = one(
+        "grid-template-columns: minmax(calc-size(max-content, size / 2), 200px) \
+         calc-size(any, 50px + 10%)",
+    );
+    assert_eq!(s.grid_template_columns.len(), 2);
+    assert!(matches!(
+        s.grid_template_columns[0].min,
+        TrackBreadth::CalcSize(_)
+    ));
+    assert_eq!(
+        s.grid_template_columns[0].max,
+        TrackBreadth::Length(LengthPercentage::Px(200.0))
+    );
+    // `any` cannot use `size`; a calculation without it simplifies to a length-percentage.
+    assert!(matches!(
+        s.grid_template_columns[1].min,
+        TrackBreadth::Length(LengthPercentage::Calc(_))
+    ));
+    let s = one("grid-auto-columns: calc-size(stretch, size / 2)");
+    assert!(matches!(
+        s.grid_auto_columns[0].min,
+        TrackBreadth::CalcSize(_)
+    ));
+    let s = one("grid-template-rows: calc-size(max-content, size + 10px)");
+    assert!(matches!(
+        s.grid_template_rows[0].max,
+        TrackBreadth::CalcSize(_)
+    ));
+    // Serialization keeps the function.
+    let s = one("grid-template-columns: calc-size(max-content, size / 2) 100px");
+    assert_eq!(
+        computed_property_value(&s, "grid-template-columns", None).as_deref(),
+        Some("calc-size(max-content, 0.5 * size) 100px")
+    );
+    // `content` is not a track keyword; an invalid value drops the declaration.
+    assert!(
+        one("grid-template-columns: 10px; grid-template-columns: calc-size(content, size)")
+            .grid_template_columns
+            .len()
+            == 1
+    );
+    assert!(
+        one("grid-template-columns: 10px; grid-template-columns: calc-size(none, size)")
+            .grid_template_columns
+            .len()
+            == 1
+    );
+}
+
+#[test]
+fn deep_grid_calc_size_tracks_do_not_panic() {
+    let mut v = String::from("max-content");
+    for _ in 0..100 {
+        v = format!("calc-size({v}, size + 1px)");
+    }
+    let s = one(&format!(
+        "grid-template-columns: 10px; grid-template-columns: calc-size({v}, size)"
+    ));
+    assert_eq!(
+        s.grid_template_columns[0].min,
+        lode_css::TrackBreadth::Length(LengthPercentage::Px(10.0))
+    );
+}

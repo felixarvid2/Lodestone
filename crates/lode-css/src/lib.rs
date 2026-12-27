@@ -513,6 +513,9 @@ pub enum CalcSizeBasis {
     MaxContent,
     FitContent,
     Stretch,
+    /// `content`: the flex-basis content keyword (CSS Flexbox 1 §7.2.3), valid only as the
+    /// basis of a `calc-size()` on `flex-basis`.
+    Content,
     /// `any`: a definite size that does not depend on a basis; the calculation cannot use
     /// `size`. Produced by transitions between `<length-percentage>` values (their prepared
     /// form) and accepted in syntax.
@@ -1114,6 +1117,11 @@ pub enum TrackBreadth {
     MinContent,
     MaxContent,
     Auto,
+    /// A `calc-size()` breadth (CSS Box Sizing 4 §7): the track is sized as its basis keyword
+    /// (or definite basis length) would be, and the calculation then resolves with `size`
+    /// standing for the resulting track size. A percentage in the calculation resolves against
+    /// the grid container's definite size along the axis, or 0 when it is indefinite.
+    CalcSize(Arc<CalcSize>),
 }
 
 /// A computed grid track size: `min` and `max` are the two arguments of `minmax()`. A single

@@ -2127,6 +2127,7 @@ fn track_size(t: &SpecTrack, ctx: &Ctx) -> TrackSize {
         SpecBreadth::MinContent => TrackBreadth::MinContent,
         SpecBreadth::MaxContent => TrackBreadth::MaxContent,
         SpecBreadth::Auto => TrackBreadth::Auto,
+        SpecBreadth::CalcSize(c) => resolve_track_calc_size(c, ctx),
     };
     TrackSize {
         min: breadth(&t.min),
@@ -2378,6 +2379,15 @@ fn resolve_calc_size_value(
             CalcSizeBasis::MaxContent => (LengthPercentageAuto::Auto, SizeKeyword::MaxContent),
             CalcSizeBasis::FitContent => (LengthPercentageAuto::Auto, SizeKeyword::FitContent),
             CalcSizeBasis::Stretch => (LengthPercentageAuto::Auto, SizeKeyword::Stretch),
+            // `content` is a flex-basis keyword; keep its `calc-size()` so flex layout can
+            // resolve the content size it stands for.
+            CalcSizeBasis::Content => (
+                LengthPercentageAuto::Auto,
+                SizeKeyword::CalcSize(Arc::new(CalcSize {
+                    basis: CalcSizeBasis::Content,
+                    calc: spec.calc.clone(),
+                })),
+            ),
             // `calc-size(any, size)` is rejected at parse time and no transition produces
             // it: keep it as a `calc-size()` (it resolves with a zero basis).
             CalcSizeBasis::Any => (
@@ -2462,6 +2472,7 @@ fn resolve_calc_size(spec: &SpecCalcSize, ctx: &Ctx) -> (LengthPercentageAuto, S
         SpecCalcSizeBasis::MaxContent => resolve_calc_size_kw(spec, CalcSizeBasis::MaxContent, ctx),
         SpecCalcSizeBasis::FitContent => resolve_calc_size_kw(spec, CalcSizeBasis::FitContent, ctx),
         SpecCalcSizeBasis::Stretch => resolve_calc_size_kw(spec, CalcSizeBasis::Stretch, ctx),
+        SpecCalcSizeBasis::Content => resolve_calc_size_kw(spec, CalcSizeBasis::Content, ctx),
         SpecCalcSizeBasis::Any => {
             let calc = resolve_units_scalc(&spec.calc, ctx);
             (
@@ -2473,6 +2484,67 @@ fn resolve_calc_size(spec: &SpecCalcSize, ctx: &Ctx) -> (LengthPercentageAuto, S
             )
         }
     }
+}
+
+/// A computed `<length-percentage>`-like calc-size() result as a grid track breadth; a plain
+/// length or percentage becomes a fixed `TrackBreadth::Length`.
+fn lpa_breadth(lpa: LengthPercentageAuto) -> TrackBreadth {
+    match lpa {
+        LengthPercentageAuto::Px(p) => TrackBreadth::Length(LengthPercentage::Px(p)),
+        LengthPercentageAuto::Percent(p) => TrackBreadth::Length(LengthPercentage::Percent(p)),
+        LengthPercentageAuto::Calc(c) => TrackBreadth::Length(LengthPercentage::Calc(c)),
+        LengthPercentageAuto::Auto
+        | LengthPercentageAuto::Anchor(_)
+        | LengthPercentageAuto::AnchorSize(_) => TrackBreadth::Auto,
+    }
+}
+
+/// Resolves a specified `calc-size()` on a grid track breadth (CSS Box Sizing 4 §7): a definite
+/// length basis or a calculation without `size` simplifies now; a keyword basis (or a nested
+/// `calc-size()`) stays a `TrackBreadth::CalcSize`, whose calculation grid layout applies once
+/// the track size its basis stands for is known.
+fn resolve_track_calc_size(spec: &SpecCalcSize, ctx: &Ctx) -> TrackBreadth {
+    if !spec.calc.has_size() {
+        return lpa_breadth(scalc_lpa(&spec.calc, ctx));
+    }
+    let basis = match &spec.basis {
+        SpecCalcSizeBasis::Length(lp) => {
+            if let Some(b) = lp_lin(lp)
+                && let Some(c) = crate::calc::substitute_size(&spec.calc, &b)
+            {
+                return lpa_breadth(scalc_lpa(&c, ctx));
+            }
+            CalcSizeBasis::Length(resolve_lp(lp, ctx))
+        }
+        SpecCalcSizeBasis::CalcSize(inner) => {
+            let resolved = resolve_track_calc_size(inner, ctx);
+            match resolved {
+                TrackBreadth::Length(lp) => {
+                    if let Some(b) = computed_lp_lin(&lp)
+                        && let Some(c) = crate::calc::substitute_size(&spec.calc, &b)
+                    {
+                        return lpa_breadth(scalc_lpa(&c, ctx));
+                    }
+                    CalcSizeBasis::Length(lp)
+                }
+                TrackBreadth::CalcSize(inner) => CalcSizeBasis::CalcSize(inner),
+                TrackBreadth::MinContent => CalcSizeBasis::MinContent,
+                TrackBreadth::MaxContent => CalcSizeBasis::MaxContent,
+                TrackBreadth::Auto => CalcSizeBasis::Auto,
+                TrackBreadth::FitContent(_) => CalcSizeBasis::FitContent,
+                TrackBreadth::Fr(_) => CalcSizeBasis::Auto,
+            }
+        }
+        SpecCalcSizeBasis::Auto => CalcSizeBasis::Auto,
+        SpecCalcSizeBasis::MinContent => CalcSizeBasis::MinContent,
+        SpecCalcSizeBasis::MaxContent => CalcSizeBasis::MaxContent,
+        SpecCalcSizeBasis::FitContent => CalcSizeBasis::FitContent,
+        SpecCalcSizeBasis::Stretch => CalcSizeBasis::Stretch,
+        SpecCalcSizeBasis::Content => CalcSizeBasis::Content,
+        SpecCalcSizeBasis::Any => CalcSizeBasis::Any,
+    };
+    let calc = resolve_units_scalc(&spec.calc, ctx);
+    TrackBreadth::CalcSize(Arc::new(CalcSize { basis, calc }))
 }
 
 /// A resolved `<length-percentage>` fallback of `anchor()` as a computed inset value.
@@ -4250,6 +4322,27 @@ fn compute_element_into(
             LengthPercentageAuto::Percent(p) => FlexBasis::Size(LengthPercentage::Percent(p)),
             LengthPercentageAuto::Calc(c) => FlexBasis::Size(LengthPercentage::Calc(c)),
         },
+        Act::Value(Value::CalcSize(k)) => {
+            let (lpa, kw) = resolve_calc_size(k, &ctx);
+            if let SizeKeyword::CalcSize(c) = &kw
+                && c.basis == CalcSizeBasis::Content
+                && c.calc.is_size_only()
+            {
+                FlexBasis::Content
+            } else {
+                match kw {
+                    SizeKeyword::None => match lpa {
+                        LengthPercentageAuto::Px(px) => FlexBasis::Size(LengthPercentage::Px(px)),
+                        LengthPercentageAuto::Percent(p) => {
+                            FlexBasis::Size(LengthPercentage::Percent(p))
+                        }
+                        LengthPercentageAuto::Calc(c) => FlexBasis::Size(LengthPercentage::Calc(c)),
+                        _ => FlexBasis::Auto,
+                    },
+                    k => FlexBasis::Intrinsic(k),
+                }
+            }
+        }
         Act::Value(_) => FlexBasis::Auto,
     };
     s.flex_wrap = match act(cascaded, Prop::FlexWrap) {
