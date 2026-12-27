@@ -580,3 +580,82 @@ fn flex_basis_calc_size_on_a_row_item() {
     // Invalid values are dropped: the item keeps its max-content width.
     assert_eq!(flex_basis_width("flex-basis:calc-size(max-content)"), 80);
 }
+
+/// A 200px wide grid container whose single item holds two 40x10 inline-blocks (min-content
+/// 40px, max-content 80px); returns the item's painted red width.
+fn grid_track_width(style: &str) -> u32 {
+    let html = format!(
+        "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+         .g{{display:grid;width:200px;{style}}}\
+         .b{{background:red;font-size:0;line-height:0}}\
+         .i{{display:inline-block;width:40px;height:10px;vertical-align:top}}</style>\
+         <div class=g><div class=b><span class=i></span><span class=i></span></div></div>"
+    );
+    let f = render(&html);
+    (0..f.width).take_while(|&x| px(&f, x, 1) == RED).count() as u32
+}
+
+#[test]
+fn grid_tracks_resolve_calc_size() {
+    // A bounded basis stays a calc-size() for layout and applies its calculation once.
+    assert_eq!(
+        grid_track_width("grid-template-columns:calc-size(100px, max(size, 10px) + 5px)"),
+        105
+    );
+    assert_eq!(
+        grid_track_width("grid-template-columns:calc-size(min(10%, 20px), size + 5px)"),
+        25
+    );
+    // Intrinsic keyword bases use the item's content: 40px min-content, 80px max-content.
+    assert_eq!(
+        grid_track_width("grid-template-columns:calc-size(min-content, size + 10px)"),
+        50
+    );
+    assert_eq!(
+        grid_track_width("grid-template-columns:calc-size(max-content, size * 2)"),
+        160
+    );
+    assert_eq!(
+        grid_track_width("grid-template-columns:calc-size(min-content, size + 10%)"),
+        60
+    );
+    assert_eq!(
+        grid_track_width(
+            "grid-template-columns:calc-size(calc-size(min-content, size + 10px), size * 2)"
+        ),
+        100
+    );
+    // `auto` and `stretch` take the grid container's content box.
+    assert_eq!(
+        grid_track_width("grid-template-columns:calc-size(auto, size / 2)"),
+        100
+    );
+    assert_eq!(
+        grid_track_width("grid-template-columns:calc-size(stretch, size / 2)"),
+        100
+    );
+}
+
+#[test]
+fn grid_minmax_applies_calc_size_to_its_own_breadth() {
+    // Minimum breadth 40 + 10 = 50, fixed maximum 60: the track is 60, not 70.
+    assert_eq!(
+        grid_track_width("grid-template-columns:minmax(calc-size(min-content, size + 10px), 60px)"),
+        60
+    );
+    // Maximum breadth 80 + 10 = 90 with a fixed minimum of 20.
+    assert_eq!(
+        grid_track_width("grid-template-columns:minmax(20px, calc-size(max-content, size + 10px))"),
+        90
+    );
+    // A size-only keyword basis maps to the matching track size.
+    assert_eq!(
+        grid_track_width("grid-template-columns:calc-size(min-content, size)"),
+        40
+    );
+    // `fit-content` is clamped to the available space.
+    assert_eq!(
+        grid_track_width("grid-template-columns:calc-size(fit-content, size)"),
+        80
+    );
+}

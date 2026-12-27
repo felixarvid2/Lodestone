@@ -500,8 +500,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   layout (`lode_layout::block`): `auto` is the available width (or the content's block size), the
   intrinsic keywords the content measure, `fit-content` the clamp of the available space,
   `stretch` the available dimension less margins and edges; percentages in the calculation
-  resolve against the property's percentage basis and `size` against the basis. Flex, grid, table
-  and replaced boxes treat the keyword bases as `auto` / none (their own algorithms size them),
+  resolve against the property's percentage basis and `size` against the basis. Flex, table and
+  replaced boxes treat the keyword bases as `auto` / none (their own algorithms size them),
   with `stretch` available on both axes in block layout. `interpolate-size: numeric-only | allow-keywords` is
   inherited, parsed, computed and serialized. Transitions (`lode_css::transition`, CSS Transitions
   1 / CSS Box Sizing 4 §7.2, §7.3) interpolate sizing values: a `<length-percentage>` and a sizing
@@ -514,9 +514,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `any` or a de-percentified percentage basis as `100%`; the linear calculations then interpolate
   and the result is a `calc-size()` in the non-`any` basis (or `any`). **Not supported:**
   transitions with a bounded or `round()`-like calculation or with `fit-content()` /
-  `stretch()` keyword values (discrete), `calc-size()` in grid tracks and in other length
-  properties. `flex-basis` accepts `calc-size()` (also in the `flex` shorthand): a row item resolves
-  it like a width, a column item uses its measured content size for a keyword basis. Caps: nesting 8, the usual 16-level and 64-term calculation limits;
+  `stretch()` keyword values (discrete), `calc-size()` in other length properties (beyond
+  width/height, `flex-basis` and grid track breadths) and as the argument of `fit-content()`.
+  `flex-basis` accepts `calc-size()` (also in the `flex` shorthand): a row item resolves
+  it like a width, a column item uses its measured content size for a keyword basis. Grid track
+  breadths (`grid-template-columns` / `rows`, `grid-auto-columns` / `rows`, `minmax()` and
+  `repeat()`) accept `calc-size()`: a definite basis evaluates once at layout, while an
+  intrinsic basis maps to its track sizing function and its calculation applies once to the
+  base size for a minimum breadth or to the finite growth limit for a maximum breadth; `auto`
+  and `stretch` use the grid container's content box when definite (else the content) and
+  `fit-content` caps at the available space, and a content-sized track of an auto repeat
+  applies its calculation to its hypothetical size. Caps: nesting 8 (checked again while layout
+  resolves a basis), the usual 16-level and 64-term calculation limits;
   values clamp to ±1e7 px ([SECURITY_MODEL.md](SECURITY_MODEL.md)).
 - CSS keyframe animations and scroll-driven timelines (`lode_css::animation`, CSS Animations 1,
   CSS Scroll-driven Animations 1): **partial** (not inherited). The `animation-*` longhands and
