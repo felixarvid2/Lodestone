@@ -3,7 +3,7 @@
 use super::{cssom::query, events::shared_of, illegal, lazy};
 use boa_engine::{Context, JsResult, JsString, JsValue, object::builtins::JsArrayBuffer};
 use lode_css::{FontFaceRule, FontFaceStyle};
-use lode_text::{FontContext, WebFaceDesc, WebStyle};
+use lode_text::{FontContext, ShapingFeature, WebFaceDesc, WebStyle};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -147,7 +147,15 @@ pub fn description(rule: &FontFaceRule, order: u32) -> WebFaceDesc {
             FontFaceStyle::Italic => Some((14.0, 14.0)),
             FontFaceStyle::Oblique(from, to) => Some((from, to)),
         },
-        features: rule.features.iter().map(|f| (f.tag, f.value)).collect(),
+        features: rule
+            .features
+            .iter()
+            .map(|f| ShapingFeature {
+                tag: f.tag,
+                value: f.value,
+                range: f.range,
+            })
+            .collect(),
         variations: rule.variations.iter().map(|v| (v.tag, v.value)).collect(),
         unicode_ranges: rule.unicode_range.clone(),
         order,

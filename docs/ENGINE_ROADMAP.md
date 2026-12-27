@@ -880,8 +880,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   or `zero` (their numerals are tabular already), so the numeric keywords only change text in a
   system or other face that has them. The `font-variant` shorthand also takes both properties'
   keywords (see the caps entry below). The `@font-face` `font-feature-settings` descriptor sets
-  default features for the face, overridden per tag by the element's features (`normal` leaves it
-  unchanged); ranged entries in the descriptor are not supported and make the descriptor invalid.
+  default features for the face with the same grammar and 32-entry cap, including inclusive
+  Unicode code point ranges; a ranged default applies only to the characters in its range
+  (shaping splits the face's text at the range boundaries under `MAX_RANGE_RUNS`) and the
+  element's features win per tag (`normal` leaves the descriptor unchanged).
   Ligatures are not disabled for non-zero `letter-spacing` (see below).
 - `font-kerning`: **Implemented** (inherited). `auto | normal | none`: `normal` adds `kern` 1 and
   `none` `kern` 0 to the front of the feature list (`auto`, the initial value, adds nothing, so the
@@ -1084,7 +1086,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (the member's default attributes are used), WOFF 1.0 collection containers, `local()` sources, `font-stretch` matching,
   synthetic bold or oblique for web families, `@font-face` in `@container`, `FontFace` API,
   `font-display` timing. `font-feature-settings` and `font-variation-settings` descriptors set
-  default features and axis values for the face, overridden by element properties. Caps: 256
+  default features and axis values for the face, overridden by element properties;
+  `font-feature-settings` accepts inclusive code point ranges that limit its defaults to the
+  characters in them. Caps: 256
   rules per sheet and per page, 16 `src` entries, 256 `unicode-range` ranges, 256 faces per page, 16 MiB per
   font and 64 MiB of font data per page, 64 MiB decoded WOFF / WOFF2 table data (collections: up to 64 MiB + 512 KiB
   of headers, at most 256 faces and 64 tables per face), 16384 points per WOFF2 glyph (`docs/SECURITY_MODEL.md`).

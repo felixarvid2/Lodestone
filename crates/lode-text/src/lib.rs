@@ -83,13 +83,49 @@ fn active_features(features: &[ShapingFeature], mask: u64) -> Vec<([u8; 4], u32)
         .collect()
 }
 
+/// Joins shaped sub-runs in logical order (reversed for right-to-left text, so the logically
+/// first sub-run ends up rightmost).
+fn join_runs(mut parts: Vec<ShapedRun>, rtl: bool) -> ShapedRun {
+    if rtl {
+        parts.reverse();
+    }
+    let mut out = ShapedRun {
+        glyphs: Vec::new(),
+        width: 0.0,
+    };
+    for part in parts {
+        out.width += part.width;
+        out.glyphs.extend(part.glyphs);
+    }
+    out
+}
+
+/// The face's default feature list with the style's features appended (the style wins for a
+/// tag), capped at [`MAX_SHAPE_FEATURES`]: the earliest face entries are dropped first.
+fn merge_face_features(
+    face: &[([u8; 4], u32)],
+    style: &[harfrust::Feature],
+) -> Vec<harfrust::Feature> {
+    let room = MAX_SHAPE_FEATURES.saturating_sub(style.len());
+    let skip = face.len().saturating_sub(room);
+    face[skip..]
+        .iter()
+        .map(|&(tag, value)| harfrust::Feature::new(harfrust::Tag::new(&tag), value, ..))
+        .chain(style.iter().copied())
+        .collect()
+}
+
 /// Byte runs of `text` with a constant feature mask, at most [`MAX_RANGE_RUNS`]; past the cap
-/// the rest of the text joins the last run.
-fn feature_segments(text: &str, mask_of: impl Fn(char) -> u64) -> Vec<(usize, usize, u64)> {
+/// the rest of the text joins the last run. `mask_of` gets each character's byte offset and the
+/// character.
+fn feature_segments(
+    text: &str,
+    mut mask_of: impl FnMut(usize, char) -> u64,
+) -> Vec<(usize, usize, u64)> {
     let mut out: Vec<(usize, usize, u64)> = Vec::new();
     let mut cur: Option<(usize, usize, u64)> = None;
     for (i, c) in text.char_indices() {
-        let mask = mask_of(c);
+        let mask = mask_of(i, c);
         let end = i + c.len_utf8();
         match &mut cur {
             Some((_, e, m)) if *m == mask => *e = end,
@@ -1955,7 +1991,7 @@ impl FontContext {
             let face = runs.first().map_or(font, |r| r.1);
             return self.shape_with(face, size_px, text, 0, rtl, &features);
         }
-        let mut parts: Vec<ShapedRun> = runs
+        let parts: Vec<ShapedRun> = runs
             .iter()
             .enumerate()
             .map(|(i, &(start, face))| {
@@ -1963,16 +1999,7 @@ impl FontContext {
                 self.shape_with(face, size_px, &text[start..end], start, rtl, &features)
             })
             .collect();
-        if rtl {
-            // Visual order: the logically first sub-run ends up rightmost.
-            parts.reverse();
-        }
-        let mut out = empty;
-        for part in parts {
-            out.width += part.width;
-            out.glyphs.extend(part.glyphs);
-        }
-        out
+        join_runs(parts, rtl)
     }
 
     /// Shapes `text` as [`FontContext::shape_features`] does, with `font-variant-emoji`'s
@@ -2040,15 +2067,15 @@ impl FontContext {
             None => (text, None),
         };
         let orig_segments = if map.is_some() {
-            feature_segments(text, |c| range_mask(c, features))
+            feature_segments(text, |_, c| range_mask(c, features))
         } else {
             Vec::new()
         };
         let segments = match map {
-            None => feature_segments(shaping_text, |c| range_mask(c, features)),
+            None => feature_segments(shaping_text, |_, c| range_mask(c, features)),
             Some(map) => feature_segments_expanded(shaping_text, map, &orig_segments),
         };
-        let mut parts: Vec<ShapedRun> = segments
+        let parts: Vec<ShapedRun> = segments
             .iter()
             .map(|&(start, end, mask)| {
                 let seg_features = active_features(features, mask);
@@ -2066,15 +2093,7 @@ impl FontContext {
                 run
             })
             .collect();
-        if rtl {
-            // Visual order: the logically first run ends up rightmost.
-            parts.reverse();
-        }
-        let mut out = empty;
-        for part in parts {
-            out.width += part.width;
-            out.glyphs.extend(part.glyphs);
-        }
+        let mut out = join_runs(parts, rtl);
         if let Some(map) = map {
             emoji::remap_clusters(&mut out, map);
         }
@@ -2320,7 +2339,78 @@ impl FontContext {
     }
 
     /// Shapes `text` with one face, right to left when `rtl`; clusters are offset by `base` bytes.
+    /// The face's `@font-face` `font-feature-settings` defaults come first (those of the style
+    /// win for a tag); a ranged default applies only to the characters in its range, splitting
+    /// the run at range boundaries under [`MAX_RANGE_RUNS`].
     fn shape_with(
+        &self,
+        font: FontId,
+        size_px: f32,
+        text: &str,
+        base: usize,
+        rtl: bool,
+        features: &[harfrust::Feature],
+    ) -> ShapedRun {
+        let base_id = self.variation_base(font).unwrap_or(font).0;
+        let face_features: Vec<ShapingFeature> = if base_id >= WEB_FONT_ID_BASE {
+            self.with_web(base_id, |f| {
+                (!f.features.is_empty()).then(|| f.features.clone())
+            })
+            .flatten()
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        // The style's entry wins for a tag: the face's default for that tag is not used at
+        // all, including its range boundaries.
+        let face_features: Vec<ShapingFeature> = face_features
+            .into_iter()
+            .filter(|f| {
+                let tag = harfrust::Tag::new(&f.tag);
+                !features.iter().any(|s| s.tag == tag)
+            })
+            .collect();
+        if face_features.is_empty() {
+            return self.shape_with_flat(font, size_px, text, base, rtl, features);
+        }
+        if !face_features.iter().any(|f| f.range.is_some()) {
+            let flat: Vec<([u8; 4], u32)> =
+                face_features.iter().map(|f| (f.tag, f.value)).collect();
+            let merged = merge_face_features(&flat, features);
+            return self.shape_with_flat(font, size_px, text, base, rtl, &merged);
+        }
+        let face_features = &face_features[..face_features.len().min(MAX_SHAPE_FEATURES)];
+        // An emoji variation selector added by `font-variant-emoji` shares its base's mask.
+        let mut prev_mask = 0u64;
+        let segments = feature_segments(text, |_, c| {
+            let mask = if matches!(c, '\u{fe0e}' | '\u{fe0f}') {
+                prev_mask
+            } else {
+                range_mask(c, face_features)
+            };
+            prev_mask = mask;
+            mask
+        });
+        let parts: Vec<ShapedRun> = segments
+            .into_iter()
+            .map(|(start, end, mask)| {
+                let active = active_features(face_features, mask);
+                let merged = merge_face_features(&active, features);
+                self.shape_with_flat(
+                    font,
+                    size_px,
+                    &text[start..end],
+                    base.saturating_add(start),
+                    rtl,
+                    &merged,
+                )
+            })
+            .collect();
+        join_runs(parts, rtl)
+    }
+
+    /// Shapes `text` with one face and the final flat feature list.
+    fn shape_with_flat(
         &self,
         font: FontId,
         size_px: f32,
@@ -2336,26 +2426,6 @@ impl FontContext {
         let Some(face) = self.face(font) else {
             return empty;
         };
-        // The features of the `@font-face` rule come first: those of the style win.
-        let base_id = self.variation_base(font).unwrap_or(font).0;
-        let own: Option<Vec<harfrust::Feature>> = (base_id >= WEB_FONT_ID_BASE)
-            .then(|| {
-                self.with_web(base_id, |f| {
-                    (!f.features.is_empty()).then(|| {
-                        // The style's features come last and win; the cap counts both, and
-                        // the earliest descriptor entries are dropped first (later ones win).
-                        let room = MAX_SHAPE_FEATURES.saturating_sub(features.len());
-                        let skip = f.features.len().saturating_sub(room);
-                        let all = f.features.iter().skip(skip).map(|&(tag, value)| {
-                            harfrust::Feature::new(harfrust::Tag::new(&tag), value, ..)
-                        });
-                        all.chain(features.iter().copied()).collect()
-                    })
-                })
-            })
-            .flatten()
-            .flatten();
-        let features = own.as_deref().unwrap_or(features);
         let size = self.adjusted_size(font, size_px);
         let scale = size / face.units_per_em;
         // Taken out of the cell (not borrowed), so a panic or an early return just frees it.

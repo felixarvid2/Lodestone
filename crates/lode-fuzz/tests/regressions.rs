@@ -858,3 +858,34 @@ fn relayout_transform_growing_the_document_repaints_the_canvas_background() {
     ];
     fuzz_relayout(&input);
 }
+
+/// `@font-face` ranged `font-feature-settings` descriptors: huge lists, reversed or
+/// out-of-range endpoints, overflowing numbers and many range boundaries stay bounded and
+/// panic-free.
+#[test]
+fn hostile_font_face_feature_ranges() {
+    let long = "a".repeat(100_000);
+    let list = |n: usize, item: &str| (0..n).map(|_| item).collect::<Vec<_>>().join(",");
+    let cases = [
+        format!(
+            "@font-face{{font-family:F;src:url(a);font-feature-settings:{}}}p{{font-family:F;font-feature-settings:'liga' 0 65 90}}",
+            list(5000, "'f001' 0 100 200")
+        ),
+        format!(
+            "@font-face{{font-family:F;src:url(a);font-feature-settings:{}}}p{{font-family:F}}",
+            list(500, "'liga' 4294967296 1114111 0")
+        ),
+        format!(
+            "@font-face{{font-family:F;src:url(a);font-feature-settings:'liga' {long}}}p{{font-family:F}}"
+        ),
+        "@font-face{font-family:F;src:url(a);font-feature-settings:'liga' 0 0 1114111,'dlig' off 65 90}p{font-family:F;font-feature-settings:'liga' 1 0 1114111}".to_string(),
+    ];
+    for css in cases {
+        run_all(
+            "hostile font-face feature ranges",
+            &page(&css, "<p>fist fi</p>"),
+        );
+        fuzz_css(css.as_bytes());
+        fuzz_style_attr(css.as_bytes());
+    }
+}
