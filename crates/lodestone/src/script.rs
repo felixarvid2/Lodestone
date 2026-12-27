@@ -69,7 +69,7 @@ use std::time::{Duration, Instant};
 use lode_dom::{Document, NodeData, NodeId, NodeMap};
 use lode_html::ScriptStart;
 use lode_js::console::{MAX_MESSAGE_BYTES, truncate_message};
-use lode_js::dom::{HostEvent, HostTarget, ScriptSource, script_source};
+use lode_js::dom::{HostEvent, HostTarget, Inserted, ScriptSource, script_source};
 use lode_js::{
     ConsoleLevel, EventLoop, JsError, LayoutHost, LayoutSlot, LimitKind, Limits, Loop, LoopLimits,
     QueueError, TaskReport,
@@ -406,6 +406,11 @@ pub(crate) fn is_javascript_type(s: &str) -> bool {
     ESSENCES.iter().any(|e| s.eq_ignore_ascii_case(e))
 }
 
+/// Whether the script that brought this one in passes on what `'strict-dynamic'` trusts it with.
+pub(crate) fn trusts(inserted: Option<Inserted>) -> bool {
+    inserted.is_some_and(|by| !by.written)
+}
+
 /// "Prepare the script element", the part that decides the kind: the type string from `type` and
 /// `language` (a `type` that is empty counts as absent; `language` only matters without `type`),
 /// then `src`. ASCII whitespace around `type` is stripped.
@@ -703,7 +708,7 @@ impl ScriptHost {
         }
     }
 
-    fn prepare(&mut self, doc: &mut Document, script: NodeId, inserted: Option<bool>) {
+    fn prepare(&mut self, doc: &mut Document, script: NodeId, inserted: Option<Inserted>) {
         // The parser prepares a script once: its snapshot goes whatever happens next.
         let parsed = match inserted {
             None => self.parsed_sources.remove(&script),
@@ -751,7 +756,7 @@ impl ScriptHost {
                 return self.prepare_module(doc, script, source, &policy, inserted, start);
             }
             Kind::ImportMap(text) => {
-                return self.import_map(doc, script, text, &policy, inserted.is_some());
+                return self.import_map(doc, script, text, &policy, trusts(inserted));
             }
             Kind::Skip => return,
             Kind::External => {
@@ -779,7 +784,7 @@ impl ScriptHost {
                 return;
             }
         };
-        if !self.inline_allowed(&policy, doc, script, inserted.is_some(), &source) {
+        if !self.inline_allowed(&policy, doc, script, trusts(inserted), &source) {
             return;
         }
         self.execute(doc, script, &source, false, None, start);
@@ -931,7 +936,7 @@ impl ScriptHost {
         script: NodeId,
         source: Option<String>,
         policy: &Csp,
-        inserted: Option<bool>,
+        inserted: Option<Inserted>,
         start: Option<ScriptStart>,
     ) {
         let urls = self.document_urls(doc);
@@ -956,14 +961,14 @@ impl ScriptHost {
             return;
         }
         let asynchronous = preload || inserted.is_some() || el.attr("async").is_some();
-        let Some(options) = modules.options(doc, script, &document, policy, inserted.is_some())
+        let Some(options) = modules.options(doc, script, &document, policy, trusts(inserted))
         else {
             self.script_event(doc, script, "error");
             return;
         };
         match source {
             Some(source) => {
-                if !self.inline_allowed(policy, doc, script, inserted.is_some(), &source) {
+                if !self.inline_allowed(policy, doc, script, trusts(inserted), &source) {
                     return;
                 }
                 let Some(modules) = &mut self.modules else {
@@ -1142,11 +1147,11 @@ impl ScriptHost {
             if added.is_empty() && !self.go_on_with_written(doc) {
                 break;
             }
-            for (id, force_async) in added {
+            for (id, inserted) in added {
                 if !self.trusted_insertion(doc, id) {
                     continue;
                 }
-                self.prepare(doc, id, Some(force_async));
+                self.prepare(doc, id, Some(inserted));
             }
         }
         if self.disabled {

@@ -33,6 +33,16 @@ pub struct InlineScript {
 /// written.
 pub type InlineGate = Rc<dyn Fn(&Document, NodeId, bool) -> Option<InlineScript>>;
 
+/// How a script or module preload link that the host gets came into the document.
+#[derive(Clone, Copy, Debug)]
+pub struct Inserted {
+    /// The force-async flag of a script.
+    pub force_async: bool,
+    /// By the parser of a document that script writes. The trust that `'strict-dynamic'` passes
+    /// on does not reach it.
+    pub written: bool,
+}
+
 /// The function of the event driver that runs the script in `Created::next`.
 pub(super) struct Runner(pub(super) JsObject);
 
@@ -42,7 +52,7 @@ pub(super) struct Created {
     fresh: lode_dom::NodeSet,
     pub(super) forced: lode_dom::NodeSet,
     pub(super) current: Option<NodeId>,
-    queued: Vec<(NodeId, bool)>,
+    queued: Vec<(NodeId, Inserted)>,
     /// So many of the first of `queued` are the host's to run: they were looked at.
     left: usize,
     count: usize,
@@ -73,7 +83,7 @@ pub(super) fn run_inserted(ctx: &mut Context) -> JsResult<()> {
     };
     let mut later = Vec::new();
     let mut result = Ok(());
-    for (id, forced) in queued {
+    for (id, inserted) in queued {
         let trusted = trusted::required(ctx);
         let script = {
             let doc = shared.doc()?;
@@ -88,13 +98,13 @@ pub(super) fn run_inserted(ctx: &mut Context) -> JsResult<()> {
             }
             // Or have changed the policy.
             match script && result.is_ok() && !trusted {
-                true => gate(&doc, id, true),
+                true => gate(&doc, id, !inserted.written),
                 false => None,
             }
         };
         match script {
             Some(s) => result = run(&shared, &limits, &runner, id, s, ctx),
-            None => later.push((id, forced)),
+            None => later.push((id, inserted)),
         }
     }
     let mut created = shared.scripts.borrow_mut();
@@ -176,7 +186,11 @@ impl Created {
 
     /// The host is to load the script or the link that such a parser made.
     pub(super) fn hand_over(&mut self, id: NodeId) {
-        self.queued.push((id, false));
+        let inserted = Inserted {
+            force_async: false,
+            written: true,
+        };
+        self.queued.push((id, inserted));
     }
 
     pub(super) fn created(&mut self, id: NodeId, link: bool) {
@@ -230,7 +244,11 @@ impl Created {
             return;
         }
         if self.fresh.remove(&id) {
-            self.queued.push((id, self.forced.contains(&id)));
+            let inserted = Inserted {
+                force_async: self.forced.contains(&id),
+                written: false,
+            };
+            self.queued.push((id, inserted));
         }
     }
 
@@ -264,9 +282,9 @@ impl crate::JsCtx<'_> {
         }
     }
 
-    /// Scripts and module preload links newly connected by script, with the force-async flag for scripts.
+    /// Scripts and module preload links newly connected by script.
     /// Each element is handed off only once, even when moved or reattached.
-    pub fn take_inserted_scripts(&self) -> Vec<(NodeId, bool)> {
+    pub fn take_inserted_scripts(&self) -> Vec<(NodeId, Inserted)> {
         self.dom.as_ref().map_or_else(Vec::new, |s| {
             let mut created = s.scripts.borrow_mut();
             created.left = 0;

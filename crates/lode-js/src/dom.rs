@@ -99,7 +99,7 @@ mod tables;
 mod timeline;
 mod transferables;
 pub use document::ReadyState;
-pub use scripts::{InlineGate, InlineScript};
+pub use scripts::{InlineGate, InlineScript, Inserted};
 pub(crate) use timeline::navigation_phase;
 pub use timeline::{ResourcePhases, ResourceTiming};
 mod channels;

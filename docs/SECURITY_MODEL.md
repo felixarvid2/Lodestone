@@ -3512,7 +3512,8 @@ these facts:
   later errors. A loaded document is only replaced after `document.open()`, or when a script of
   another document of its origin writes to a frame: a parser of its own then takes what is
   written, under the same bound and the node cap. Its inline scripts pass the gate of inserted
-  ones and run in the document's own context, the others are the host's to load. The document
+  ones and run in the document's own context, the others are the host's to load, which knows too
+  that a parser made them. The document
   keeps its origin and every policy observed so far. Everywhere else (a deferred, async, module or
   inserted script, a timer, the scripts of a frame that is parsed) `write()` does nothing.
 - **A frame that script just inserted.** The empty document of a frame without a source is made when a
