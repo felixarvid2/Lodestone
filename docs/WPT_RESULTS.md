@@ -79,3 +79,22 @@ From `api_gaps.py --all`, against Chromium 159. What Chromium, Firefox and Safar
 
 The other way round, our pages have `SharedArrayBuffer` without cross-origin isolation, and
 `InternalError`, which only Firefox has and browser detection can take for it.
+
+## Since then
+
+Fixed since the run: both crashes (a script that asks for memory that is not there gets a `RangeError`),
+Typed OM, IndexedDB, WebSocket, EventSource and `FontFace` in workers, Web Crypto, and the members that sat
+on the object (3 are left of `api_gaps.py`'s 181, all where their standards have them). Script tests of the
+pages concerned, 2026-12-26, before and after:
+
+| Pages | Run | Pass before | Pass now | Subtests before | Subtests now |
+|---|---:|---:|---:|---:|---:|
+| `WebCryptoAPI` | 340 | 12 | 214 | 13,381 of 64,804 | 43,916 of 61,939 |
+| `css/css-typed-om` | 399 | 38 | 259 | 763 of 1,650 | 12,363 of 13,186 |
+| Worker variants that lacked an API | 674 | 37 | 404 | 62 of 1,891 | 1,835 of 2,192 |
+| `idlharness` | 326 | 15 | 20 | 17,067 of 35,140 | 19,408 of 35,169 |
+| Together, each page once | 1,730 | 100 | 895 | 30,816 of 102,476 | 76,637 of 111,448 |
+
+Of 9,821 pages that had passing subtests before, in the areas that the changes touch, none is worse for a
+reason other than the time a development build takes. What is left in Web Crypto is mostly Ed448, X448 and
+the algorithms of proposals. `wpt-full.json` still has the first run.

@@ -2880,12 +2880,18 @@ cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers
   still apply. Corruption, missing stream ends and excess data stop the stream.
 - Only a nonopaque origin with a complete chain of potentially trustworthy window origins
   gets SubtleCrypto. The signal comes from the window tree and the existing network policy.
-  Key material stays in native opaque handles. A realm may hold 256 keys of up to 4096
-  bytes each (base64url JWK input up to 5462 characters). A JWK `key_ops` array
-  is limited to eight entries. Each BufferSource is at most
-  16 MiB. PBKDF2 permits salts up to 4096 bytes, 1 to 100000 iterations, at most 512
-  output bytes and at most 200000 iterations summed across output blocks. HKDF has the same
-  limits on salt and output, and `info` up to 4096 bytes.
+  Key material stays in native opaque handles, whose secret bytes are overwritten when the last
+  copy goes. A structured clone of a key, to a worker or into IndexedDB, shares the material and
+  what may be done with it; script never sees the bytes of a key that is not extractable. The
+  copy never leaves the process or reaches a disk: IndexedDB is in memory only.
+  A realm may hold 4096 keys, and the material of a key counts against the size of a clone.
+  Secret keys, salts and `info` have at most 4096 bytes. A JWK
+  `key_ops` array is limited to 64 entries. Each BufferSource is at most 16 MiB. PBKDF2 gives at
+  most 512 bytes and runs at most 2000000 iterations summed across output blocks, which is what
+  the common advice for passwords needs (600000 with SHA-256, 1300000 with SHA-1) and blocks the
+  page for up to about 1.7 seconds. HKDF gives at most the 255 hashes of RFC 5869. RSA keys are
+  generated with at most 4096 bits, which takes a few tenths of a second.
+  Private key operations use constant-time arithmetic (D35).
 - URLPattern allows 4096 UTF-16 units across pattern components after canonicalization.
   Individual URL inputs, generated expressions and match components have a limit of
   8192 units. Each expression allows 32 captures, nesting 24 and a 64 KiB compiled

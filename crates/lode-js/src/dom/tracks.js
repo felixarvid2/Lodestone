@@ -316,9 +316,7 @@
         if(tracks(s.list).length>=32)limit();
         const t=trackState(null,kind,label,language).track;
         s.added[s.added.length]=t;
-        const event=new P.Event("addtrack");
-        def(event,"track",{__proto__:null,value:t,enumerable:true});
-        P.dispatchEvent(s.list,event);return t;
+        P.dispatchEvent(s.list,new P.TrackEvent("addtrack",{__proto__:null,track:t}));return t;
     }
     const expose=(o,k,v)=>share(o,k,{__proto__:null,value:v,writable:true,configurable:true});
     const prop=(o,k,get)=>share(o,k,{__proto__:null,get,enumerable:true,configurable:true});

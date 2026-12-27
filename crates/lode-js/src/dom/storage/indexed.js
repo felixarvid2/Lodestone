@@ -538,8 +538,8 @@
             return project(found,x=>make(IDBRecord,{__proto__:null,row:rowOf(x)}));
         });
     }
-    class IDBSource{
-        constructor(){illegal()}
+    // What stores and indexes both have. No interface of its own.
+    class Source{
         get(q){return read(this,q,"value",1,true)}
         getKey(q){return read(this,q,"primaryKey",1,true)}
         getAll(q,count){return all(this,q,count,"value")}
@@ -567,7 +567,8 @@
         if(!s.source)t.scope[find(t.scope,x=>x===old)]=name;
         info.name=name;
     }
-    class IDBIndex extends IDBSource{
+    class IDBIndex{
+        constructor(){illegal()}
         get objectStore(){return get(this,IDBIndex).source}
         get name(){return get(this,IDBIndex).info.name}
         set name(v){rename(this,IDBIndex,v)}
@@ -632,7 +633,8 @@
             store("erase",target.txn,target.meta.id,r);
         },true,null,cursor??source);
     }
-    class IDBObjectStore extends IDBSource{
+    class IDBObjectStore{
+        constructor(){illegal()}
         get name(){return storeOf(this).info.name}
         set name(v){rename(this,IDBObjectStore,v)}
         get transaction(){return storeOf(this).tx}
@@ -859,6 +861,8 @@
                 const begun=v===oldVersion?null:store("begin",name,true,true,waited>=10000);
                 // Another document upgrades it, or writes: look at it again after that.
                 if(begun===true){waited+=2;queue(attempt,2);return}
+                // A worker changed it since the question above.
+                if(begun&&begun[1]!==oldVersion){store("end",begun[0]);queue(attempt);return}
                 const current=begun?begun[2]:schema;
                 const db=make(IDBDatabase,{__proto__:null,name,version:v,schema:current,active:0,closed:false},new Target());
                 if(v===oldVersion){push(connections,db);finish(req,db);next();return}
@@ -887,6 +891,8 @@
         }
         cmp(a,b){get(this,IDBFactory);if(arguments.length<2)illegal();return cmp(key(a),key(b))}
     }
+    P.include(IDBIndex.prototype,Source.prototype);
+    P.include(IDBObjectStore.prototype,Source.prototype);
     const classes=[IDBKeyRange,IDBFactory,IDBVersionChangeEvent,IDBDatabase,IDBTransaction,IDBObjectStore,IDBIndex,IDBRequest,
         IDBOpenDBRequest,IDBCursor,IDBCursorWithValue,IDBRecord];
     const keys=["IDBKeyRange","IDBFactory","IDBVersionChangeEvent","IDBDatabase","IDBTransaction","IDBObjectStore","IDBIndex","IDBRequest",

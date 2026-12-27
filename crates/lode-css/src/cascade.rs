@@ -4898,6 +4898,11 @@ fn compute_element_into(
         }
         Act::Initial | Act::Value(_) => Vec::new(),
     };
+    let length = |l: &Lp| match l {
+        Lp::Len(l) => l.resolve(&ctx),
+        Lp::Percent(_) => 0.0,
+        Lp::Calc(c) => calc_px(c, &ctx, 0.0),
+    };
     s.transform = match act(cascaded, Prop::Transform) {
         Act::Inherit => parent.transform.clone(),
         Act::Value(Value::Transform(list)) => list
@@ -4912,10 +4917,10 @@ fn compute_element_into(
                 SpecFn::Skew(x, y) => TransformFunction::Skew(*x, *y),
                 SpecFn::Matrix3d(m) => TransformFunction::Matrix3d(*m),
                 SpecFn::TranslateZ(z) => TransformFunction::Matrix3d(
-                    crate::transform::translate_z_matrix(clamp_length(z.resolve(&ctx))),
+                    crate::transform::translate_z_matrix(clamp_length(length(z))),
                 ),
                 SpecFn::Perspective(d) => TransformFunction::Matrix3d(
-                    crate::transform::perspective_matrix(clamp_length(d.resolve(&ctx))),
+                    crate::transform::perspective_matrix(clamp_length(length(d))),
                 ),
             })
             .collect(),

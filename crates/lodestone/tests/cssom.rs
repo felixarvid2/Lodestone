@@ -1144,7 +1144,12 @@ fn typed_om_uses_inline_declarations_and_live_computed_values() {
         );
         assert_eq!(
             out,
-            ["percent 50 px block", "65 65px 2", "2 true", "0 undefined"]
+            [
+                "percent 25 percent block",
+                "65 65px 2",
+                "2 true",
+                "0 undefined"
+            ]
         );
     })
 }

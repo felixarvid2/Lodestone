@@ -343,24 +343,12 @@ pub(super) fn install(
     editing: JsValue,
     ranges: JsObject,
 ) -> JsResult<()> {
-    use super::{
-        illegal,
-        lazy::{HIDDEN, METHOD, PERMANENT},
-    };
-    use boa_engine::{
-        js_string,
-        object::{IntegrityLevel, builtins::JsArray},
-    };
+    use super::lazy::{HIDDEN, METHOD, READ_ONLY};
+    use boa_engine::object::{IntegrityLevel, builtins::JsArray};
 
     let global = ctx.global_object();
-    let nav = global
-        .get(js_string!("navigator"), ctx)?
-        .as_object()
-        .ok_or_else(illegal)?;
-    let doc = global
-        .get(js_string!("document"), ctx)?
-        .as_object()
-        .ok_or_else(illegal)?;
+    let nav = super::prototype(ctx, "Navigator")?;
+    let doc = super::prototype(ctx, "Document")?;
     let ops = JsArray::from_iter([editing, ranges.into()], ctx);
     ops.set_prototype_of(None, ctx)?;
     ops.set_integrity_level(IntegrityLevel::Frozen, ctx)?;
@@ -370,15 +358,15 @@ pub(super) fn install(
         &[
             (&global, "PermissionStatus", HIDDEN),
             (&global, "Permissions", HIDDEN),
-            (&nav, "permissions", PERMANENT),
+            (&nav, "permissions", READ_ONLY),
             (&global, "UserActivation", HIDDEN),
-            (&nav, "userActivation", PERMANENT),
+            (&nav, "userActivation", READ_ONLY),
             (&global, "ClipboardItem", HIDDEN),
             (&global, "Clipboard", HIDDEN),
-            (&nav, "clipboard", PERMANENT),
+            (&nav, "clipboard", READ_ONLY),
             (&doc, "execCommand", METHOD),
-            (&doc, "fullscreenEnabled", PERMANENT),
-            (&doc, "fullscreenElement", PERMANENT),
+            (&doc, "fullscreenEnabled", READ_ONLY),
+            (&doc, "fullscreenElement", READ_ONLY),
             (element, "requestFullscreen", METHOD),
             (&doc, "exitFullscreen", METHOD),
         ],

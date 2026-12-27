@@ -267,8 +267,9 @@
         sync(s);
     }
     class AnimationPlaybackEvent extends P.Event{
-        constructor(type,init){super(type,init);prop(this,"currentTime",init?.currentTime??null);prop(this,"timelineTime",init?.timelineTime??null);}
+        constructor(type,init){super(type,init);played(this,{__proto__:null,currentTime:init?.currentTime??null,timelineTime:init?.timelineTime??null});}
     }
+    const played=P.fields(AnimationPlaybackEvent.prototype,["currentTime","timelineTime"]);
     function fire(s,type){
         const e=new AnimationPlaybackEvent(type,{__proto__:null,currentTime:current(s),timelineTime:now(s)});
         P.dispatchEvent(s.obj,e);
@@ -329,9 +330,11 @@
             if(tl!==null&&get(origins,tl)===undefined)invalid();
             const s={__proto__:null,obj:this,id:++next,revision:0,css:null,transition:false,scroll:false,slot:0,effect:null,timeline:tl,last:null,
                 waiting:false,accept:null,refuse:null,rate:1,paused:false,hold:null,start:null,tracked:false,done:false,promise:null,ready:null,resolve:null,reject:null,
-                onfinish:null,oncancel:null,onremove:null,replaceState:"active"};
-            set(state,this,s);prop(this,"id","");attach(s,e);
+                onfinish:null,oncancel:null,onremove:null,replaceState:"active",label:""};
+            set(state,this,s);attach(s,e);
         }
+        get id(){return anim(this).label;}
+        set id(v){anim(this).label=P.String(v);}
         get effect(){return anim(this).effect;}
         set effect(v){attach(anim(this),v);}
         get timeline(){return anim(this).timeline;}

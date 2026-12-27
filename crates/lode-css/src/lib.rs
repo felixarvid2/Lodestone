@@ -30,7 +30,7 @@ pub use color4::GradientInterpolation;
 mod computed_value;
 mod inline_style;
 mod rule_text;
-pub use inline_style::{CssomBlock, InlineStyle, cssom_prelude};
+pub use inline_style::{CssomBlock, InlineStyle, ValueToken, cssom_prelude};
 pub use known_sheets::{KnownSheets, ParsedSheet, SheetContext};
 pub use rule_text::{
     MAX_RULE_LIST_BYTES, MAX_RULES_PER_LIST, NestedPart, RuleNamespaces, RuleText,
@@ -125,8 +125,8 @@ pub use change::{
 pub use clip_path::{MAX_CLIP_PATH_POINTS, MAX_SHAPE_COMMANDS};
 pub use computed_value::{
     PROPERTIES as COMPUTED_PROPERTIES, UsedValues, camel_case, color as color_text,
-    computed_property_names, computed_property_value, computed_shorthand_names, has_no_box,
-    needs_layout, resolves_with_layout, used_grid_tracks,
+    computed_property_names, computed_property_text, computed_property_value,
+    computed_shorthand_names, has_no_box, needs_layout, resolves_with_layout, used_grid_tracks,
 };
 pub use content::{
     ContentItem, CounterOp, MAX_CONTENT_ITEMS, MAX_COUNTER_ENTRIES, MAX_QUOTE_BYTES,

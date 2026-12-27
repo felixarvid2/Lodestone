@@ -2,7 +2,7 @@
 //! origin, partitions, persistence, quota and connection to the HTTP jar.
 //! Keys and values are DOMStrings, including unpaired UTF-16 surrogates.
 
-use std::{fmt, rc::Rc};
+use std::{fmt, rc::Rc, sync::Arc};
 
 use boa_engine::{
     Context, JsData, JsObject, JsResult, JsString, JsValue, NativeFunction, js_string,
@@ -46,12 +46,21 @@ pub struct StorageNews {
     pub url: String,
 }
 
-/// The members of the `StorageEvent` `event`.
+/// The values of a `StorageEvent`: `key`, `newValue`, `oldValue`, `storageArea` and `url`.
 pub(super) fn event_members(
-    event: &JsObject,
-    news: &StorageNews,
+    news: Option<&StorageNews>,
     ctx: &mut Context,
-) -> JsResult<()> {
+) -> JsResult<Vec<JsValue>> {
+    let Some(news) = news else {
+        let url = js_string!("").into();
+        return Ok(vec![
+            JsValue::null(),
+            JsValue::null(),
+            JsValue::null(),
+            JsValue::null(),
+            url,
+        ]);
+    };
     let text = |t: &Option<Vec<u16>>| match t {
         Some(t) => JsString::from(t.as_slice()).into(),
         None => JsValue::null(),
@@ -61,16 +70,13 @@ pub(super) fn event_members(
         Area::Session => js_string!("sessionStorage"),
     };
     let area = ctx.global_object().get(area, ctx)?;
-    for (name, value) in [
-        ("key", text(&news.key)),
-        ("newValue", text(&news.new)),
-        ("oldValue", text(&news.old)),
-        ("storageArea", area),
-        ("url", JsString::from(news.url.as_str()).into()),
-    ] {
-        event.create_data_property_or_throw(JsString::from(name), value, ctx)?;
-    }
-    Ok(())
+    Ok(vec![
+        text(&news.key),
+        text(&news.new),
+        text(&news.old),
+        area,
+        JsString::from(news.url.as_str()).into(),
+    ])
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,7 +113,8 @@ pub trait StorageHost {
     fn estimate(&self) -> Result<(usize, usize), StorageError> {
         Err(StorageError::Unavailable)
     }
-    fn databases(&self) -> Result<Rc<DatabaseArea>, StorageError> {
+    /// The databases of the origin, which its workers use too.
+    fn databases(&self) -> Result<Arc<DatabaseArea>, StorageError> {
         Err(StorageError::Unavailable)
     }
     fn cookie_details(&self, _url: &Url) -> Vec<CookieInfo> {

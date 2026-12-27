@@ -25,16 +25,20 @@
     const permits=(s,k)=>s==="all"||s==="uninitialized"||contains(lower(s),k);
     const empty=()=>({__proto__:null,entries:bare([],null),allowed:"uninitialized"});
     const position=(a,k)=>{for(let i=0;i<a.length;i++)if(!("file" in a[i])&&a[i].type===k)return i;return -1};
+    // An item that was removed, or whose event is over, has neither kind nor type.
+    const present=(h,item)=>h.state.items[h.index]===item;
     class DataTransferItem{
         constructor(){throw new Type("Illegal constructor")}
+        get kind(){const h=slot(items,this);return present(h,this)?h.file?"file":"string":""}
+        get type(){const h=slot(items,this);return present(h,this)?h.type:""}
         getAsFile(){
             const h=slot(items,this),s=h.state;
-            if(!h.file||(s.access!=="read"&&s.access!=="write")||s.items[h.index]!==this)return null;
+            if(!h.file||(s.access!=="read"&&s.access!=="write")||!present(h,this))return null;
             return s.store.entries[h.index].file;
         }
         getAsString(cb){
             const h=slot(items,this),s=h.state;
-            if(h.file||cb==null||s.items[h.index]!==this||s.access==="protected"||s.access==="closed")return;
+            if(h.file||cb==null||!present(h,this)||s.access==="protected"||s.access==="closed")return;
             if(typeof cb!=="function")throw new Type("Expected callback");
             // Copy at the time of the permitted read. A callback queued by
             // this event may run after the facade has been closed.
@@ -51,8 +55,7 @@
         else{
             item=P.create(DataTransferItem.prototype);
             set(s.byRecord,record,item);
-            set(items,item,{__proto__:null,state:s,index,file});
-            put(item,"kind",file?"file":"string");put(item,"type",record.type);
+            set(items,item,{__proto__:null,state:s,index,file,type:record.type});
         }
         return item;
     }
@@ -197,24 +200,25 @@
     const MouseCtor=C.MouseEvent, EventCtor=P.Event;
     // The events the bindings fire are made by the original parent constructor, with a
     // prototype-less init, so that a parent the page swaps never runs.
-    function make(Parent,Derived,key,type,init){
+    function make(Parent,Derived,save,key,type,init){
         const event=construct(Parent,[type,init],Derived);
         bare(event,Derived.prototype);
-        put(event,key,init[key]);
-        return event;
+        return save(event,{__proto__:null,[key]:init[key]});
     }
     class DragEvent extends MouseCtor{
         constructor(type,init={}){
             super(type,init);bare(this,new.target.prototype);
-            put(this,"dataTransfer",init.dataTransfer??null);
+            drags(this,{__proto__:null,dataTransfer:init.dataTransfer??null});
         }
     }
+    const drags=P.fields(DragEvent.prototype,["dataTransfer"]);
     class ClipboardEvent extends EventCtor{
         constructor(type,init={}){
             super(type,init);bare(this,new.target.prototype);
-            put(this,"clipboardData",init.clipboardData??null);
+            clips(this,{__proto__:null,clipboardData:init.clipboardData??null});
         }
     }
+    const clips=P.fields(ClipboardEvent.prototype,["clipboardData"]);
     const classes=[DataTransfer,DataTransferItem,DataTransferItemList,DragEvent,ClipboardEvent];
     for(let i=0;i<classes.length;i++){
         const c=classes[i];
@@ -235,7 +239,7 @@
         s.effect=name==="dragover"||name==="dragenter"?chosen:effect;
         sync(t);
         try{
-            const ok=dispatch(el,make(MouseCtor,DragEvent,"dataTransfer",name,{__proto__:null,bubbles:true,cancelable:name!=="dragend"&&name!=="dragleave",
+            const ok=dispatch(el,make(MouseCtor,DragEvent,drags,"dataTransfer",name,{__proto__:null,bubbles:true,cancelable:name!=="dragend"&&name!=="dragleave",
                 clientX:x,clientY:y,relatedTarget:other??null,dataTransfer:t}));
             if(name==="dragover")effect=!ok&&permits(drag.allowed,s.effect)?s.effect:"none";
             return ok;
@@ -270,7 +274,7 @@
             const paste=cmd==="clipboardPaste",t=new DataTransfer(),s=mode(t);
             if(paste){setData(t,"text",data);s.access="read"}
             try{
-                const ok=dispatch(el??C.body(P.page)??P.page,make(EventCtor,ClipboardEvent,"clipboardData",
+                const ok=dispatch(el??C.body(P.page)??P.page,make(EventCtor,ClipboardEvent,clips,"clipboardData",
                     paste?"paste":cmd,{__proto__:null,bubbles:true,cancelable:true,clipboardData:t}));
                 if(!ok)return getData(t,"text");
             }finally{close(t,s)}

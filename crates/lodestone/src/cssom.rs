@@ -353,7 +353,7 @@ impl Snapshot<'_> {
         let before = lode_css::PseudoElement::Before;
         let after = lode_css::PseudoElement::After;
         let style = match pseudo {
-            Pseudo::None => Some(own),
+            Pseudo::None | Pseudo::Computed => Some(own),
             Pseudo::Before => self.styles.pseudo_or_boxless(node, before),
             Pseudo::After => self.styles.pseudo_or_boxless(node, after),
             Pseudo::Marker => (self.styles).pseudo(node, lode_css::PseudoElement::Marker),
@@ -381,7 +381,7 @@ impl Snapshot<'_> {
         }
         if property.starts_with("--") {
             // A pseudo-element has no custom property maps of its own here.
-            return Some(if pseudo == Pseudo::None {
+            return Some(if matches!(pseudo, Pseudo::None | Pseudo::Computed) {
                 self.styles
                     .custom_property(node, property)
                     .unwrap_or_default()
@@ -393,6 +393,9 @@ impl Snapshot<'_> {
             let mut item = style.clone();
             item.display = lode_css::blockified(style.display);
             return lode_css::computed_property_value(&item, property, None);
+        }
+        if pseudo == Pseudo::Computed {
+            return Some(lode_css::computed_property_text(style, property).unwrap_or_default());
         }
         // The automatic minimum size is that of flex and grid items alone.
         let automatic = match property {
@@ -420,7 +423,7 @@ impl Snapshot<'_> {
     /// container, past any `display: contents`.
     fn is_item(&self, node: NodeId, pseudo: Pseudo) -> bool {
         let mut at = match pseudo {
-            Pseudo::None => self.doc.flat_parent(node),
+            Pseudo::None | Pseudo::Computed => self.doc.flat_parent(node),
             Pseudo::Before | Pseudo::After | Pseudo::DetailsContent => Some(node),
             _ => None,
         };
@@ -1766,7 +1769,7 @@ impl LayoutHost for PageLease {
         for n in host.page.transitions.catch_up(above) {
             host.page.dirty.animate_element(doc, n);
         }
-        let of = (pseudo == Pseudo::None).then_some(node);
+        let of = matches!(pseudo, Pseudo::None | Pseudo::Computed).then_some(node);
         let known = host.with_fresh_styles(doc, of, |h| {
             let page = h.snapshot();
             (!page.needs_layout(node, pseudo, property))

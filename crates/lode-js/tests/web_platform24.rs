@@ -93,7 +93,7 @@ fn web_crypto_vectors_and_key_usage() {
  const derived=await s.deriveKey(params,base,{name:"AES-GCM",length:128},false,["encrypt"]);
  ok(derived instanceof CryptoKey&&!derived.extractable&&derived.algorithm.length===128,"derive");
  await denies("InvalidAccessError",s.exportKey("raw",derived));
- await denies("OperationError",s.deriveBits({...params,iterations:100001},base,128));
+ await denies("OperationError",s.deriveBits({...params,iterations:2000001},base,128));
  // RFC 5869, test cases 1 and 3.
  const ikm=new Uint8Array(22).fill(11),bytes=(from,n)=>Uint8Array.from({length:n},(_,i)=>from+i);
  const secret=await s.importKey("raw",ikm,"HKDF",false,["deriveBits","deriveKey"]);
@@ -106,8 +106,172 @@ fn web_crypto_vectors_and_key_usage() {
  await denies("InvalidAccessError",s.deriveBits(params,secret,128));
  await denies("TypeError",s.deriveBits({name:"HKDF",hash:"SHA-256",salt:new Uint8Array},secret,128));
  await denies("SyntaxError",s.importKey("raw",ikm,"HKDF",true,["deriveBits"]));
- await denies("OperationError",s.deriveBits(expand,secret,4104));
+ await denies("OperationError",s.deriveBits(expand,secret,65288));
  ok((await s.generateKey(ha,true,["sign"])).algorithm.length===512,"generate");
+ "#,
+    );
+}
+
+#[test]
+fn web_crypto_key_pairs_sign_agree_and_seal() {
+    check(
+        r#"
+ const s=crypto.subtle,data=new TextEncoder().encode("text"),e=new Uint8Array([1,0,1]);
+ const hex=b=>Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,'0')).join("");
+ async function denies(n,p){let error;try{await p}catch(e){error=e.name}ok(error===n,"expected "+n+" got "+error)}
+ const rsa={modulusLength:2048,publicExponent:e,hash:"SHA-256"};
+ for(const [make,use] of [
+  [{name:"ECDSA",namedCurve:"P-256"},{name:"ECDSA",hash:"SHA-256"}],
+  [{name:"ECDSA",namedCurve:"P-521"},{name:"ECDSA",hash:"SHA-1"}],
+  ["Ed25519","ed25519"],
+  [{name:"RSASSA-PKCS1-v1_5",...rsa},"RSASSA-PKCS1-v1_5"],
+  [{name:"RSA-PSS",...rsa},{name:"RSA-PSS",saltLength:32}],
+ ]){
+  const name=make.name??make,pair=await s.generateKey(make,true,["verify","sign","sign"]);
+  ok(Object.keys(pair).join()==="privateKey,publicKey",name+" pair");
+  ok(pair.privateKey.type==="private"&&pair.privateKey.usages.join()==="sign"&&pair.privateKey.algorithm.name===name,name);
+  ok(pair.publicKey.type==="public"&&pair.publicKey.usages.join()==="verify"&&pair.publicKey.extractable,name);
+  const sig=await s.sign(use,pair.privateKey,data);
+  ok(await s.verify(use,pair.publicKey,sig,data),name+" verify");
+  ok(!await s.verify(use,pair.publicKey,sig,data.subarray(1)),name+" mismatch");
+  await denies("InvalidAccessError",s.sign(use,pair.publicKey,data));
+  await denies("InvalidAccessError",s.exportKey("spki",pair.privateKey));
+  for(const format of ["pkcs8","jwk"]){
+   const again=await s.importKey(format,await s.exportKey(format,pair.privateKey),make,false,["sign"]);
+   ok(await s.verify(use,pair.publicKey,await s.sign(use,again,data),data),name+" "+format);
+   await denies("InvalidAccessError",s.exportKey(format,again));
+  }
+  for(const format of ["spki","jwk"]){
+   const again=await s.importKey(format,await s.exportKey(format,pair.publicKey),make,true,["verify"]);
+   ok(await s.verify(use,again,sig,data),name+" "+format);
+  }
+  await denies("SyntaxError",s.generateKey(make,true,["verify"]));
+  await denies("SyntaxError",s.generateKey(make,true,["encrypt"]));
+ }
+ const algorithm=(await s.generateKey({name:"RSA-OAEP",...rsa},false,["encrypt","decrypt"])).publicKey.algorithm;
+ ok(algorithm.modulusLength===2048&&algorithm.publicExponent.join()==="1,0,1"&&algorithm.hash.name==="SHA-256","rsa algorithm");
+ for(const make of [{name:"ECDH",namedCurve:"P-384"},{name:"X25519"}]){
+  const a=await s.generateKey(make,false,["deriveBits","deriveKey"]),b=await s.generateKey(make,false,["deriveBits"]);
+  const one=hex(await s.deriveBits({name:make.name,public:b.publicKey},a.privateKey,250));
+  const all=hex(await s.deriveBits({name:make.name,public:a.publicKey},b.privateKey));
+  ok(one.length===64&&(parseInt(one.slice(62),16)&63)===0&&all.startsWith(one.slice(0,62)),make.name+" agree");
+  const key=await s.deriveKey({name:make.name,public:b.publicKey},a.privateKey,{name:"AES-GCM",length:256},true,["encrypt"]);
+  ok(hex(await s.exportKey("raw",key))===all.slice(0,64),make.name+" key");
+  await denies("InvalidAccessError",s.deriveBits({name:make.name,public:b.privateKey},a.privateKey,8));
+  await denies("OperationError",s.deriveBits({name:make.name,public:b.publicKey},a.privateKey,392));
+  await denies("TypeError",s.deriveBits({name:make.name,public:data},a.privateKey,8));
+ }
+ // Every kind of key goes through a wrapping with every kind of cipher.
+ const iv=new Uint8Array(16),oaep=await s.generateKey({name:"RSA-OAEP",...rsa},false,["wrapKey","unwrapKey"]);
+ const secret=await s.generateKey({name:"AES-CBC",length:192},true,["encrypt","decrypt"]);
+ for(const [use,make] of [
+  [{name:"AES-KW"},{name:"AES-KW",length:256}],[{name:"AES-CBC",iv},{name:"AES-CBC",length:128}],
+  [{name:"AES-CTR",counter:iv,length:64},{name:"AES-CTR",length:192}],
+  [{name:"AES-GCM",iv,tagLength:96},{name:"AES-GCM",length:192}],[{name:"RSA-OAEP",label:iv},oaep]]){
+  const k=make===oaep?oaep:await s.generateKey(make,false,["wrapKey","unwrapKey"]);
+  const sealed=await s.wrapKey("raw",secret,k.publicKey??k,use);
+  const open=await s.unwrapKey("raw",sealed,k.privateKey??k,use,"AES-CBC",true,["encrypt"]);
+  ok(hex(await s.exportKey("raw",open))===hex(await s.exportKey("raw",secret)),use.name+" wrap");
+  if(use.name==="AES-KW")continue;
+  const web=await s.unwrapKey("jwk",await s.wrapKey("jwk",secret,k.publicKey??k,use),k.privateKey??k,use,"AES-CBC",true,["decrypt"]);
+  ok(web.algorithm.length===192&&web.usages.join()==="decrypt",use.name+" jwk");
+  await denies("DataError",s.unwrapKey("jwk",sealed,k.privateKey??k,use,"AES-CBC",true,["decrypt"]));
+ }
+ "#,
+    );
+}
+
+#[test]
+fn a_crypto_key_is_cloned_with_its_secret_out_of_reach() {
+    check(
+        r#"
+ const s=crypto.subtle,data=new Uint8Array(3);
+ const mac=await s.generateKey({name:"HMAC",hash:"SHA-384",length:255},false,["verify","sign"]);
+ const copy=structuredClone({mac,again:[mac]});
+ ok(copy.mac!==mac&&copy.again[0]===copy.mac&&copy.mac instanceof CryptoKey,"identity");
+ ok(copy.mac.type==="secret"&&!copy.mac.extractable&&copy.mac.usages.join()==="sign,verify","state");
+ ok(copy.mac.algorithm.hash.name==="SHA-384"&&copy.mac.algorithm.length===255,"algorithm");
+ ok(await s.verify("HMAC",copy.mac,await s.sign("HMAC",mac,data),data),"same secret");
+ let error;try{await s.exportKey("raw",copy.mac)}catch(e){error=e.name}
+ ok(error==="InvalidAccessError","still not extractable");
+ const pair=structuredClone(await s.generateKey({name:"ECDSA",namedCurve:"P-384"},true,["sign","verify"]));
+ const use={name:"ECDSA",hash:"SHA-512"};
+ ok(await s.verify(use,pair.publicKey,await s.sign(use,pair.privateKey,data),data),"pair");
+ ok(pair.publicKey.algorithm.namedCurve==="P-384","curve");
+ "#,
+    );
+}
+
+#[test]
+fn no_page_code_sees_a_key_that_is_unwrapped() {
+    check(
+        r#"
+ const s=crypto.subtle,iv=new Uint8Array(12),use={name:"AES-GCM",iv},text=new TextEncoder();
+ const k=await s.generateKey({name:"AES-GCM",length:128},false,["encrypt","unwrapKey"]);
+ const seal=o=>s.encrypt(use,k,text.encode(JSON.stringify(o)));
+ const open=async(o,usages)=>{
+  try{return (await s.unwrapKey("jwk",await seal(o),k,use,"AES-CBC",false,usages)).usages.join()}catch(e){return e.name}
+ };
+ const jwk={kty:"oct",k:"AAAAAAAAAAAAAAAAAAAAAA",key_ops:["encrypt"]},seen=[];
+ const iterator=Array.prototype[Symbol.iterator];
+ Array.prototype[Symbol.iterator]=function(){
+  if(this.length===1&&this[0]==="encrypt")seen.push("key_ops");
+  return iterator.call(this.length===1&&this[0]==="encrypt"?["encrypt","decrypt"]:this);
+ };
+ const toString=Array.prototype.toString,join=Array.prototype.join;
+ Array.prototype.toString=Array.prototype.join=function(){seen.push("text");return "oct"};
+ Object.prototype.toString=function(){seen.push("text");return "oct"};
+ Object.defineProperty(Object.prototype,"ext",{get(){seen.push("ext")},configurable:true});
+ const refused=await open(jwk,{*[Symbol.iterator](){yield "decrypt"}});
+ const list=await open({...jwk,k:["secret"]},{*[Symbol.iterator](){yield "encrypt"}});
+ const object=await open({...jwk,kty:{a:"secret"}},{*[Symbol.iterator](){yield "encrypt"}});
+ Array.prototype[Symbol.iterator]=iterator;Array.prototype.toString=toString;Array.prototype.join=join;
+ delete Object.prototype.ext;
+ ok(refused==="DataError"&&list==="DataError"&&object==="DataError",[refused,list,object].join());
+ ok(seen.length===0,"page code ran: "+seen.join());
+ ok(await open(jwk,["encrypt"])==="encrypt","a good key");
+ "#,
+    );
+}
+
+#[test]
+fn copies_of_keys_count_against_the_size_of_a_clone() {
+    check(
+        r#"
+ const keys=[],use={name:"HMAC",hash:"SHA-256"};
+ for(let i=0;i<4000;i++)keys.push(crypto.subtle.importKey("raw",new Uint8Array(4096),use,false,["sign"]));
+ const all=await Promise.all(keys);
+ ok(structuredClone(all.slice(0,50)).length===50,"some");
+ let error;try{structuredClone([all,new ArrayBuffer(1<<20)])}catch(e){error=e.name}
+ ok(error,"16 MiB of keys");
+ "#,
+    );
+}
+
+#[test]
+fn web_crypto_reads_a_dictionary_once_in_order_before_it_copies_the_data() {
+    check(
+        r#"
+ const s=crypto.subtle,log=[],data=new Uint8Array(2);
+ const watch=(o)=>new Proxy(o,{get(o,k){log.push(k);return o[k]}});
+ const key=await s.generateKey(watch({name:"AES-GCM",length:128}),true,["encrypt"]);
+ ok(log.splice(0).join()==="name,length","generate "+log);
+ const params={name:"AES-GCM",iv:new Uint8Array(12)};
+ const other=s.encrypt({...params,get name(){data[0]=1;return "aes-gcm"}},key,data);
+ data[1]=1;
+ const plain=await s.encrypt(watch(params),key,new Uint8Array([1,0]));
+ ok(log.splice(0).join()==="name,additionalData,iv,tagLength","encrypt");
+ ok(new Uint8Array(await other).join()===new Uint8Array(plain).join(),"copied after the algorithm, before the end of the call");
+ for(const name of ["ae\u017f-gcm","AES-\u212aW"]){
+  let error;try{await s.generateKey({name,length:128},true,["encrypt"])}catch(e){error=e.name}
+  ok(error==="NotSupportedError",name);
+ }
+ let error;try{await s.digest("SHA-256",new Uint8Array(new WebAssembly.Memory({initial:1}).buffer.slice(0,1)));await s.digest("SHA-256",[1])}catch(e){error=e.name}
+ ok(error==="TypeError","no buffer");
+ for(const name of ["randomUUID","getRandomValues"]){
+  let error;try{crypto[name].call(null,data)}catch(e){error=e.name}
+  ok(error==="TypeError",name+" of nothing");
+ }
  "#,
     );
 }
@@ -222,7 +386,7 @@ fn typed_om_converts_absolute_units_and_rejects_bad_values() {
  ok(CSSStyleValue.parse("width","55%").unit==="percent","percent");
  throws("TypeError",()=>CSS.em(1).to("px"));
  throws("TypeError",()=>a.attributeStyleMap.set("width","nonexistent"));
- throws("SyntaxError",()=>CSSStyleValue.parse("color","red; display:none"));
+ throws("TypeError",()=>CSSStyleValue.parse("color","red; display:none"));
  "#,
     );
 }

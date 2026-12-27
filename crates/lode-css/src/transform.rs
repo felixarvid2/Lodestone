@@ -37,9 +37,9 @@ pub(crate) enum SpecFn {
     /// A 4x4 matrix in `matrix3d()` (column-major) order.
     Matrix3d([f32; 16]),
     /// `translateZ()` / the z of `translate3d()`; resolved to a `Matrix3d` at compute time.
-    TranslateZ(Length),
+    TranslateZ(Lp),
     /// `perspective()`; resolved to a `Matrix3d` at compute time (clamped to at least 1px).
-    Perspective(Length),
+    Perspective(Lp),
 }
 
 /// `rotate3d(x, y, z, a)` as a `matrix3d()` (CSS Transforms 2 §13.2). A direction that cannot
@@ -151,13 +151,10 @@ fn parse_function(name: &str, args: &[&[Token]]) -> Option<SpecFn> {
             }
             SpecFn::Matrix3d(m)
         }
-        ("translatez", 1) => match parse_lp(args[0], true)? {
-            Lp::Len(len) => SpecFn::TranslateZ(len),
-            _ => return None,
-        },
-        ("perspective", 1) => match parse_length_only(args[0], false)? {
-            Lp::Len(len) => SpecFn::Perspective(len),
-            _ => return None,
+        ("translatez", 1) => SpecFn::TranslateZ(parse_length_only(args[0], true)?),
+        ("perspective", 1) => match args[0] {
+            [Token::Ident(i)] if i.eq_ignore_ascii_case("none") => SpecFn::Matrix3d(IDENTITY_4),
+            distance => SpecFn::Perspective(parse_length_only(distance, false)?),
         },
         ("scalez", 1) => {
             let mut m = IDENTITY_4;
@@ -198,9 +195,7 @@ pub(crate) fn parse_transform(toks: &[Token]) -> Option<Vec<SpecFn>> {
         if name == "translate3d" && args.len() == 3 {
             // x and y keep their percentages; z is a plain length.
             let (x, y) = (parse_lp(args[0], true)?, parse_lp(args[1], true)?);
-            let Lp::Len(z) = parse_lp(args[2], true)? else {
-                return None;
-            };
+            let z = parse_length_only(args[2], true)?;
             out.push(SpecFn::Translate(x, y));
             out.push(SpecFn::TranslateZ(z));
             continue;

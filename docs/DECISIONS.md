@@ -881,3 +881,30 @@ offset that `Date` has. The offsets are those of `Date`, so that the two never d
 **Consequences.** A page can read the name of the zone (`Europe/Stockholm`), which says more than the
 offset. The language stays `en-US` whatever the machine's is. On Windows the engine does not read the
 system's zone, so dates there are in UTC unless `TZ` is set.
+
+## D35: Web Crypto on RustCrypto and dalek
+
+Date: 2026-12-26
+
+**Context.** `crypto.subtle` had digests, HMAC, AES-GCM, HKDF and PBKDF2, all from `ring`. Sites use the
+rest for sign-in, passkeys, end-to-end encryption and tokens: ECDSA, ECDH, Ed25519, X25519, RSA, the
+other AES modes and wrapped keys. `ring` cannot give them. It has no P-521, no AES-CBC and no RSA
+encryption, does not export private keys, and agrees only on keys that it made itself and used once.
+
+**Decision.** `lode-crypto` has the algorithms and the key formats, without JavaScript, on the crates
+`p256`, `p384`, `p521`, `rsa`, `aes`, `cbc`, `aes-kw` and `ghash` of RustCrypto and `ed25519-dalek` and
+`x25519-dalek`. `ring` stays for digests, HMAC, HKDF, PBKDF2 and AES-GCM with the usual parameters.
+
+**Checked, 2026-12-26.** All have releases of 2026, are among the most used crates of Rust, and are MIT,
+Apache-2.0 or BSD-3-Clause. Their private key operations are written to take the same time whatever
+the key. Advisories: RUSTSEC-2023-0071 (`rsa`, the Marvin attack) is fixed in 0.10.0, RUSTSEC-2026-0662
+(`p521`) in 0.14.1, RUSTSEC-2026-0620 (`curve25519-dalek`) in 5.1.0 and RUSTSEC-2026-0387
+(`crypto-bigint`) in 0.7.6; the manifests and the lock file have those versions or later. None is ignored.
+
+**Alternatives.** `aws-lc-rs` has nearly everything, but it is a large library in C with a build of its
+own, where a mistake is a memory error. Writing the arithmetic ourselves: the same work without the
+years of review.
+
+**Consequences.** Some 50 small crates more in the tree. Operations run on the thread of the script, so
+a page that makes an RSA key of 4096 bits waits for a few tenths of a second. Development builds
+optimize these crates, since a key would take minutes otherwise.

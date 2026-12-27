@@ -28,7 +28,7 @@ pub(super) fn data_url(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
 }
 mod crypto;
 pub(super) mod intl;
-mod subtle;
+pub(super) mod subtle;
 mod time_zones;
 pub(super) mod wasm;
 pub(super) use subtle::SUBTLE;

@@ -199,5 +199,5 @@
     const locks = new LockManager(token);
     value("Lock",Lock);
     value("LockManager",LockManager);
-    expose(C.navigator,"locks",{__proto__:null,get:()=>locks,configurable:true});
+    expose(P.NavigatorPrototype,"locks",P.ofNavigator("locks",()=>locks));
 })
