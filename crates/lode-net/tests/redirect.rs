@@ -424,7 +424,8 @@ fn referrer_is_recomputed_per_hop() {
             Some("https://a.test/secret/page?q=1".to_string()),
             // Cross origin: the origin only.
             Some("https://a.test/".to_string()),
-            Some("https://a.test/secret/page?q=1".to_string()),
+            // Fetch goes on from the referrer that the last request had.
+            Some("https://a.test/".to_string()),
         ]
     );
 }

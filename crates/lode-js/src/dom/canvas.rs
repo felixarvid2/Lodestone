@@ -1,6 +1,6 @@
 //! The bitmap and its origin-clean bit stay in the DOM. Only checked read
 //! operations can copy pixels to script. No borrow is held across coercion.
-mod bitmap;
+pub(super) mod bitmap;
 mod draw;
 mod path;
 use super::{Shared, cssom::query, illegal, this_element};
@@ -47,7 +47,8 @@ fn epoch(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
 }
 
 /// Whether the first argument is a colour (or, with `true`, a filter list). With `"text"`, the
-/// colour as a canvas serializes it.
+/// colour as a canvas serializes it. A third argument is the canvas element, or null for one that is
+/// not in a document: then a colour that depends on the element is returned as the one it has now.
 fn valid(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let Some(s) = args.first().and_then(JsValue::as_string) else {
         return Ok(false.into());
@@ -63,6 +64,20 @@ fn valid(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
         })
         .into());
     }
+    if let Some(canvas) = args.get(2)
+        && let text = s.to_std_string_lossy().to_ascii_lowercase()
+        && ["currentcolor", "light-dark"]
+            .iter()
+            .any(|w| text.contains(w))
+    {
+        let style = |name: &str| super::cssom::computed_text(canvas, name).unwrap_or_default();
+        let current = lode_css::canvas_color(&style("color")).unwrap_or(lode_css::Color::BLACK);
+        let dark = style("color-scheme") == "dark";
+        let color = lode_css::canvas_color_in(&text, current, dark);
+        return Ok(color.map_or(JsValue::from(false), |c| {
+            JsString::from(lode_css::color_text(c)).into()
+        }));
+    }
     let valid = s.len() <= 1024
         && if args.get(1).is_some_and(JsValue::to_boolean) {
             lode_css::canvas_filter(&s.to_std_string_lossy(), 10.).is_some()
@@ -72,7 +87,8 @@ fn valid(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     Ok(valid.into())
 }
 
-/// `font(text)`: the serialization of a `font`, or undefined if it is none.
+/// `font(text, canvas)`: the serialization of a `font`, or undefined if it is none. A relative size
+/// is of the font of the canvas element, if there is one.
 fn font(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let Some(text) = args.first().and_then(JsValue::as_string) else {
         return Ok(JsValue::undefined());
@@ -80,7 +96,32 @@ fn font(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     if text.len() > 1024 {
         return Ok(JsValue::undefined());
     }
-    let font = kit(ctx).font(&text.to_std_string_lossy());
+    let text = text.to_std_string_lossy();
+    let relative = |t: &str| {
+        let t = t.to_ascii_lowercase();
+        let units = [
+            "em", "ex", "ch", "%", "ic", "cap", "lh", "larger", "smaller",
+        ];
+        units.iter().any(|u| t.contains(u))
+    };
+    if let Some(canvas) = args.get(1).filter(|v| v.is_object())
+        && relative(&text)
+    {
+        let size = |of: &JsValue| {
+            let size = super::cssom::computed_text(of, "font-size").ok()?;
+            size.strip_suffix("px")?.parse::<f32>().ok()
+        };
+        let own = size(canvas).unwrap_or(10.);
+        let (_, s) = this_element(canvas)?;
+        let root = s.doc()?.document_element();
+        let root = match root {
+            Some(root) => size(&super::wrap(&s, root)?).unwrap_or(16.),
+            None => 16.,
+        };
+        let font = lode_css::canvas_font_in(&text, own, root);
+        return Ok(font.map_or_else(JsValue::undefined, |f| JsString::from(f.to_string()).into()));
+    }
+    let font = kit(ctx).font(&text);
     Ok(font.map_or_else(JsValue::undefined, |f| JsString::from(f.to_string()).into()))
 }
 
@@ -140,12 +181,15 @@ fn kit(ctx: &mut Context) -> Rc<Kit> {
     kit
 }
 
-fn image(o: &JsValue, shared: &Rc<Shared>) -> JsResult<(Arc<DecodedImage>, bool)> {
+/// The pixels of an image and whether they may be read. `None` is one that has none yet: drawing it
+/// does nothing. One that cannot be used at all is an error.
+fn image(o: &JsValue, shared: &Rc<Shared>) -> JsResult<Option<(Arc<DecodedImage>, bool)>> {
     if let Some(obj) = o.as_object()
         && let Some(bitmap) = obj.downcast_ref::<bitmap::Bitmap>()
     {
         return bitmap
             .source()
+            .map(Some)
             .ok_or_else(|| shared.exc("InvalidStateError", "Closed ImageBitmap"));
     }
     let (id, s) = this_element(o)?;
@@ -156,17 +200,30 @@ fn image(o: &JsValue, shared: &Rc<Shared>) -> JsResult<(Arc<DecodedImage>, bool)
     let d = s.doc()?;
     if d.is_element(id, "canvas") {
         let (w, h) = d.canvas_size(id);
+        if w == 0 || h == 0 {
+            return Err(invalid());
+        }
         let len = size(w, h, &s)?;
         let bitmap = d.canvas(id);
         let pixels = bitmap.map_or_else(|| vec![0; len], |b| b.pixels.clone());
         let img = DecodedImage::from_premultiplied(w, h, pixels).ok_or_else(invalid)?;
-        return Ok((Arc::new(img), !bitmap.is_some_and(|b| b.tainted)));
+        return Ok(Some((Arc::new(img), !bitmap.is_some_and(|b| b.tainted))));
+    }
+    // Films and the images inside an SVG have no pixels here yet.
+    if d.is_element(id, "video") || d.is_element(id, "image") {
+        return Ok(None);
     }
     if !d.is_element(id, "img") {
         return Err(illegal());
     }
     drop(d);
-    query(&s, |host, doc| host.canvas_image(doc, id))?.ok_or_else(invalid)
+    let found = query(&s, |host, doc| host.canvas_image(doc, id))?;
+    match query(&s, |host, doc| host.image_status(doc, id))? {
+        Some((url, 0, 0, true)) if found.is_none() && !url.is_empty() => Err(invalid()),
+        // An image without an area draws nothing.
+        Some((_, w, h, true)) if w == 0 || h == 0 => Ok(None),
+        _ => Ok(found),
+    }
 }
 
 /// The options of a draw command that most have none of, as JSON.
@@ -180,11 +237,27 @@ fn options(v: Option<&JsValue>, s: &Shared) -> JsResult<serde_json::Value> {
     serde_json::from_str(&json.to_std_string_lossy()).map_err(|_| illegal())
 }
 
+/// The direction of the text in the options. That of the canvas comes from its nearest `dir`
+/// attribute: drawing a label must not wait for a style update.
+fn rtl(v: &serde_json::Value, id: lode_dom::NodeId, s: &Shared) -> JsResult<bool> {
+    let own = v["direction"].as_str().unwrap_or("");
+    if own != "inherit" {
+        return Ok(own == "rtl");
+    }
+    let d = s.doc()?;
+    let given = std::iter::once(id).chain(d.ancestors(id)).find_map(|n| {
+        let dir = d.element(n)?.attr("dir")?;
+        let rtl = dir.eq_ignore_ascii_case("rtl");
+        (rtl || dir.eq_ignore_ascii_case("ltr")).then_some(rtl)
+    });
+    Ok(given.unwrap_or(false))
+}
+
 /// The metrics of the text in the options, or its outline to draw with `matrix`.
 fn text(
     v: &serde_json::Value,
     matrix: Option<tiny_skia::Transform>,
-    s: &Shared,
+    (id, s): (lode_dom::NodeId, &Shared),
     ctx: &mut Context,
 ) -> JsResult<([f32; 7], Option<tiny_skia::Path>)> {
     if v["text"].as_str().is_some_and(|t| t.len() > 16384) {
@@ -199,15 +272,17 @@ fn text(
     let font = kit
         .font(v["font"].as_str().unwrap_or(""))
         .ok_or_else(illegal)?;
-    Ok(draw::text(&fonts, &font, v, matrix))
+    Ok(draw::text(&fonts, &font, (v, rtl(v, id, s)?), matrix))
 }
 
-/// `measure(canvas, options)`: width, ascent, descent and the four sides of the ink.
+/// `measure(canvas, options)`: width, ascent, descent, the four sides of the ink and whether the
+/// text goes from right to left.
 fn measure(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (_, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
     let v = options(args.get(1), &s)?;
-    let (metrics, _) = text(&v, None, &s, ctx)?;
-    let metrics = metrics.map(|n| JsValue::from(f64::from(n)));
+    let (metrics, _) = text(&v, None, (id, &s), ctx)?;
+    let mut metrics = Vec::from(metrics.map(|n| JsValue::from(f64::from(n))));
+    metrics.push(rtl(&v, id, &s)?.into());
     Ok(JsArray::from_iter(metrics, ctx).into())
 }
 
@@ -248,13 +323,17 @@ fn paint(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
         return Ok(draw::hit(&op).into());
     }
     if more["text"].is_string() {
-        op.path = text(&more, Some(matrix), &s, ctx)?.1.map(Rc::new);
+        op.path = text(&more, Some(matrix), (id, &s), ctx)?.1.map(Rc::new);
     }
     let source = args
         .get(18)
         .filter(|v| !v.is_undefined())
         .map(|o| image(o, &s))
         .transpose()?;
+    let source = match source {
+        Some(None) => return Ok(JsValue::undefined()),
+        source => source.flatten(),
+    };
     let kit = kit(ctx);
     if let Some(text) = args.get(5).and_then(JsValue::as_string) {
         op.color = kit.color(&text);
@@ -406,6 +485,7 @@ pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
         path::svg,
         path::clip,
         font,
+        crate::event_loop::later,
     ],
 };
 
@@ -415,7 +495,6 @@ pub(super) fn install(
     canvas: &JsObject,
 ) -> JsResult<()> {
     super::svg::install(ctx, lazy)?;
-    bitmap::install(ctx);
     let global = ctx.global_object();
     let ensure = lazy.defer(
         ctx,

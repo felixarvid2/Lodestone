@@ -811,12 +811,19 @@ Apache-2.0, has no `unsafe` with the features used here, and is the one that mos
 trust with hostile modules. Each function is translated on its first call to code on registers. The
 JavaScript interface is in `lode-js` (`src/dom/web/wasm`).
 
-**What it has.** WebAssembly 2.0 without vectors, and extended constant expressions. A module that
-needs vectors, threads, exceptions, tail calls, garbage collection, several memories or 64-bit
-memories does not validate, which is how pages find out and fall back.
+**What it has.** WebAssembly 3.0: since 2026-12-27 also vectors (and the relaxed ones), tail calls,
+several memories, 64-bit addresses, exceptions, references to functions, and structs and arrays with
+a collector of their own. Besides that the exceptions browsers had before 3.0, which compilers still
+make, and the functions and constants for JavaScript strings. A module that needs threads or anything
+newer does not validate, which is how pages find out and fall back.
 
-**Measured.** The specification's tests for that set pass (27,000 assertions), but for two that
-version 3.0 changed. 24,512 generated modules gave the same results, traps, memories and globals as
+**Objects.** Structs, arrays and exceptions are in the store, and references are numbers. When 16 MB
+of them exist, or twice what was left the last time, those are freed that no register, table, global,
+segment, script or other object refers to. A register does not say what is in it, so any number that
+could be a reference keeps its object. Script sees an object as an empty, frozen one that keeps it.
+
+**Measured.** The specification's tests pass for 2.0 (but for what 3.0 changed) and for 3.0. The
+rest is of 2026-12-24, before 3.0, which made scalar code no slower. 24,512 generated modules gave the same results, traps, memories and globals as
 the interpreter `wasmi`, at about its speed: `fib(32)` 112 ms and 121 ms, a sieve 20 ms and 26 ms. A
 call from script takes 0.2 µs. A compiler would be several times faster.
 
@@ -827,7 +834,9 @@ hostile input, for nothing a page would notice.
 
 **Consequences.** Memories are ordinary buffers of the script engine while script runs, and the
 interpreter's while a module does: their bytes move between the two without a copy. Nothing a store
-holds is freed before the document ends, but for the values of `externref`s.
+holds is freed before the document ends, but for objects and the values of `externref`s. A cycle
+between script and an object of WebAssembly is never freed, as the two collectors do not see each
+other's references.
 
 ## D33: Documents of one origin share an engine
 

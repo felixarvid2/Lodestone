@@ -3,7 +3,12 @@
 //! A function has registers: its parameters, its locals, then a place for each value that can be
 //! on the WebAssembly stack. An [`Op`] names the registers it reads and writes, so the many
 //! `local.get` and `local.set` instructions mostly disappear in translation.
-use crate::trap::Trap;
+use crate::{
+    heap::HeapOp,
+    simd::{Bin, Lane, Load, Part, Ter, Un},
+    trap::Trap,
+    types::RefType,
+};
 
 /// A register of the running function.
 pub(crate) type Reg = u16;
@@ -363,6 +368,25 @@ macro_rules! define {
             /// The arguments are in the registers from `at`, and so are the results after it.
             Call { at: Reg, f: u32 },
             CallIndirect { i: Reg, at: Reg, table: Reg, ty: u32 },
+            /// A call that this function's frame is given to. For a function of the host it is an
+            /// ordinary one, and what follows returns.
+            TailCall { at: Reg, f: u32 },
+            TailCallIndirect { i: Reg, at: Reg, table: Reg, ty: u32 },
+            /// Calls the function register `i` refers to.
+            CallRef { i: Reg, at: Reg },
+            TailCallRef { i: Reg, at: Reg },
+            /// Throws an exception of the tag, with the values from `at` on.
+            Throw { at: Reg, tag: u32 },
+            ThrowRef { a: Reg },
+            /// Traps if the reference is null.
+            NonNull { a: Reg },
+            /// Whether a reference is of the type at `i` in [`Code::casts`].
+            Is { d: Reg, a: Reg, i: u32 },
+            /// The operation at `i` in [`Code::heap`], on the registers from `at` on.
+            Heap { at: Reg, i: u32 },
+            /// The access after it is to another memory than the first, or by a 64-bit address:
+            /// [`Code::far`] has the memory and the offset.
+            Far { i: u32 },
             Copy { d: Reg, a: Reg },
             /// A 64-bit constant that is `v`, sign-extended.
             Const { d: Reg, v: i32 },
@@ -372,11 +396,11 @@ macro_rules! define {
             GlobalGet { d: Reg, g: u32 },
             GlobalSet { a: Reg, g: u32 },
             RefFunc { d: Reg, f: u32 },
-            MemorySize { d: Reg },
-            MemoryGrow { d: Reg, a: Reg },
-            MemoryFill { d: Reg, v: Reg, n: Reg },
-            MemoryCopy { d: Reg, s: Reg, n: Reg },
-            MemoryInit { d: Reg, s: Reg, n: Reg, data: u32 },
+            MemorySize { d: Reg, m: Reg },
+            MemoryGrow { d: Reg, a: Reg, m: Reg },
+            MemoryFill { d: Reg, v: Reg, n: Reg, m: Reg },
+            MemoryCopy { d: Reg, s: Reg, n: Reg, to: Reg, from: Reg },
+            MemoryInit { at: Reg, m: Reg, data: u32 },
             DataDrop { data: u32 },
             TableGet { d: Reg, i: Reg, table: u32 },
             TableSet { i: Reg, v: Reg, table: u32 },
@@ -386,6 +410,26 @@ macro_rules! define {
             TableCopy { at: Reg, dst: Reg, src: Reg },
             TableInit { at: Reg, table: Reg, elem: u32 },
             ElemDrop { elem: u32 },
+            // A vector is in two registers, of which these name the first.
+            CopyVector { d: Reg, a: Reg },
+            SelectVector { d: Reg, a: Reg, b: Reg, c: Reg },
+            GetVector { d: Reg, g: u32 },
+            SetVector { a: Reg, g: u32 },
+            Vector1 { d: Reg, a: Reg, op: Un },
+            Vector2 { d: Reg, a: Reg, b: Reg, op: Bin },
+            Vector3 { d: Reg, a: Reg, b: Reg, c: Reg, op: Ter },
+            /// The numbers of the lanes are in the function's list, from `i`.
+            Shuffle { d: Reg, a: Reg, b: Reg, i: u32 },
+            /// The result is an `i32`.
+            Test { d: Reg, a: Reg, op: Un },
+            Extract { d: Reg, a: Reg, lane: u8, op: Lane },
+            Replace { d: Reg, a: Reg, v: Reg, lane: u8, op: Lane },
+            LoadVector { d: Reg, a: Reg, off: u32 },
+            StoreVector { a: Reg, v: Reg, off: u32 },
+            LoadLanes { d: Reg, a: Reg, off: u32, op: Load },
+            /// The address is in register `at`, and the vector after it.
+            LoadLane { d: Reg, at: Reg, off: u32, part: Part },
+            StoreLane { a: Reg, v: Reg, off: u32, part: Part },
             $($bin { d: Reg, a: Reg, b: Reg }, $bin_i { d: Reg, a: Reg, b: i32 },)*
             $(
                 $cmp { d: Reg, a: Reg, b: Reg }, $cmp_i { d: Reg, a: Reg, b: i32 },
@@ -409,7 +453,20 @@ macro_rules! define {
                     | Self::Select { d, .. }
                     | Self::GlobalGet { d, .. }
                     | Self::RefFunc { d, .. }
-                    | Self::MemorySize { d }
+                    | Self::MemorySize { d, .. }
+                    | Self::CopyVector { d, .. }
+                    | Self::SelectVector { d, .. }
+                    | Self::GetVector { d, .. }
+                    | Self::Vector1 { d, .. }
+                    | Self::Vector2 { d, .. }
+                    | Self::Vector3 { d, .. }
+                    | Self::Shuffle { d, .. }
+                    | Self::Test { d, .. }
+                    | Self::Extract { d, .. }
+                    | Self::Replace { d, .. }
+                    | Self::LoadVector { d, .. }
+                    | Self::LoadLanes { d, .. }
+                    | Self::LoadLane { d, .. }
                     | Self::MemoryGrow { d, .. }
                     | Self::TableGet { d, .. }
                     | Self::TableSize { d, .. }
@@ -461,11 +518,51 @@ macro_rules! define {
 }
 operations!(define);
 
+/// Operations are read one after the other, so they are kept small.
+const _: () = assert!(size_of::<Op>() == 12);
+
+/// Where an access that has an [`Op::Far`] before it goes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Far {
+    pub memory: u32,
+    pub offset: u64,
+    /// Whether the address is an `i64`.
+    pub wide: bool,
+}
+
+/// Where exceptions from some operations of a function go.
+#[derive(Clone, Debug)]
+pub(crate) struct Handler {
+    /// The operations, the last one not included.
+    pub from: u32,
+    pub to: u32,
+    /// How many blocks are around those operations.
+    pub level: u32,
+    pub catches: Vec<Catch>,
+    /// Only handlers of at most this level come next, when no clause catches.
+    pub delegate: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Catch {
+    /// The tag among those of the module, or any.
+    pub tag: Option<u32>,
+    /// The first register for the exception's values, and that for the exception itself.
+    pub at: Option<Reg>,
+    pub exception: Option<Reg>,
+    pub pc: u32,
+}
+
 /// A translated function.
 #[derive(Debug, Default)]
 pub(crate) struct Code {
     pub ops: Box<[Op]>,
     pub wide: Box<[u64]>,
+    pub far: Box<[Far]>,
+    pub casts: Box<[RefType]>,
+    pub heap: Box<[HeapOp]>,
+    /// Inner ones before those around them.
+    pub handlers: Box<[Handler]>,
     /// The registers from `params` to `locals` are zero at the start.
     pub params: u32,
     pub locals: u32,

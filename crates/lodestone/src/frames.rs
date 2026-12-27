@@ -250,7 +250,9 @@ use crate::net::{Place, ResourceDecision, ResourcePolicy, ResourceRequest, WakeH
 use crate::referrer::NavReferrer;
 use crate::scrollbar::BarHit;
 use crate::selection::{self, Selection};
-use crate::{Encoding, Page, base_url, csp, details, fonts, images, referrer, scroll, stylesheets};
+use crate::{
+    Encoding, Page, base_url, csp, details, fonts, images, referrer, refresh, scroll, stylesheets,
+};
 
 /// Deepest nesting of frames: the page's frames are level 1, their frames level 2, and so on.
 /// A frame at a deeper level stays empty.
@@ -552,6 +554,8 @@ struct Loaded {
     referrer_policy: ReferrerPolicy,
     /// The `Referer` of the request: `document.referrer`.
     referrer: Option<Url>,
+    /// The `Refresh` header of the response (see the `refresh` module).
+    refresh: Option<String>,
     /// `window.name`, set when the document takes the frame.
     name: String,
 }
@@ -612,6 +616,8 @@ struct Slot {
     pending: Option<Pending>,
     /// The worker's answer (fetch id and outcome), applied by the next synchronisation.
     arrived: Option<(u64, Outcome)>,
+    /// Refreshes without a delay that the frame has made in a row.
+    instant_refreshes: u32,
 }
 
 /// What an iframe shows (see [`lode_paint::FrameContent`]).
@@ -690,6 +696,7 @@ impl Slot {
             attrs_hash: 0,
             pending: None,
             arrived: None,
+            instant_refreshes: 0,
         }
     }
 }
@@ -836,6 +843,10 @@ pub(crate) struct FrameDoc {
     script: Option<crate::frame_script::FrameScript>,
     /// The frame has reached the ordinary load notification, including pending resources.
     notified: bool,
+    /// The declarative refresh that waits (see the `refresh` module).
+    refresh: Option<refresh::Scheduled>,
+    /// There was none yet, so what a script inserts can be one.
+    accepts_refresh: bool,
     /// The parser of the scripted document has not come to the end.
     parsing: bool,
     /// A frame without a script context still owes its parent one iframe load event.
@@ -1999,6 +2010,84 @@ impl FrameSet {
             }
             d.frames.take_actions(out);
         }
+    }
+
+    /// Drops the waiting refresh of every frame document, for good.
+    pub(crate) fn cancel_refreshes(&mut self) {
+        for d in self.slots.values_mut().filter_map(|s| s.doc.as_mut()) {
+            d.refresh = None;
+            d.accepts_refresh = false;
+            d.frames.cancel_refreshes();
+        }
+    }
+
+    /// Starts the clocks of the declarative refreshes in frames that have loaded, and takes those
+    /// that are due as navigations, like [`FrameSet::take_actions`]. Returns when the next is. A
+    /// sandbox without `allow-scripts` forbids them, as it does all that happens by itself.
+    pub(crate) fn take_refreshes(
+        &mut self,
+        now: Instant,
+        out: &mut Vec<(Vec<NodeId>, crate::script_navigation::FrameAction)>,
+    ) -> Option<Instant> {
+        use crate::script_navigation::FrameAction;
+        let mut next: Option<Instant> = None;
+        for slot in self.slots.values_mut() {
+            let going = slot.pending.is_some() || slot.arrived.is_some() || {
+                let shown = slot.loaded.as_ref().map(|l| l.1);
+                slot.nav.as_ref().is_some_and(|n| Some(n.serial) != shown)
+            };
+            let Some(d) = slot.doc.as_deref_mut() else {
+                continue;
+            };
+            let inner = d.frames.take_refreshes(now, out);
+            next = [next, inner].into_iter().flatten().min();
+            // Without scripts in the page nothing keeps track of the frame's `load`.
+            let loaded = d.notified || (d.script.is_none() && d.window.is_none());
+            let Some(waiting) = d.refresh.as_mut().filter(|_| loaded) else {
+                continue;
+            };
+            let deadline = *waiting.deadline.get_or_insert(now + waiting.delay);
+            if now < deadline {
+                next = Some(next.map_or(deadline, |n| n.min(deadline)));
+                continue;
+            }
+            let Some(due) = d.refresh.take().filter(|_| !going) else {
+                continue;
+            };
+            slot.instant_refreshes = if due.delay.is_zero() {
+                slot.instant_refreshes + 1
+            } else {
+                0
+            };
+            if slot.instant_refreshes > refresh::MAX_INSTANT_REFRESHES
+                || !d.sandbox.allows_scripts()
+            {
+                continue;
+            }
+            let action = match due.target {
+                None => FrameAction::Reload,
+                Some(url) => {
+                    // A link's checks: no `javascript:`, and `file:` from `file:` alone.
+                    let from = Initiator::Document(&d.origin_url);
+                    let verdict = policy::check_request(&url, Destination::Document, from);
+                    if !matches!(verdict, Verdict::Allow) {
+                        continue;
+                    }
+                    FrameAction::Go {
+                        url,
+                        target: None,
+                        referrer: Some(Box::new(NavReferrer {
+                            source: d.referrer_url.clone(),
+                            policy: referrer::document_policy(&d.document, d.referrer_policy),
+                        })),
+                        open: false,
+                    }
+                }
+            };
+            out.push((d.path.clone(), action));
+            next = Some(now);
+        }
+        next
     }
 
     /// Loads still waiting or running (frames whose document has not arrived).
@@ -3219,6 +3308,7 @@ fn load(
             csp: Csp::default(),
             referrer_policy: owner.referrer_policy,
             referrer: None,
+            refresh: None,
             name: String::new(),
         })))
     };
@@ -3354,6 +3444,7 @@ fn load_url(
                 csp: Csp::default(),
                 referrer_policy: ReferrerPolicy::Default,
                 referrer: None,
+                refresh: None,
                 name: String::new(),
             }
         }
@@ -3375,6 +3466,7 @@ fn load_url(
                 csp: Csp::default(),
                 referrer_policy: ReferrerPolicy::Default,
                 referrer: None,
+                refresh: None,
                 name: String::new(),
             }
         }
@@ -3475,6 +3567,7 @@ fn load_blob(
         csp: Csp::default(),
         referrer_policy,
         referrer: None,
+        refresh: None,
         name: String::new(),
     }))
 }
@@ -3713,6 +3806,7 @@ fn run_fetch(
         .header("referrer-policy")
         .map_or(ReferrerPolicy::Default, ReferrerPolicy::parse_header);
     let referrer = response.referrer.take();
+    let refresh = response.response.header("refresh").map(str::to_string);
     let Ok(body) = response.read_body() else {
         return Outcome::Failed;
     };
@@ -3735,6 +3829,7 @@ fn run_fetch(
         csp,
         referrer_policy,
         referrer,
+        refresh,
         name: String::new(),
     }))
 }
@@ -4900,6 +4995,8 @@ impl FrameDoc {
             document.enable_mutation_log();
         }
         let sheet_generation = sheet_state.borrow().cache.generation();
+        let header = loaded.refresh.as_deref();
+        let refresh = refresh::discover(&document, &loaded.url, &base, header);
         let mut frame = FrameDoc {
             url: loaded.url,
             origin_url,
@@ -4909,6 +5006,8 @@ impl FrameDoc {
             sandbox,
             scrolls: true,
             notified: false,
+            accepts_refresh: refresh.is_none(),
+            refresh,
             parsing: script.as_ref().is_some_and(|s| s.parsing()),
             unscripted_load: script.is_none() && window.is_some(),
             quiet: false,
@@ -5249,6 +5348,10 @@ impl FrameDoc {
                     self.sheets.borrow_mut().base = base.clone();
                     self.base = base;
                 }
+            }
+            if self.accepts_refresh && refresh::affects(&batch) {
+                self.refresh = refresh::discover(&self.document, &self.url, &self.base, None);
+                self.accepts_refresh = self.refresh.is_none();
             }
         }
         // A `<style>` or `<link>` inserted, removed or changed, or adopted sheets changed

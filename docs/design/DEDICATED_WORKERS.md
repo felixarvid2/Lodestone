@@ -108,7 +108,7 @@ posted. The worker releases its reservation after dropping the context, includin
   requests a 64 MiB stack.
 - The creator's script limits: with `ScriptLimits::renderer()` 10 s per task. A main script and an
   imported one are at most 16 MiB, the cap of a scripted response.
-- 64 queued messages and 64 MiB of clone data across the entire view in both directions combined,
+- 16,384 queued messages and 64 MiB of clone data across the entire view in both directions combined,
   port messages included. The sender reserves space before following getters and returns unused
   space immediately. Delivery, cancellation and errors return the charge. The existing clone graph
   limits are 16 MiB per message, 262,144 entries and 64 levels, as between windows.

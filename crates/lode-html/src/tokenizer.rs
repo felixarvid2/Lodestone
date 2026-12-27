@@ -357,6 +357,21 @@ impl Tokenizer {
         self.input.insert(self.input.text().len(), text);
     }
 
+    /// Sets aside the unread input: [`Tokenizer::push`] writes before it. `false` when nothing can
+    /// be written any more.
+    pub fn hold(&mut self) -> bool {
+        let writes = !self.finished && self.queue.is_empty();
+        if writes {
+            self.input.hold(self.pos);
+        }
+        writes
+    }
+
+    /// Puts back what [`Tokenizer::hold`] set aside last.
+    pub fn go_on(&mut self) {
+        self.input.go_on();
+    }
+
     /// The next token of an input that more may follow. `None` when what is there does not tell
     /// what comes next: the start of a tag, of a comment, of a character reference. Text comes in
     /// parts, as far as it goes.
@@ -371,7 +386,9 @@ impl Tokenizer {
                     continue;
                 };
                 // The end came inside of something: it is read again with what follows.
-                (self.state, self.pos, self.temp) = mark;
+                let errors;
+                (self.state, self.pos, self.temp, errors) = mark;
+                self.errors.truncate(errors);
                 self.queue.clear();
                 self.text.clear();
                 self.attr_name.clear();
@@ -395,7 +412,7 @@ impl Tokenizer {
                 if !self.tells_enough() {
                     return None;
                 }
-                mark = Some((self.state, self.pos, self.temp.clone()));
+                mark = Some((self.state, self.pos, self.temp.clone(), self.errors.len()));
             } else if mark.is_none() && self.rest().is_empty() {
                 return None;
             }

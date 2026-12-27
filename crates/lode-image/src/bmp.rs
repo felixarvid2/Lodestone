@@ -35,7 +35,6 @@ impl<'a> Bitmap<'a> {
                 .map(|p| u32::from_le_bytes([p[0], p[1], p[2], p[3]]))
                 .ok_or_else(invalid)
         };
-        let len = dword(2)? as usize;
         let offset = dword(10)? as usize;
         let header = dword(14)? as usize;
         let (w, h, planes, bits, encoding, used, entry) = match header {
@@ -79,9 +78,9 @@ impl<'a> Bitmap<'a> {
         {
             return Err(large());
         }
-        let end = if len == 0 { b.len() } else { len };
         let tables = b.get(14 + header..offset).ok_or_else(invalid)?;
-        let mut pixels = b.get(offset..end).ok_or_else(invalid)?;
+        // The size of the file that the header says is often wrong, and browsers do not read it.
+        let mut pixels = b.get(offset..).ok_or_else(invalid)?;
         let palette = if bits <= 8 {
             let max = 1usize << bits;
             if used > max {

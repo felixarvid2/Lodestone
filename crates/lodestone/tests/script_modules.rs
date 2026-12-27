@@ -258,6 +258,32 @@ fn a_failed_static_import_fails_the_graph_and_fires_error() {
 }
 
 #[test]
+fn the_error_event_of_a_module_has_what_was_thrown() {
+    big_stack(|| {
+        let mock = page(
+            r#"<script>onerror = (m, u, l, c, e) => { console.log(u.split('/').pop(), e && (e.name || e)); return true }</script>
+            <script type=module src=throws.js></script>
+            <script type=module src=syntax.js></script>
+            <script type=module src=link.js></script>"#,
+            "",
+        );
+        js(&mock, "/app/throws.js", "throw 7");
+        js(&mock, "/app/syntax.js", "let a a");
+        js(&mock, "/app/link.js", "import {b} from './empty.js'");
+        js(&mock, "/app/empty.js", "");
+        let events = run(mock);
+        let mut told = console(&events);
+        told.sort();
+        let names = [
+            "link.js SyntaxError",
+            "syntax.js SyntaxError",
+            "throws.js 7",
+        ];
+        assert_eq!(told, names, "{events:?}");
+    });
+}
+
+#[test]
 fn a_failed_dynamic_import_only_rejects_that_import() {
     big_stack(|| {
         let mock = page(

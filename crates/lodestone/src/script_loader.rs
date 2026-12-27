@@ -507,7 +507,7 @@ impl Loader {
         document: &Url,
         id: NodeId,
         csp: &Csp,
-        inserted: Option<bool>,
+        inserted: Option<lode_js::dom::Inserted>,
     ) -> Result<bool, ()> {
         if self.started >= self.limits.fetches {
             self.refusal = Some(format!(
@@ -517,10 +517,10 @@ impl Loader {
             return Err(());
         }
         let (mut request, req) = self.request(doc, document, id, csp).ok_or(())?;
-        request.inserted = inserted.is_some() && csp.passes_trust_on();
+        request.inserted = crate::script::trusts(inserted) && csp.passes_trust_on();
         let el = doc.element(id).ok_or(())?;
         let asynchronous = inserted.is_some() || el.attr("async").is_some();
-        let ordered = inserted == Some(false) && el.attr("async").is_none();
+        let ordered = inserted.is_some_and(|by| !by.force_async) && el.attr("async").is_none();
         let defer = el.attr("defer").is_some();
         request.soon = asynchronous || defer;
         let local = is_local(&req.url);

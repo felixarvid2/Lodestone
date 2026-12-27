@@ -621,6 +621,33 @@ fn a_document_is_written_in_a_frame() {
 }
 
 #[test]
+fn trust_that_is_passed_on_does_not_reach_written_scripts() {
+    big_stack(|| {
+        let mock = page(
+            "<meta http-equiv=Content-Security-Policy content=\"script-src 'nonce-n' 'strict-dynamic'\"><body>
+             <script nonce=n>
+             function told(x) { console.log(x) }
+             const f = document.createElement('iframe');
+             document.body.append(f);
+             const d = f.contentDocument, end = '</' + 'script>';
+             d.open();
+             d.write('<body><script>parent.told(\"inline\")' + end + '<script src=/one.js>' + end +
+                 '<script type=module>parent.told(\"module\")' + end +
+                 '<script nonce=n>parent.told(\"nonce\"); const s = document.createElement(\"script\");' +
+                 's.src = \"/two.js\"; document.body.append(s)' + end);
+             d.close();
+             setTimeout(told, 300, 'end');
+             </script>",
+        );
+        let js = [("Content-Type", "text/javascript")];
+        mock.respond("https://a.test/one.js", 200, &js, b"parent.told('one')");
+        mock.respond("https://a.test/two.js", 200, &js, b"parent.told('two')");
+        let (_, lines) = lines(mock, 3);
+        assert_eq!(lines, ["nonce", "two", "end"]);
+    });
+}
+
+#[test]
 fn a_written_document_waits_for_its_scripts() {
     big_stack(|| {
         let mock = page(

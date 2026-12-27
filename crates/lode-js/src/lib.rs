@@ -559,14 +559,21 @@ impl<'c> JsCtx<'c> {
         column: u32,
     ) -> Result<(), JsError> {
         let (promise, drained) = self.start_module(key, meta_url, line, column)?;
+        let mut thrown = None;
         let result = match promise.state(&mut self.ctx) {
-            PromiseState::Rejected(reason) => Err(self.module_failed(&promise, reason)),
+            PromiseState::Rejected(reason) => {
+                thrown = Some(reason.clone());
+                Err(self.module_failed(&promise, reason))
+            }
             _ => Ok(()),
         };
         if result.is_ok() {
             self.mark_checkpoint_error(&drained);
         }
         drained?;
+        if thrown.is_some() {
+            self.last_throw = thrown;
+        }
         result
     }
 
@@ -590,10 +597,16 @@ impl<'c> JsCtx<'c> {
                 .then(|| self.pad(&source, line, column))
                 .flatten()
         });
-        let module = self
+        let module = match self
             .modules
             .module(key, meta_url, padded.as_deref(), &mut self.ctx)
-            .map_err(convert_error)?;
+        {
+            Ok(module) => module,
+            Err(e) => {
+                self.last_throw = e.clone().into_opaque(&mut self.ctx).ok();
+                return Err(convert_error(e));
+            }
+        };
         let deadline = self.limits.deadline.map(|d| Instant::now() + d);
         // The engine evaluates the graph in a job; it runs under this script's location, as
         // the module's own code (stacks, policy reports, what it registers).

@@ -346,7 +346,7 @@ fn canvas_paths_pixels_and_limits() {
     ok(alpha(15,60)===255 && !alpha(25,60),"dashes");
     throws("IndexSizeError",()=>c.arc(0,0,-1,0,Math.PI));
     throws("QuotaExceededError",()=>c.getImageData(0,0,16384,16384));
-    throws("QuotaExceededError",()=>{for(let i=0;i<65;i++)c.save()});
+    throws("QuotaExceededError",()=>{for(let i=0;i<1025;i++)c.save()});
     el.height=150;ok(!alpha(1,1) && c.getLineDash().length===0,"reset");
     "###,
     );
@@ -406,7 +406,7 @@ fn canvas_paths_and_clips_keep_their_points_and_their_state() {
 fn canvas_paths_have_a_budget_of_their_own() {
     check(
         r###"
-    let big=()=>{const p=new Path2D();for(let i=0;i<15;i++)p.arc(0,0,99999,0,7);return p};
+    let big=()=>{const p=new Path2D();for(let i=0;i<400;i++)p.arc(0,0,99999,0,7);return p};
     const one=big();
     let copy=()=>new Path2D(one);
     for(let i=0;i<400;i++)copy();

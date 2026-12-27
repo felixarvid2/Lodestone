@@ -3297,9 +3297,14 @@ out would be a panic, not a read outside a memory.
 - **Size**: 64 MiB for a module; the validator's own limits on functions, locals and types.
 - **Memory**: the memories of one context hold 1 GiB together, each grow is checked against it, and a
   table 10,000,000 elements.
+- **Objects**: structs, arrays and exceptions take 512 MiB at most, and one more is a trap. A
+  reference is an index into a table of objects, looked up with its kind each time, so a wrong one
+  would give a trap or another object of the same page, never other memory.
 - **Time**: a module asks the script's deadline each 65,536 jumps or calls, also in its start
-  function; filling and copying memories and tables, and calls out of the module, count as many
-  (`crates/lode-wasm/tests/time.rs`). No `catch` of the page sees that stop.
+  function; filling and copying memories, tables and arrays, freeing objects, and calls out of the module,
+  count as many
+  (`crates/lode-wasm/tests/time.rs`). No `catch` of the page sees that stop, in
+  script or in the module.
 - **Stack**: calls use a stack of their own (1,048,576 values, 50,000 calls deep) and end in a
   `RangeError`; calls that go through script are bounded by the script engine's stack guard.
 - **Sharing**: a module reaches only its own memories and what the page gave it. The page cannot
@@ -3496,14 +3501,19 @@ these facts:
   requires trusted types, and one that is more than 8 deep in others (`MAX_NESTED`), goes the way
   of the external ones: the host prepares them at the end of the script turn, where a refusal is
   reported.
-- **`document.write()`.** Text written by a script the parser waits for becomes the parser's next
-  input, before the rest of the source. Scripts in it pass the same CSP, Trusted Types, count, byte
-  and time limits as any other parser-inserted script. One document can write 4 MiB
-  (`MAX_WRITTEN`). Written text has no position in the source, so it does not move the lines of
+- **`document.write()`.** Text written by a script the parser waits for is the parser's next
+  input, before the rest of the source, and is parsed inside the call. An inline script in it runs
+  there too, if the gate of inserted scripts lets it, which knows that the parser made it
+  (`'strict-dynamic'` does not cover it), and if no style sheet was written before it. It is at
+  most 8 deep in others. Any other script waits, with all that is written after it, until the one
+  that writes is done, and passes the same CSP, Trusted Types, count, byte and time limits as any
+  other parser-inserted script. One document can write 4 MiB (`MAX_WRITTEN`), and the node cap
+  holds. Written text has no position in the source, so it does not move the lines of
   later errors. A loaded document is only replaced after `document.open()`, or when a script of
   another document of its origin writes to a frame: a parser of its own then takes what is
   written, under the same bound and the node cap. Its inline scripts pass the gate of inserted
-  ones and run in the document's own context, the others are the host's to load. The document
+  ones and run in the document's own context, the others are the host's to load, which knows too
+  that a parser made them. The document
   keeps its origin and every policy observed so far. Everywhere else (a deferred, async, module or
   inserted script, a timer, the scripts of a frame that is parsed) `write()` does nothing.
 - **A frame that script just inserted.** The empty document of a frame without a source is made when a

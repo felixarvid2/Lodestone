@@ -459,7 +459,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// has a `height` in pixels, as for an icon that fills a box of 32px.
     #[inline(never)]
     fn replaced_intrinsic(&self, b: &BoxNode, r: &crate::replaced::ReplacedContent) -> Intrinsic {
-        let style = &*b.style;
+        let mut style = std::borrow::Cow::Borrowed(&*b.style);
+        if style.size_keywords.any() {
+            // What a keyword stands for does not depend on the widths that the style gives.
+            let own = style.to_mut();
+            own.width = lode_css::LengthPercentageAuto::Auto;
+            own.min_width = lode_css::LengthPercentageAuto::Auto;
+            own.max_width = lode_css::LengthPercentageAuto::Auto;
+        }
+        let style = &*style;
         let natural = r.natural(style);
         let around = if percent_height(b) {
             self.height_around(b)

@@ -5556,7 +5556,9 @@ fn presentational_hint_css(
                 }
             }
         }
-        "img" | "iframe" | "canvas" => {
+        // The attributes of a canvas are the size of its bitmap, no lengths.
+        "canvas" if html => css.push_str(&ratio_hint(data)),
+        "img" | "iframe" => {
             for name in ["width", "height"] {
                 if let Some(v) = data.attr(name).and_then(html_dimension) {
                     css.push_str(&format!("{name}:{v};"));

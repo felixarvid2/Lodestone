@@ -115,3 +115,112 @@ fn scaled_images_are_smoothed_unless_the_page_says_not_to() {
         "255,255,255,255|255,255,255,255|255,255,255,255|true"
     );
 }
+
+/// A gradient is mapped by the matrix at the time of drawing, not at that of its creation.
+#[test]
+fn gradients_follow_the_matrix_they_are_drawn_with() {
+    let out = run(
+        "const c=make(100,10);const f=c.createLinearGradient(0,0,10,0);\
+         f.addColorStop(0,'red');f.addColorStop(.5,'red');f.addColorStop(.5,'blue');\
+         c.fillStyle=f;c.translate(50,0);c.fillRect(-50,0,100,10);\
+         const g2=c.createLinearGradient(1,1,1,1);g2.addColorStop(0,'lime');\
+         c.fillStyle=g2;c.fillRect(-50,0,100,10);\
+         return [at(5,5,c),at(52,5,c),at(58,5,c),at(95,5,c)].join('|')",
+    );
+    assert_eq!(out, "255,0,0,255|255,0,0,255|0,0,255,255|0,0,255,255");
+}
+
+/// The shadow of what is outside the canvas can be on it, and has the clip and the operation.
+#[test]
+fn shadows_are_drawn_for_shapes_outside_the_canvas() {
+    let out = run(
+        "const c=make(20,20);c.shadowColor='red';c.shadowOffsetX=100;\
+         c.fillRect(-100,0,10,20);const a=at(5,5,c)+'|'+at(15,5,c);\
+         const e=make(20,20);e.shadowColor='red';e.shadowOffsetX=100;\
+         e.beginPath();e.rect(0,0,5,20);e.clip();e.fillRect(-100,0,20,20);\
+         return a+'|'+at(2,5,e)+'|'+at(10,5,e)",
+    );
+    assert_eq!(out, "255,0,0,255|0,0,0,0|255,0,0,255|0,0,0,0");
+}
+
+#[test]
+fn strokes_are_made_before_the_matrix_applies() {
+    let out = run(
+        "const c=make(100,100);c.lineWidth=2;c.scale(1,20);c.beginPath();\
+         c.moveTo(0,2);c.lineTo(100,2);c.stroke();\
+         return [at(50,15,c),at(50,25,c),at(50,55,c),at(50,65,c)].join('|')",
+    );
+    assert_eq!(out, "0,0,0,0|0,0,0,255|0,0,0,255|0,0,0,0");
+}
+
+#[test]
+fn what_depends_on_the_element_is_resolved_when_it_is_set() {
+    let out = run(
+        "const c=make(4,4);document.body.append(c.canvas);const s=c.canvas.style;\
+         c.fillStyle='currentColor';c.font='2em serif';const f=c.fillStyle;\
+         c.fillStyle='nothing';c.save();c.letterSpacing='1EM';\
+         return [f,c.fillStyle,c.letterSpacing,c.font.endsWith('px serif')].join('|')",
+    );
+    assert_eq!(out, "#000000|#000000|1em|true");
+}
+
+#[test]
+fn methods_check_their_arguments() {
+    let out = run(
+        "const name=f=>{try{f();return 'none'}catch(e){return e.name}};\
+         const p=new Path2D;\
+         return [()=>g.moveTo(1),()=>g.fillRect(1,2,3),()=>g.arc(1,2,3,4),()=>g.setTransform(1),\
+         ()=>g.setTransform(),()=>g.isPointInPath(1),()=>g.isPointInPath(1,2,'odd'),\
+         ()=>g.isPointInPath({},1,2),()=>g.fill('odd'),()=>g.stroke({}),()=>g.drawImage(null,0,0),\
+         ()=>g.getImageData(NaN,0,1,1),()=>g.arc(0,0,-1,0,NaN),\
+         ()=>g.arcTo(0,0,1,1,-1),()=>new ImageData(new Uint8Array(4),1),\
+         ()=>g.canvas.getContext()].map(name).join()",
+    );
+    let t = "TypeError";
+    assert_eq!(
+        out,
+        format!("{t},{t},{t},{t},none,{t},{t},{t},{t},{t},{t},{t},none,IndexSizeError,{t},{t}")
+    );
+}
+
+#[test]
+fn text_fits_its_widest_width() {
+    let out = run(
+        "const c=make(200,40);c.font='30px sans-serif';const w=c.measureText('MMMM').width;\
+         c.fillText('MMMM',0,30,w/2);const d=c.getImageData(0,0,200,40).data;let last=0;\
+         for(let i=3;i<d.length;i+=4)if(d[i]&&(i>>2)%200>last)last=(i>>2)%200;\
+         const e=make(200,40);e.fillText('M',0,30,0);\
+         return [last>w/4,last<=w/2+1,e.getImageData(0,0,200,40).data.every(v=>!v)].join()",
+    );
+    assert_eq!(out, "true,true,true");
+}
+
+#[test]
+fn a_context_without_alpha_starts_black() {
+    let out = run(
+        "const c=document.createElement('canvas');const o=c.getContext('2d',{alpha:false});\
+         const a=at(1,1,o);o.fillStyle='red';o.fillRect(0,0,9,9);o.clearRect(0,0,5,5);\
+         return [a,at(1,1,o),at(7,7,o),o.getContextAttributes().alpha].join('|')",
+    );
+    assert_eq!(out, "0,0,0,255|0,0,0,255|255,0,0,255|false");
+}
+
+/// A copy of an `ImageBitmap` has its pixels, and one that moves takes them along.
+#[test]
+fn bitmaps_and_canvases_can_be_cloned_and_moved() {
+    let out = run("const o=new OffscreenCanvas(3,2),c=o.getContext('2d');\
+         c.fillStyle='red';c.fillRect(0,0,3,2);c.lineWidth=5;const b=o.transferToImageBitmap();\
+         const copy=structuredClone([b,b]);const moved=structuredClone(b,{transfer:[b]});\
+         g.drawImage(moved,0,0);const n=new OffscreenCanvas(7,8);\
+         const m=structuredClone({n},{transfer:[n]}).n;\
+         const name=f=>{try{f();return 'none'}catch(e){return e.name}};\
+         return [copy[0]===copy[1],copy[0].width,b.width,at(1,1),at(3,3),c.lineWidth,\
+         o.width,m.width,m.height,n.width,name(()=>structuredClone(b)),name(()=>structuredClone(m)),\
+         name(()=>n.getContext('2d')),name(()=>structuredClone(o,{transfer:[o]})),\
+         name(()=>structuredClone(1,{transfer:[m,m]}))].join('|')");
+    assert_eq!(
+        out,
+        "true|3|0|255,0,0,255|0,0,0,0|5|3|7|8|0|DataCloneError|DataCloneError|InvalidStateError|\
+         InvalidStateError|DataCloneError"
+    );
+}

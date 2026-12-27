@@ -268,7 +268,7 @@ fn the_interfaces_have_the_shape_of_web_idl() {
         return [String(W), d.enumerable, d.writable, own(W), own(W.Table.prototype), String(new W.Memory({initial: 0})),
             Object.getOwnPropertyDescriptor(W.Memory.prototype, 'grow').enumerable, Object.getOwnPropertyDescriptor(W.Module, 'exports').enumerable,
             [W.instantiate, W.Table.prototype.set, W.Table.prototype.grow, W.Memory, W.Table, W.Global, W.Instance].map(f => f.length), error(() => W.Memory.prototype.buffer)].join(' ')"#,
-        "[object WebAssembly] false true validate+compile+instantiate+compileStreaming+instantiateStreaming+Module+Instance+Memory+Table+Global+CompileError+LinkError+RuntimeError constructor+length+get+set+grow [object WebAssembly.Memory] true true 1,1,1,1,1,1,1 TypeError",
+        "[object WebAssembly] false true validate+compile+instantiate+compileStreaming+instantiateStreaming+JSTag+Module+Instance+Memory+Table+Global+Tag+Exception+CompileError+LinkError+RuntimeError constructor+length+get+set+grow [object WebAssembly.Memory] true true 1,1,1,1,1,1,1 TypeError",
     );
 }
 
@@ -340,5 +340,170 @@ fn the_start_function_and_what_it_does_before_a_trap() {
         const past = error(() => run(wat((import "m" "mem" (memory 1)) (data (i32.const 2) "y") (data (i32.const 65536) "z")), {m: {mem: memory}}));
         return [failed, past, called, bytes[1], bytes[2]].join(' ')"#,
         "RuntimeError RuntimeError 4,120 120 121",
+    );
+}
+
+#[test]
+fn memories_and_tables_with_64_bit_addresses_have_bigint_sizes() {
+    check(
+        "var m = new WebAssembly.Memory({initial: 1n, maximum: 3n, address: 'i64'});
+         var t = new WebAssembly.Table({initial: 2n, element: 'externref', address: 'i64'}, 'x');
+         return [m.grow(1n), m.buffer.byteLength, t.length, t.grow(1n, 'y'), t.get(2n), t.get(0n),
+             error(() => m.grow(1)), error(() => t.get(0)), error(() => t.get(3n)),
+             error(() => new WebAssembly.Memory({initial: 1, address: 'i64'})),
+             error(() => new WebAssembly.Memory({initial: 1, address: 'i16'})),
+             run(wat((import \"m\" \"m\" (memory i64 1)) (func (export \"f\") (result i64) memory.size)),
+                 {m: {m}}).f()].join()",
+        "1,131072,2,2,y,x,TypeError,TypeError,RangeError,TypeError,TypeError,2",
+    );
+}
+
+#[test]
+fn a_vector_stays_in_webassembly() {
+    check(
+        "var e = run(wat((global (export \"g\") v128 (v128.const i64x2 1 2))
+             (func (export \"give\") (result v128) (global.get 0)) (func (export \"take\") (param v128))
+             (func (export \"lane\") (result i64) (i64x2.extract_lane 1 (global.get 0)))));
+         return [error(() => e.give()), error(() => e.take(1)), error(() => e.g.value), e.lane(),
+             error(() => new WebAssembly.Global({value: 'v128'}))].join()",
+        "TypeError,TypeError,TypeError,2,TypeError",
+    );
+}
+
+#[test]
+fn objects_of_webassembly_are_opaque_and_keep_their_identity() {
+    check(
+        "var e = run(wat((type $s (struct (field (mut i32)))) (type $f (func (result i32)))
+             (global $g (mut (ref null $s)) (ref.null $s))
+             (func (export \"make\") (param i32) (result (ref $s))
+                 (global.set $g (struct.new $s (local.get 0))) (ref.as_non_null (global.get $g)))
+             (func (export \"kept\") (result anyref) (global.get $g))
+             (func (export \"read\") (param (ref $s)) (result i32) (struct.get $s 0 (local.get 0)))
+             (func (export \"any\") (param anyref) (result i32) (ref.test (ref i31) (local.get 0)))
+             (func (export \"same\") (param externref) (result externref)
+                 (extern.convert_any (any.convert_extern (local.get 0))))
+             (func $seven (type $f) (i32.const 7))
+             (func (export \"seven\") (result (ref $f)) (ref.func $seven))
+             (elem declare func $seven)
+             (func (export \"call\") (param (ref null $f)) (result i32) (call_ref $f (local.get 0)))));
+         var o = e.make(5), before = o;
+         o.x = 1;
+         var results = [typeof o, Object.getPrototypeOf(o), Object.isFrozen(o), o === e.kept(), e.read(o),
+             e.make(6) === o, e.read(before), error(() => e.read({})), error(() => e.read(null)),
+             e.any(3), e.any(0.5), e.any(2 ** 30), e.any(o), e.any('s'), e.same(-0) === 0 && 1 / e.same(-0),
+             e.same(o) === o, e.same(e) === e, e.call(e.seven()), error(() => e.call(e.any)),
+             error(() => e.call(null))];
+         return results.join()",
+        "object,,true,true,5,false,5,TypeError,TypeError,1,0,0,0,0,-Infinity,true,true,7,TypeError,RuntimeError",
+    );
+}
+
+#[test]
+fn an_object_that_script_lost_is_another_when_it_comes_back() {
+    // More objects than are looked through before the first are freed.
+    check(
+        "var e = run(wat((type $s (struct (field i32)))
+             (func (export \"make\") (param i32) (result anyref) (struct.new $s (local.get 0)))
+             (func (export \"read\") (param anyref) (result i32)
+                 (struct.get $s 0 (ref.cast (ref $s) (local.get 0))))));
+         var some = [], wrong = 0;
+         for (var i = 0; i < 6000; i++) { var o = e.make(i); if (i % 50 === 0) some.push(o); }
+         for (var i = 0; i < some.length; i++) if (e.read(some[i]) !== i * 50) wrong++;
+         return wrong",
+        "0",
+    );
+}
+
+#[test]
+fn exceptions_go_both_ways() {
+    check(
+        "var tag = new WebAssembly.Tag({parameters: ['i32', 'externref']}), thrown;
+         var e = run(wat((type $t (func (param i32 externref)))
+             (import \"m\" \"tag\" (tag $t (type $t))) (import \"m\" \"js\" (tag $js (param externref)))
+             (import \"m\" \"f\" (func $f)) (tag $own (export \"own\") (param i64))
+             (func (export \"throw\") (throw $t (i32.const 4) (ref.null extern)))
+             (func (export \"other\") (throw $own (i64.const 9)))
+             (func (export \"catch\") (result i32 externref)
+                 (block $h (result i32 externref)
+                     (try_table (catch $t $h) (call $f)) (i32.const -1) (ref.null extern)))
+             (func (export \"js\") (result externref)
+                 (block $h (result externref) (try_table (catch $js $h) (call $f)) (ref.null extern)))
+             (func (export \"again\")
+                 (block $h (result exnref) (try_table (catch_all_ref $h) (call $f)) (return)) (throw_ref))),
+             {m: {tag, js: WebAssembly.JSTag, f() { throw thrown }}});
+         var caught = f => { try { f() } catch (e) { return e } };
+         var x = caught(e.throw), o = caught(e.other), out = [];
+         out.push(x instanceof WebAssembly.Exception, x instanceof Error, x.is(tag), x.getArg(tag, 0), x.getArg(tag, 1),
+             x.is(e.own), o.is(e.own), o.getArg(e.own, 0), error(() => x.getArg(e.own, 0)),
+             error(() => x.getArg(tag, 2)));
+         thrown = new WebAssembly.Exception(tag, [8, 'v']);
+         out.push(e.catch().join('|'), caught(e.again) === thrown);
+         thrown = x;
+         out.push(e.catch().join('|'), caught(e.again) === x);
+         thrown = {};
+         out.push(e.js() === thrown, caught(e.catch) === thrown, caught(e.again) === thrown);
+         out.push(error(() => new WebAssembly.Exception(tag, [1])), error(() => new WebAssembly.Exception(WebAssembly.JSTag, [1])),
+             error(() => new WebAssembly.Tag({parameters: ['x']})), error(() => new WebAssembly.Tag({})),
+             WebAssembly.JSTag === WebAssembly.JSTag, new WebAssembly.Exception(new WebAssembly.Tag({parameters: []}), []).is(tag));
+         return out.join()",
+        "true,false,true,4,,false,true,9,TypeError,RangeError,8|v,true,4|,true,true,true,true,\
+         TypeError,TypeError,TypeError,TypeError,true,false",
+    );
+}
+
+#[test]
+fn a_script_that_must_stop_is_not_caught() {
+    let mut js = JsContext::new(Limits {
+        loop_iteration_limit: 100_000,
+        ..Limits::default()
+    });
+    js.eval(HELPERS).unwrap();
+    let source = with_modules(
+        "run(wat((import \"m\" \"f\" (func $f)) (func (export \"f\")
+             (loop $l (try_table (catch_all $l) (call $f))))),
+             {m: {f() { for (;;) {} }}}).f()",
+    );
+    assert!(matches!(js.eval(&source), Err(JsError::LimitExceeded(_))));
+}
+
+#[test]
+fn a_module_may_have_strings_from_the_engine() {
+    check(
+        r#"var bytes = wat((type $a (array (mut i16)))
+             (import "wasm:js-string" "concat" (func $concat (param externref externref) (result (ref extern))))
+             (import "wasm:js-string" "length" (func $length (param externref) (result i32)))
+             (import "wasm:js-string" "substring" (func $sub (param externref i32 i32) (result (ref extern))))
+             (import "wasm:js-string" "codePointAt" (func $point (param externref i32) (result i32)))
+             (import "wasm:js-string" "compare" (func $compare (param externref externref) (result i32)))
+             (import "wasm:js-string" "equals" (func $equals (param externref externref) (result i32)))
+             (import "wasm:js-string" "intoCharCodeArray" (func $into (param externref (ref null $a) i32) (result i32)))
+             (import "wasm:js-string" "fromCharCodeArray" (func $from (param (ref null $a) i32 i32) (result (ref extern))))
+             (import "s" "hello " (global $hello (ref extern))) (import "m" "x" (global $x i32))
+             (func (export "greet") (param externref) (result externref)
+                 (call $concat (global.get $hello) (local.get 0)))
+             (func (export "length") (param externref) (result i32) (call $length (local.get 0)))
+             (func (export "sub") (param externref i32 i32) (result externref)
+                 (call $sub (local.get 0) (local.get 1) (local.get 2)))
+             (func (export "point") (param externref i32) (result i32) (call $point (local.get 0) (local.get 1)))
+             (func (export "compare") (param externref externref) (result i32) (call $compare (local.get 0) (local.get 1)))
+             (func (export "equals") (param externref externref) (result i32) (call $equals (local.get 0) (local.get 1)))
+             (func (export "around") (param externref i32) (result externref) (local $u (ref $a))
+                 (local.set $u (array.new_default $a (i32.const 4)))
+                 (drop (call $into (local.get 0) (local.get $u) (local.get 1)))
+                 (call $from (local.get $u) (i32.const 0) (i32.const 4))));
+         var options = {builtins: ['js-string', 'other'], importedStringConstants: 's'};
+         var module = new WebAssembly.Module(bytes, options);
+         var e = new WebAssembly.Instance(module, {m: {x: 1}}).exports;
+         return [e.greet('you'), e.length('\u{1f600}'), error(() => e.length(null)), error(() => e.length(5)),
+             e.sub('abcdef', 2, 9), e.sub('abc', 2, 1) === '', e.sub('abc', 7, 9) === '',
+             e.point('\u{1f600}', 0) === 0x1f600, e.point('\u{1f600}', 1) === 0xde00, error(() => e.point('a', 1)),
+             e.compare('a', 'b'), e.compare('b', 'a'), e.compare('a', 'a'), e.equals(null, null), e.equals(null, ''),
+             e.equals('é', 'é'), e.around('ab', 1) === '\0ab\0', error(() => e.around('ab', 3)),
+             WebAssembly.Module.imports(module).map(i => i.module).join('+'),
+             error(() => new WebAssembly.Instance(new WebAssembly.Module(bytes), {m: {x: 1}})),
+             error(() => new WebAssembly.Module(wat((import "wasm:js-string" "length" (func (param i32) (result i32)))), options)),
+             WebAssembly.validate(wat((import "s" "x" (global i32))), options)].join()"#,
+        "hello you,2,RuntimeError,RuntimeError,cdef,true,true,true,true,RuntimeError,-1,1,0,1,0,1,true,\
+         RuntimeError,m,TypeError,CompileError,false",
     );
 }

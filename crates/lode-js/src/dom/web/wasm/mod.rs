@@ -3,11 +3,12 @@
 //!
 //! The interfaces hold numbers: the index of a function, table, memory or global in the
 //! context's [`Store`]. Whatever a store holds stays until the context ends, as in the store of
-//! any other engine without a collector of its own; only the values of `externref`s are freed.
+//! any other engine without a collector of its own; only objects of WebAssembly and the values
+//! of `externref`s are freed.
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::Arc,
 };
 
@@ -21,11 +22,14 @@ use boa_engine::{
 };
 use boa_gc::{Finalize, Trace};
 use lode_wasm::{
-    Extern, ExternType, FuncType, GlobalType, Host, InstantiateError, Limits, Module, Store,
-    TableType, Trap, ValType,
+    Extern, ExternType, FuncType, GlobalType, HeapType, Host, InstantiateError, Limits, Module,
+    Pin, RefType, Reference, Store, TableType, Trap, ValType, host_ref, i31_ref,
 };
 
+use self::strings::{Builtin, Given, Options};
 use super::{encoding, illegal, lazy};
+
+mod strings;
 
 pub(in crate::dom) static BINDING: lazy::Binding = lazy::Binding {
     source: include_str!("wasm.js"),
@@ -38,6 +42,7 @@ pub(in crate::dom) static BINDING: lazy::Binding = lazy::Binding {
         exports,
         sections,
         instantiate,
+        wide,
         memory,
         buffer,
         grow_memory,
@@ -47,8 +52,12 @@ pub(in crate::dom) static BINDING: lazy::Binding = lazy::Binding {
         grow_table,
         table_size,
         global,
+        import_global,
         global_get,
         global_set,
+        tag,
+        exception,
+        exception_values,
     ],
 };
 
@@ -68,24 +77,44 @@ impl crate::JsCtx<'_> {
 }
 
 #[derive(JsData, Finalize, Trace)]
-struct Handle(#[unsafe_ignore_trace] Arc<Module>);
+struct Handle(#[unsafe_ignore_trace] Arc<Compiled>);
+
+/// A module, and what it has from the engine.
+#[derive(Debug)]
+pub(in crate::dom) struct Compiled {
+    module: Arc<Module>,
+    options: Options,
+}
 
 /// The module of a handle, for a structured clone.
-pub(in crate::dom) fn module_of(handle: &JsObject) -> Option<Arc<Module>> {
+pub(in crate::dom) fn module_of(handle: &JsObject) -> Option<Arc<Compiled>> {
     Some(handle.downcast_ref::<Handle>()?.0.clone())
 }
 
-pub(in crate::dom) fn handle(module: Arc<Module>) -> JsObject {
+pub(in crate::dom) fn handle(module: Arc<Compiled>) -> JsObject {
     JsObject::from_proto_and_data(None, Handle(module))
 }
 
-/// A function of the page that a module imports.
-struct Import {
-    callee: JsObject,
-    ty: FuncType,
+/// An object of WebAssembly that script has: a struct or an array, which is this itself, or an
+/// exception, which `WebAssembly.Exception` holds this for.
+#[derive(JsData, Finalize, Trace)]
+struct Held {
+    #[unsafe_ignore_trace]
+    value: u64,
+    #[unsafe_ignore_trace]
+    _pin: Pin,
+    /// Whose store it is in.
+    #[unsafe_ignore_trace]
+    machine: Weak<Machine>,
 }
 
-/// The values behind `externref`s, by number. Number 0 is null.
+/// A function that a module imports: one of the page, or one of the engine.
+enum Import {
+    Page { callee: JsObject, ty: FuncType },
+    Builtin(Builtin),
+}
+
+/// The values behind references to something of the page, by number.
 #[derive(Default)]
 struct Externs {
     values: Vec<Option<JsValue>>,
@@ -108,10 +137,18 @@ struct Machine {
     /// Calls that run, or whose arguments or results are being converted, which may hold `externref`s that
     /// nothing else does.
     calls: Cell<u32>,
+    /// The tag of what script throws.
+    js_tag: Cell<Option<u32>>,
     /// `(kind, message) => error` and `(iterable, n) => array` and `value => BigInt`.
     error: JsObject,
     list: JsObject,
     bigint: JsObject,
+    /// `number => object`, the one script has for that reference if it still has one, and
+    /// `(number, held, whether it is an exception) => object`, a new one.
+    known: JsObject,
+    keep: JsObject,
+    /// `value => held`, if the value is a `WebAssembly.Exception`.
+    thrown: JsObject,
 }
 
 fn machine(ctx: &Context) -> JsResult<Rc<Machine>> {
@@ -128,9 +165,13 @@ fn setup(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
         functions: RefCell::default(),
         indices: RefCell::default(),
         calls: Cell::new(0),
+        js_tag: Cell::new(None),
         error: function(0)?,
         list: function(1)?,
         bigint: function(2)?,
+        known: function(3)?,
+        keep: function(4)?,
+        thrown: function(5)?,
     };
     ctx.insert_data(Rc::new(machine));
     Ok(JsValue::undefined())
@@ -179,6 +220,9 @@ impl Machine {
         args: &[JsValue],
         ctx: &mut Context,
     ) -> JsResult<JsValue> {
+        if has_secret(ty) {
+            return Err(secret());
+        }
         let mut values = Vec::with_capacity(ty.params.len());
         for (i, ty) in ty.params.iter().enumerate() {
             values.push(self.lower(args.get_or_undefined(i), *ty, ctx)?);
@@ -211,8 +255,95 @@ impl Machine {
         self.calls.set(self.calls.get() - 1);
         result.map_err(|trap| match error {
             Some(error) => error,
-            None => self.trap(trap, ctx),
+            None => match trap {
+                Trap::Exception(value) => self.uncaught(value, ctx),
+                trap => self.trap(trap, ctx),
+            },
         })
+    }
+
+    /// What script gets of an exception that WebAssembly did not catch: the value itself if
+    /// script threw it.
+    fn uncaught(self: &Rc<Self>, value: u64, ctx: &mut Context) -> JsError {
+        let store = self.store.borrow();
+        let from_script = store
+            .exception(value)
+            .filter(|(tag, _)| Some(*tag) == self.js_tag.get())
+            .map(|(_, values)| values[0]);
+        drop(store);
+        let value = match from_script {
+            Some(value) => self.lift(value, ValType::EXTERN_REF, ctx),
+            None => self.object(value, true, ctx),
+        };
+        match value {
+            Ok(value) => ctx.error_of(value),
+            Err(error) => error,
+        }
+    }
+
+    /// What script threw, as an exception in the store.
+    fn throw(self: &Rc<Self>, error: JsError, ctx: &mut Context) -> Result<u64, JsError> {
+        let value = error.into_opaque(ctx)?;
+        let undefined = JsValue::undefined();
+        let held = self
+            .thrown
+            .call(&undefined, std::slice::from_ref(&value), ctx)?;
+        if let Some(value) = self.held(&held) {
+            return Ok(value);
+        }
+        let tag = self.js_tag();
+        let payload = self.lower(&value, ValType::EXTERN_REF, ctx)?;
+        let made = self.store.borrow_mut().new_exception(tag, &[payload]);
+        made.map_err(|trap| self.trap(trap, ctx))
+    }
+
+    fn js_tag(&self) -> u32 {
+        self.js_tag.get().unwrap_or_else(|| {
+            let mut store = self.store.borrow_mut();
+            let ty = store.type_id(&FuncType {
+                params: [ValType::EXTERN_REF].into(),
+                results: Box::default(),
+            });
+            let tag = store.new_tag(ty);
+            self.js_tag.set(Some(tag));
+            tag
+        })
+    }
+
+    fn hold(self: &Rc<Self>, value: u64) -> JsObject {
+        let held = Held {
+            value,
+            _pin: self.store.borrow_mut().pin(value),
+            machine: Rc::downgrade(self),
+        };
+        JsObject::from_proto_and_data(None, held)
+    }
+
+    /// The reference that an object of this store is for.
+    fn held(self: &Rc<Self>, value: &JsValue) -> Option<u64> {
+        let object = value.as_object()?;
+        let held = object.downcast_ref::<Held>()?;
+        std::ptr::eq(held.machine.as_ptr(), Rc::as_ptr(self)).then_some(held.value)
+    }
+
+    /// Script's object for an object or an exception.
+    fn object(
+        self: &Rc<Self>,
+        value: u64,
+        exception: bool,
+        ctx: &mut Context,
+    ) -> JsResult<JsValue> {
+        let number = JsValue::from(value as f64);
+        let undefined = JsValue::undefined();
+        let known = self
+            .known
+            .call(&undefined, std::slice::from_ref(&number), ctx)?;
+        if !known.is_undefined() {
+            return Ok(known);
+        }
+        let held = self.hold(value).into();
+        self.keep
+            .call(&undefined, &[number, held, exception.into()], ctx)
     }
 
     fn trap(&self, trap: Trap, ctx: &mut Context) -> JsError {
@@ -236,7 +367,7 @@ impl Machine {
     // ---- values ----
 
     /// `ToWebAssemblyValue`.
-    fn lower(&self, value: &JsValue, ty: ValType, ctx: &mut Context) -> JsResult<u64> {
+    fn lower(self: &Rc<Self>, value: &JsValue, ty: ValType, ctx: &mut Context) -> JsResult<u64> {
         Ok(match ty {
             ValType::I32 => u64::from(value.to_i32(ctx)?.cast_unsigned()),
             ValType::F32 => u64::from((value.to_number(ctx)? as f32).to_bits()),
@@ -252,20 +383,49 @@ impl Machine {
                 };
                 low_bits(&value.to_string_radix(10))
             }
-            ValType::FuncRef if value.is_null() => 0,
-            ValType::FuncRef => {
+            ValType::V128 => return Err(secret()),
+            ValType::Ref(ty) => self.lower_ref(value, ty)?,
+        })
+    }
+
+    fn lower_ref(self: &Rc<Self>, value: &JsValue, ty: RefType) -> JsResult<u64> {
+        let refused = || {
+            JsNativeError::typ().with_message(format!(
+                "WebAssembly: the value is not of type {}",
+                ValType::Ref(ty).name()
+            ))
+        };
+        let store = self.store.borrow();
+        let lowered = match store.family(ty.heap) {
+            HeapType::Exn => return Err(secret()),
+            _ if value.is_null() => 0,
+            HeapType::Func => {
                 let index = value
                     .object()
                     .and_then(|object| self.indices.borrow().get(object).copied());
-                let index = index.ok_or_else(|| {
-                    JsNativeError::typ()
-                        .with_message("WebAssembly objects are opaque: not an exported function")
-                })?;
-                u64::from(index) + 1
+                u64::from(index.ok_or_else(refused)?) + 1
             }
-            ValType::ExternRef if value.is_null() => 0,
-            ValType::ExternRef => self.externs.borrow_mut().add(value.clone()),
-        })
+            _ => {
+                if let Some(n) = value.as_number()
+                    && n.trunc() == n
+                    && (-1_073_741_824.0..1_073_741_824.0).contains(&n)
+                    && (n != 0.0 || n.is_sign_positive())
+                {
+                    i31_ref(n as i32)
+                } else if let Some(object) = self.held(value) {
+                    object
+                } else if matches!(ty.heap, HeapType::Any | HeapType::Extern) {
+                    self.externs.borrow_mut().add(value.clone())
+                } else {
+                    return Err(refused().into());
+                }
+            }
+        };
+        if store.is(lowered, ty) {
+            Ok(lowered)
+        } else {
+            Err(refused().into())
+        }
     }
 
     /// `ToJSValue`.
@@ -275,9 +435,20 @@ impl Machine {
             ValType::F32 => JsValue::from(f64::from(f32::from_bits(value as u32))),
             ValType::F64 => JsValue::from(f64::from_bits(value)),
             ValType::I64 => JsValue::from(boa_engine::JsBigInt::from(value.cast_signed())),
-            _ if value == 0 => JsValue::null(),
-            ValType::FuncRef => self.function(value as u32 - 1, ctx)?.into(),
-            ValType::ExternRef => self.externs.borrow().values[value as usize - 1]
+            ValType::V128 => return Err(secret()),
+            ValType::Ref(ty) => self.lift_ref(value, ty, ctx)?,
+        })
+    }
+
+    fn lift_ref(self: &Rc<Self>, value: u64, ty: RefType, ctx: &mut Context) -> JsResult<JsValue> {
+        let family = self.store.borrow().family(ty.heap);
+        Ok(match (family, Reference::of(value)) {
+            (HeapType::Exn, _) => return Err(secret()),
+            (_, Reference::Null) => JsValue::null(),
+            (HeapType::Func, _) => self.function(value as u32 - 1, ctx)?.into(),
+            (_, Reference::I31(n)) => n.into(),
+            (_, Reference::Object) => self.object(value, false, ctx)?,
+            (_, Reference::Host(id)) => self.externs.borrow().values[id as usize]
                 .clone()
                 .unwrap_or_default(),
         })
@@ -317,8 +488,8 @@ impl Machine {
             return;
         }
         let mut held = vec![false; externs.values.len()];
-        for value in self.store.borrow().extern_refs() {
-            if let Some(held) = held.get_mut((value as usize).wrapping_sub(1)) {
+        for value in self.store.borrow_mut().host_refs() {
+            if let Some(held) = held.get_mut(value as usize) {
                 *held = true;
             }
         }
@@ -343,8 +514,23 @@ impl Externs {
                 self.values.len() - 1
             }
         };
-        index as u64 + 1
+        host_ref(index as u32)
     }
+}
+
+/// Script has no value for a vector or a reference to an exception.
+fn secret() -> JsError {
+    JsNativeError::typ()
+        .with_message("WebAssembly: a v128 or exnref cannot go to or from JavaScript")
+        .into()
+}
+
+fn has_secret(ty: &FuncType) -> bool {
+    ty.params.iter().chain(&ty.results).any(|ty| match ty {
+        ValType::V128 => true,
+        ValType::Ref(ty) => matches!(ty.heap, HeapType::Exn | HeapType::NoExn),
+        _ => false,
+    })
 }
 
 /// The low 64 bits of a decimal integer in two's complement (`ToBigInt64`).
@@ -371,15 +557,22 @@ struct Page<'a, 'b> {
 }
 
 impl Page<'_, '_> {
-    fn call_import(&mut self, id: u32, values: &mut [u64]) -> JsResult<()> {
+    fn call_import(
+        &mut self,
+        callee: &JsObject,
+        ty: &FuncType,
+        values: &mut [u64],
+    ) -> JsResult<()> {
         let machine = self.machine.clone();
-        let import = machine.imports.borrow()[id as usize].clone();
-        let (params, results) = (&import.ty.params, &import.ty.results);
+        if has_secret(ty) {
+            return Err(secret());
+        }
+        let (params, results) = (&ty.params, &ty.results);
         let mut args = Vec::with_capacity(params.len());
         for (value, ty) in values.iter().zip(params) {
             args.push(machine.lift(*value, *ty, self.ctx)?);
         }
-        let result = import.callee.call(&JsValue::undefined(), &args, self.ctx)?;
+        let result = callee.call(&JsValue::undefined(), &args, self.ctx)?;
         match &**results {
             [] => {}
             [ty] => values[0] = machine.lower(&result, *ty, self.ctx)?,
@@ -403,13 +596,32 @@ impl Page<'_, '_> {
 impl Host for Page<'_, '_> {
     fn call(&mut self, store: &mut Store, id: u32, values: &mut [u64]) -> Result<(), Trap> {
         let machine = self.machine.clone();
+        let import = machine.imports.borrow()[id as usize].clone();
+        let (callee, ty) = match &*import {
+            Import::Page { callee, ty } => (callee, ty),
+            Import::Builtin(builtin) => {
+                let mut externs = machine.externs.borrow_mut();
+                let result = builtin.call(store, &mut externs, values);
+                drop(externs);
+                return result.map_err(|why| {
+                    let message = format!("WebAssembly js-string: {why}");
+                    self.error = Some(machine.fail("RuntimeError", &message, self.ctx));
+                    Trap::Host
+                });
+            }
+        };
         machine.leave(std::mem::replace(store, Store::new(0)), self.ctx);
-        let result = self.call_import(id, values);
+        let result = self.call_import(callee, ty, values);
+        let result = result.map_err(|error| match machine.throw(error, self.ctx) {
+            Ok(value) => Trap::Exception(value),
+            // No `catch` sees this.
+            Err(error) => {
+                self.error = Some(error);
+                Trap::Host
+            }
+        });
         *store = machine.enter(self.ctx);
-        result.map_err(|error| {
-            self.error = Some(error);
-            Trap::Host
-        })
+        result
     }
 
     fn poll(&mut self) -> bool {
@@ -425,9 +637,23 @@ fn index(args: &[JsValue], i: usize) -> JsResult<u32> {
     Ok(n as u32)
 }
 
-/// A size that may be left out, as `undefined`.
-fn optional(args: &[JsValue], i: usize) -> Option<u32> {
-    args.get_or_undefined(i).as_number().map(|n| n as u32)
+/// A size: a number, or a `BigInt` for a memory or table with 64-bit addresses. `None` if it is
+/// left out, as `undefined`.
+fn size(args: &[JsValue], i: usize) -> Option<u64> {
+    let value = args.get_or_undefined(i);
+    match value.as_bigint() {
+        Some(value) => Some(low_bits(&value.to_string_radix(10))),
+        None => value.as_number().map(|n| n as u64),
+    }
+}
+
+/// `minimum, maximum, wide` from argument `i` on.
+fn limits(args: &[JsValue], i: usize) -> JsResult<Limits> {
+    Ok(Limits {
+        min: size(args, i).ok_or_else(illegal)?,
+        max: size(args, i + 1),
+        wide: args.get_or_undefined(i + 2).to_boolean(),
+    })
 }
 
 fn type_named(args: &[JsValue], i: usize) -> JsResult<ValType> {
@@ -437,13 +663,14 @@ fn type_named(args: &[JsValue], i: usize) -> JsResult<ValType> {
         "i64" => ValType::I64,
         "f32" => ValType::F32,
         "f64" => ValType::F64,
-        "anyfunc" | "funcref" => ValType::FuncRef,
-        "externref" => ValType::ExternRef,
+        "v128" => ValType::V128,
+        "anyfunc" | "funcref" => ValType::FUNC_REF,
+        "externref" => ValType::EXTERN_REF,
         _ => return Err(illegal()),
     })
 }
 
-fn module(args: &[JsValue]) -> JsResult<Arc<Module>> {
+fn module(args: &[JsValue]) -> JsResult<Arc<Compiled>> {
     let object = args.get_or_undefined(0).as_object().ok_or_else(illegal)?;
     let handle = object.downcast_ref::<Handle>().ok_or_else(illegal)?;
     Ok(handle.0.clone())
@@ -451,6 +678,28 @@ fn module(args: &[JsValue]) -> JsResult<Arc<Module>> {
 
 fn maybe(value: Option<u32>) -> JsValue {
     value.map_or_else(JsValue::undefined, JsValue::from)
+}
+
+/// A size of a memory or table: a `BigInt` where its addresses are `i64`s, and else a number.
+fn sized(value: u64, wide: bool) -> JsValue {
+    if wide {
+        boa_engine::JsBigInt::from(value).into()
+    } else {
+        JsValue::from(value as f64)
+    }
+}
+
+/// Whether a memory (or else a table) has 64-bit addresses.
+fn wide(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let machine = machine(ctx)?;
+    let store = machine.store.borrow();
+    let index = index(args, 1)?;
+    Ok(if args.get_or_undefined(0).to_boolean() {
+        store.is_wide(index)
+    } else {
+        store.table_type(index).limits.wide
+    }
+    .into())
 }
 
 fn allowed(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -476,25 +725,47 @@ fn source(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
     }
 }
 
-/// A module of the bytes, or a string that says what is wrong with them.
+/// A module of the bytes, or a string that says what is wrong with them; for `(bytes, whether it
+/// has the functions for strings, the name of the module of strings)`.
 fn compile(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let constants = args.get_or_undefined(2).as_string();
+    let options = Options {
+        functions: args.get_or_undefined(1).to_boolean(),
+        constants: constants.map(|name| name.to_std_string_lossy().into()),
+    };
     let bytes = encoding::bytes_up_to(args.get_or_undefined(0), MAX_MODULE, ctx)?;
     let Some(bytes) = bytes else {
         return Ok(JsString::from("the module is too large").into());
     };
     Ok(match Module::new(&bytes) {
-        Ok(module) => handle(Arc::new(module)).into(),
+        Ok(module) => {
+            let mut imports = module.imports().iter();
+            match imports.try_for_each(|import| options.given(&module, import).map(|_| ())) {
+                Ok(()) => handle(Arc::new(Compiled {
+                    module: Arc::new(module),
+                    options,
+                }))
+                .into(),
+                Err(error) => JsString::from(error).into(),
+            }
+        }
         Err(error) => JsString::from(error.to_string()).into(),
     })
 }
 
-/// `[module, name, kind, …]`, and for a global whether it is mutable and its type after that.
+/// `[module, name, kind, index, …]` of what the page must give, and for a global whether it is
+/// mutable and its type after that.
 fn imports(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let mut out: Vec<JsValue> = Vec::new();
-    for import in module(args)?.imports() {
+    let compiled = module(args)?;
+    for (i, import) in compiled.module.imports().iter().enumerate() {
+        if !matches!(compiled.options.given(&compiled.module, import), Ok(None)) {
+            continue;
+        }
         out.push(JsString::from(&*import.module).into());
         out.push(JsString::from(&*import.name).into());
         out.push(JsString::from(import.ty.kind()).into());
+        out.push(JsValue::from(i as u32));
         match import.ty {
             ExternType::Global(ty) => {
                 out.push(ty.mutable.into());
@@ -509,7 +780,7 @@ fn imports(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
 /// `[name, kind, …]`.
 fn exports(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let mut out: Vec<JsValue> = Vec::new();
-    for export in module(args)?.exports() {
+    for export in module(args)?.module.exports() {
         out.push(JsString::from(&*export.name).into());
         out.push(JsString::from(export.ty.kind()).into());
     }
@@ -518,45 +789,76 @@ fn exports(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
 
 fn sections(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let name = args.get_or_undefined(1).as_string().ok_or_else(illegal)?;
-    let name = name.to_std_string_lossy();
-    let module = module(args)?;
+    // A section's name is Unicode, so half a pair is in none.
+    let name = name.to_std_string().ok();
+    let module = &module(args)?.module;
     let mut out: Vec<JsValue> = Vec::new();
-    for section in module.custom_sections(&name) {
+    let found = name.as_deref().map(|name| module.custom_sections(name));
+    for section in found.into_iter().flatten() {
         out.push(JsArrayBuffer::from_bytes(section, ctx)?.into());
     }
     Ok(JsArray::from_iter(out, ctx).into())
 }
 
-/// Instantiates a module with an array of what it imports: functions, and the numbers of
-/// tables, memories and globals. Gives an array of what it exports in the same form.
+/// Instantiates a module with an array of what it imports from the page: functions, and the numbers of
+/// tables, memories, globals and tags. Gives an array of what it exports in the same form.
 fn instantiate(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let machine = machine(ctx)?;
-    let module = module(args)?;
+    let compiled = module(args)?;
+    let module = &compiled.module;
     let given = args.get_or_undefined(1).as_object().ok_or_else(illegal)?;
+    let types = machine.store.borrow_mut().types_of(module);
     let mut linked = Vec::with_capacity(module.imports().len());
-    for (i, import) in module.imports().iter().enumerate() {
-        let value = given.get(i as u32, ctx)?;
+    let mut next = 0;
+    for import in module.imports() {
+        match compiled.options.given(module, import) {
+            Ok(Some(Given::Function(builtin))) => {
+                let ExternType::Func(ty) = import.ty else {
+                    return Err(illegal());
+                };
+                let mut imports = machine.imports.borrow_mut();
+                let id = imports.len() as u32;
+                imports.push(Rc::new(Import::Builtin(builtin)));
+                let func = machine.store.borrow_mut().host_func(types[ty as usize], id);
+                linked.push(Extern::Func(func));
+                continue;
+            }
+            Ok(Some(Given::String(text))) => {
+                let ExternType::Global(ty) = import.ty else {
+                    return Err(illegal());
+                };
+                let value = machine.externs.borrow_mut().add(text.into());
+                let global = machine.store.borrow_mut().new_global(ty, value.into());
+                linked.push(Extern::Global(global));
+                continue;
+            }
+            _ => {}
+        }
+        let value = given.get(next, ctx)?;
+        next += 1;
         linked.push(match import.ty {
             ExternType::Func(ty) => {
                 let callee = value.as_callable().ok_or_else(illegal)?;
                 let known = machine.indices.borrow().get(&callee).copied();
                 Extern::Func(known.unwrap_or_else(|| {
-                    let ty = module.types()[ty as usize].clone();
+                    let ty = types[ty as usize];
                     let mut imports = machine.imports.borrow_mut();
                     let mut store = machine.store.borrow_mut();
-                    let func = store.host_func(&ty, imports.len() as u32);
-                    imports.push(Rc::new(Import { callee, ty }));
+                    let func = store.host_func(ty, imports.len() as u32);
+                    let ty = store.type_at(ty).clone();
+                    imports.push(Rc::new(Import::Page { callee, ty }));
                     func
                 }))
             }
             ExternType::Table(_) => Extern::Table(index(&[value], 0)?),
             ExternType::Memory(_) => Extern::Memory(index(&[value], 0)?),
             ExternType::Global(_) => Extern::Global(index(&[value], 0)?),
+            ExternType::Tag(_) => Extern::Tag(index(&[value], 0)?),
         });
     }
     // Segments are written now, so the memories must have their bytes.
     let mut store = machine.enter(ctx);
-    let made = store.instantiate(&module, &linked);
+    let made = store.instantiate(module, &linked);
     machine.leave(store, ctx);
     let instance = made.map_err(|error| match error {
         InstantiateError::Trap(trap) => machine.trap(trap, ctx),
@@ -574,17 +876,14 @@ fn instantiate(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
         let export = machine.store.borrow().export(instance, i);
         out.push(match export {
             Extern::Func(func) => machine.function(func, ctx)?.into(),
-            Extern::Table(i) | Extern::Memory(i) | Extern::Global(i) => i.into(),
+            Extern::Table(i) | Extern::Memory(i) | Extern::Global(i) | Extern::Tag(i) => i.into(),
         });
     }
     Ok(JsArray::from_iter(out, ctx).into())
 }
 
 fn memory(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let limits = Limits {
-        min: index(args, 0)?,
-        max: optional(args, 1),
-    };
+    let limits = limits(args, 0)?;
     Ok(maybe(machine(ctx)?.store.borrow_mut().new_memory(limits)))
 }
 
@@ -605,22 +904,20 @@ fn buffer(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
 fn grow_memory(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let machine = machine(ctx)?;
     let mut store = machine.enter(ctx);
-    let before = store.grow_memory(index(args, 0)?, index(args, 1)?);
+    let grown = store.grow_memory(index(args, 0)?, size(args, 1).ok_or_else(illegal)?);
+    let wide = store.is_wide(index(args, 0)?);
     machine.leave(store, ctx);
-    Ok(maybe(before))
+    Ok(grown.map_or_else(JsValue::undefined, |n| sized(n, wide)))
 }
 
-/// A table, for `(type, minimum, maximum, value)`.
+/// A table, for `(type, value, minimum, maximum, wide)`.
 fn table(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let machine = machine(ctx)?;
     let ty = TableType {
         element: type_named(args, 0)?,
-        limits: Limits {
-            min: index(args, 1)?,
-            max: optional(args, 2),
-        },
+        limits: limits(args, 2)?,
     };
-    let value = machine.lower(args.get_or_undefined(3), ty.element, ctx)?;
+    let value = machine.lower(args.get_or_undefined(1), ty.element, ctx)?;
     Ok(maybe(machine.store.borrow_mut().new_table(ty, value)))
 }
 
@@ -630,8 +927,9 @@ fn table_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     let (machine, table) = (machine(ctx)?, index(args, 0)?);
     let (ty, value) = {
         let mut store = machine.store.borrow_mut();
-        let i = index(args, 1)? as usize;
-        (store.table_type(table), store.table(table).get(i).copied())
+        let i = usize::try_from(size(args, 1).ok_or_else(illegal)?).ok();
+        let value = i.and_then(|i| store.table(table).get(i).copied());
+        (store.table_type(table), value)
     };
     let Some(value) = value else {
         return Ok(JsValue::undefined());
@@ -646,7 +944,8 @@ fn table_set(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     let ty = machine.store.borrow().table_type(table);
     let value = machine.lower(args.get_or_undefined(2), ty.element, ctx)?;
     let mut store = machine.store.borrow_mut();
-    let slot = store.table(table).get_mut(index(args, 1)? as usize);
+    let i = usize::try_from(size(args, 1).ok_or_else(illegal)?).ok();
+    let slot = i.and_then(|i| store.table(table).get_mut(i));
     Ok(slot.map(|slot| *slot = value).is_some().into())
 }
 
@@ -655,13 +954,15 @@ fn grow_table(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     let ty = machine.store.borrow().table_type(table);
     let value = machine.lower(args.get_or_undefined(2), ty.element, ctx)?;
     let mut store = machine.store.borrow_mut();
-    Ok(maybe(store.grow_table(table, index(args, 1)?, value)))
+    let n = size(args, 1).ok_or_else(illegal)?;
+    let grown = store.grow_table(table, n, value);
+    Ok(grown.map_or_else(JsValue::undefined, |n| sized(n, ty.limits.wide)))
 }
 
 fn table_size(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let store = &machine(ctx)?.store;
-    let size = store.borrow().table_type(index(args, 0)?).limits.min;
-    Ok(size.into())
+    let limits = store.borrow().table_type(index(args, 0)?).limits;
+    Ok(sized(limits.min, limits.wide))
 }
 
 /// A global, for `(type, mutable, value)`.
@@ -671,8 +972,93 @@ fn global(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
         value: type_named(args, 0)?,
         mutable: args.get_or_undefined(1).to_boolean(),
     };
+    // `wasm.js` has seen that no value is given for a vector.
+    let value = match ty.value {
+        ValType::V128 => 0,
+        _ => machine.lower(args.get_or_undefined(2), ty.value, ctx)?,
+    };
+    let global = machine.store.borrow_mut().new_global(ty, value.into());
+    Ok(global.into())
+}
+
+/// A global for the module's import `i`, which cannot change and has the value.
+fn import_global(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (machine, compiled) = (machine(ctx)?, module(args)?);
+    let module = &compiled.module;
+    let ExternType::Global(ty) = module.imports()[index(args, 1)? as usize].ty else {
+        return Err(illegal());
+    };
+    let types = machine.store.borrow_mut().types_of(module);
+    let ty = GlobalType {
+        value: ty.value.resolve(&types),
+        ..ty
+    };
     let value = machine.lower(args.get_or_undefined(2), ty.value, ctx)?;
-    Ok(machine.store.borrow_mut().new_global(ty, value).into())
+    let global = machine.store.borrow_mut().new_global(ty, value.into());
+    Ok(global.into())
+}
+
+/// A tag, for an array of the types of the values its exceptions hold and its length, or else the one of what script throws.
+fn tag(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let machine = machine(ctx)?;
+    let Some(types) = args.get_or_undefined(0).as_object() else {
+        return Ok(machine.js_tag().into());
+    };
+    let mut params = Vec::new();
+    for i in 0..index(args, 1)? {
+        params.push(type_named(&[types.get(i, ctx)?], 0)?);
+    }
+    let ty = FuncType {
+        params: params.into(),
+        results: Box::default(),
+    };
+    let mut store = machine.store.borrow_mut();
+    let ty = store.type_id(&ty);
+    Ok(store.new_tag(ty).into())
+}
+
+/// `[number, held]` of a new exception, for a tag and an array of values; `undefined` if they are
+/// not as many as the tag has.
+fn exception(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (machine, tag) = (machine(ctx)?, index(args, 0)?);
+    let given = args.get_or_undefined(1).as_object().ok_or_else(illegal)?;
+    let ty = machine.store.borrow().tag_type(tag).clone();
+    if index(args, 2)? as usize != ty.params.len() {
+        return Ok(JsValue::undefined());
+    }
+    if has_secret(&ty) {
+        return Err(secret());
+    }
+    let mut values = Vec::with_capacity(ty.params.len());
+    for (i, ty) in ty.params.iter().enumerate() {
+        let value = given.get(i as u32, ctx)?;
+        values.push(machine.lower(&value, *ty, ctx)?);
+    }
+    let made = machine.store.borrow_mut().new_exception(tag, &values);
+    let value = made.map_err(|trap| machine.trap(trap, ctx))?;
+    let held = machine.hold(value).into();
+    Ok(JsArray::from_iter([JsValue::from(value as f64), held], ctx).into())
+}
+
+/// The values of an exception, or `undefined` if it is of another tag.
+fn exception_values(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let machine = machine(ctx)?;
+    let value = machine.held(args.get_or_undefined(0)).ok_or_else(illegal)?;
+    let store = machine.store.borrow();
+    let (tag, values) = store.exception(value).ok_or_else(illegal)?;
+    if tag != index(args, 1)? {
+        return Ok(JsValue::undefined());
+    }
+    let (ty, values) = (store.tag_type(tag).clone(), values.to_vec());
+    drop(store);
+    if has_secret(&ty) {
+        return Err(secret());
+    }
+    let mut out = Vec::with_capacity(values.len());
+    for (value, ty) in values.into_iter().zip(&ty.params) {
+        out.push(machine.lift(value, *ty, ctx)?);
+    }
+    Ok(JsArray::from_iter(out, ctx).into())
 }
 
 fn global_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {

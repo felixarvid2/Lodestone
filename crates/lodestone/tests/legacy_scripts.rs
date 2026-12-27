@@ -124,10 +124,9 @@ fn written_markup_is_parsed_where_the_script_is() {
     big_stack(|| {
         logs(
             "<!DOCTYPE html><body><p>a</p><script>document.write('<b id=w>x</', 'b>'); document.write('<i>');\
-             console.log(document.getElementById('w'))</script>in</i><u>z</u>\
+             console.log(document.getElementById('w').textContent, document.body.lastChild.localName)</script>in</i><u>z</u>\
              <script>console.log(document.body.innerHTML.split('<script>').slice(0, 2).map(p => p.split('</scr' + 'ipt>').pop()).join('|'))</script>",
-            // The parser reads it only when the script is done.
-            &["null", "<p>a</p>|<b id=\"w\">x</b><i>in</i><u>z</u>"],
+            &["x i", "<p>a</p>|<b id=\"w\">x</b><i>in</i><u>z</u>"],
         );
     });
 }
@@ -140,6 +139,71 @@ fn a_written_script_runs_before_what_follows_and_can_write_too() {
              <script>console.log(2, document.querySelector('b').nextSibling.localName)</script>",
             &["1", "2 i"],
         );
+    });
+}
+
+#[test]
+fn a_written_script_runs_at_once_and_what_follows_waits_for_it() {
+    big_stack(|| {
+        logs(
+            "<!DOCTYPE html><body><script>document.write('<p id=p>1<script id=s>console.log(3)</scr' + 'ipt><b>');\
+             document.write('2</b>'); console.log(document.getElementById('p').firstChild.data, !!document.querySelector('b'));\
+             document.write('3')</script>4<script>console.log(document.getElementById('p').innerHTML)</script>",
+            &[
+                "3",
+                "1 true",
+                "1<script id=\"s\">console.log(3)</script><b>2</b>34<script>console.log(document.getElementById('p').innerHTML)</script>",
+            ],
+        );
+        // Each writes where it is, before the rest of what the one around it wrote.
+        logs(
+            "<!DOCTYPE html><body><script>document.write('a<script>document.write(\"b<script>document.write(1);console.log(document.currentScript.id)</scr\" + \"ipt>c\")</scr' + 'ipt>d');\
+             console.log(document.body.lastChild.data, document.currentScript.id); document.write('e')</script>f\
+             <script id=z>console.log([...document.body.childNodes].filter(n => n.data).map(n => n.data).join('').trim(), document.currentScript.id)</script>",
+            &["", "1cd ", "ab1cdef z"],
+        );
+        // A script that the policy lets no parser run is not run because script wrote it.
+        let (_, events) = load(
+            "<!DOCTYPE html><meta http-equiv=Content-Security-Policy content=\"script-src 'nonce-n' 'strict-dynamic'\"><body>\
+             <script nonce=n>document.write('<script>console.log(\"bad\")</scr' + 'ipt><script nonce=n>console.log(\"good\")</scr' + 'ipt>')</script>",
+        );
+        let logged = log(&events);
+        assert!(logged.contains(&"good".into()), "{logged:?}");
+        assert!(!logged.contains(&"bad".into()), "{logged:?}");
+        // What the policy leaves to the host runs later, as the parser made it.
+        let (_, events) = load(
+            "<!DOCTYPE html><meta http-equiv=Content-Security-Policy content=\"require-trusted-types-for 'script'\"><body>\
+             <script>const p = trustedTypes.createPolicy('p', {createHTML: s => s});\
+             document.write(p.createHTML('<script id=s>console.log(1)</scr' + 'ipt><script>console.log(2)</scr' + 'ipt>'));\
+             document.getElementById('s').firstChild.data = 'console.log(\"bad\")'</script>",
+        );
+        let log = log(&events);
+        assert!(log.contains(&"2".into()), "{log:?}");
+        assert!(!log.contains(&"bad".into()), "{log:?}");
+    });
+}
+
+#[test]
+fn a_script_that_left_the_document_can_write() {
+    big_stack(|| {
+        // It is in no tree and the parser is past it, while much else is freed.
+        let leave = "document.currentScript.remove(); document.write('<p>w<script>document.currentScript.remove();\
+             document.write(1)</scr' + 'ipt>'); for (let i = 0; i < 20000; i++) document.createElement('b'); \
+             document.body.offsetHeight; document.write('2')";
+        let mock = super::script_modules::page(
+            &format!(
+                "<!DOCTYPE html><body><script>{leave}</script><script src=a.js></script>\
+                 <script>console.log(document.body.innerText.replace(/\\n+/g, '|'))</script>"
+            ),
+            "",
+        );
+        mock.respond(
+            "https://a.test/app/a.js",
+            200,
+            &[("Content-Type", "text/javascript")],
+            leave.as_bytes(),
+        );
+        assert_eq!(log(&super::script_modules::run(mock)), ["w12|w12"]);
     });
 }
 

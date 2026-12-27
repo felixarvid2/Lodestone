@@ -34,7 +34,7 @@
         for(let i=0;i<brands.length;i++)try{brands[i][1](o);return brands[i][0]}catch{}
         return isError(o)?"Error":null;
     }
-    function inspect(lent,o,ordinary){
+    function inspect(lent,o,ordinary,moved){
         const binary=blob(o);
         if(binary)return binary;
         if(ordinary){
@@ -43,6 +43,8 @@
             if(module===null)throw new Exception("A WebAssembly object cannot be cloned","DataCloneError");
             const key=lent?.keyOf?.(o);
             if(key)return key;
+            const canvas=lent?.canvasOf?.(o,moved);
+            if(canvas)return canvas;
             const r=lent?.imageOf?.(o),d=r?.data;
             return d?["ImageData",buffer(d),offset(d),length(d),r.width,r.height]:null;
         }
@@ -79,7 +81,10 @@
         return null;
     }
     return function(lent,mode,o,tag,a){
-        if(!mode)return inspect(lent,o,tag);
+        if(!mode)return inspect(lent,o,tag,a);
+        // The transfer list: whether `o` is an object of a lazy binding that can move, and its move.
+        if(mode===3)return lent?.movable?.(o)??false;
+        if(mode===4)return lent.move(o);
         if(mode===1){
             switch(tag){
                 case "Map":return new M();
@@ -95,6 +100,11 @@
                     if(!lent)throw new Exception("No ImageData here","DataCloneError");
                     lent.canvas();
                     return new lent.ImageData(new types[2](a[0],a[1],a[2]),a[3],a[4]);
+                case "ImageBitmap":
+                case "OffscreenCanvas":
+                    if(!lent?.canvas)throw new Exception("No canvas here","DataCloneError");
+                    lent.canvas();
+                    return tag==="ImageBitmap"?lent.bitmapFrom(a[0],a[1],a[2]):new lent.OffscreenCanvas(a[0],a[1]);
                 case "CryptoKey":
                     if(!lent?.crypto)throw new Exception("No Web Crypto here","DataCloneError");
                     lent.crypto();

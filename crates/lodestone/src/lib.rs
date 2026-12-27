@@ -2480,6 +2480,9 @@ impl View {
         if self.idle_scripts(idle_end) {
             next_wakeup = Some(now);
         }
+        if let Some(wake) = self.refresh_frames(now) {
+            next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
+        }
         // Frames built by this rendering update run their scripts at the next pump, and the
         // `load` events of their iframes are delivered then.
         if self
@@ -2923,9 +2926,20 @@ impl View {
         arm(self)
     }
 
-    /// Drops the waiting refresh, if any.
+    /// The same for the documents in frames.
+    fn refresh_frames(&mut self, now: Instant) -> Option<Instant> {
+        let mut due = Vec::new();
+        let next = (self.page.as_mut()?.subframes).take_refreshes(now, &mut due);
+        for (path, action) in due {
+            self.apply_frame_action(&path, action);
+        }
+        next
+    }
+
+    /// Drops the waiting refresh, if any, and those of the frames.
     fn cancel_refresh(&mut self) {
         if let Some(page) = &mut self.page {
+            page.subframes.cancel_refreshes();
             page.accepts_refresh = false;
             page.refresh = None;
         }

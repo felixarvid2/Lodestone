@@ -36,7 +36,6 @@ green, since the next problem may be behind it.
 | No service workers (planned for M7) | 1,052 | 963 |
 | Scripts do not run in XML documents: XHTML, SVG (script tests) | 565 | 565 |
 | Form controls keep or lose their native look differently (`css-ui`, reference tests) | 494 | |
-| WebAssembly tables with 64-bit addresses, which the shared harness of `wasm/core` makes | 275 | |
 | No `CSSVariableReferenceValue` | 256 | 253 |
 | Web Crypto algorithms: Ed25519, X25519, RSA-OAEP key generation, key wrapping | 239 | 198 |
 | No `indexedDB` in workers | 226 | 216 |
@@ -99,3 +98,24 @@ pages concerned, 2026-12-26, before and after:
 Of 9,821 pages that had passing subtests before, in the areas that the changes touch, none is worse for a
 reason other than the time a development build takes. What is left in Web Crypto is mostly Ed448, X448 and
 the algorithms of proposals. `wpt-full.json` still has the first run.
+
+2026-12-27, WebAssembly 3.0 and the canvas:
+
+| Pages | Run | Pass before | Pass now | Subtests before | Subtests now |
+|---|---:|---:|---:|---:|---:|
+| `wasm` | 603 | 81 | 376 | 28,080 of 85,937 | 85,630 of 85,937 |
+| `html/canvas` | 3,563 | 2,669 | 3,040 | 3,958 of 6,976 | 4,474 of 6,976 |
+
+What is left of `wasm` is threads and proposals after 3.0: modules as ES modules, promises, type reflection
+and custom descriptors. In `wasm/core`, two pages fail four subtests.
+
+2026-12-27, `document.write()` that parses at once, referrers after redirects, refreshes in frames and
+the errors of modules:
+
+| Pages | Run | Pass before | Pass now | Subtests before | Subtests now |
+|---|---:|---:|---:|---:|---:|
+| `referrer-policy`, `html/semantics/document-metadata/the-meta-element` | 1,520 | 855 | 1,057 | 6,437 of 8,158 | 7,025 of 8,158 |
+| `html/webappapis/dynamic-markup-insertion`, `html/syntax/parsing-html-fragments` | 182 | 101 | 132 | 256 of 397 | 287 of 397 |
+| `html/semantics/scripting-1/the-script-element/module`, one of `processing-model-2` | 141 | 53 | 72 | 263 of 411 | 281 of 411 |
+
+Most of what is left of `referrer-policy` needs `SharedWorker` or workers in workers.

@@ -11,15 +11,18 @@ use boa_engine::{
 };
 
 use super::super::{
+    canvas::bitmap,
     errors::exception,
     illegal,
     storage::indexed::Key,
+    transferables::Transferables,
     web::{subtle, wasm},
 };
 use boa_engine::{
     JsBigInt, Script, Source,
     object::builtins::{JsArrayBuffer, JsProxy},
 };
+use lode_image::DecodedImage;
 
 struct Codec(JsObject);
 
@@ -64,6 +67,16 @@ fn codec<const N: usize>(ctx: &mut Context, args: [JsValue; N]) -> JsResult<JsVa
     f.call(&JsValue::undefined(), &all, ctx)
 }
 
+/// Whether `o` is an object of a lazy binding that a message can move. An error if it was already.
+pub(in crate::dom) fn movable(o: &JsObject, ctx: &mut Context) -> JsResult<bool> {
+    Ok(o.is_ordinary() && codec(ctx, [3.into(), o.clone().into()])?.to_boolean())
+}
+
+/// Takes from `o`, which is [`movable`], what the message has now.
+pub(in crate::dom) fn moved(o: &JsObject, ctx: &mut Context) -> JsResult<()> {
+    codec(ctx, [4.into(), o.clone().into()]).map(drop)
+}
+
 /// Whether `o` is a plain object by its prototype too, so that no codec has to look at it.
 fn plain(o: &JsObject, ctx: &mut Context) -> JsResult<bool> {
     let Some(proto) = o.get_prototype_of(ctx)? else {
@@ -92,9 +105,11 @@ struct Graph {
 #[derive(Debug, Default)]
 struct Node {
     bytes: Option<Vec<u8>>,
-    module: Option<Arc<lode_wasm::Module>>,
+    module: Option<Arc<wasm::Compiled>>,
     /// What the handle of a `CryptoKey` holds. The object itself is a node with that name as kind.
     key: Option<Arc<subtle::Held>>,
+    /// The pixels of an `ImageBitmap`, likewise.
+    bitmap: Option<Arc<DecodedImage>>,
     kind: String,
     fields: Vec<Value>,
     length: Option<u32>,
@@ -119,6 +134,8 @@ struct Writer<'a> {
     left: usize,
     ids: HashMap<JsObject, usize>,
     ports: &'a [JsObject],
+    /// What moves with the message and is no port or buffer.
+    moved: &'a [JsObject],
     todo: Vec<(JsObject, usize)>,
     depth: usize,
     items: usize,
@@ -220,9 +237,25 @@ impl Writer<'_> {
                 ..Default::default()
             });
         }
+        if let Some(source) = bitmap::held(o) {
+            let Some((pixels, true)) = source.filter(|_| self.modules) else {
+                let message = "The ImageBitmap cannot be copied";
+                return Err(exception(self.proto, "DataCloneError", message));
+            };
+            // Shared, so what counts is how much a queue of messages can keep.
+            self.charge(pixels.width() as usize * pixels.height() as usize)?;
+            return Ok(Node {
+                bitmap: Some(pixels),
+                ..Default::default()
+            });
+        }
         let ordinary = o.is_ordinary();
         if !o.is_array() && !(ordinary && plain(o, ctx)?) {
-            let info = codec(ctx, [0.into(), o.clone().into(), ordinary.into()])?;
+            let info = {
+                let moved = self.moved.iter().any(|m| JsObject::equals(m, o));
+                let args = [0.into(), o.clone().into(), ordinary.into(), moved.into()];
+                codec(ctx, args)?
+            };
             if let Some(obj) = info.as_object() {
                 let a = JsArray::from_object(obj)?;
                 let kind = a
@@ -332,7 +365,7 @@ impl HistoryState {
         ports: &[JsObject],
         available: usize,
     ) -> JsResult<Self> {
-        Self::make(value, proto, ctx, (ports, false), available)
+        Self::make(value, proto, ctx, (ports, &[], false), available)
     }
 
     /// A copy for another script, or the same one.
@@ -340,22 +373,24 @@ impl HistoryState {
         value: &JsValue,
         proto: &JsObject,
         ctx: &mut Context,
-        ports: &[JsObject],
+        transfer: &Transferables,
         available: usize,
     ) -> JsResult<Self> {
-        Self::make(value, proto, ctx, (ports, true), available)
+        let moved = (&*transfer.others, &*transfer.canvases, true);
+        Self::make(value, proto, ctx, moved, available)
     }
 
     fn make(
         value: &JsValue,
         proto: &JsObject,
         ctx: &mut Context,
-        (ports, modules): (&[JsObject], bool),
+        (ports, moved, modules): (&[JsObject], &[JsObject], bool),
         available: usize,
     ) -> JsResult<Self> {
         let limit = available.min(MAX_DATA_BYTES);
         let mut writer = Writer {
             ports,
+            moved,
             proto,
             left: limit,
             ids: HashMap::new(),
@@ -416,6 +451,8 @@ impl HistoryState {
                 wasm::handle(module.clone())
             } else if let Some(key) = &node.key {
                 subtle::handle(key.clone(), ctx)?
+            } else if let Some(pixels) = &node.bitmap {
+                bitmap::handle(pixels.clone(), ctx).ok_or_else(illegal)?
             } else if let Some(len) = node.length {
                 let array = JsArray::new(ctx)?;
                 array.set(js_string!("length"), len, true, ctx)?;
@@ -580,8 +617,8 @@ impl HistoryState {
             if let Some(bytes) = &n.bytes {
                 return Some(json!({"bytes": BASE64.encode(bytes)}));
             }
-            // A module stays in its agent cluster, and the material of a key in its process.
-            if n.module.is_some() || n.key.is_some() {
+            // A module stays in its agent cluster, the material of a key and pixels in their process.
+            if n.module.is_some() || n.key.is_some() || n.bitmap.is_some() {
                 return None;
             }
             let mut node = serde_json::Map::new();

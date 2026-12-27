@@ -1271,7 +1271,7 @@ const img=await createImageBitmap(data,{valueOf(){order+="x";return 0}},0,1,1,{
     get resizeWidth(){order+="w";return 2},get resizeHeight(){order+="h";return 3}});
 ok(order==="xhw"&&img.width===2&&img.height===3,"single conversion");
 img.close();
-for(const [v,name] of [[.5,"RangeError"],[Infinity,"TypeError"],[2**32,"TypeError"],[20000,"QuotaExceededError"]]){
+for(const [v,name] of [[.5,"InvalidStateError"],[Infinity,"TypeError"],[2**32,"TypeError"],[20000,"InvalidStateError"]]){
     let error;
     try{await createImageBitmap(data,{resizeWidth:v})}catch(e){error=e.name}
     ok(error===name,"dimension "+v+" "+error);

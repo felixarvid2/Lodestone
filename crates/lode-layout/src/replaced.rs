@@ -517,9 +517,20 @@ pub(crate) fn used_size_in(
         cbw,
         hedges,
     );
+    let ratio = ratio_of(style, nat);
+    // The size of its content is that of the picture, for the height that is set.
+    let content = |kw: &SizeKeyword| {
+        let natural = nat.filter(|n| !n.fills)?.size.0;
+        matches!(
+            kw,
+            SizeKeyword::MinContent | SizeKeyword::MaxContent | SizeKeyword::FitContent
+        )
+        .then(|| h_spec.zip(ratio).map_or(natural, |(h, r)| finite(h * r)))
+    };
+    let limit = |kw: &SizeKeyword| stretch(kw).or_else(|| content(kw));
     let wl = (
-        stretch(&k.min_width).unwrap_or(wl.0),
-        stretch(&k.max_width).unwrap_or(wl.1),
+        limit(&k.min_width).unwrap_or(wl.0),
+        limit(&k.max_width).unwrap_or(wl.1),
     );
     let hl = size_limits(
         style,
@@ -529,7 +540,6 @@ pub(crate) fn used_size_in(
         vedges,
     );
     let clamp = |v: f32, (lo, hi): (f32, f32)| non_negative(finite(v.min(hi).max(lo)));
-    let ratio = ratio_of(style, nat);
     let (w, h) = match (w_spec, h_spec) {
         (Some(w), Some(h)) => (clamp(w, wl), clamp(h, hl)),
         (Some(w), None) => {

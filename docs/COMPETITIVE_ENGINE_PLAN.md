@@ -471,8 +471,7 @@ Stages follow the gates of section 5.1.
    caching between visits. Each tier lands with differential fuzzing against the interpreter.
 8. **WebAssembly**: an interpreter with the JavaScript API is in place (`lode-wasm`, D32). Left: a
    compiler crate under D9 (the Cranelift family is on the licence allowlist), streaming
-   compilation, threads, SIMD, and the garbage-collection proposal once it can share the JavaScript
-   heap.
+   compilation, threads, and one heap for its objects and JavaScript's.
 9. **Debugging hooks** for W14: breakpoints, stepping, heap snapshots, a sampling profiler.
 
 Exit tests: M4, TodoMVC-style applications; M7, test262 at 90 percent and the major frameworks'
