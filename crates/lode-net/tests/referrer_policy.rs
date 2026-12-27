@@ -227,6 +227,22 @@ fn the_request_policy_applies_per_hop() {
 }
 
 #[test]
+fn what_one_hop_did_not_get_the_next_does_not_get() {
+    for (policy, sent) in [(P::Default, Some("https://a.test/")), (P::SameOrigin, None)] {
+        let m = MockFetcher::new();
+        m.respond(
+            "https://b.test/1",
+            302,
+            &[("Location", "https://a.test/2")],
+            b"",
+        )
+        .respond("https://a.test/2", 200, &[], b"");
+        fetch(&m, "https://b.test/1", policy);
+        assert_eq!(referrers(&m), vec![sent.map(str::to_string); 2]);
+    }
+}
+
+#[test]
 fn a_redirect_response_policy_tightens_but_never_widens() {
     let m = MockFetcher::new();
     m.respond(

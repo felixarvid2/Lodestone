@@ -25,6 +25,10 @@
 //! `file:`) when the timer fires; a blocked target does nothing (no event, the page stays).
 //! Loop guard: after [`MAX_INSTANT_REFRESHES`] delay-0 refreshes in a row with no other navigation
 //! in between, the next one is dropped.
+//!
+//! A document in a frame has the same (see `FrameSet::take_refreshes`), but its clock starts when it
+//! has loaded, it goes through the checks of a frame navigation, a sandbox without `allow-scripts`
+//! forbids it, and it leaves no entry in the history.
 
 use std::time::{Duration, Instant};
 

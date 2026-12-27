@@ -393,6 +393,95 @@ fn a_frame_s_referrer_is_what_its_request_said() {
 }
 
 #[test]
+fn a_document_in_a_frame_refreshes_itself() {
+    let tell = "<script>console.log(location.pathname, document.referrer)</script>";
+    big_stack(|| {
+        let mock = page(
+            "<iframe src='https://a.test/meta'></iframe>
+             <iframe src='https://a.test/header'></iframe>
+             <iframe src='https://a.test/script'></iframe>
+             <iframe src='https://a.test/bad'></iframe>
+             <iframe src='https://a.test/meta?2' sandbox></iframe>",
+        );
+        let html = ("Content-Type", "text/html");
+        let meta = |to: &str| format!("<meta http-equiv=refresh content='0;url={to}'>");
+        let policy = "<meta name=referrer content=origin>";
+        for url in ["https://a.test/meta", "https://a.test/meta?2"] {
+            mock.respond(
+                url,
+                200,
+                &[html],
+                (policy.to_string() + &meta("/to/1")).as_bytes(),
+            );
+        }
+        mock.respond(
+            "https://a.test/header",
+            200,
+            &[html, ("Refresh", "0; url=to/2")],
+            b"",
+        );
+        let later = "<script>onload = () => {
+            let m = document.createElement('meta');
+            m.httpEquiv = 'refresh'; m.content = '0; url=to/3';
+            document.head.append(m) }</script>";
+        mock.respond("https://a.test/script", 200, &[html], later.as_bytes());
+        let bad = meta("javascript:console.log(`no`)");
+        mock.respond("https://a.test/bad", 200, &[html], bad.as_bytes());
+        for i in 1..4 {
+            mock.respond(
+                &format!("https://a.test/to/{i}"),
+                200,
+                &[html],
+                tell.as_bytes(),
+            );
+        }
+        let (mut v, mut events) = run(mock.clone());
+        wait_for(&mut v, &mut events, 3);
+        for _ in 0..5 {
+            v.pump(Instant::now());
+            events.extend(v.drain_events());
+        }
+        assert_eq!(errors(&events), [""; 0]);
+        assert_eq!(
+            sorted(&events),
+            [
+                "/to/1 https://a.test/",
+                "/to/2 https://a.test/header",
+                "/to/3 https://a.test/script",
+            ]
+        );
+        let first = |c: &&lode_net::FetchRequest| c.url.path() == "/to/1";
+        assert_eq!(mock.calls().iter().filter(first).count(), 1);
+    });
+}
+
+#[test]
+fn a_frame_that_refreshes_at_once_for_ever_is_stopped() {
+    big_stack(|| {
+        let mock = page("<iframe src='https://a.test/again'></iframe>");
+        let html = ("Content-Type", "text/html");
+        mock.respond("https://a.test/again", 200, &[html, ("Refresh", "0")], b"");
+        let (mut v, _) = run(mock.clone());
+        let mut quiet = 0;
+        while quiet < 20 {
+            std::thread::sleep(Duration::from_millis(1));
+            let idle = v.pump(Instant::now()).next_wakeup.is_none();
+            quiet = if idle && v.pending_subresources() == 0 {
+                quiet + 1
+            } else {
+                0
+            };
+        }
+        let loads = mock
+            .calls()
+            .iter()
+            .filter(|c| c.url.path() == "/again")
+            .count();
+        assert_eq!(loads, 21);
+    });
+}
+
+#[test]
 fn a_frame_script_change_is_rendered_and_noscript_is_not() {
     big_stack(|| {
         let frame = r#"<noscript>hidden fallback</noscript><div id=d></div><script>

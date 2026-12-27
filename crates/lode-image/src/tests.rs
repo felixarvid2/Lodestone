@@ -543,6 +543,20 @@ fn truncated_core_bmp_and_unsupported_formats_fail() {
 }
 
 #[test]
+fn the_file_size_in_a_bmp_does_not_matter() {
+    // Two pixels in a row, and two bytes of padding that `bfSize` forgets.
+    let mut bmp =
+        b"BM\x3c\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x02\0\0\0\x01\0\0\0\x01\0\x18\0".to_vec();
+    bmp.resize(54, 0);
+    bmp.extend_from_slice(&[0, 0, 255, 255, 0, 0, 0, 0]);
+    for size in [60u32, 1, 0, 62, u32::MAX] {
+        bmp[2..6].copy_from_slice(&size.to_le_bytes());
+        let image = decode(&bmp, &ImageLimits::DEFAULT).unwrap();
+        assert_eq!(image.rgba(), [255, 0, 0, 255, 0, 0, 255, 255]);
+    }
+}
+
+#[test]
 fn from_premultiplied_checks_the_length() {
     assert!(DecodedImage::from_premultiplied(2, 2, vec![0; 16]).is_some());
     assert!(DecodedImage::from_premultiplied(2, 2, vec![0; 15]).is_none());
@@ -759,7 +773,8 @@ fn bmp_rejects_bad_headers_limits_and_malformed_runs() {
         for n in 0..b.len() {
             assert!(decode(&b[..n], &caps).is_err());
         }
-        for at in [2, 10, 14, 18, 22] {
+        // Not the size of the file, at 2.
+        for at in [10, 14, 18, 22] {
             let mut bad = b.clone();
             bad[at..at + 4].copy_from_slice(&i32::MAX.to_le_bytes());
             assert!(probe(&bad, &caps).is_err());

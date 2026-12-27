@@ -11,10 +11,10 @@
 //! 4. runs [`check_request`] (scheme, bad ports, `file:`/`data:` gating, mixed content: an
 //!    `Upgrade` verdict replaces the URL, a `Block` verdict fails the fetch),
 //! 5. asks the embedder's hook, which can veto the hop ([`BlockReason::Embedder`]),
-//! 6. recomputes `Referer` from the original referrer source under the request's
-//!    `referrer_policy` ([`referrer_for_policy`]); a `Referrer-Policy` header on a redirect
-//!    response replaces the policy for the following hops, and the source of those hops is then
-//!    the referrer sent so far (so a redirect can tighten the referrer, never widen it).
+//! 6. recomputes `Referer` from the one sent so far under the request's `referrer_policy`
+//!    ([`referrer_for_policy`]), as Fetch does: a hop can tighten the referrer, never widen it.
+//!    A `Referrer-Policy` header on a redirect response replaces the policy for the following
+//!    hops.
 //!
 //! Method (Fetch Standard, "HTTP-redirect fetch"): after 301 or 302 a `POST` becomes `GET`, and
 //! after 303 every method except `GET` does; the body and its `Content-Type` are dropped with
@@ -50,8 +50,8 @@ use crate::{cors, limits};
 pub struct PolicyContext<'a> {
     /// Who causes the request (input of [`check_request`]).
     pub initiator: Initiator<'a>,
-    /// The document whose `Referer` is computed per hop. `None` keeps the request's own
-    /// `referrer` for the first request and tightens it (never widens) for later hops.
+    /// The document whose `Referer` the first request has. `None` keeps the request's own
+    /// `referrer` for it. Later hops tighten what was sent.
     pub referrer_source: Option<&'a Url>,
 }
 
@@ -274,10 +274,6 @@ pub fn fetch_with_redirects(
     let start = Instant::now();
     let deadline = start + limits.timeout;
     let destination = request.destination;
-    let mut referrer_source = policy_ctx
-        .referrer_source
-        .or(request.referrer.as_ref())
-        .cloned();
     let mut policy: ReferrerPolicy = request.referrer_policy;
     let mut req = request;
     let mut chain: Vec<Url> = Vec::new();
@@ -408,12 +404,11 @@ pub fn fetch_with_redirects(
             return Err(FetchError::Blocked(BlockReason::Embedder));
         }
         if let Some(p) = redirect_policy {
-            // Fetch: the redirect response's policy replaces the request's. The new policy
-            // applies to the referrer sent so far, not to the original source (no widening).
+            // Fetch: the redirect response's policy replaces the request's.
             policy = p;
-            referrer_source = req.referrer.clone();
         }
-        req.referrer = referrer_source
+        req.referrer = req
+            .referrer
             .as_ref()
             .and_then(|src| referrer_for_policy(src, &next, policy));
         req.referrer_policy = policy;
