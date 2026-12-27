@@ -1322,6 +1322,8 @@ documents is not consulted, by design).
   `Cookie` request header (cookies that do not fit are left out), lifetimes capped at 400 days.
   Tests: unit tests in `lode-net/src/cookies.rs`, local-socket tests in
   `lode-net/tests/cookies.rs`, `lode-shell/tests/cli.rs`.
+  `document.hasStorageAccess()` says whether a document has its cookies and storage, and
+  `requestStorageAccess()` gives none: where they are blocked it is refused (`NotAllowedError`).
 - Decompression (`HttpFetcher`): `gzip`, `deflate` and `br`, streaming, at most 4 stacked layers,
   unknown codings are an error. The decoded size counts against the body limit, so a compression
   bomb stops at the limit (read in 16 KiB chunks, never fully expanded). The brotli window is

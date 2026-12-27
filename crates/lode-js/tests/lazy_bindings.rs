@@ -2502,7 +2502,7 @@ fn the_members_of_interfaces_are_enumerable() {
                 r#"(() => {
                     const language = new Set(["AggregateError","Array","ArrayBuffer","AsyncDisposableStack",
                         "BigInt","Boolean","DataView","Date","DisposableStack","Error","EvalError",
-                        "FinalizationRegistry","Function","InternalError","Iterator","Map","Number","Object",
+                        "FinalizationRegistry","Function","Iterator","Map","Number","Object",
                         "Promise","Proxy","RangeError","ReferenceError","RegExp","Set","SharedArrayBuffer",
                         "String","SuppressedError","Symbol","SyntaxError","TypeError","URIError","WeakMap",
                         "WeakRef","WeakSet"]);

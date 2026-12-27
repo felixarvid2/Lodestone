@@ -1394,7 +1394,12 @@ fn a_frame_has_the_pages_storage_only_when_all_above_it_have_its_origin() {
             look(() => typeof indexedDB.open('x'))];
         console.log(name_, seen.join('|'));
         look(() => localStorage.setItem('from ' + name_, 1));
-        look(() => { document.cookie = 'from_' + name_ + '=1' });"#;
+        look(() => { document.cookie = 'from_' + name_ + '=1' });
+        (async () => {
+            const has = await document.hasStorageAccess();
+            const asked = await document.requestStorageAccess().then(() => 'given', e => e.name);
+            console.log('access of', name_, has, asked, await document.hasStorageAccess());
+        })();"#;
     big_stack(|| {
         let frame = |name: &str, more: &str| {
             format!("<script>const name_ = '{name}';{LOOK}</script>{more}")
@@ -1434,7 +1439,7 @@ fn a_frame_has_the_pages_storage_only_when_all_above_it_have_its_origin() {
         let own = ["own", "inner", "srcdoc", "kept"];
         let others = ["opaque", "data", "other", "back", "near"];
         let start = Instant::now();
-        while console(&events).len() < own.len() + others.len()
+        while console(&events).len() < 2 * (own.len() + others.len())
             && start.elapsed() < Duration::from_secs(20)
         {
             v.pump(Instant::now());
@@ -1463,6 +1468,13 @@ fn a_frame_has_the_pages_storage_only_when_all_above_it_have_its_origin() {
         has("other", "null|null||false|object");
         has("back", "null|null||false|object");
         has("near", "null|null|n=4|true|object");
+        // A frame without its cookies is told so, and asking for them does not give them.
+        for name in own.iter().chain(&["near"]) {
+            has("access of", &format!("{name} true given true"));
+        }
+        for name in ["opaque", "data", "other", "back"] {
+            has("access of", &format!("{name} false NotAllowedError false"));
+        }
         for own in own {
             assert!(page.contains(&format!("from {own}")) && page.contains(&format!("from_{own}")));
         }
