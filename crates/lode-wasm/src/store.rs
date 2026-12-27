@@ -1,9 +1,11 @@
 //! What instances are made of, by index.
-use std::{cell::RefCell, collections::HashMap, fmt, sync::Arc};
+use std::{cell::RefCell, fmt, sync::Arc};
 
 use crate::{
     Trap,
-    module::{Const, ExternType, FuncType, GlobalType, Limits, Module, TableType, Target, ValType},
+    heap::{Data, Env, Heap, Pin, Reference},
+    module::{Const, ExternType, GlobalType, Limits, Module, TableType, Target},
+    types::{FuncType, HeapType, RefType, Types, ValType},
 };
 
 /// The size of a page of memory.
@@ -32,6 +34,7 @@ pub enum Extern {
     Table(u32),
     Memory(u32),
     Global(u32),
+    Tag(u32),
 }
 
 /// Why a module could not be instantiated.
@@ -56,6 +59,12 @@ impl fmt::Display for InstantiateError {
 }
 
 impl std::error::Error for InstantiateError {}
+
+impl From<Trap> for InstantiateError {
+    fn from(trap: Trap) -> Self {
+        Self::Trap(trap)
+    }
+}
 
 #[derive(Debug)]
 pub(crate) enum FuncKind {
@@ -125,6 +134,7 @@ pub(crate) struct Instance {
     /// The first memory.
     pub memory: Option<u32>,
     pub globals: Box<[u32]>,
+    pub tags: Box<[u32]>,
     pub elements: RefCell<Vec<Box<[u64]>>>,
     pub dropped_data: RefCell<Vec<bool>>,
 }
@@ -132,8 +142,10 @@ pub(crate) struct Instance {
 /// Every function, table, memory and global of a number of instances that can use each other's.
 #[derive(Debug)]
 pub struct Store {
-    type_ids: HashMap<FuncType, u32>,
-    types: Vec<FuncType>,
+    pub(crate) types: Types,
+    pub(crate) heap: Heap,
+    /// The type of each tag.
+    pub(crate) tags: Vec<u32>,
     pub(crate) funcs: Vec<Func>,
     pub(crate) tables: Vec<Table>,
     pub(crate) memories: Vec<Memory>,
@@ -153,8 +165,9 @@ impl Store {
     /// A store whose memories hold at most `memory` bytes together.
     pub fn new(memory: usize) -> Self {
         Self {
-            type_ids: HashMap::new(),
-            types: Vec::new(),
+            types: Types::default(),
+            heap: Heap::default(),
+            tags: Vec::new(),
             funcs: Vec::new(),
             tables: Vec::new(),
             memories: Vec::new(),
@@ -168,19 +181,23 @@ impl Store {
         }
     }
 
-    fn type_id(&mut self, ty: &FuncType) -> u32 {
-        if let Some(&id) = self.type_ids.get(ty) {
-            return id;
-        }
-        let id = self.types.len() as u32;
-        self.types.push(ty.clone());
-        self.type_ids.insert(ty.clone(), id);
-        id
+    /// The number of a function type, whose own types are the store's. No supertype has it.
+    pub fn type_id(&mut self, ty: &FuncType) -> u32 {
+        self.types.add_func(ty)
     }
 
-    /// A function of the host, which [`Host::call`] gets as `id`.
-    pub fn host_func(&mut self, ty: &FuncType, id: u32) -> u32 {
-        let ty = self.type_id(ty);
+    /// The numbers in this store of the types of a module.
+    pub fn types_of(&mut self, module: &Module) -> Box<[u32]> {
+        self.types.add(&module.types, &module.groups)
+    }
+
+    /// The function type with this number.
+    pub fn type_at(&self, id: u32) -> &FuncType {
+        self.types.get(id).func()
+    }
+
+    /// A function of the host of the type `ty`, which [`Host::call`] gets as `id`.
+    pub fn host_func(&mut self, ty: u32, id: u32) -> u32 {
         self.funcs.push(Func {
             ty,
             kind: FuncKind::Host(id),
@@ -188,8 +205,71 @@ impl Store {
         self.funcs.len() as u32 - 1
     }
 
+    /// A tag for exceptions that hold values of the parameters of the function type `ty`.
+    pub fn new_tag(&mut self, ty: u32) -> u32 {
+        self.tags.push(ty);
+        self.tags.len() as u32 - 1
+    }
+
+    pub fn tag_type(&self, tag: u32) -> &FuncType {
+        self.type_at(self.tags[tag as usize])
+    }
+
+    /// An exception, for [`Trap::Exception`].
+    pub fn new_exception(&mut self, tag: u32, values: &[u64]) -> Result<u64, Trap> {
+        self.heap.add(tag, Data::Exception(values.into()))
+    }
+
+    /// The tag and the values of an exception.
+    pub fn exception(&self, value: u64) -> Option<(u32, &[u64])> {
+        self.heap.exception(value)
+    }
+
+    /// The bytes of the elements of an array, side by side; `None` for another reference.
+    pub fn array_bytes(&mut self, value: u64) -> Option<&mut [u8]> {
+        let (bytes, _) = self.heap.array(value).ok()?;
+        Some(bytes)
+    }
+
+    /// Keeps the object that `value` refers to while the pin or a copy of it exists.
+    pub fn pin(&mut self, value: u64) -> Pin {
+        self.heap.pin(value)
+    }
+
+    /// Which of `func`, `extern`, `exn` and `any` a type belongs to.
+    pub fn family(&self, heap: HeapType) -> HeapType {
+        match heap {
+            HeapType::Func | HeapType::NoFunc => HeapType::Func,
+            HeapType::Extern | HeapType::NoExtern => HeapType::Extern,
+            HeapType::Exn | HeapType::NoExn => HeapType::Exn,
+            HeapType::Defined(id) if self.types.is_func(id) => HeapType::Func,
+            _ => HeapType::Any,
+        }
+    }
+
+    /// Whether a reference is of a type, when it is one of the same family.
+    pub fn is(&self, value: u64, ty: RefType) -> bool {
+        let env = Env {
+            types: &self.types,
+            funcs: &self.funcs,
+            ids: &[],
+            instance: None,
+        };
+        env.is(&self.heap, value, ty)
+    }
+
+    /// Frees objects that nothing refers to, if there are many. The stack holds the registers of
+    /// the functions that wait for the host.
+    fn collect(&mut self) {
+        if self.heap.is_full() {
+            let stack = self.stack[..self.top.min(self.stack.len())].iter().copied();
+            let roots = stack.chain(roots(&self.tables, &self.globals, &self.instances));
+            self.heap.collect(&self.types, roots);
+        }
+    }
+
     pub fn func_type(&self, func: u32) -> &FuncType {
-        &self.types[self.funcs[func as usize].ty as usize]
+        self.types.get(self.funcs[func as usize].ty).func()
     }
 
     /// What the host knows its own function as; `None` for one of a module.
@@ -298,36 +378,31 @@ impl Store {
         &mut self.globals[global as usize]
     }
 
-    /// Every `externref` in a table, a global or an element segment. The segments' `funcref`s are
-    /// among them, so some may be for a number that is no `externref` anywhere.
-    pub fn extern_refs(&self) -> impl Iterator<Item = u64> + '_ {
-        let segments = self.instances.iter().flat_map(|instance| {
-            let elements = instance.elements.borrow();
-            let values: Vec<u64> = elements.iter().flatten().copied().collect();
-            values
-        });
-        let tables = self
-            .tables
-            .iter()
-            .filter(|t| t.element == ValType::ExternRef)
-            .flat_map(|t| t.elements.iter().copied());
-        let globals = self
-            .globals
-            .iter()
-            .filter(|g| g.ty.value == ValType::ExternRef)
-            .map(|g| g.value);
-        tables.chain(globals).chain(segments)
+    /// The numbers of what the host has given that is still kept here, and maybe of some that is
+    /// not. No function runs.
+    pub fn host_refs(&mut self) -> Vec<u32> {
+        let all = || roots(&self.tables, &self.globals, &self.instances);
+        self.heap.collect(&self.types, all());
+        let host = |value| match Reference::of(value) {
+            Reference::Host(id) => Some(id),
+            _ => None,
+        };
+        all()
+            .chain(self.heap.host_refs())
+            .filter_map(host)
+            .collect()
     }
 
     /// Checks one import against what a module asks for.
-    fn fits(&self, module: &Module, wanted: &ExternType, given: Extern) -> bool {
+    fn fits(&self, ids: &[u32], wanted: &ExternType, given: Extern) -> bool {
         match (wanted, given) {
             (ExternType::Func(ty), Extern::Func(f)) => {
-                module.types[*ty as usize] == *self.func_type(f)
+                let has = self.funcs[f as usize].ty;
+                self.types.is_sub(has, ids[*ty as usize])
             }
             (ExternType::Table(ty), Extern::Table(t)) => {
                 let has = self.table_type(t);
-                has.element == ty.element && within(has.limits, ty.limits)
+                has.element == ty.element.resolve(ids) && within(has.limits, ty.limits)
             }
             (ExternType::Memory(limits), Extern::Memory(m)) => {
                 let memory = &self.memories[m as usize];
@@ -338,7 +413,12 @@ impl Store {
                 };
                 within(has, *limits)
             }
-            (ExternType::Global(ty), Extern::Global(g)) => self.globals[g as usize].ty == *ty,
+            (ExternType::Global(ty), Extern::Global(g)) => {
+                let (has, wanted) = (self.globals[g as usize].ty, ty.value.resolve(ids));
+                has.mutable == ty.mutable
+                    && (has.value == wanted || !ty.mutable && self.types.fits(has.value, wanted))
+            }
+            (ExternType::Tag(ty), Extern::Tag(t)) => self.tags[t as usize] == ids[*ty as usize],
             _ => false,
         }
     }
@@ -356,13 +436,15 @@ impl Store {
                 import.module, import.name
             ))
         };
-        let (mut funcs, mut tables, mut memories, mut globals) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        self.collect();
+        let types = self.types_of(module);
+        let (mut funcs, mut tables, mut memories, mut globals, mut tags) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (i, import) in module.imports.iter().enumerate() {
             let given = *imports
                 .get(i)
                 .ok_or_else(|| missing(import, "unknown import"))?;
-            if !self.fits(module, &import.ty, given) {
+            if !self.fits(&types, &import.ty, given) {
                 return Err(missing(import, "incompatible import type"));
             }
             match given {
@@ -370,6 +452,7 @@ impl Store {
                 Extern::Table(x) => tables.push(x),
                 Extern::Memory(x) => memories.push(x),
                 Extern::Global(x) => globals.push(x),
+                Extern::Tag(x) => tags.push(x),
             }
         }
         if self.funcs.len() + module.bodies.len() > MAX_ENTITIES
@@ -378,7 +461,9 @@ impl Store {
         {
             return Err(InstantiateError::Limit);
         }
-        let types: Box<[u32]> = module.types.iter().map(|ty| self.type_id(ty)).collect();
+        for ty in &module.tags[tags.len()..] {
+            tags.push(self.new_tag(types[*ty as usize]));
+        }
         let id = self.instances.len() as u32;
         for (index, ty) in module.funcs[module.imported_funcs..].iter().enumerate() {
             funcs.push(self.funcs.len() as u32);
@@ -392,28 +477,35 @@ impl Store {
             });
         }
         for (ty, init) in &module.globals[globals.len()..] {
-            let value = self.evaluate(init, &funcs, &globals);
-            globals.push(self.new_global(*ty, value));
+            let value = self.evaluate(init, &types, &funcs, &globals)?;
+            let ty = GlobalType {
+                value: ty.value.resolve(&types),
+                ..*ty
+            };
+            globals.push(self.new_global(ty, value));
         }
         for (ty, init) in &module.tables[tables.len()..] {
-            let value = init
-                .as_ref()
-                .map_or(0, |init| self.evaluate(init, &funcs, &globals) as u64);
-            tables.push(self.new_table(*ty, value).ok_or(InstantiateError::Limit)?);
+            let value = match init {
+                Some(init) => self.evaluate(init, &types, &funcs, &globals)? as u64,
+                None => 0,
+            };
+            let ty = TableType {
+                element: ty.element.resolve(&types),
+                ..*ty
+            };
+            tables.push(self.new_table(ty, value).ok_or(InstantiateError::Limit)?);
         }
         for limits in &module.memories[memories.len()..] {
             memories.push(self.new_memory(*limits).ok_or(InstantiateError::Limit)?);
         }
-        let elements = module
-            .elements
-            .iter()
-            .map(|segment| {
-                let items = segment.items.iter();
-                items
-                    .map(|item| self.evaluate(item, &funcs, &globals) as u64)
-                    .collect()
-            })
-            .collect();
+        let mut elements = Vec::with_capacity(module.elements.len());
+        for segment in &module.elements {
+            let mut values = Vec::with_capacity(segment.items.len());
+            for item in &segment.items {
+                values.push(self.evaluate(item, &types, &funcs, &globals)? as u64);
+            }
+            elements.push(values.into());
+        }
         self.instances.push(Instance {
             module: module.clone(),
             types,
@@ -422,10 +514,11 @@ impl Store {
             memory: memories.first().copied(),
             memories: memories.into(),
             globals: globals.into(),
+            tags: tags.into(),
             elements: RefCell::new(elements),
             dropped_data: RefCell::new(vec![false; module.data.len()]),
         });
-        self.fill(id).map_err(InstantiateError::Trap)?;
+        self.fill(id)?;
         Ok(id)
     }
 
@@ -433,9 +526,17 @@ impl Store {
     fn fill(&mut self, id: u32) -> Result<(), Trap> {
         let instance = &self.instances[id as usize];
         let module = instance.module.clone();
+        // The offsets are calculated by themselves, as that needs the whole store.
+        let (types, funcs) = (instance.types.clone(), instance.funcs.clone());
+        let globals = instance.globals.clone();
+        let offset = |store: &mut Self, target: &Target| match target {
+            Target::Active(_, offset) => store.evaluate(offset, &types, &funcs, &globals),
+            _ => Ok(0),
+        };
         for (i, segment) in module.elements.iter().enumerate() {
-            if let Target::Active(table, offset) = &segment.target {
-                let to = self.evaluate(offset, &instance.funcs, &instance.globals) as u64;
+            let to = offset(self, &segment.target)? as u64;
+            let instance = &self.instances[id as usize];
+            if let Target::Active(table, _) = &segment.target {
                 let elements = instance.elements.borrow();
                 let n = elements[i].len() as u64;
                 let table = instance.tables[*table as usize] as usize;
@@ -447,8 +548,9 @@ impl Store {
             }
         }
         for (i, segment) in module.data.iter().enumerate() {
-            if let Target::Active(memory, offset) = &segment.target {
-                let to = self.evaluate(offset, &instance.funcs, &instance.globals) as u64;
+            let to = offset(self, &segment.target)? as u64;
+            let instance = &self.instances[id as usize];
+            if let Target::Active(memory, _) = &segment.target {
                 let from = &module.bytes[segment.bytes.clone()];
                 let memory = instance.memories[*memory as usize] as usize;
                 let memory = &mut self.memories[memory].bytes;
@@ -459,33 +561,60 @@ impl Store {
         Ok(())
     }
 
-    fn evaluate(&self, expr: &[Const], funcs: &[u32], globals: &[u32]) -> u128 {
-        let mut stack = Vec::new();
+    /// The value of a constant expression, the low half first of a vector.
+    fn evaluate(
+        &mut self,
+        expr: &[Const],
+        ids: &[u32],
+        funcs: &[u32],
+        globals: &[u32],
+    ) -> Result<u128, Trap> {
+        if let [Const::Func(f)] = expr {
+            return Ok(u128::from(funcs[*f as usize]) + 1);
+        }
+        let mut stack: Vec<u64> = Vec::new();
         for op in expr {
-            let value = match *op {
-                Const::Value(v) => u128::from(v),
-                Const::Vector(v) => v,
+            match *op {
+                Const::Value(v) => stack.push(v),
+                Const::Vector(v) => stack.extend([v as u64, (v >> 64) as u64]),
                 Const::Global(g) => {
                     let global = &self.globals[globals[g as usize] as usize];
-                    u128::from(global.value) | u128::from(global.high) << 64
+                    stack.push(global.value);
+                    if global.ty.value == ValType::V128 {
+                        stack.push(global.high);
+                    }
                 }
-                Const::Func(f) => u128::from(funcs[f as usize]) + 1,
+                Const::Func(f) => stack.push(u64::from(funcs[f as usize]) + 1),
+                Const::Heap(op, n) => {
+                    let at = stack.len() - n as usize;
+                    // The result may need more than the operands.
+                    stack.resize(at + (n as usize).max(2), 0);
+                    let env = Env {
+                        types: &self.types,
+                        funcs: &self.funcs,
+                        ids,
+                        instance: None,
+                    };
+                    op.run(&env, &mut self.heap, &mut stack[at..])?;
+                    stack.truncate(at + 1);
+                }
                 _ => {
-                    let b = stack.pop().unwrap_or(0) as u64;
-                    let a = stack.pop().unwrap_or(0) as u64;
-                    u128::from(match op {
+                    let b = stack.pop().unwrap_or(0);
+                    let a = stack.pop().unwrap_or(0);
+                    stack.push(match op {
                         Const::Add32 => u64::from((a as u32).wrapping_add(b as u32)),
                         Const::Sub32 => u64::from((a as u32).wrapping_sub(b as u32)),
                         Const::Mul32 => u64::from((a as u32).wrapping_mul(b as u32)),
                         Const::Add64 => a.wrapping_add(b),
                         Const::Sub64 => a.wrapping_sub(b),
                         _ => a.wrapping_mul(b),
-                    })
+                    });
                 }
-            };
-            stack.push(value);
+            }
         }
-        stack.pop().unwrap_or(0)
+        let high = stack.get(1).copied().unwrap_or(0);
+        let low = stack.first().copied().unwrap_or(0);
+        Ok(u128::from(low) | u128::from(high) << 64)
     }
 
     /// The function to call once when the instance is made.
@@ -504,8 +633,33 @@ impl Store {
             ExternType::Table(_) => Extern::Table(instance.tables[at]),
             ExternType::Memory(_) => Extern::Memory(instance.memories[at]),
             ExternType::Global(_) => Extern::Global(instance.globals[at]),
+            ExternType::Tag(_) => Extern::Tag(instance.tags[at]),
         }
     }
+}
+
+/// The registers outside of functions that may hold a reference to an object.
+pub(crate) fn roots<'a>(
+    tables: &'a [Table],
+    globals: &'a [Global],
+    instances: &'a [Instance],
+) -> impl Iterator<Item = u64> + 'a {
+    // A `funcref` is a number too, and there are many.
+    let other = |ty: ValType| match ty {
+        ValType::Ref(ty) => !matches!(ty.heap, HeapType::Func | HeapType::NoFunc),
+        _ => false,
+    };
+    let tables = tables.iter().filter(move |t| other(t.element));
+    let globals = globals.iter().filter(move |g| other(g.ty.value));
+    let segments = instances.iter().flat_map(|instance| {
+        let elements = instance.elements.borrow();
+        let values: Vec<u64> = elements.iter().flatten().copied().collect();
+        values
+    });
+    tables
+        .flat_map(|t| t.elements.iter().copied())
+        .chain(globals.map(|g| g.value))
+        .chain(segments)
 }
 
 /// Whether something of size `has` can be imported as `wanted`.

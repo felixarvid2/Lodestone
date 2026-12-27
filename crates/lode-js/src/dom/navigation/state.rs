@@ -105,7 +105,7 @@ struct Graph {
 #[derive(Debug, Default)]
 struct Node {
     bytes: Option<Vec<u8>>,
-    module: Option<Arc<lode_wasm::Module>>,
+    module: Option<Arc<wasm::Compiled>>,
     /// What the handle of a `CryptoKey` holds. The object itself is a node with that name as kind.
     key: Option<Arc<subtle::Held>>,
     /// The pixels of an `ImageBitmap`, likewise.

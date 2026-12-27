@@ -246,7 +246,7 @@ macro_rules! vectors {
                 (I8x16SubSatS, [i8; 16], |a, b| zip(a, b, i8::saturating_sub)),
                 (I8x16AddSatU, [u8; 16], |a, b| zip(a, b, u8::saturating_add)),
                 (I8x16SubSatU, [u8; 16], |a, b| zip(a, b, u8::saturating_sub)),
-                (I8x16AvgrU, [u8; 16], |a, b| zip(a, b, |a, b| ((u16::from(a) + u16::from(b) + 1) / 2) as u8)),
+                (I8x16AvgrU, [u8; 16], |a, b| zip(a, b, |a, b| (u16::from(a) + u16::from(b)).div_ceil(2) as u8)),
                 (I8x16MinS, [i8; 16], |a, b| zip(a, b, |a, b| a.min(b))),
                 (I8x16MaxS, [i8; 16], |a, b| zip(a, b, |a, b| a.max(b))),
                 (I8x16MinU, [u8; 16], |a, b| zip(a, b, |a, b| a.min(b))),
@@ -268,7 +268,7 @@ macro_rules! vectors {
                 (I16x8SubSatS, [i16; 8], |a, b| zip(a, b, i16::saturating_sub)),
                 (I16x8AddSatU, [u16; 8], |a, b| zip(a, b, u16::saturating_add)),
                 (I16x8SubSatU, [u16; 8], |a, b| zip(a, b, u16::saturating_sub)),
-                (I16x8AvgrU, [u16; 8], |a, b| zip(a, b, |a, b| ((u32::from(a) + u32::from(b) + 1) / 2) as u16)),
+                (I16x8AvgrU, [u16; 8], |a, b| zip(a, b, |a, b| (u32::from(a) + u32::from(b)).div_ceil(2) as u16)),
                 (I16x8MinS, [i16; 8], |a, b| zip(a, b, |a, b| a.min(b))),
                 (I16x8MaxS, [i16; 8], |a, b| zip(a, b, |a, b| a.max(b))),
                 (I16x8MinU, [u16; 8], |a, b| zip(a, b, |a, b| a.min(b))),
@@ -529,6 +529,7 @@ macro_rules! define {
         pub(crate) enum Ter { $($ter,)* }
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         #[repr(u8)]
+        #[allow(clippy::enum_variant_names)]
         pub(crate) enum Lane { $($extract,)* $($replace,)* }
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         #[repr(u8)]

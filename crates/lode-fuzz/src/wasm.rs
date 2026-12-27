@@ -32,8 +32,8 @@ pub fn fuzz_wasm(data: &[u8]) {
         relaxed_simd_enabled: true,
         threads_enabled: false,
         tail_call_enabled: true,
-        exceptions_enabled: false,
-        gc_enabled: false,
+        exceptions_enabled: true,
+        gc_enabled: true,
         memory64_enabled: true,
         max_memories: 3,
         max_memory64_bytes: 1 << 22,
@@ -80,6 +80,9 @@ fn run(bytes: &[u8]) {
             continue;
         };
         let params = store.func_type(func).params.clone();
+        if !params.iter().all(|ty| ty.has_default()) {
+            continue;
+        }
         for value in [0, 3, u64::MAX] {
             // A reference must be one that the store gave: null here.
             let args: Vec<u64> = params

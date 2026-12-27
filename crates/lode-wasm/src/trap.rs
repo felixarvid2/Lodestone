@@ -21,6 +21,19 @@ pub enum Trap {
     Host,
     /// The function is too large for this engine.
     TooLarge,
+    /// There is no memory for an object.
+    OutOfMemory,
+    ArrayOutOfBounds,
+    NullReference,
+    NullFunction,
+    NullStruct,
+    NullArray,
+    NullI31,
+    NullException,
+    CastFailure,
+    /// An exception that nothing has caught yet, by its reference. A function of the host fails
+    /// with it to throw what [`Store::new_exception`](crate::Store::new_exception) made.
+    Exception(u64),
 }
 
 impl fmt::Display for Trap {
@@ -39,6 +52,16 @@ impl fmt::Display for Trap {
             Self::Interrupted => "interrupted",
             Self::Host => "host function failed",
             Self::TooLarge => "function too large",
+            Self::OutOfMemory => "allocation size too large",
+            Self::ArrayOutOfBounds => "out of bounds array access",
+            Self::NullReference => "null reference",
+            Self::NullFunction => "null function reference",
+            Self::NullStruct => "null structure reference",
+            Self::NullArray => "null array reference",
+            Self::NullI31 => "null i31 reference",
+            Self::NullException => "null exception reference",
+            Self::CastFailure => "cast failure",
+            Self::Exception(_) => "uncaught exception",
         })
     }
 }

@@ -4,8 +4,10 @@
 //! on the WebAssembly stack. An [`Op`] names the registers it reads and writes, so the many
 //! `local.get` and `local.set` instructions mostly disappear in translation.
 use crate::{
+    heap::HeapOp,
     simd::{Bin, Lane, Load, Part, Ter, Un},
     trap::Trap,
+    types::RefType,
 };
 
 /// A register of the running function.
@@ -370,6 +372,18 @@ macro_rules! define {
             /// ordinary one, and what follows returns.
             TailCall { at: Reg, f: u32 },
             TailCallIndirect { i: Reg, at: Reg, table: Reg, ty: u32 },
+            /// Calls the function register `i` refers to.
+            CallRef { i: Reg, at: Reg },
+            TailCallRef { i: Reg, at: Reg },
+            /// Throws an exception of the tag, with the values from `at` on.
+            Throw { at: Reg, tag: u32 },
+            ThrowRef { a: Reg },
+            /// Traps if the reference is null.
+            NonNull { a: Reg },
+            /// Whether a reference is of the type at `i` in [`Code::casts`].
+            Is { d: Reg, a: Reg, i: u32 },
+            /// The operation at `i` in [`Code::heap`], on the registers from `at` on.
+            Heap { at: Reg, i: u32 },
             /// The access after it is to another memory than the first, or by a 64-bit address:
             /// [`Code::far`] has the memory and the offset.
             Far { i: u32 },
@@ -516,12 +530,39 @@ pub(crate) struct Far {
     pub wide: bool,
 }
 
+/// Where exceptions from some operations of a function go.
+#[derive(Clone, Debug)]
+pub(crate) struct Handler {
+    /// The operations, the last one not included.
+    pub from: u32,
+    pub to: u32,
+    /// How many blocks are around those operations.
+    pub level: u32,
+    pub catches: Vec<Catch>,
+    /// Only handlers of at most this level come next, when no clause catches.
+    pub delegate: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Catch {
+    /// The tag among those of the module, or any.
+    pub tag: Option<u32>,
+    /// The first register for the exception's values, and that for the exception itself.
+    pub at: Option<Reg>,
+    pub exception: Option<Reg>,
+    pub pc: u32,
+}
+
 /// A translated function.
 #[derive(Debug, Default)]
 pub(crate) struct Code {
     pub ops: Box<[Op]>,
     pub wide: Box<[u64]>,
     pub far: Box<[Far]>,
+    pub casts: Box<[RefType]>,
+    pub heap: Box<[HeapOp]>,
+    /// Inner ones before those around them.
+    pub handlers: Box<[Handler]>,
     /// The registers from `params` to `locals` are zero at the start.
     pub params: u32,
     pub locals: u32,

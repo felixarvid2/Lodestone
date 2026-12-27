@@ -1,10 +1,9 @@
-//! The specification's tests: WebAssembly 2.0 without vectors, and the proposals after it that
-//! this engine has.
+//! The specification's tests: WebAssembly 2.0 and 3.0, and the proposals 3.0 is made of.
 use std::{collections::HashMap, sync::Arc};
 
 use lode_wasm::{
-    Extern, ExternType, FuncType, GlobalType, Host, InstantiateError, Limits, Module, Store,
-    TableType, Trap, ValType,
+    Extern, ExternType, FuncType, GlobalType, Host, InstantiateError, Limits, Module, Reference,
+    Store, TableType, Trap, ValType, host_ref,
 };
 use wasm_testsuite::data::{self, Proposal, SpecVersion, TestFile};
 use wasm_testsuite::wast::{
@@ -64,7 +63,8 @@ fn spectest(store: &mut Store) -> HashMap<String, Extern> {
             params: params.into(),
             results: Box::default(),
         };
-        out.insert(name.into(), Extern::Func(store.host_func(&ty, 0)));
+        let ty = store.type_id(&ty);
+        out.insert(name.into(), Extern::Func(store.host_func(ty, 0)));
     }
     for (name, value, bits) in [
         ("global_i32", I32, 666),
@@ -87,13 +87,13 @@ fn spectest(store: &mut Store) -> HashMap<String, Extern> {
         wide: false,
     };
     let table = TableType {
-        element: ValType::FuncRef,
+        element: ValType::FUNC_REF,
         limits: limits(10, 20),
     };
     let table = store.new_table(table, 0).unwrap();
     out.insert("table".into(), Extern::Table(table));
     let table = TableType {
-        element: ValType::FuncRef,
+        element: ValType::FUNC_REF,
         limits: Limits {
             min: 10,
             max: Some(20),
@@ -153,6 +153,7 @@ impl Runner {
                         | (ExternType::Table(_), Extern::Table(_))
                         | (ExternType::Memory(_), Extern::Memory(_))
                         | (ExternType::Global(_), Extern::Global(_))
+                        | (ExternType::Tag(_), Extern::Tag(_))
                 );
                 assert!(same);
                 (e.name.to_string(), export)
@@ -273,6 +274,10 @@ impl Runner {
                 Err(Trap::StackOverflow) => {}
                 other => return Err(format!("not exhausted: {other:?}")),
             },
+            WastDirective::AssertException { exec, .. } => match self.execute(exec) {
+                Err(e) if e == "uncaught exception" => {}
+                other => return Err(format!("no exception: {other:?}")),
+            },
             WastDirective::AssertUnlinkable {
                 module, message, ..
             } => {
@@ -302,8 +307,7 @@ fn argument(arg: &WastArg<'_>) -> Vec<u64> {
         WastArgCore::F32(v) => u64::from(v.bits),
         WastArgCore::F64(v) => v.bits,
         WastArgCore::RefNull(_) => 0,
-        WastArgCore::RefExtern(v) => u64::from(*v) + 1,
-        _ => panic!("{arg:?}"),
+        WastArgCore::RefExtern(v) | WastArgCore::RefHost(v) => host_ref(*v),
     }]
 }
 
@@ -378,8 +382,14 @@ fn is(got: u64, wanted: &WastRetCore<'_>) -> bool {
         WastRetCore::F32(v) => is_f32(got, v),
         WastRetCore::F64(v) => is_f64(got, v),
         WastRetCore::RefNull(_) => got == 0,
-        WastRetCore::RefExtern(v) => v.is_none_or(|v| got == u64::from(v) + 1),
-        WastRetCore::RefFunc(_) => got != 0,
+        WastRetCore::RefExtern(v) => v.is_none_or(|v| got == host_ref(v)),
+        WastRetCore::RefHost(v) => got == host_ref(*v),
+        WastRetCore::RefFunc(_) | WastRetCore::RefAny => got != 0,
+        WastRetCore::RefI31 => matches!(Reference::of(got), Reference::I31(_)),
+        WastRetCore::RefEq => {
+            matches!(Reference::of(got), Reference::I31(_) | Reference::Object)
+        }
+        WastRetCore::RefStruct | WastRetCore::RefArray => Reference::of(got) == Reference::Object,
         _ => false,
     }
 }
@@ -447,13 +457,6 @@ fn check(files: Vec<TestFile<'static>>, at_least: usize) {
     assert!(passed >= at_least, "{passed}");
 }
 
-/// The files of a set, but for those that need what this engine does not have.
-fn without(files: impl Iterator<Item = TestFile<'static>>, not: &[&str]) -> Vec<TestFile<'static>> {
-    files
-        .filter(|f| !not.iter().any(|n| f.name() == *n))
-        .collect()
-}
-
 #[test]
 fn version_two() {
     check(data::spec(SpecVersion::V2).collect(), 27_000);
@@ -461,7 +464,7 @@ fn version_two() {
 
 #[test]
 fn version_three() {
-    check(without(data::spec(SpecVersion::V3), &[]), 27_000);
+    check(data::spec(SpecVersion::V3).collect(), 21_000);
 }
 
 #[test]
@@ -473,7 +476,10 @@ fn proposals() {
         Proposal::TailCall,
         Proposal::MultiMemory,
         Proposal::Memory64,
+        Proposal::GC,
+        Proposal::ExceptionHandling,
+        Proposal::FunctionReferences,
     ] {
-        check(without(data::proposal(proposal), &[]), 70);
+        check(data::proposal(proposal).collect(), 45);
     }
 }

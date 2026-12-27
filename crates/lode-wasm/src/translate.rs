@@ -7,9 +7,11 @@
 use wasmparser::{BlockType, FunctionBody, Operator};
 
 use crate::{
-    code::{Code, Far, Op, Reg, operations},
-    module::{Error, FuncType, Module, ValType, slots},
+    code::{Catch, Code, Far, Handler, Op, Reg, operations},
+    heap::HeapOp,
+    module::{Error, Module, heap_op, heap_store},
     simd::{Bin, Lane, Load, Part, Ter, Un, vectors},
+    types::{FuncType, HeapType, RefType, ValType, slots},
 };
 
 /// Where a value on the stack is.
@@ -29,6 +31,10 @@ enum Kind {
     Loop,
     If,
     Else,
+    /// `try_table`, or the body of `try`.
+    Try,
+    /// What follows a `catch`: the exception is in the register at the block's height.
+    Catch,
 }
 
 struct Frame<'a> {
@@ -43,6 +49,10 @@ struct Frame<'a> {
     exits: Vec<u32>,
     /// The branch an `if` takes to its `else`.
     other: Option<u32>,
+    /// The clauses of a `try_table`.
+    clauses: Vec<wasmparser::Catch>,
+    /// The place of the handler of a `try` whose body has ended.
+    handler: Option<usize>,
 }
 
 impl Frame<'_> {
@@ -64,6 +74,9 @@ struct Translator<'a> {
     ops: Vec<Op>,
     wide: Vec<u64>,
     far: Vec<Far>,
+    casts: Vec<RefType>,
+    heap: Vec<HeapOp>,
+    handlers: Vec<Handler>,
     stack: Vec<Place>,
     /// Below this the stack holds `Own` places only.
     settled: usize,
@@ -107,6 +120,9 @@ pub(crate) fn function<'a>(
         ops: Vec::new(),
         wide: Vec::new(),
         far: Vec::new(),
+        casts: Vec::new(),
+        heap: Vec::new(),
+        handlers: Vec::new(),
         stack: Vec::new(),
         settled: 0,
         frames: vec![Frame {
@@ -117,6 +133,8 @@ pub(crate) fn function<'a>(
             start: 0,
             exits: Vec::new(),
             other: None,
+            clauses: Vec::new(),
+            handler: None,
         }],
         map,
         locals,
@@ -136,6 +154,9 @@ pub(crate) fn function<'a>(
         ops: t.ops.into(),
         wide: t.wide.into(),
         far: t.far.into(),
+        casts: t.casts.into(),
+        heap: t.heap.into(),
+        handlers: t.handlers.into(),
         params: params as u32,
         locals: t.locals as u32,
         registers: registers as u32,
@@ -592,7 +613,7 @@ impl<'a> Translator<'a> {
             // Any other takes one register.
             BlockType::Type(_) => (&[], &[ValType::I64]),
             BlockType::FuncType(i) => {
-                let ty = &self.module.types[i as usize];
+                let ty = self.module.type_at(i);
                 (&ty.params, &ty.results)
             }
         }
@@ -608,6 +629,8 @@ impl<'a> Translator<'a> {
             start: self.here(),
             exits: Vec::new(),
             other,
+            clauses: Vec::new(),
+            handler: None,
         });
         self.fresh = false;
     }
@@ -763,12 +786,18 @@ impl<'a> Translator<'a> {
             self.frames.pop();
             return;
         }
-        if reachable {
+        if reachable && self.frames[self.frames.len() - 1].kind == Kind::Catch {
+            // The results move down to where the exception is.
+            self.jump(0);
+        } else if reachable {
             self.settle();
         }
-        let Some(frame) = self.frames.pop() else {
+        let Some(mut frame) = self.frames.pop() else {
             return;
         };
+        if !frame.clauses.is_empty() {
+            self.clauses(&mut frame, reachable);
+        }
         for at in frame.exits.into_iter().chain(frame.other) {
             self.patch(at);
         }
@@ -778,9 +807,24 @@ impl<'a> Translator<'a> {
     fn operator(&mut self, op: Operator<'_>) -> Result<(), Error> {
         if let Some(depth) = self.skipping {
             match op {
-                Operator::Block { .. } | Operator::Loop { .. } | Operator::If { .. } => {
-                    self.skipping = Some(depth + 1);
+                Operator::Block { .. }
+                | Operator::Loop { .. }
+                | Operator::If { .. }
+                | Operator::Try { .. }
+                | Operator::TryTable { .. } => self.skipping = Some(depth + 1),
+                Operator::Catch { tag_index } if depth == 0 => {
+                    self.skipping = None;
+                    self.catch(Some(tag_index), false);
                 }
+                Operator::CatchAll if depth == 0 => {
+                    self.skipping = None;
+                    self.catch(None, false);
+                }
+                Operator::Delegate { relative_depth } if depth == 0 => {
+                    self.skipping = None;
+                    self.delegate(relative_depth, false);
+                }
+                Operator::Delegate { .. } => self.skipping = Some(depth - 1),
                 Operator::Else if depth == 0 => {
                     self.skipping = None;
                     self.otherwise(false);
@@ -810,7 +854,7 @@ impl<'a> Translator<'a> {
             });
             return Ok(());
         }
-        if self.numeric(&op) || self.vector(&op) {
+        if self.numeric(&op) || self.vector(&op) || self.reference(&op)? {
             return Ok(());
         }
         match op {
@@ -847,19 +891,7 @@ impl<'a> Translator<'a> {
                 self.stack.extend(condition);
                 if outermost || moves.is_some() {
                     let branch = self.condition(false);
-                    let at = self.here();
-                    self.emit(branch);
-                    if outermost {
-                        self.aside(Self::leave);
-                    } else {
-                        if let Some(moves) = moves {
-                            self.move_values(moves);
-                        }
-                        self.branch(Op::Br { to: 0 }, relative_depth);
-                    }
-                    self.patch(at);
-                    self.settled = self.stack.len();
-                    self.fresh = false;
+                    self.branch_around(branch, relative_depth);
                 } else {
                     let branch = self.condition(true);
                     self.branch(branch, relative_depth);
@@ -889,7 +921,7 @@ impl<'a> Translator<'a> {
                 table_index,
             } => {
                 let i = self.pop();
-                let ty = &self.module.types[type_index as usize];
+                let ty = self.module.type_at(type_index);
                 let at = self.pop_run(slots(&ty.params));
                 let table = narrow(table_index)?;
                 self.emit(Op::TailCallIndirect {
@@ -905,7 +937,7 @@ impl<'a> Translator<'a> {
                 table_index,
             } => {
                 let i = self.pop();
-                let ty = &self.module.types[type_index as usize];
+                let ty = self.module.type_at(type_index);
                 // `i` may be in the register right after the arguments; none is written over it.
                 let at = self.pop_run(slots(&ty.params));
                 let table = narrow(table_index)?;
@@ -1060,6 +1092,284 @@ impl<'a> Translator<'a> {
             _ => return Err(Error::unsupported("instruction")),
         }
         Ok(())
+    }
+
+    /// Emits a branch by way of code of its own, which `not` jumps over. All values are settled.
+    fn branch_around(&mut self, not: Op, depth: u32) {
+        let at = self.here();
+        self.emit(not);
+        if depth as usize == self.frames.len() - 1 {
+            self.aside(Self::leave);
+        } else {
+            if let Some(moves) = self.moves(depth) {
+                self.move_values(moves);
+            }
+            self.branch(Op::Br { to: 0 }, depth);
+        }
+        self.patch(at);
+        self.settled = self.stack.len();
+        self.fresh = false;
+    }
+
+    /// A branch taken when `taken` goes, and not when `not` does. All values are settled.
+    fn branch_if(&mut self, taken: Op, not: Op, depth: u32) {
+        if depth as usize == self.frames.len() - 1 || self.moves(depth).is_some() {
+            self.branch_around(not, depth);
+        } else {
+            self.branch(taken, depth);
+        }
+    }
+
+    /// The operations on references, but for those that numbers have too. False if `op` is not
+    /// one.
+    fn reference(&mut self, op: &Operator<'_>) -> Result<bool, Error> {
+        if let Some((op, n, ty)) = heap_op(&self.module.types, op)? {
+            let at = self.pop_run(n);
+            self.heap_op(op, at);
+            self.push_run(&[ty]);
+            return Ok(true);
+        }
+        if let Some((op, n)) = heap_store(&self.module.types, op) {
+            let at = self.pop_run(n);
+            self.heap_op(op, at);
+            return Ok(true);
+        }
+        match *op {
+            // These are the same number.
+            Operator::AnyConvertExtern | Operator::ExternConvertAny => {}
+            Operator::RefEq => self.binary_plain(|d, a, b| Op::I64Eq { d, a, b }),
+            Operator::RefAsNonNull => {
+                let a = self.pop();
+                self.emit(Op::NonNull { a });
+                let own = self.register(self.stack.len());
+                self.push(if a == own {
+                    Place::Own
+                } else {
+                    Place::Local(a)
+                });
+            }
+            Operator::CallRef { type_index } => {
+                let i = self.pop();
+                let ty = self.module.type_at(type_index);
+                let at = self.pop_run(slots(&ty.params));
+                self.emit(Op::CallRef { i, at });
+                self.push_run(&ty.results);
+            }
+            Operator::ReturnCallRef { type_index } => {
+                let i = self.pop();
+                let ty = self.module.type_at(type_index);
+                let at = self.pop_run(slots(&ty.params));
+                self.emit(Op::TailCallRef { i, at });
+                self.after_tail_call(&ty.results);
+            }
+            Operator::RefTestNonNull { hty } => {
+                let i = self.cast(false, hty)?;
+                let a = self.pop();
+                self.push_op(|d| Op::Is { d, a, i });
+            }
+            Operator::RefTestNullable { hty } => {
+                let i = self.cast(true, hty)?;
+                let a = self.pop();
+                self.push_op(|d| Op::Is { d, a, i });
+            }
+            Operator::BrOnNull { relative_depth } => {
+                let c = self.top();
+                // It does not go along.
+                self.stack.pop();
+                self.settled = self.stack.len();
+                let (taken, not) = (Op::BrIfZero { c, to: 0 }, Op::BrIf { c, to: 0 });
+                self.branch_if(taken, not, relative_depth);
+                self.push(Place::Own);
+            }
+            Operator::BrOnNonNull { relative_depth } => {
+                let c = self.top();
+                let (taken, not) = (Op::BrIf { c, to: 0 }, Op::BrIfZero { c, to: 0 });
+                self.branch_if(taken, not, relative_depth);
+                self.pop_place();
+            }
+            Operator::BrOnCast {
+                relative_depth,
+                to_ref_type: to,
+                ..
+            } => {
+                let c = self.test(to)?;
+                let (taken, not) = (Op::BrIf { c, to: 0 }, Op::BrIfZero { c, to: 0 });
+                self.branch_if(taken, not, relative_depth);
+            }
+            Operator::BrOnCastFail {
+                relative_depth,
+                to_ref_type: to,
+                ..
+            } => {
+                let c = self.test(to)?;
+                let (taken, not) = (Op::BrIfZero { c, to: 0 }, Op::BrIf { c, to: 0 });
+                self.branch_if(taken, not, relative_depth);
+            }
+            Operator::Throw { tag_index: tag } => {
+                let at = self.pop_run(slots(self.tag_values(tag)));
+                self.emit(Op::Throw { at, tag });
+                self.unreachable();
+            }
+            Operator::ThrowRef => {
+                let a = self.pop();
+                self.emit(Op::ThrowRef { a });
+                self.unreachable();
+            }
+            Operator::Rethrow { relative_depth } => {
+                let frame = &self.frames[self.frames.len() - 1 - relative_depth as usize];
+                let a = self.register(frame.height);
+                self.emit(Op::ThrowRef { a });
+                self.unreachable();
+            }
+            Operator::TryTable { ref try_table } => {
+                self.settle();
+                self.open(Kind::Try, try_table.ty, None);
+                if let Some(frame) = self.frames.last_mut() {
+                    frame.clauses.clone_from(&try_table.catches);
+                }
+            }
+            Operator::Try { blockty } => {
+                self.settle();
+                self.open(Kind::Try, blockty, None);
+            }
+            Operator::Catch { tag_index } => self.catch(Some(tag_index), true),
+            Operator::CatchAll => self.catch(None, true),
+            Operator::Delegate { relative_depth } => self.delegate(relative_depth, true),
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn heap_op(&mut self, op: HeapOp, at: Reg) {
+        let i = self.heap.len() as u32;
+        self.heap.push(op);
+        self.emit(Op::Heap { at, i });
+    }
+
+    /// The number of a type to cast to.
+    fn cast(&mut self, nullable: bool, heap: wasmparser::HeapType) -> Result<u32, Error> {
+        let heap = HeapType::of(heap)?;
+        self.casts.push(RefType { nullable, heap });
+        Ok(self.casts.len() as u32 - 1)
+    }
+
+    /// Settles all values, and gives the register of the last.
+    fn top(&mut self) -> Reg {
+        self.settle();
+        self.register(self.stack.len() - 1)
+    }
+
+    /// The register after all values, with whether the last of them is of a type.
+    fn test(&mut self, to: wasmparser::RefType) -> Result<Reg, Error> {
+        let i = self.cast(to.is_nullable(), to.heap_type())?;
+        let a = self.top();
+        let d = self.register(self.stack.len());
+        self.highest = self.highest.max(self.stack.len() + 1);
+        self.emit(Op::Is { d, a, i });
+        Ok(d)
+    }
+
+    // ---- exceptions ----
+
+    fn tag_values(&self, tag: u32) -> &'a [ValType] {
+        &self.module.type_at(self.module.tags[tag as usize]).params
+    }
+
+    /// The end of a `try_table`, whose frame is off the list: a piece of code for each clause, with
+    /// the handler that leads there.
+    fn clauses(&mut self, frame: &mut Frame<'a>, reachable: bool) {
+        let to = self.here();
+        if reachable {
+            frame.exits.push(to);
+            self.emit(Op::Br { to: 0 });
+        }
+        let mut catches = Vec::with_capacity(frame.clauses.len());
+        for clause in std::mem::take(&mut frame.clauses) {
+            use wasmparser::Catch as C;
+            let (tag, reference, depth) = match clause {
+                C::One { tag, label } => (Some(tag), false, label),
+                C::OneRef { tag, label } => (Some(tag), true, label),
+                C::All { label } => (None, false, label),
+                C::AllRef { label } => (None, true, label),
+            };
+            self.stack.truncate(frame.height);
+            self.settled = frame.height;
+            let at = tag.map(|tag| {
+                self.push_run(self.tag_values(tag));
+                self.register(frame.height)
+            });
+            let exception = reference.then(|| {
+                self.push(Place::Own);
+                self.register(self.stack.len() - 1)
+            });
+            self.settled = self.stack.len();
+            let pc = self.here();
+            self.jump(depth);
+            catches.push(Catch {
+                tag,
+                at,
+                exception,
+                pc,
+            });
+        }
+        self.handlers.push(Handler {
+            from: frame.start,
+            to,
+            level: self.frames.len() as u32,
+            catches,
+            delegate: None,
+        });
+    }
+
+    /// The end of the body of a `try`, or of one of its clauses, and the start of the next.
+    fn catch(&mut self, tag: Option<u32>, reachable: bool) {
+        let to = self.here();
+        if reachable {
+            self.jump(0);
+        }
+        let level = self.frames.len() - 1;
+        let frame = &mut self.frames[level];
+        let (height, from) = (frame.height, frame.start);
+        frame.kind = Kind::Catch;
+        let handlers = &mut self.handlers;
+        let handler = *frame.handler.get_or_insert_with(|| {
+            handlers.push(Handler {
+                from,
+                to,
+                level: level as u32,
+                catches: Vec::new(),
+                delegate: None,
+            });
+            handlers.len() - 1
+        });
+        self.stack.truncate(height);
+        self.settled = height;
+        let exception = Some(self.register(height));
+        self.push(Place::Own);
+        let at = tag.map(|tag| {
+            self.push_run(self.tag_values(tag));
+            self.register(height + 1)
+        });
+        self.settled = self.stack.len();
+        let pc = self.here();
+        self.handlers[handler].catches.push(Catch {
+            tag,
+            at,
+            exception,
+            pc,
+        });
+    }
+
+    fn delegate(&mut self, depth: u32, reachable: bool) {
+        let level = self.frames.len() as u32 - 1;
+        self.handlers.push(Handler {
+            from: self.frames[level as usize].start,
+            to: self.here(),
+            level,
+            catches: Vec::new(),
+            delegate: Some(level - 1 - depth),
+        });
+        self.end(reachable);
     }
 
     /// The return after a tail call, for a function of the host: that one is called and comes back.

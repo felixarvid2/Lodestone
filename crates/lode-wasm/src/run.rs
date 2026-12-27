@@ -2,9 +2,10 @@
 use crate::{
     Host, Store, Trap,
     code::{Code, Far, Float, Immediate, Op, Reg, Slot, div_s, operations, rem, trunc},
-    module::slots,
+    heap::{Data, Env},
     simd::shuffle,
-    store::{Func, FuncKind, copy_in, copy_within, fill, grow},
+    store::{Func, FuncKind, copy_in, copy_within, fill, grow, roots},
+    types::slots,
 };
 
 /// A function's registers are looked at through a window of this many, which any register number
@@ -34,6 +35,8 @@ enum Exit {
         /// The first register the caller does not use.
         top: usize,
     },
+    /// An exception, by its reference.
+    Throw(u64),
 }
 
 /// What growing gives that fails.
@@ -190,10 +193,51 @@ impl Store {
                     values.copy_from_slice(&self.stack[at..at + n]);
                     self.top = top;
                     self.depth = depth + frames.len() + 1;
-                    host.call(self, id, values)?;
-                    self.stack[at..at + n].copy_from_slice(values);
+                    match host.call(self, id, values) {
+                        Ok(()) => self.stack[at..at + n].copy_from_slice(values),
+                        Err(Trap::Exception(value)) => {
+                            self.unwind(value, &mut frames, &mut now)?;
+                        }
+                        Err(trap) => return Err(trap),
+                    }
                 }
+                Exit::Throw(value) => self.unwind(value, &mut frames, &mut now)?,
             }
+        }
+    }
+
+    /// Goes to the innermost handler of the exception `value`, or fails with it.
+    #[cold]
+    fn unwind(&mut self, value: u64, frames: &mut Vec<Frame>, now: &mut Frame) -> Result<(), Trap> {
+        let (tag, values) = self.heap.exception(value).ok_or(Trap::NullException)?;
+        loop {
+            let (code, instance) = code_of(&self.funcs, now.func)?;
+            let tags = &self.instances[instance as usize].tags;
+            let mut level = u32::MAX;
+            for handler in &code.handlers {
+                // The operation that threw is the one before `pc`.
+                let inside = (handler.from as usize) < now.pc && now.pc <= handler.to as usize;
+                if !inside || handler.level > level {
+                    continue;
+                }
+                let catch = handler
+                    .catches
+                    .iter()
+                    .find(|catch| catch.tag.is_none_or(|t| tags[t as usize] == tag));
+                if let Some(catch) = catch {
+                    if let Some(at) = catch.at {
+                        let at = now.base + usize::from(at);
+                        self.stack[at..at + values.len()].copy_from_slice(values);
+                    }
+                    if let Some(at) = catch.exception {
+                        self.stack[now.base + usize::from(at)] = value;
+                    }
+                    now.pc = catch.pc as usize;
+                    return Ok(());
+                }
+                level = handler.delegate.unwrap_or(level);
+            }
+            *now = frames.pop().ok_or(Trap::Exception(value))?;
         }
     }
 }
@@ -227,7 +271,10 @@ macro_rules! interpreter {
                 memory: &mut Option<u32>,
                 max_depth: usize,
             ) -> Result<Exit, Trap> {
-                let Self { funcs, tables, memories, globals, instances, room, turn: left, .. } = self;
+                let Self {
+                    funcs, tables, memories, globals, instances, room, turn: left, types, heap, tags,
+                    ..
+                } = self;
                 let funcs = &funcs[..];
                 let instances = &instances[..];
                 let (mut code, id) = code_of(funcs, now.func)?;
@@ -352,11 +399,39 @@ macro_rules! interpreter {
                             .ok_or(Trap::UndefinedElement)?;
                         let callee =
                             callee.checked_sub(1).ok_or(Trap::UninitializedElement)? as u32;
-                        if funcs[callee as usize].ty != instance.types[$ty as usize] {
+                        let (has, wanted) =
+                            (funcs[callee as usize].ty, instance.types[$ty as usize]);
+                        if has != wanted && !types.is_sub(has, wanted) {
                             return Err(Trap::SignatureMismatch);
                         }
                         callee
                     }};
+                }
+                /// The function that register `$i` refers to.
+                macro_rules! referred {
+                    ($i:expr) => {
+                        r[$i as usize].checked_sub(1).ok_or(Trap::NullFunction)? as u32
+                    };
+                }
+                /// Leaves with an exception, for `unwind`.
+                macro_rules! throw {
+                    ($value:expr) => {{
+                        let value = $value;
+                        *left = turn;
+                        *now = Frame { func, pc, base };
+                        return Ok(Exit::Throw(value));
+                    }};
+                }
+                /// Frees objects if there are many.
+                macro_rules! make_room {
+                    () => {
+                        if heap.is_full() {
+                            let used = stack[..base + code.registers as usize].iter().copied();
+                            heap.collect(types, used.chain(roots(tables, globals, instances)));
+                            r = window(stack, base)?;
+                            spend!(1 << 12);
+                        }
+                    };
                 }
                 /// The bytes of memory `$m` of the instance, which may be the current one.
                 macro_rules! memory {
@@ -485,6 +560,56 @@ macro_rules! interpreter {
                         Op::TailCallIndirect { i, at, table, ty } => {
                             let callee = element!(i, table, ty);
                             tail_call!(callee, at);
+                        }
+                        Op::CallRef { i, at } => {
+                            let callee = referred!(i);
+                            call!(callee, at);
+                        }
+                        Op::TailCallRef { i, at } => {
+                            let callee = referred!(i);
+                            tail_call!(callee, at);
+                        }
+                        Op::Throw { at, tag } => {
+                            make_room!();
+                            let tag = instance.tags[tag as usize];
+                            let n = slots(&types.get(tags[tag as usize]).func().params);
+                            let values = &r[at as usize..at as usize + n];
+                            throw!(heap.add(tag, Data::Exception(values.into()))?);
+                        }
+                        Op::ThrowRef { a } => throw!(r[a as usize]),
+                        Op::NonNull { a } => {
+                            if r[a as usize] == 0 {
+                                return Err(Trap::NullReference);
+                            }
+                        }
+                        Op::Is { d, a, i } => {
+                            let env = Env {
+                                types,
+                                funcs,
+                                ids: &instance.types,
+                                instance: Some(instance),
+                            };
+                            let ty = code.casts[i as usize].resolve(&instance.types);
+                            set!(d, env.is(heap, r[a as usize], ty));
+                        }
+                        Op::Heap { at, i } => {
+                            let op = code.heap[i as usize];
+                            if op.allocates() {
+                                make_room!();
+                            }
+                            let env = Env {
+                                types,
+                                funcs,
+                                ids: &instance.types,
+                                instance: Some(instance),
+                            };
+                            let mut done = op.run(&env, heap, &mut r[at as usize..]);
+                            if done == Err(Trap::OutOfMemory) {
+                                // There may be garbage. The operands are as they were.
+                                make_room!();
+                                done = op.run(&env, heap, &mut r[at as usize..]);
+                            }
+                            spend!(done?);
                         }
                         Op::Far { i } => {
                             let far = &code.far[i as usize];

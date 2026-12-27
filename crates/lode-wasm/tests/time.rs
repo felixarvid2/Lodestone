@@ -25,13 +25,11 @@ fn stopped(text: &str) -> u64 {
     let mut wat: wasm_testsuite::wast::Wat = wasm_testsuite::wast::parser::parse(&buffer).unwrap();
     let module = Arc::new(Module::new(&wat.encode().unwrap()).unwrap());
     let mut store = Store::new(1 << 30);
+    let types = store.types_of(&module);
     let imports: Vec<_> = module
         .imports()
         .iter()
-        .map(|_| {
-            let ty = module.types()[0].clone();
-            Extern::Func(store.host_func(&ty, 0))
-        })
+        .map(|_| Extern::Func(store.host_func(types[0], 0)))
         .collect();
     let instance = store.instantiate(&module, &imports).unwrap();
     let start = store.start(instance).unwrap();
@@ -63,6 +61,13 @@ fn loops_recursion_bulk_work_and_calls_to_the_host_all_end() {
         "(table 1000000 externref) (func $s (loop
             (table.fill (i32.const 0) (ref.null extern) (i32.const 1000000)) (br 0))) (start $s)",
     );
+    // Objects that are garbage at once.
+    stopped(
+        "(type $a (array (mut i8))) (func $s (loop
+            (drop (array.new_default $a (i32.const 0x100000))) (br 0))) (start $s)",
+    );
+    // An exception that is thrown and caught again.
+    stopped("(tag $t) (func $s (loop $l (try_table (catch $t $l) (throw $t)))) (start $s)");
     let calls = stopped(
         r#"(type (func)) (import "m" "f" (func $f (type 0)))
         (func $s (loop (call $f) (br 0))) (start $s)"#,

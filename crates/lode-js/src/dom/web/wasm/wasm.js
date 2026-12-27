@@ -1,6 +1,6 @@
 // The WebAssembly JavaScript interface (and its Web API). Modules, and what instances are made
 // of, are native (mod.rs) and known here by handles and numbers.
-(function(P,share,setup,allowed,bytesOf,compile,imports,exports,sections,instantiate,isWide,newMemory,bufferOf,growMemory,newTable,tableGet,tableSet,growTable,tableSize,newGlobal,globalGet,globalSet){
+(function(P,share,setup,allowed,bytesOf,compile,imports,exports,sections,instantiate,isWide,newMemory,bufferOf,growMemory,newTable,tableGet,tableSet,growTable,tableSize,newGlobal,importGlobal,globalGet,globalSet,newTag,newException,exceptionValues){
     "use strict";
     const def=P.defineProperty,str=P.String,has=P.weakMapGet,G=P.global,TypeErr=P.TypeError,Range=P.RangeError;
     const tag=P.toStringTag,floor=P.floor;
@@ -38,7 +38,27 @@
         for(const v of value)push(list,v);
         if(list.length!==n)fail("Function: the import must return "+n+" values");
         return list;
-    },value=>P.bigintAsIntN(64,value));
+    },value=>P.bigintAsIntN(64,value),wrapped,keep,value=>{
+        const s=typeof value==="object"&&value!==null?has(slot,value):undefined;
+        return s&&s.kind==="Exception"?s.value:null;
+    });
+    // Script's objects for structs, arrays and exceptions, by the number of the reference. One that
+    // script lost is no longer there, and its number may be for another by now.
+    const objects=new P.Map();
+    let most=1024;
+    function wrapped(number){
+        const known=P.mapGet(objects,number);
+        return known&&P.weakRefDeref(known);
+    }
+    function keep(number,held,exception){
+        const o=exception?put(P.create(Exception.prototype),"Exception",held):P.preventExtensions(held);
+        if(P.mapSize(objects)>=most){
+            P.mapForEach(objects,(known,key)=>{if(!P.weakRefDeref(known))P.mapDelete(objects,key)});
+            most=P.mapSize(objects)*2+1024;
+        }
+        P.mapSet(objects,number,new P.WeakRef(o));
+        return o;
+    }
 
     // Web IDL's [EnforceRange] unsigned long.
     function size(value,what){
@@ -79,8 +99,8 @@
         return {__proto__:null,initial,maximum};
     }
 
-    // One object for each memory, table and global, whoever exports it.
-    const known={__proto__:null,memory:{__proto__:null},table:{__proto__:null},global:{__proto__:null}};
+    // One object for each memory, table, global and tag, whoever exports it.
+    const known={__proto__:null,memory:{__proto__:null},table:{__proto__:null},global:{__proto__:null},tag:{__proto__:null}};
     const classes={__proto__:null};
     function wrap(kind,index){
         const old=known[kind][index];
@@ -90,9 +110,23 @@
     }
     function register(kind,index,o){return known[kind][index]=put(o,classes[kind].name,index)}
 
-    function build(bytes,what){
+    // The options of a module: what it is to have from the engine.
+    function optionsOf(value,what){
+        const o={__proto__:null,strings:false,constants:undefined};
+        if(value===undefined||value===null)return o;
+        if(typeof value!=="object"&&typeof value!=="function")fail(what+"(): the options must be an object");
+        const builtins=value.builtins;
+        if(builtins!==undefined){
+            const list=sequence(builtins,what+"(): 'builtins'");
+            for(let i=0;i<list.length;i++)if(str(list[i])==="js-string")o.strings=true;
+        }
+        const constants=value.importedStringConstants;
+        if(constants!==undefined&&constants!==null)o.constants=str(constants);
+        return o;
+    }
+    function build(bytes,what,options){
         if(!allowed())throw new errors.CompileError("WebAssembly."+what+"(): the Content Security Policy blocks compiling WebAssembly");
-        const made=compile(bytes);
+        const made=compile(bytes,options.strings,options.constants);
         if(typeof made==="string")throw new errors.CompileError("WebAssembly."+what+"(): "+made);
         return made;
     }
@@ -102,10 +136,13 @@
         return value;
     }
     class Module{
-        constructor(bytes){put(this,"Module",build(source(bytes,"Module"),"Module"))}
+        constructor(bytes){
+            source(bytes,"Module");
+            put(this,"Module",build(bytes,"Module",optionsOf(arguments[1],"Module")));
+        }
         static imports(module){
             const list=imports(get(module,"Module").value),out=[];
-            for(let i=0;i<list.length;i+=5)push(out,{module:list[i],name:list[i+1],kind:list[i+2]});
+            for(let i=0;i<list.length;i+=6)push(out,{module:list[i],name:list[i+1],kind:list[i+2]});
             return out;
         }
         static exports(module){
@@ -119,14 +156,14 @@
             return sections(m,str(name));
         }
     }
-    // Reads the imports and links them. Returns the object of exports.
-    function link(module,object){
+    // Reads what the module imports, as `instantiate` takes it.
+    function read(module,object){
         if(object!==undefined&&(object===null||typeof object!=="object"&&typeof object!=="function"))fail("Instance(): Argument 1 must be an object");
         const wanted=imports(module),given=[];
         if(wanted.length&&object===undefined)fail("Instance(): Imports argument must be present and must be an object");
-        for(let i=0;i<wanted.length;i+=5){
+        for(let i=0;i<wanted.length;i+=6){
             const from=wanted[i],name=wanted[i+1],kind=wanted[i+2];
-            const where="WebAssembly.Instance(): Import #"+i/5+" \""+from+"\"";
+            const where="WebAssembly.Instance(): Import #"+wanted[i+3]+" \""+from+"\"";
             const o=object[from];
             if(o===null||typeof o!=="object"&&typeof o!=="function")throw new TypeErr(where+": module is not an object or function");
             const v=o[name],bad=what=>{throw new errors.LinkError(where+" \""+name+"\": "+what)};
@@ -135,20 +172,25 @@
                 if(typeof v!=="function")bad("function import requires a callable");
                 push(given,v);
             }else if(kind==="global"){
-                const mutable=wanted[i+3],type=wanted[i+4];
+                const mutable=wanted[i+4],type=wanted[i+5];
                 if(s&&s.kind==="Global")push(given,s.value);
                 else{
                     if(mutable)bad("imported mutable global must be a WebAssembly.Global object");
-                    if(type==="i64"?typeof v!=="bigint":type!=="funcref"&&type!=="externref"&&typeof v!=="number")bad("global import must be a "+(type==="i64"?"BigInt":"number")+" or WebAssembly.Global object");
-                    if(type==="funcref"&&v!==null&&typeof v!=="function")bad("imported funcref global must be null or an exported function");
-                    push(given,newGlobal(type,false,v));
+                    if(type==="i64"?typeof v!=="bigint":(type==="i32"||type==="f32"||type==="f64")&&typeof v!=="number")bad("global import must be a "+(type==="i64"?"BigInt":"number")+" or WebAssembly.Global object");
+                    let made;
+                    try{made=importGlobal(module,wanted[i+3],v)}catch(e){bad("global import is not of type "+type)}
+                    push(given,made);
                 }
             }else{
-                const C=kind==="memory"?"Memory":"Table";
+                const C=kind==="memory"?"Memory":kind==="tag"?"Tag":"Table";
                 if(!s||s.kind!==C)bad(kind+" import must be a WebAssembly."+C+" object");
                 push(given,s.value);
             }
         }
+        return given;
+    }
+    // Links what was read. Returns the object of exports.
+    function link(module,given){
         const made=instantiate(module,given),names=exports(module),out={__proto__:null};
         for(let i=0;i<made.length;i++){
             const kind=names[2*i+1];
@@ -158,7 +200,8 @@
     }
     class Instance{
         constructor(module){
-            put(this,"Instance",link(get(module,"Module").value,arguments[1]));
+            const handle=get(module,"Module").value;
+            put(this,"Instance",link(handle,read(handle,arguments[1])));
         }
         get exports(){return get(this,"Instance").value}
     }
@@ -226,20 +269,64 @@
             if(!globalSet(s.value,v))fail("Global: Can't set the value of an immutable global.");
         }
     }
-    classes.memory=Memory;classes.table=Table;classes.global=Global;
+    // Web IDL's sequence.
+    function sequence(value,what){
+        const method=typeof value==="object"&&value!==null||typeof value==="function"?value[P.iterator]:undefined;
+        if(method===undefined||method===null)fail(what+" must be a sequence");
+        const list=[];
+        for(const v of {__proto__:null,[P.iterator]:()=>P.reflectApply(method,value,[])})push(list,v);
+        return list;
+    }
+    class Tag{
+        constructor(d){
+            const given=descriptor(d,"Tag").parameters;
+            if(given===undefined)fail("Tag(): 'parameters' is required");
+            const types=sequence(given,"Tag(): 'parameters'");
+            for(let i=0;i<types.length;i++){
+                const type=types[i]=str(types[i]);
+                if(!isType(type))fail("Tag(): '"+type+"' is not a WebAssembly type");
+            }
+            register("tag",newTag(types,types.length),this);
+        }
+    }
+    const isType=type=>type==="i32"||type==="i64"||type==="f32"||type==="f64"||type==="v128"||type==="externref"||type==="anyfunc"||type==="funcref";
+    class Exception{
+        constructor(tag,payload){
+            const t=get(tag,"Tag").value;
+            if(t===newTag())fail("Exception(): the tag must not be WebAssembly.JSTag");
+            const list=sequence(payload,"Exception(): Argument 1"),made=newException(t,list,list.length);
+            if(made===undefined)fail("Exception(): the number of values is not that of the tag");
+            put(this,"Exception",made[1]);
+            P.mapSet(objects,made[0],new P.WeakRef(this));
+        }
+        is(tag){
+            const s=get(this,"Exception");
+            return exceptionValues(s.value,get(tag,"Tag").value)!==undefined;
+        }
+        getArg(tag,index){
+            const s=get(this,"Exception"),t=get(tag,"Tag");
+            if(arguments.length<2)fail("Exception.getArg(): Argument 1 is required");
+            const n=floor(+index);
+            const values=exceptionValues(s.value,t.value);
+            if(values===undefined)fail("Exception.getArg(): the exception is of another tag");
+            if(!(n>=0&&n<values.length))throw new Range("WebAssembly.Exception.getArg(): there is no such value");
+            return values[n];
+        }
+    }
+    classes.memory=Memory;classes.table=Table;classes.global=Global;classes.tag=Tag;
 
     // Promises, with the methods as they were before the page ran.
     const later=run=>P.promiseThen(new P.Promise(resolve=>resolve()),run);
     const started=run=>{try{return run()}catch(e){return new P.Promise((_,reject)=>reject(e))}};
     const moduleOf=handle=>put(P.create(Module.prototype),"Module",handle);
-    const instanceOf=(handle,object)=>put(P.create(Instance.prototype),"Instance",link(handle,object));
+    const instanceOf=(handle,given)=>put(P.create(Instance.prototype),"Instance",link(handle,given));
     // The bytes are copied before the call returns; the page may write over them.
     const copied=(value,what)=>bytesOf(source(value,what),true);
     function both(handle,object){
         const module=moduleOf(handle);
-        return {module,instance:instanceOf(handle,object)};
+        return {module,instance:instanceOf(handle,read(handle,object))};
     }
-    function response(value,what,then){
+    function response(value,what,options,then){
         return P.promiseThen(new P.Promise(resolve=>resolve(value)),r=>{
             const R=G.Response;
             if(typeof R!=="function"||!(r instanceof R))fail(what+"(): Argument 0 must be a Response");
@@ -247,27 +334,33 @@
             const type=r.headers.get("content-type");
             const at=type===null?"":P.toLower(P.trim(type));
             if(at!=="application/wasm")fail(what+"(): Incorrect response MIME type. Expected 'application/wasm'.");
-            return P.promiseThen(r.arrayBuffer(),bytes=>then(build(bytes,what)));
+            return P.promiseThen(r.arrayBuffer(),bytes=>then(build(bytes,what,options)));
         });
     }
     const api={
         validate(bytes){
             source(bytes,"validate");
-            return typeof compile(bytes)!=="string";
+            const o=optionsOf(arguments[1],"validate");
+            return typeof compile(bytes,o.strings,o.constants)!=="string";
         },
-        compile(bytes){return started(()=>{
-            const b=copied(bytes,"compile");
-            return later(()=>moduleOf(build(b,"compile")));
+        compile(bytes){const options=arguments[1];return started(()=>{
+            source(bytes,"compile");
+            const o=optionsOf(options,"compile"),b=copied(bytes,"compile");
+            return later(()=>moduleOf(build(b,"compile",o)));
         })},
-        instantiate(value,object){return started(()=>{
+        instantiate(value,object){const options=arguments[2];return started(()=>{
             const s=typeof value==="object"&&value!==null?has(slot,value):undefined;
             if(object!==undefined&&(object===null||typeof object!=="object"&&typeof object!=="function"))fail("instantiate(): Argument 1 must be an object");
-            if(s&&s.kind==="Module")return later(()=>instanceOf(s.value,object));
-            const b=copied(value,"instantiate");
-            return P.promiseThen(later(()=>build(b,"instantiate")),handle=>both(handle,object));
+            if(s&&s.kind==="Module"){
+                const given=read(s.value,object);
+                return later(()=>instanceOf(s.value,given));
+            }
+            source(value,"instantiate");
+            const o=optionsOf(options,"instantiate"),b=copied(value,"instantiate");
+            return P.promiseThen(later(()=>build(b,"instantiate",o)),handle=>both(handle,object));
         })},
-        compileStreaming(value){return response(value,"compileStreaming",moduleOf)},
-        instantiateStreaming(value,object){return response(value,"instantiateStreaming",handle=>both(handle,object))},
+        compileStreaming(value){const options=arguments[1];return started(()=>response(value,"compileStreaming",optionsOf(options,"compileStreaming"),moduleOf))},
+        instantiateStreaming(value,object){const options=arguments[2];return started(()=>response(value,"instantiateStreaming",optionsOf(options,"instantiateStreaming"),handle=>both(handle,object)))},
     };
     for(const [name,length] of [["instantiate",1],["instantiateStreaming",1]])
         def(api[name],"length",{__proto__:null,value:length,configurable:true});
@@ -275,18 +368,19 @@
     def(WebAssembly,tag,{__proto__:null,value:"WebAssembly",configurable:true});
     const names=P.reflectOwnKeys(api);
     for(let i=0;i<names.length;i++)def(WebAssembly,names[i],{__proto__:null,value:api[names[i]],writable:true,enumerable:true,configurable:true});
-    const all={__proto__:null,Module,Instance,Memory,Table,Global,CompileError:errors.CompileError,LinkError:errors.LinkError,RuntimeError:errors.RuntimeError};
+    def(WebAssembly,"JSTag",{__proto__:null,get:P.getOwnPropertyDescriptor({get JSTag(){return wrap("tag",newTag())}},"JSTag").get,enumerable:true,configurable:true});
+    const all={__proto__:null,Module,Instance,Memory,Table,Global,Tag,Exception,CompileError:errors.CompileError,LinkError:errors.LinkError,RuntimeError:errors.RuntimeError};
     const keys=P.reflectOwnKeys(all);
     for(let i=0;i<keys.length;i++){
         const C=all[keys[i]];
         def(WebAssembly,keys[i],{__proto__:null,value:C,writable:true,configurable:true});
-        if(i>4)continue;
+        if(i>6)continue;
         // The members of an interface are enumerable, a class makes them not.
         for(const o of [C,C.prototype]){
             const own=P.reflectOwnKeys(o);
             for(let j=0;j<own.length;j++){
                 const k=own[j];
-                if(k==="constructor"||k==="prototype"||k==="length"||k==="name"&&o===C)continue;
+                if(k==="constructor"||k==="prototype"||(k==="length"||k==="name")&&o===C)continue;
                 def(o,k,{__proto__:null,enumerable:true});
             }
         }

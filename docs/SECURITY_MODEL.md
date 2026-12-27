@@ -3297,9 +3297,14 @@ out would be a panic, not a read outside a memory.
 - **Size**: 64 MiB for a module; the validator's own limits on functions, locals and types.
 - **Memory**: the memories of one context hold 1 GiB together, each grow is checked against it, and a
   table 10,000,000 elements.
+- **Objects**: structs, arrays and exceptions take 512 MiB at most, and one more is a trap. A
+  reference is an index into a table of objects, looked up with its kind each time, so a wrong one
+  would give a trap or another object of the same page, never other memory.
 - **Time**: a module asks the script's deadline each 65,536 jumps or calls, also in its start
-  function; filling and copying memories and tables, and calls out of the module, count as many
-  (`crates/lode-wasm/tests/time.rs`). No `catch` of the page sees that stop.
+  function; filling and copying memories, tables and arrays, freeing objects, and calls out of the module,
+  count as many
+  (`crates/lode-wasm/tests/time.rs`). No `catch` of the page sees that stop, in
+  script or in the module.
 - **Stack**: calls use a stack of their own (1,048,576 values, 50,000 calls deep) and end in a
   `RangeError`; calls that go through script are bounded by the script engine's stack guard.
 - **Sharing**: a module reaches only its own memories and what the page gave it. The page cannot

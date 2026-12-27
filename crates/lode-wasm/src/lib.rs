@@ -5,18 +5,20 @@
 //! embedder adds is a [`Host`]: the functions a module imports, and when to stop.
 //!
 //! A value outside is the 64 bits of a register: an `i32` or `f32` in the low half with zeros
-//! above, a `v128` in two registers with the low half first, a `funcref` as the index of the function plus one, an `externref` as whatever number
-//! the host chose; zero is the null reference.
+//! above, a `v128` in two registers with the low half first, a reference to a function as its index
+//! plus one, and any other as [`Reference::of`] reads it; zero is the null reference.
 mod code;
+mod heap;
 mod module;
 mod run;
 mod simd;
 mod store;
 mod translate;
 mod trap;
+mod types;
 
-pub use module::{
-    Error, Export, ExternType, FuncType, GlobalType, Import, Limits, Module, TableType, ValType,
-};
+pub use heap::{Pin, Reference, host_ref, i31_ref};
+pub use module::{Error, Export, ExternType, GlobalType, Import, Limits, Module, TableType};
 pub use store::{Extern, Global, Host, InstantiateError, PAGE, Store};
 pub use trap::Trap;
+pub use types::{FuncType, HeapType, RefType, ValType};
