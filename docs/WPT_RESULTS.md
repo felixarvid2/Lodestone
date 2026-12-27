@@ -82,9 +82,10 @@ The other way round, our pages have `SharedArrayBuffer` without cross-origin iso
 
 ## Since then
 
-The crash in `grid-lanes`, Typed OM, IndexedDB, WebSocket, EventSource and `FontFace` in workers, Web Crypto,
-and the members that sat on the object (3 are left of `api_gaps.py`'s 181, all where their standards
-have them). Script tests of the pages concerned, 2026-12-26, before and after:
+Fixed since the run: both crashes (a script that asks for memory that is not there gets a `RangeError`),
+Typed OM, IndexedDB, WebSocket, EventSource and `FontFace` in workers, Web Crypto, and the members that sat
+on the object (3 are left of `api_gaps.py`'s 181, all where their standards have them). Script tests of the
+pages concerned, 2026-12-26, before and after:
 
 | Pages | Run | Pass before | Pass now | Subtests before | Subtests now |
 |---|---:|---:|---:|---:|---:|
