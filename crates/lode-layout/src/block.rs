@@ -2117,14 +2117,35 @@ fn adjust_abs_y(r: &mut BlockResult<'_>, known_y: Option<f32>, vertical: &AbsVer
     }
 }
 
+/// Whether an inset `v` is or contains an `anchor()` function.
+fn is_anchor_inset_value(v: &LengthPercentageAuto) -> bool {
+    match v {
+        LengthPercentageAuto::Anchor(_) => true,
+        LengthPercentageAuto::Calc(c) => c
+            .anchors
+            .iter()
+            .any(|t| matches!(t, lode_css::AnchorTerm::Anchor(_))),
+        _ => false,
+    }
+}
+
 /// Whether an inset of `style` is an `anchor()` function.
 pub(crate) fn has_anchor_inset(style: &ComputedStyle) -> bool {
     style.justify_self == Some(AlignItems::AnchorCenter)
         || style.align_self == Some(AlignItems::AnchorCenter)
-        || matches!(&style.inset.top, LengthPercentageAuto::Anchor(_))
-        || matches!(&style.inset.right, LengthPercentageAuto::Anchor(_))
-        || matches!(&style.inset.bottom, LengthPercentageAuto::Anchor(_))
-        || matches!(&style.inset.left, LengthPercentageAuto::Anchor(_))
+        || is_anchor_inset_value(&style.inset.top)
+        || is_anchor_inset_value(&style.inset.right)
+        || is_anchor_inset_value(&style.inset.bottom)
+        || is_anchor_inset_value(&style.inset.left)
+}
+
+/// Whether an inset of `style` is or contains an `anchor()` function (ignoring
+/// `anchor-center` alignment).
+fn has_anchor_inset_value(style: &ComputedStyle) -> bool {
+    is_anchor_inset_value(&style.inset.top)
+        || is_anchor_inset_value(&style.inset.right)
+        || is_anchor_inset_value(&style.inset.bottom)
+        || is_anchor_inset_value(&style.inset.left)
 }
 
 /// Whether a sizing, margin or inset property of `style` is an `anchor-size()` function.
@@ -2172,6 +2193,29 @@ enum InsetSide {
     Right,
     Bottom,
     Left,
+}
+
+/// The context of resolving one anchor function or fallback for a positioned box
+/// (CSS Anchor Positioning 1 §3.1, §5.1): the box's containing block and anchor lookup
+/// (bounded by the anchor work budget), the property's inset side and axis and percentage
+/// basis, and the remaining anchor-function nesting depth (bounded by
+/// [`MAX_ANCHOR_DEPTH`](lode_css::MAX_ANCHOR_DEPTH)).
+#[derive(Copy, Clone)]
+struct AnchorResolve<'a> {
+    cb: Rect,
+    owner: Option<NodeId>,
+    anchors: Option<&'a AnchorIndex>,
+    pos_node: Option<NodeId>,
+    pos_order: u32,
+    pos_style: &'a ComputedStyle,
+    /// The inset side the value is used in; `None` outside the inset properties.
+    side: Option<InsetSide>,
+    /// The physical axis of the property, for an omitted `anchor-size()` keyword.
+    axis: AnchorAxis,
+    /// The percentage basis of the property, in px.
+    base: f32,
+    /// How many nested anchor functions may still be resolved through fallbacks.
+    depth: usize,
 }
 
 /// Resolves a logical `<anchor-side>` of `anchor()` to a physical side for the inset
@@ -2609,7 +2653,7 @@ pub(crate) fn resolve_margin(v: &LengthPercentageAuto, base: f32) -> Option<f32>
     }
 }
 
-/// A `calc()` in px against `base`; an `anchor-size()` term inside it is unresolvable here
+/// A `calc()` in px against `base`; an anchor-function term inside it is unresolvable here
 /// and uses its fallback, else `0`.
 fn resolve_calc_px(c: &lode_css::Calc, base: Option<f32>) -> Option<f32> {
     if c.has_anchors() {
@@ -2623,16 +2667,21 @@ fn resolve_calc_px(c: &lode_css::Calc, base: Option<f32>) -> Option<f32> {
     base.map(|b| finite(c.resolve(b)))
 }
 
-/// The fallback of an `anchor()` or `anchor-size()` value (a `<length-percentage>`, never
-/// another anchor function).
+/// The fallback of an `anchor()` or `anchor-size()` value when no anchor lookup is available:
+/// a `<length-percentage>` (whose math functions use the terms' fallbacks), or a nested
+/// anchor function, which recursively uses its own fallback.
 fn resolve_fallback(v: &LengthPercentageAuto, base: Option<f32>) -> Option<f32> {
     match *v {
         LengthPercentageAuto::Px(px) => Some(finite(px)),
         LengthPercentageAuto::Percent(p) => base.map(|b| finite(p / 100.0 * b)),
-        LengthPercentageAuto::Calc(ref c) => base.map(|b| finite(c.resolve(b))),
-        LengthPercentageAuto::Auto
-        | LengthPercentageAuto::Anchor(_)
-        | LengthPercentageAuto::AnchorSize(_) => None,
+        LengthPercentageAuto::Calc(ref c) => resolve_calc_px(c, base),
+        LengthPercentageAuto::Anchor(ref a) => {
+            a.fallback.as_ref().and_then(|f| resolve_fallback(f, base))
+        }
+        LengthPercentageAuto::AnchorSize(ref a) => {
+            a.fallback.as_ref().and_then(|f| resolve_fallback(f, base))
+        }
+        LengthPercentageAuto::Auto => None,
     }
 }
 
@@ -5882,9 +5931,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
     /// Resolves one `anchor()` function in the inset `side` of an absolutely positioned box
     /// (CSS Anchor Positioning 1 §3.2.1): the distance that aligns the containing block's
-    /// edge with the anchor box's side, or the fallback `<length-percentage>` when the
-    /// function is not resolvable (a side on the other axis, no acceptable anchor, an
-    /// exhausted budget). `None` when there is no fallback (the property is `auto`).
+    /// edge with the anchor box's side, or the fallback (a `<length-percentage>` or nested
+    /// anchor function, resolved against `side`) when the function is not resolvable (a side
+    /// on the other axis, no acceptable anchor, an exhausted budget). `None` when there is no
+    /// fallback (the property is `auto`).
     #[allow(clippy::too_many_arguments)]
     fn resolve_anchor(
         &self,
@@ -5898,15 +5948,61 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         pos_order: u32,
         pos_style: &ComputedStyle,
     ) -> Option<f32> {
-        let fallback = || {
-            a.fallback
-                .as_ref()
-                .and_then(|f| resolve_fallback(f, Some(base)))
+        let vertical = matches!(side, InsetSide::Top | InsetSide::Bottom);
+        let r = AnchorResolve {
+            cb,
+            owner,
+            anchors,
+            pos_node,
+            pos_order,
+            pos_style,
+            side: Some(side),
+            axis: if vertical {
+                AnchorAxis::Vertical
+            } else {
+                AnchorAxis::Horizontal
+            },
+            base,
+            depth: lode_css::MAX_ANCHOR_DEPTH,
         };
-        let Some(index) = anchors else {
-            return fallback();
+        self.resolve_anchor_function(a, r)
+    }
+
+    /// Resolves one `anchor()` function against the anchor lookup, or an anchor function
+    /// nested in its fallback (CSS Anchor Positioning 1 §3.2.1), with the existing anchor
+    /// lookup and work budget. Descending into the fallback consumes one level of
+    /// [`MAX_ANCHOR_DEPTH`](lode_css::MAX_ANCHOR_DEPTH).
+    fn resolve_anchor_function(
+        &self,
+        a: &lode_css::AnchorFunction,
+        r: AnchorResolve<'_>,
+    ) -> Option<f32> {
+        if let Some(side) = r.side
+            && let Some(v) = self.resolve_anchor_geometry(a, side, r)
+        {
+            return Some(v);
+        }
+        if r.depth == 0 {
+            return None;
+        }
+        let fallback = a.fallback.as_ref()?;
+        let child = AnchorResolve {
+            depth: r.depth - 1,
+            ..r
         };
-        let cb_mode = owner
+        self.resolve_anchor_value(fallback, child)
+    }
+
+    /// The geometry lookup of a resolvable `anchor()` (CSS Anchor Positioning 1 §3.2.1).
+    fn resolve_anchor_geometry(
+        &self,
+        a: &lode_css::AnchorFunction,
+        side: InsetSide,
+        r: AnchorResolve<'_>,
+    ) -> Option<f32> {
+        let index = r.anchors?;
+        let cb_mode = r
+            .owner
             .and_then(|n| self.styles.get(n))
             .map_or((WritingMode::HorizontalTb, Direction::Ltr), |s| {
                 (s.writing_mode, s.direction)
@@ -5914,41 +6010,36 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let side_kind = resolve_anchor_side(
             a.side,
             side,
-            (pos_style.writing_mode, pos_style.direction),
+            (r.pos_style.writing_mode, r.pos_style.direction),
             cb_mode,
         );
         let vertical = matches!(side, InsetSide::Top | InsetSide::Bottom);
         match side_kind {
             lode_css::AnchorSide::Top | lode_css::AnchorSide::Bottom if !vertical => {
-                return fallback();
+                return None;
             }
             lode_css::AnchorSide::Left | lode_css::AnchorSide::Right if vertical => {
-                return fallback();
+                return None;
             }
             _ => {}
         }
-        if index.owner != owner {
-            return fallback();
+        if index.owner != r.owner {
+            return None;
         }
         // An omitted name uses the default anchor element (`position-anchor`); `auto`
         // has none (the engine has no implicit anchor elements).
         let name = match &a.name {
             Some(name) => name,
-            None => match &pos_style.position_anchor {
-                Some(name) => name,
-                None => return fallback(),
-            },
+            None => r.pos_style.position_anchor.as_ref()?,
         };
-        let Some(rect) = index.find(
+        let rect = index.find(
             name,
-            pos_node,
-            pos_order,
+            r.pos_node,
+            r.pos_order,
             self.doc,
             self.styles,
             &self.anchor_work,
-        ) else {
-            return fallback();
-        };
+        )?;
         let along = |start: f32, size: f32| match side_kind {
             lode_css::AnchorSide::Top | lode_css::AnchorSide::Left => finite(start),
             lode_css::AnchorSide::Bottom | lode_css::AnchorSide::Right => finite(start + size),
@@ -5956,6 +6047,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             lode_css::AnchorSide::Percent(p) => finite(start + p / 100.0 * size),
             _ => finite(start),
         };
+        let cb = r.cb;
         let (cbw, cbh) = (non_negative(cb.width), non_negative(cb.height));
         let value = match side {
             InsetSide::Top => along(rect.y, rect.height) - cb.y,
@@ -5969,9 +6061,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// Resolves one `anchor-size()` function (CSS Anchor Positioning 1 §5.1): the size of
     /// the target anchor element's border box along the requested axis (the physical axis, or
     /// the logical keyword mapped through the containing block's or the positioned box's
-    /// writing mode), or `None` when there is no acceptable anchor (the caller applies the
-    /// fallback, else the property's initial value). There is no axis match restriction:
-    /// `width: anchor-size(--foo height)` is valid.
+    /// writing mode), or `None` when there is no acceptable anchor. There is no axis match
+    /// restriction: `width: anchor-size(--foo height)` is valid.
     #[allow(clippy::too_many_arguments)]
     fn resolve_anchor_size(
         &self,
@@ -6021,13 +6112,74 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }))
     }
 
-    /// Resolves the `anchor-size()` functions in the sizing, margin and inset properties of
-    /// `style` against the anchors of this containing block (CSS Anchor Positioning 1 §5.1),
-    /// returning a copy with each replaced by its length, its fallback, or the property's
-    /// initial value (`auto` for sizes, margins' `0` for margins, `auto` for insets) when it
-    /// has no fallback. An `anchor-size()` inside a math function has its term replaced,
-    /// using its fallback (else `0`) when the anchor is missing. `None` when `style` has no
-    /// `anchor-size()`.
+    /// Resolves one `anchor-size()` function including a nested fallback, consuming one level
+    /// of [`MAX_ANCHOR_DEPTH`](lode_css::MAX_ANCHOR_DEPTH) when the fallback is used.
+    fn resolve_anchor_size_function(
+        &self,
+        a: &lode_css::AnchorSizeFunction,
+        r: AnchorResolve<'_>,
+    ) -> Option<f32> {
+        if let Some(px) = self.resolve_anchor_size(
+            a,
+            r.axis,
+            r.owner,
+            r.anchors,
+            r.pos_node,
+            r.pos_order,
+            r.pos_style,
+        ) {
+            return Some(px);
+        }
+        if r.depth == 0 {
+            return None;
+        }
+        let fallback = a.fallback.as_ref()?;
+        let child = AnchorResolve {
+            depth: r.depth - 1,
+            ..r
+        };
+        self.resolve_anchor_value(fallback, child)
+    }
+
+    /// Resolves an anchor-function fallback value (CSS Anchor Positioning 1 §3.1, §5.1): a
+    /// `<length-percentage>` (with any math-function anchor terms looked up or replaced by
+    /// their fallbacks) or a nested `anchor()` / `anchor-size()` function. `None` when it is
+    /// `auto` or contains a nested function with no fallback.
+    fn resolve_anchor_value(&self, v: &LengthPercentageAuto, r: AnchorResolve<'_>) -> Option<f32> {
+        match v {
+            LengthPercentageAuto::Px(px) => Some(finite(*px)),
+            LengthPercentageAuto::Percent(p) => Some(finite(p / 100.0 * r.base)),
+            LengthPercentageAuto::Auto => None,
+            LengthPercentageAuto::Anchor(a) => self.resolve_anchor_function(a, r),
+            LengthPercentageAuto::AnchorSize(a) => self.resolve_anchor_size_function(a, r),
+            LengthPercentageAuto::Calc(c) if c.has_anchors() => {
+                let terms: Vec<(f32, f32)> = c
+                    .anchors
+                    .iter()
+                    .map(|t| {
+                        let px = match t {
+                            lode_css::AnchorTerm::Anchor(a) => self.resolve_anchor_function(a, r),
+                            lode_css::AnchorTerm::AnchorSize(a) => {
+                                self.resolve_anchor_size_function(a, r)
+                            }
+                        };
+                        (px.unwrap_or(0.0), 0.0)
+                    })
+                    .collect();
+                let resolved = c.with_anchor_terms(&terms);
+                resolve_fallback(&resolved, Some(r.base))
+            }
+            LengthPercentageAuto::Calc(c) => Some(finite(c.resolve(r.base))),
+        }
+    }
+
+    /// Resolves the anchor functions (`anchor()` in insets and `anchor-size()` in the sizing,
+    /// margin and inset properties, directly and inside math functions) of `style` against
+    /// the anchors of this containing block (CSS Anchor Positioning 1 §3.1, §5.1), returning
+    /// a copy with each replaced by its length, its fallback (a nested anchor function is
+    /// resolved recursively with the same lookup and work budget), or the property's initial
+    /// value (`auto` for sizes and insets, `0` for margins) when it has no fallback. `None`
+    /// when `style` has no anchor function.
     #[allow(clippy::too_many_arguments)]
     fn resolved_anchor_sizes(
         &self,
@@ -6036,113 +6188,144 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         anchors: Option<&AnchorIndex>,
         pos_node: Option<NodeId>,
         pos_order: u32,
-        cbw: f32,
-        cbh: f32,
+        cb: Rect,
     ) -> Option<ComputedStyle> {
-        if !has_anchor_size(style) {
+        if !has_anchor_size(style) && !has_anchor_inset_value(style) {
             return None;
         }
         let mut s = style.clone();
+        let cbw = non_negative(cb.width);
+        let cbh = non_negative(cb.height);
+        let base_ctx = AnchorResolve {
+            cb,
+            owner,
+            anchors,
+            pos_node,
+            pos_order,
+            pos_style: style,
+            side: None,
+            axis: AnchorAxis::Horizontal,
+            base: cbw,
+            depth: lode_css::MAX_ANCHOR_DEPTH,
+        };
         let resolve = |v: &LengthPercentageAuto,
                        axis: AnchorAxis,
+                       side: Option<InsetSide>,
                        base: f32,
                        initial: LengthPercentageAuto|
          -> LengthPercentageAuto {
-            match v {
-                LengthPercentageAuto::AnchorSize(a) => {
-                    match self
-                        .resolve_anchor_size(a, axis, owner, anchors, pos_node, pos_order, style)
-                    {
-                        Some(px) => LengthPercentageAuto::Px(px),
-                        None => a.fallback.clone().unwrap_or(initial),
-                    }
-                }
-                LengthPercentageAuto::Calc(c) if c.has_anchors() => {
-                    let terms: Vec<(f32, f32)> = c
-                        .anchors
-                        .iter()
-                        .map(|a| {
-                            match self.resolve_anchor_size(
-                                a, axis, owner, anchors, pos_node, pos_order, style,
-                            ) {
-                                Some(px) => (px, 0.0),
-                                None => lode_css::AnchorSizeFunction::fallback_term(
-                                    a.fallback.as_ref(),
-                                    Some(base),
-                                ),
-                            }
-                        })
-                        .collect();
-                    c.with_anchor_terms(&terms)
-                }
-                other => other.clone(),
+            let is_anchor = match v {
+                LengthPercentageAuto::Anchor(_) | LengthPercentageAuto::AnchorSize(_) => true,
+                LengthPercentageAuto::Calc(c) => c.has_anchors(),
+                _ => false,
+            };
+            if !is_anchor {
+                return v.clone();
+            }
+            let r = AnchorResolve {
+                axis,
+                side,
+                base,
+                ..base_ctx
+            };
+            match self.resolve_anchor_value(v, r) {
+                Some(px) => LengthPercentageAuto::Px(px),
+                None => initial,
             }
         };
         let zero = || LengthPercentageAuto::Px(0.0);
-        s.margin.top = resolve(&style.margin.top, AnchorAxis::Vertical, cbw, zero());
-        s.margin.right = resolve(&style.margin.right, AnchorAxis::Horizontal, cbw, zero());
-        s.margin.bottom = resolve(&style.margin.bottom, AnchorAxis::Vertical, cbw, zero());
-        s.margin.left = resolve(&style.margin.left, AnchorAxis::Horizontal, cbw, zero());
+        s.margin.top = resolve(&style.margin.top, AnchorAxis::Vertical, None, cbw, zero());
+        s.margin.right = resolve(
+            &style.margin.right,
+            AnchorAxis::Horizontal,
+            None,
+            cbw,
+            zero(),
+        );
+        s.margin.bottom = resolve(
+            &style.margin.bottom,
+            AnchorAxis::Vertical,
+            None,
+            cbw,
+            zero(),
+        );
+        s.margin.left = resolve(
+            &style.margin.left,
+            AnchorAxis::Horizontal,
+            None,
+            cbw,
+            zero(),
+        );
         s.width = resolve(
             &style.width,
             AnchorAxis::Horizontal,
+            None,
             cbw,
             LengthPercentageAuto::Auto,
         );
         s.height = resolve(
             &style.height,
             AnchorAxis::Vertical,
+            None,
             cbh,
             LengthPercentageAuto::Auto,
         );
         s.min_width = resolve(
             &style.min_width,
             AnchorAxis::Horizontal,
+            None,
             cbw,
             LengthPercentageAuto::Auto,
         );
         s.max_width = resolve(
             &style.max_width,
             AnchorAxis::Horizontal,
+            None,
             cbw,
             LengthPercentageAuto::Auto,
         );
         s.min_height = resolve(
             &style.min_height,
             AnchorAxis::Vertical,
+            None,
             cbh,
             LengthPercentageAuto::Auto,
         );
         s.max_height = resolve(
             &style.max_height,
             AnchorAxis::Vertical,
+            None,
             cbh,
             LengthPercentageAuto::Auto,
         );
-        // Inset properties take `anchor-size()` too (CSS Anchor Positioning 1 §5.1); an
-        // unresolvable one without a fallback is the initial `auto`, leaving the side to the
-        // ordinary inset resolution.
+        // Inset properties take `anchor()` and `anchor-size()` (CSS Anchor Positioning 1
+        // §3.1, §5.1); an unresolvable one without a fallback is the initial `auto`, leaving
+        // the side to the ordinary inset resolution.
         s.inset.top = resolve(
             &style.inset.top,
             AnchorAxis::Vertical,
+            Some(InsetSide::Top),
             cbh,
             LengthPercentageAuto::Auto,
         );
         s.inset.right = resolve(
             &style.inset.right,
             AnchorAxis::Horizontal,
+            Some(InsetSide::Right),
             cbw,
             LengthPercentageAuto::Auto,
         );
         s.inset.bottom = resolve(
             &style.inset.bottom,
             AnchorAxis::Vertical,
+            Some(InsetSide::Bottom),
             cbh,
             LengthPercentageAuto::Auto,
         );
         s.inset.left = resolve(
             &style.inset.left,
             AnchorAxis::Horizontal,
+            Some(InsetSide::Left),
             cbw,
             LengthPercentageAuto::Auto,
         );
@@ -6165,15 +6348,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let pos_order = p.node.order.key;
         let pa = self.resolve_position_area(own, cb, owner, anchors, pos_node, pos_order);
         let cb = pa.as_ref().map_or(cb, |a| a.rect);
-        let resolved = self.resolved_anchor_sizes(
-            own,
-            owner,
-            anchors,
-            pos_node,
-            pos_order,
-            non_negative(cb.width),
-            non_negative(cb.height),
-        );
+        let resolved = self.resolved_anchor_sizes(own, owner, anchors, pos_node, pos_order, cb);
         let style: &ComputedStyle = match &resolved {
             Some(s) => s,
             None => own,

@@ -6208,12 +6208,18 @@ that grows past about 800 changed lines.
   replaces the face default (and its range) for that tag. Tests in `font_face.rs`,
   `web_tests.rs`, `lodestone/tests/web_fonts.rs` and `lode-fuzz`; roadmap, security model,
   README and feature note updated.
-- [ ] Nested anchor functions as fallback arguments
-  Allow `anchor-size()` (and nested `anchor()`) inside an `anchor()` fallback value in the
-  properties CSS Anchor Positioning 1 §5.1 permits, resolving them against the chosen anchor
-  with the existing anchor lookup and depth/work budgets and the fallback when missing. Tests in
-  `lode-css`, `lode-layout` and `lodestone` for each property, missing anchors, cycles and
-  caps; update docs and the feature note.
+- [x] Nested anchor functions as fallback arguments
+  Done: anchor fallbacks store a recursive `AnchorValue` (a length-percentage whose math
+  functions may contain anchor terms, or a nested `anchor()` / `anchor-size()`), parsed in
+  property context (both functions in insets, only `anchor-size()` in sizing/margin
+  properties, direct functions only where the property allows them) up to `MAX_ANCHOR_DEPTH`
+  (8) levels. Computed `Calc::anchors` holds `AnchorTerm` values (both functions), and layout
+  resolves nested fallbacks recursively with the same anchor lookup, `MAX_ANCHOR_WORK` budget
+  and depth cap, using each function's fallback (or the property's initial value) when the
+  anchor is missing, on the wrong axis, out of scope or a cycle; `anchor()` also works as a
+  term inside math functions in inset properties. Tests in `lode-css/tests/anchor.rs`,
+  `lode-layout/src/tests/anchor.rs`, `lodestone/tests/anchor_position.rs` and
+  `lode-fuzz/tests/regressions.rs`; roadmap, security model, README and the feature note updated.
 - [ ] `text-spacing-trim: punctuation | trim-both | trim-all`
   Add the remaining `text-spacing-trim` values of CSS Text 4 (`punctuation`, `trim-both`,
   `trim-all`), including trimming at inline element boundaries and across forced breaks under

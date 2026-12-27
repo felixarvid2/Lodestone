@@ -192,10 +192,10 @@ pub(crate) struct SCalc {
     /// An extra term `k * op(args...)` added to `value` (before the bounds apply).
     /// At most one of `nl`, `hypot` and `term` is present.
     pub term: Option<Box<STerm>>,
-    /// The `anchor-size()` functions referenced by the `Lin::anchor` coefficients of this
-    /// expression (CSS Anchor Positioning 1 §5.1). Only the root of a parsed expression holds
-    /// the table; the coefficients in nested terms and bounds index it.
-    pub anchors: Vec<crate::properties::AnchorSizeSpec>,
+    /// The anchor functions referenced by the `Lin::anchor` coefficients of this expression
+    /// (CSS Anchor Positioning 1 §3.1, §5.1). Only the root of a parsed expression holds the
+    /// table; the coefficients in nested terms and bounds index it.
+    pub anchors: Vec<crate::properties::AnchorTermSpec>,
 }
 
 /// `k * op(args...)`: a sum, `min()`, `max()`, `round()` and the like of expressions that are not linear.
@@ -1448,10 +1448,14 @@ struct Parser<'a> {
     allow_size: bool,
     /// Whether `anchor-size()` is a valid term (sizing, margin and inset properties).
     allow_anchor_size: bool,
-    /// Whether an `anchor-size()` fallback may be negative (margins and insets).
+    /// Whether `anchor()` is a valid term (inset properties and their fallbacks).
+    allow_anchor: bool,
+    /// Whether an anchor function's fallback may be negative (margins and insets).
     anchor_negative: bool,
-    /// The `anchor-size()` functions seen so far in this expression.
-    anchors: Vec<crate::properties::AnchorSizeSpec>,
+    /// The number of enclosing anchor functions (nesting depth budget).
+    anchor_depth: usize,
+    /// The anchor functions seen so far in this expression.
+    anchors: Vec<crate::properties::AnchorTermSpec>,
 }
 
 impl Parser<'_> {
@@ -1574,8 +1578,12 @@ impl Parser<'_> {
             },
             Token::Function(name) => {
                 let name = name.to_ascii_lowercase();
-                if name == "anchor-size" {
-                    if !self.allow_anchor_size || self.anchors.len() >= crate::MAX_CALC_ANCHORS {
+                if name == "anchor-size" || name == "anchor" {
+                    let is_anchor = name == "anchor";
+                    if (is_anchor && !self.allow_anchor)
+                        || (!is_anchor && !self.allow_anchor_size)
+                        || self.anchors.len() >= crate::MAX_CALC_ANCHORS
+                    {
                         return None;
                     }
                     let start = self.pos - 1;
@@ -1583,13 +1591,24 @@ impl Parser<'_> {
                     if !closed {
                         return None;
                     }
-                    let spec = crate::properties::parse_anchor_size(
-                        &self.toks[start..end],
-                        self.anchor_negative,
-                    )?;
+                    let ctx = crate::properties::AnchorCtx {
+                        allow_anchor: self.allow_anchor,
+                        allow_anchor_size: self.allow_anchor_size,
+                        negative: self.anchor_negative,
+                        depth: self.anchor_depth,
+                    };
+                    let term = if is_anchor {
+                        crate::properties::AnchorTermSpec::Anchor(
+                            crate::properties::parse_anchor_spec_with(&self.toks[start..end], ctx)?,
+                        )
+                    } else {
+                        crate::properties::AnchorTermSpec::AnchorSize(
+                            crate::properties::parse_anchor_size_with(&self.toks[start..end], ctx)?,
+                        )
+                    };
                     self.pos = end;
                     let index = self.anchors.len();
-                    self.anchors.push(spec);
+                    self.anchors.push(term);
                     let mut l = Lin::default();
                     l.anchor[index] = 1.0;
                     return Some(CalcValue::Dim(SCalc::plain(l)));
@@ -1677,7 +1696,7 @@ impl Parser<'_> {
 }
 
 /// Attaches the `anchor-size()` table to the root of a parsed expression.
-fn with_anchors(v: CalcValue, anchors: Vec<crate::properties::AnchorSizeSpec>) -> CalcValue {
+fn with_anchors(v: CalcValue, anchors: Vec<crate::properties::AnchorTermSpec>) -> CalcValue {
     if anchors.is_empty() {
         return v;
     }
@@ -1690,22 +1709,28 @@ fn with_anchors(v: CalcValue, anchors: Vec<crate::properties::AnchorSizeSpec>) -
 
 /// Parses `toks`, which must be exactly one `calc()` / `min()` / `max()` / `clamp()` call.
 pub(crate) fn parse_math(toks: &[Token]) -> Option<CalcValue> {
-    parse_math_inner(toks, false, false)
+    parse_math_inner(toks, false, false, false, 0)
 }
 
-/// [`parse_math`] in a sizing, margin or inset property: `anchor-size()` is a valid term, and
-/// its fallback may be negative when `anchor_negative` is set.
-pub(crate) fn parse_math_with_anchor_size(
+/// [`parse_math`] in a sizing, margin or inset property or anchor fallback: anchor terms are
+/// valid (`anchor-size()` always; `anchor()` when `allow_anchor` is set for inset properties)
+/// and their fallbacks may be negative when `allow_negative` is set. `anchor_depth` is the
+/// number of enclosing anchor functions.
+pub(crate) fn parse_math_with_anchors(
     toks: &[Token],
-    anchor_negative: bool,
+    allow_anchor: bool,
+    allow_negative: bool,
+    anchor_depth: usize,
 ) -> Option<CalcValue> {
-    parse_math_inner(toks, true, anchor_negative)
+    parse_math_inner(toks, true, allow_anchor, allow_negative, anchor_depth)
 }
 
 fn parse_math_inner(
     toks: &[Token],
     allow_anchor_size: bool,
+    allow_anchor: bool,
     anchor_negative: bool,
+    anchor_depth: usize,
 ) -> Option<CalcValue> {
     if !matches!(toks.first(), Some(Token::Function(_))) {
         return None;
@@ -1716,7 +1741,9 @@ fn parse_math_inner(
         terms: 0,
         allow_size: false,
         allow_anchor_size,
+        allow_anchor,
         anchor_negative,
+        anchor_depth,
         anchors: Vec::new(),
     };
     // `unary` handles the function itself; the whole slice must be consumed.
@@ -1736,7 +1763,9 @@ pub(crate) fn parse_calc_size_sum(toks: &[Token]) -> Option<SCalc> {
         terms: 0,
         allow_size: true,
         allow_anchor_size: false,
+        allow_anchor: false,
         anchor_negative: false,
+        anchor_depth: 0,
         anchors: Vec::new(),
     };
     let v = p.sum(0)?;

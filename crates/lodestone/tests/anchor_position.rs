@@ -274,3 +274,56 @@ fn anchor_size_sizes_and_places_a_tooltip() {
     assert_eq!(px(&f, 14, 5), WHITE);
     assert_eq!(px(&f, 25, 5), WHITE);
 }
+#[test]
+fn nested_anchor_fallbacks_resolve_and_paint() {
+    let mut v = view(
+        "<!DOCTYPE html><style>body{margin:0}\
+         #a{anchor-name:--a;margin-left:20px;margin-top:30px;width:40px;height:20px;background:blue}\
+         #t{position:absolute;left:anchor(--missing right, anchor(--a right));\
+            top:anchor(--missing top, anchor(--a bottom));\
+            width:anchor-size(--missing width, anchor-size(--a width));\
+            height:10px;background:red}\
+         #u{position:absolute;left:anchor(--missing left, anchor(--other left, 70px));\
+            top:anchor-size(--missing width, anchor(--a top));\
+            width:10px;height:10px;background:green}\
+         #s{position:absolute;anchor-name:--s;left:anchor(--s left, anchor(--s right, 15px));\
+            top:anchor(--missing top, 25px);width:10px;height:10px;background:red}</style>\
+         <div id=a></div><div id=t></div><div id=u></div><div id=s></div>",
+        200,
+        120,
+    );
+    let f = v.render();
+    // #a covers x 20..60, y 30..50.
+    assert_eq!(px(&f, 30, 40), BLUE);
+    // #t is 40 x 10 at (60, 50): nested anchor() and anchor-size() resolve against #a.
+    assert_eq!(px(&f, 70, 55), RED);
+    assert_eq!(px(&f, 99, 59), RED);
+    assert_eq!(px(&f, 59, 55), WHITE);
+    assert_eq!(px(&f, 70, 49), WHITE);
+    assert_eq!(px(&f, 100, 55), WHITE);
+    // #u is 10 x 10 at (70, 30): the missing anchors use their nested fallbacks.
+    assert_eq!(px(&f, 75, 35), [0, 128, 0, 255]);
+    assert_eq!(px(&f, 69, 35), WHITE);
+    assert_eq!(px(&f, 75, 29), WHITE);
+    // #s names itself, which is not an acceptable anchor: both nested self lookups
+    // use fallbacks, placing it at (15, 25).
+    assert_eq!(px(&f, 20, 30), RED);
+    assert_eq!(px(&f, 14, 30), WHITE);
+}
+
+#[test]
+fn deeply_nested_anchor_fallbacks_do_not_hang() {
+    let mut css = String::from("<!DOCTYPE html><style>body{margin:0}div{width:1px;height:1px}");
+    css.push_str("#t{position:absolute;width:10px;height:10px;left:");
+    for _ in 0..2_000 {
+        css.push_str("anchor(--m left, ");
+    }
+    css.push_str("7px");
+    css.push_str(&")".repeat(2_000));
+    css.push_str(";top:0}</style><div id=t></div>");
+    let mut v = view(&css, 50, 50);
+    let f = v.render();
+    // The chain is deeper than the nesting cap: the declaration is rejected and the
+    // box lays out without hanging.
+    assert_eq!(f.width, 50);
+}

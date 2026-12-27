@@ -1618,13 +1618,16 @@ fn reduce(items: &[Lin], ctx: &Ctx, keep_small: bool) -> Vec<Linear> {
 
 /// The units of `c` in px; percentages stay.
 fn computed_calc(c: &SCalc, ctx: &Ctx) -> Calc {
-    let anchors: Vec<crate::AnchorSizeFunction> = if c.has_anchor() {
+    let anchors: Vec<crate::AnchorTerm> = if c.has_anchor() {
         c.anchors
             .iter()
-            .map(|a| crate::AnchorSizeFunction {
-                name: a.name.clone(),
-                size: a.size,
-                fallback: a.fallback.as_ref().map(|f| lpa_from_lp(resolve_lp(f, ctx))),
+            .map(|t| match t {
+                crate::properties::AnchorTermSpec::Anchor(a) => {
+                    crate::AnchorTerm::Anchor(resolve_anchor_function(a, ctx))
+                }
+                crate::properties::AnchorTermSpec::AnchorSize(a) => {
+                    crate::AnchorTerm::AnchorSize(resolve_anchor_size_fn(a, ctx))
+                }
             })
             .collect()
     } else {
@@ -1633,7 +1636,7 @@ fn computed_calc(c: &SCalc, ctx: &Ctx) -> Calc {
     computed_calc_with(c, ctx, &anchors)
 }
 
-fn computed_calc_with(c: &SCalc, ctx: &Ctx, anchors: &[crate::AnchorSizeFunction]) -> Calc {
+fn computed_calc_with(c: &SCalc, ctx: &Ctx, anchors: &[crate::AnchorTerm]) -> Calc {
     let lo = reduce(&c.lo, ctx, false);
     let hi = reduce(&c.hi, ctx, true);
     let pair = |v: &[Linear]| [v.first().copied(), v.get(1).copied()];
@@ -2481,15 +2484,44 @@ fn lpa_from_lp(v: LengthPercentage) -> LengthPercentageAuto {
     }
 }
 
+/// A specified anchor-function fallback as a computed value: its units are resolved now,
+/// nested anchor functions stay for layout, and the function is resolved by layout later.
+fn resolve_anchor_fallback(v: &crate::properties::AnchorValue, ctx: &Ctx) -> LengthPercentageAuto {
+    match v {
+        crate::properties::AnchorValue::Lp(l) => lpa_from_lp(resolve_lp(l, ctx)),
+        crate::properties::AnchorValue::Anchor(a) => {
+            LengthPercentageAuto::anchor(resolve_anchor_function(a, ctx))
+        }
+        crate::properties::AnchorValue::AnchorSize(a) => resolve_anchor_size(a, ctx),
+    }
+}
+
+/// A specified `anchor()` as a computed value.
+fn resolve_anchor_function(a: &crate::properties::AnchorSpec, ctx: &Ctx) -> crate::AnchorFunction {
+    crate::AnchorFunction {
+        name: a.name.clone(),
+        side: a.side,
+        fallback: a.fallback.as_ref().map(|f| resolve_anchor_fallback(f, ctx)),
+    }
+}
+
 /// A specified `anchor-size()` as a computed value: its fallback is computed like any
-/// length-percentage, and the function is resolved by layout (CSS Anchor Positioning 1
-/// §5.1).
-fn resolve_anchor_size(a: &crate::properties::AnchorSizeSpec, ctx: &Ctx) -> LengthPercentageAuto {
-    LengthPercentageAuto::anchor_size(crate::AnchorSizeFunction {
+/// length-percentage (or nested anchor function), and the function is resolved by layout
+/// (CSS Anchor Positioning 1 §5.1).
+fn resolve_anchor_size_fn(
+    a: &crate::properties::AnchorSizeSpec,
+    ctx: &Ctx,
+) -> crate::AnchorSizeFunction {
+    crate::AnchorSizeFunction {
         name: a.name.clone(),
         size: a.size,
-        fallback: a.fallback.as_ref().map(|f| lpa_from_lp(resolve_lp(f, ctx))),
-    })
+        fallback: a.fallback.as_ref().map(|f| resolve_anchor_fallback(f, ctx)),
+    }
+}
+
+/// A specified `anchor-size()` as a computed inset or size value.
+fn resolve_anchor_size(a: &crate::properties::AnchorSizeSpec, ctx: &Ctx) -> LengthPercentageAuto {
+    LengthPercentageAuto::anchor_size(resolve_anchor_size_fn(a, ctx))
 }
 
 fn resolve_lpa(v: &Lpa, ctx: &Ctx) -> LengthPercentageAuto {
@@ -4458,15 +4490,11 @@ fn compute_element_into(
             Act::Initial => LengthPercentageAuto::Auto,
             Act::Value(Value::Lpa(v)) => resolve_lpa(v, &ctx),
             // CSS Anchor Positioning 1 §3.1: `anchor()` is kept as a function resolved by
-            // layout; its fallback is computed now like any length-percentage.
-            Act::Value(Value::Anchor(a)) => LengthPercentageAuto::anchor(crate::AnchorFunction {
-                name: a.name.clone(),
-                side: a.side,
-                fallback: a
-                    .fallback
-                    .as_ref()
-                    .map(|f| lpa_from_lp(resolve_lp(f, &ctx))),
-            }),
+            // layout; its fallback is computed now like any length-percentage (or nested
+            // anchor function).
+            Act::Value(Value::Anchor(a)) => {
+                LengthPercentageAuto::anchor(resolve_anchor_function(a, &ctx))
+            }
             // `anchor-size()` (§5.1) is likewise resolved by layout, with its fallback
             // computed now like any length-percentage.
             Act::Value(Value::AnchorSize(a)) => resolve_anchor_size(a, &ctx),

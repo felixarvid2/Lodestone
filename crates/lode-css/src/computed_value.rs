@@ -230,8 +230,8 @@ pub(crate) fn white_space_trim_text(t: WhiteSpaceTrim) -> String {
 }
 
 /// A computed [`crate::Linear`] as a sum of a percentage and px (CSS Values 4 §10.13), plus
-/// any `anchor-size()` terms from `anchors`.
-fn linear_text_with(l: crate::Linear, anchors: &[crate::AnchorSizeFunction]) -> String {
+/// any anchor terms from `anchors`.
+fn linear_text_with(l: crate::Linear, anchors: &[crate::AnchorTerm]) -> String {
     let mut out = String::new();
     let mut first = true;
     if l.percent != 0.0 {
@@ -249,7 +249,10 @@ fn linear_text_with(l: crate::Linear, anchors: &[crate::AnchorSizeFunction]) -> 
         let Some(a) = anchors.get(i) else {
             continue;
         };
-        let call = anchor_size_text(a);
+        let call = match a {
+            crate::AnchorTerm::Anchor(a) => anchor_text(a),
+            crate::AnchorTerm::AnchorSize(a) => anchor_size_text(a),
+        };
         push_term(&mut out, first, *k < 0.0, &times_text(f64::from(*k), call));
         first = false;
     }
