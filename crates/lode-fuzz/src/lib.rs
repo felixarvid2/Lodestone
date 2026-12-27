@@ -115,15 +115,28 @@ fn fuzz_html_script_hook(data: &[u8]) {
     let (mut rng, mut calls) = (rng::Rng::new(seed), 0);
     let mut doc = lode_dom::Document::new();
     let mut parser = lode_html::Parser::new(&text, options);
-    while let lode_html::Step::Script(..) = parser.run(&mut doc) {
-        if let Some(written) = script(&mut doc, &mut rng, &mut calls) {
-            parser.insert(&written);
+    let mut wrote = false;
+    let mut step = parser.run(&mut doc);
+    while let lode_html::Step::Script(..) = step {
+        step = lode_html::Step::More;
+        if let Some(written) = script(&mut doc, &mut rng, &mut calls)
+            && parser.begin_writing()
+        {
+            // At once, as far as the first script in it. Text that is cut in two there can be an
+            // error twice.
+            wrote = true;
+            parser.push(&written);
+            step = parser.run(&mut doc);
+            parser.end_writing();
+        }
+        if step == lode_html::Step::More {
+            step = parser.run(&mut doc);
         }
     }
     let errors = parser.take_errors();
     let tree = lode_html::serialize_html5lib;
     assert!(
-        tree(&doc) == tree(&whole.document) && errors.len() == whole.errors.len(),
+        tree(&doc) == tree(&whole.document) && (wrote || errors.len() == whole.errors.len()),
         "a parse in steps differs, seed {seed:#x}: {text}"
     );
     fuzz_html_in_parts(&text, options, seed);

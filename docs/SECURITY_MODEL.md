@@ -3501,10 +3501,14 @@ these facts:
   requires trusted types, and one that is more than 8 deep in others (`MAX_NESTED`), goes the way
   of the external ones: the host prepares them at the end of the script turn, where a refusal is
   reported.
-- **`document.write()`.** Text written by a script the parser waits for becomes the parser's next
-  input, before the rest of the source. Scripts in it pass the same CSP, Trusted Types, count, byte
-  and time limits as any other parser-inserted script. One document can write 4 MiB
-  (`MAX_WRITTEN`). Written text has no position in the source, so it does not move the lines of
+- **`document.write()`.** Text written by a script the parser waits for is the parser's next
+  input, before the rest of the source, and is parsed inside the call. An inline script in it runs
+  there too, if the gate of inserted scripts lets it, which knows that the parser made it
+  (`'strict-dynamic'` does not cover it), and if no style sheet was written before it. It is at
+  most 8 deep in others. Any other script waits, with all that is written after it, until the one
+  that writes is done, and passes the same CSP, Trusted Types, count, byte and time limits as any
+  other parser-inserted script. One document can write 4 MiB (`MAX_WRITTEN`), and the node cap
+  holds. Written text has no position in the source, so it does not move the lines of
   later errors. A loaded document is only replaced after `document.open()`, or when a script of
   another document of its origin writes to a frame: a parser of its own then takes what is
   written, under the same bound and the node cap. Its inline scripts pass the gate of inserted

@@ -1,18 +1,22 @@
 //! `document.open()`, `document.write()` and `document.close()` (HTML §8.4).
 //!
-//! While the page's parser waits for a script, what that writes is the parser's next input: the
-//! host takes it. Otherwise `open()` empties the document and starts a parser of its own, which
-//! gets what is written, runs the scripts in it, and ends at `close()`.
+//! While the page's parser waits for a script, it is lent to what that script writes: the text is
+//! parsed at once, and the scripts in it run, up to the first one that is not loaded or that a
+//! style sheet written before it holds up. The host goes on from there when the script is done.
 //!
-//! `write()` alone opens the document of a frame or one without a window, as in a browser, but never
-//! the page itself or the document whose script is running: only old scripts that expect to run during the parse do
-//! that, and the page would be lost.
+//! Otherwise `open()` empties the document and starts a parser of its own, which gets what is
+//! written, runs the scripts in it, and ends at `close()`.
+//!
+//! `write()` alone opens the document of a frame or one without a window, as in a browser, but
+//! never the page itself or the document whose script is running: only old scripts that expect to
+//! run during the parse do that, and the page would be lost.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use boa_engine::{Context, JsResult};
-use lode_dom::{Document, NodeId};
-use lode_html::{Parser, ParserOptions, Step};
+use lode_dom::{Document, NodeData, NodeId};
+use lode_html::{Parser, ParserOptions, ScriptStart, Step};
 
 use super::{MAX_DOC_NODES, ReadyState, Shared, scripts, windows};
 
@@ -21,10 +25,90 @@ const MAX_WRITTEN: usize = 4 << 20;
 /// The function that goes on with a parse that waited for a script.
 pub(super) const RESUME: &str = "__lodeWritten";
 
+/// The text (when there is no `src`) and `src` of a `<script>`.
+pub type ScriptSource = (String, Option<String>);
+
+/// The source of the script `id` as the document has it now.
+pub fn script_source(doc: &Document, id: NodeId) -> ScriptSource {
+    let src = doc
+        .element(id)
+        .and_then(|el| el.attr("src"))
+        .map(str::to_owned);
+    let mut text = String::new();
+    if src.is_none() {
+        for c in doc.children(id) {
+            if let NodeData::Text(t) = doc.data(c) {
+                text.push_str(t);
+            }
+        }
+    }
+    (text, src)
+}
+
+/// A script (or module preload link) that a parser stopped at, as it made it.
+#[derive(Debug)]
+pub struct ParsedScript {
+    pub id: NodeId,
+    pub start: Option<ScriptStart>,
+    pub source: ScriptSource,
+}
+
+/// The place where a script that a parser waits for writes.
+struct Writing {
+    parser: Rc<RefCell<Parser>>,
+    /// See [`Parser::begin_writing`].
+    begun: bool,
+    /// How many `link` elements the parser had made: a script after another one waits for that.
+    links: usize,
+    /// The first script in what was written that does not run yet. What comes after it waits.
+    stopped: Option<ParsedScript>,
+}
+
+impl Writing {
+    fn new(parser: Rc<RefCell<Parser>>, links: usize) -> Self {
+        Writing {
+            parser,
+            begun: false,
+            links,
+            stopped: None,
+        }
+    }
+
+    /// Puts `text` before the rest of the input.
+    fn push(&mut self, text: &str) {
+        let mut parser = self.parser.borrow_mut();
+        self.begun = self.begun || parser.begin_writing();
+        if self.begun {
+            parser.push(text);
+        }
+    }
+
+    /// Parses what is there, unless an earlier script in the written text is in the way.
+    fn parse(&mut self, doc: &mut Document) {
+        if self.begun
+            && self.stopped.is_none()
+            && let Step::Script(id, start) = self.parser.borrow_mut().run(doc)
+        {
+            self.stopped = Some(ParsedScript {
+                id,
+                start,
+                source: script_source(doc, id),
+            });
+        }
+    }
+
+    /// The script that writes is done. The first script in what it wrote is next.
+    fn end(self) -> Option<ParsedScript> {
+        if self.begun {
+            self.parser.borrow_mut().end_writing();
+        }
+        self.stopped
+    }
+}
+
 #[derive(Default)]
 pub(super) struct InsertionPoint {
-    /// What the script that a parser waits for wrote.
-    open: Option<String>,
+    open: Option<Writing>,
     total: usize,
     /// The parser that `document.open()` made.
     stream: Option<Box<Stream>>,
@@ -37,27 +121,30 @@ pub(super) struct InsertionPoint {
 }
 
 struct Stream {
-    parser: Parser,
+    parser: Rc<RefCell<Parser>>,
     /// `document.close()` was called.
     closing: bool,
     /// One of its scripts runs, or its parser does.
     busy: bool,
     /// The script that the host loads, before which nothing more is parsed.
     waits: Option<NodeId>,
+    /// A script that it is at already.
+    next: Option<NodeId>,
 }
 
 impl crate::JsCtx<'_> {
-    /// The parser is about to run a script it made: `document.write()` has a place to write.
-    pub fn open_insertion_point(&mut self) {
+    /// The host's `parser` is about to run a script it made: `document.write()` writes there.
+    pub fn open_insertion_point(&mut self, parser: Rc<RefCell<Parser>>) {
         if let Some(s) = &self.dom {
-            s.insertion.borrow_mut().open = Some(String::new());
+            let links = parser.borrow().links();
+            s.insertion.borrow_mut().open = Some(Writing::new(parser, links));
         }
     }
 
-    /// The script is done. What it wrote is the parser's next input.
-    pub fn close_insertion_point(&mut self) -> Option<String> {
-        let mut point = self.dom.as_ref()?.insertion.borrow_mut();
-        point.open.take().filter(|s| !s.is_empty())
+    /// The script is done. The parser is the host's again, and may be at a script in what was
+    /// written, which is next.
+    pub fn close_insertion_point(&mut self) -> Option<ParsedScript> {
+        self.dom.as_ref()?.insertion.borrow_mut().open.take()?.end()
     }
 
     /// The external script that the parser of a document that script writes waits for.
@@ -101,8 +188,8 @@ pub(super) fn open(s: &Rc<Shared>) -> JsResult<()> {
     if parses || !s.events.clear_for_open(&doc) {
         return Ok(());
     }
-    if let Some(mut stream) = point.stream.take() {
-        stream.parser.release(&mut doc);
+    if let Some(stream) = point.stream.take() {
+        stream.parser.borrow_mut().release(&mut doc);
     }
     let root = doc.root();
     while let Some(child) = doc.node(root).first_child() {
@@ -121,10 +208,11 @@ pub(super) fn open(s: &Rc<Shared>) -> JsResult<()> {
         ..Default::default()
     };
     point.stream = Some(Box::new(Stream {
-        parser: Parser::open(options),
+        parser: Rc::new(RefCell::new(Parser::open(options))),
         closing: false,
         busy: false,
         waits: None,
+        next: None,
     }));
     Ok(())
 }
@@ -140,30 +228,60 @@ pub(super) fn write(s: &Rc<Shared>, text: &str, ctx: &mut Context) -> JsResult<(
         }
         open(s)?;
     }
-    {
+    let at_script = {
         let point = &mut *s.insertion.borrow_mut();
         let total = point.total + text.len();
-        let place = match (&mut point.open, &mut point.stream) {
-            (Some(open), _) => Place::Script(open),
-            (None, Some(stream)) if !stream.closing => Place::End(&mut stream.parser),
-            _ => return Ok(()),
-        };
-        if total > MAX_WRITTEN {
+        let ends = matches!(&point.stream, Some(stream) if !stream.closing);
+        if point.open.is_none() && !ends {
+            return Ok(());
+        }
+        let doc = s.doc()?;
+        if total > MAX_WRITTEN || doc.live_count() > MAX_DOC_NODES {
             let message = "too much written with document.write()";
             return Err(s.exc("QuotaExceededError", message));
         }
-        match place {
-            Place::Script(open) => open.push_str(text),
-            Place::End(parser) => parser.push(text),
-        }
         point.total = total;
+        match (&mut point.open, &mut point.stream) {
+            (Some(open), _) => open.push(text),
+            (None, Some(stream)) => stream.parser.borrow_mut().push(text),
+            (None, None) => {}
+        }
+        point.open.is_some()
+    };
+    match at_script {
+        true => parse_written(s, ctx),
+        false => pump(s, ctx),
     }
-    pump(s, ctx)
 }
 
-enum Place<'a> {
-    Script(&'a mut String),
-    End(&'a mut Parser),
+/// Parses what the script that a parser waits for wrote, and runs the scripts in it.
+fn parse_written(s: &Rc<Shared>, ctx: &mut Context) -> JsResult<()> {
+    loop {
+        let mut doc = s.doc_mut()?;
+        let mut point = s.insertion.borrow_mut();
+        let Some(open) = &mut point.open else {
+            return Ok(());
+        };
+        open.parse(&mut doc);
+        let ready = open.parser.borrow().links() == open.links;
+        let Some((id, (script, limits, runner))) = (open.stopped.as_ref())
+            .filter(|next| ready && doc.is_element(next.id, "script"))
+            .and_then(|next| Some((next.id, s.scripts.borrow().start(&doc, next.id)?)))
+        else {
+            return Ok(());
+        };
+        let inner = Writing::new(open.parser.clone(), open.links);
+        let outer = point.open.replace(inner);
+        drop((doc, point));
+        let result = scripts::run(s, &limits, &runner, id, script, ctx);
+        let mut point = s.insertion.borrow_mut();
+        let stopped = std::mem::replace(&mut point.open, outer).and_then(Writing::end);
+        if let Some(open) = &mut point.open {
+            open.stopped = stopped;
+        }
+        drop(point);
+        result?;
+    }
 }
 
 /// `document.close()`.
@@ -197,17 +315,21 @@ pub(super) fn pump(s: &Rc<Shared>, ctx: &mut Context) -> JsResult<()> {
             return Ok(());
         }
         if doc.live_count() > MAX_DOC_NODES {
-            stream.parser.release(&mut doc);
+            stream.parser.borrow_mut().release(&mut doc);
             point.stream = None;
             return Err(s.exc(
                 "QuotaExceededError",
                 "too much written with document.write()",
             ));
         }
-        let id = match stream.parser.run(&mut doc) {
+        let step = match stream.next.take() {
+            Some(id) => Step::Script(id, None),
+            None => stream.parser.borrow_mut().run(&mut doc),
+        };
+        let id = match step {
             Step::Script(id, _) => id,
             Step::More if stream.closing => {
-                stream.parser.finish();
+                stream.parser.borrow_mut().finish();
                 continue;
             }
             Step::More => return Ok(()),
@@ -239,14 +361,15 @@ pub(super) fn pump(s: &Rc<Shared>, ctx: &mut Context) -> JsResult<()> {
             continue;
         };
         stream.busy = true;
-        point.open = Some(String::new());
+        let links = stream.parser.borrow().links();
+        point.open = Some(Writing::new(stream.parser.clone(), links));
         drop((doc, point));
         let result = scripts::run(s, &limits, &runner, id, script, ctx);
         let mut point = s.insertion.borrow_mut();
-        let written = point.open.take().unwrap_or_default();
+        let stopped = point.open.take().and_then(Writing::end);
         if let Some(stream) = &mut point.stream {
             stream.busy = false;
-            stream.parser.insert(&written);
+            stream.next = stopped.map(|script| script.id);
         }
         result?;
     }

@@ -753,6 +753,9 @@ pub(crate) struct TreeBuilder {
 pub struct Parser {
     builder: TreeBuilder,
     held: Vec<NodeId>,
+    /// The scripts that write (see [`Parser::begin_writing`]), each run by the one before it:
+    /// whether more input comes after that.
+    writing: Vec<bool>,
 }
 
 /// Where a [`Parser`] stopped.
@@ -781,6 +784,7 @@ impl Parser {
         Parser {
             builder,
             held: Vec::new(),
+            writing: Vec::new(),
         }
     }
 
@@ -822,9 +826,32 @@ impl Parser {
         step
     }
 
-    /// Parses `text` next, before the rest: what the last script wrote.
-    pub fn insert(&mut self, text: &str) {
-        self.builder.tok.insert(text);
+    /// The script that the parser stopped at writes to the document: until
+    /// [`Parser::end_writing`], [`Parser::push`] puts text before the rest of the input, and
+    /// [`Parser::run`] parses no further than that. `false` when the input is at its end, where
+    /// nothing can be written. A script in what is written can write in its turn.
+    pub fn begin_writing(&mut self) -> bool {
+        let writes = self.builder.tok.hold();
+        if writes {
+            self.writing
+                .push(std::mem::replace(&mut self.builder.more, true));
+        }
+        writes
+    }
+
+    /// The script that began to write last is done: the rest of the input follows.
+    pub fn end_writing(&mut self) {
+        if let Some(more) = self.writing.pop() {
+            self.builder.more = more;
+            self.builder.tok.go_on();
+        }
+    }
+
+    /// All scripts are done, also those that a panic ended.
+    pub fn end_all_writing(&mut self) {
+        while !self.writing.is_empty() {
+            self.end_writing();
+        }
     }
 
     /// Lets go of what the parser holds in `doc`, for a parse that does not go on.

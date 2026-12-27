@@ -69,7 +69,7 @@ use std::time::{Duration, Instant};
 use lode_dom::{Document, NodeData, NodeId, NodeMap};
 use lode_html::ScriptStart;
 use lode_js::console::{MAX_MESSAGE_BYTES, truncate_message};
-use lode_js::dom::{HostEvent, HostTarget};
+use lode_js::dom::{HostEvent, HostTarget, ScriptSource, script_source};
 use lode_js::{
     ConsoleLevel, EventLoop, JsError, LayoutHost, LayoutSlot, LimitKind, Limits, Loop, LoopLimits,
     QueueError, TaskReport,
@@ -333,8 +333,10 @@ pub(crate) struct ScriptHost {
     /// trusted source under Trusted Types (`ScriptHost::trusted_parsed`).
     /// With it, where the parser saw the script's text start in the document's source.
     parsed_sources: NodeMap<(ScriptSource, Option<ScriptStart>)>,
-    /// See [`ScriptHost::take_written`].
-    written: Option<String>,
+    /// The parser of the document while it waits for a script.
+    lent: Option<Rc<RefCell<lode_html::Parser>>>,
+    /// See [`ScriptHost::next_step`].
+    pub(crate) written: Option<lode_js::dom::ParsedScript>,
     /// The parser waits for the script it finished.
     parser_waits: bool,
     pub(crate) observed_csp: Csp,
@@ -402,25 +404,6 @@ pub(crate) fn is_javascript_type(s: &str) -> bool {
         "text/x-javascript",
     ];
     ESSENCES.iter().any(|e| s.eq_ignore_ascii_case(e))
-}
-
-/// The text (when there is no `src`) and `src` of a `<script>`.
-type ScriptSource = (String, Option<String>);
-
-fn script_source(doc: &Document, id: NodeId) -> ScriptSource {
-    let src = doc
-        .element(id)
-        .and_then(|el| el.attr("src"))
-        .map(str::to_owned);
-    let mut text = String::new();
-    if src.is_none() {
-        for c in doc.children(id) {
-            if let NodeData::Text(t) = doc.data(c) {
-                text.push_str(t);
-            }
-        }
-    }
-    (text, src)
 }
 
 /// "Prepare the script element", the part that decides the kind: the type string from `type` and
@@ -581,6 +564,7 @@ impl ScriptHost {
             observed_version: 0,
             header_csp,
             parsed_sources: Default::default(),
+            lent: None,
             written: None,
             parser_waits: false,
             gate: Rc::default(),
@@ -675,8 +659,8 @@ impl ScriptHost {
         run: impl FnOnce(&mut Self, &mut Document),
     ) {
         self.parser_waits = true;
-        if let Some(el) = self.el.as_mut() {
-            el.js_mut().open_insertion_point();
+        if let (Some(el), Some(parser)) = (self.el.as_mut(), &self.lent) {
+            el.js_mut().open_insertion_point(parser.clone());
         }
         run(self, doc);
         self.parser_waits = false;
@@ -687,9 +671,36 @@ impl ScriptHost {
         self.schedule_inserted(doc);
     }
 
-    /// What the last script the parser finished wrote with `document.write()`.
-    pub(crate) fn take_written(&mut self) -> Option<String> {
-        self.written.take()
+    /// Does `run`, for a script that `parser` stopped at: what the script writes is parsed.
+    pub(crate) fn lend(
+        &mut self,
+        parser: &Rc<RefCell<lode_html::Parser>>,
+        doc: &mut Document,
+        run: impl FnOnce(&mut Self, &mut Document),
+    ) {
+        self.lent = Some(parser.clone());
+        self.guarded(doc, run);
+        self.lent = None;
+        // Also after a panic.
+        parser.borrow_mut().end_all_writing();
+    }
+
+    /// Where the parser is after a script: at one that it wrote, or as far as the parser gets.
+    pub(crate) fn next_step(
+        &mut self,
+        parser: &Rc<RefCell<lode_html::Parser>>,
+        doc: &mut Document,
+    ) -> lode_html::Step {
+        match self.written.take() {
+            Some(script) => {
+                if doc.is_element(script.id, "script") {
+                    self.parsed_sources
+                        .insert(script.id, (script.source, script.start));
+                }
+                lode_html::Step::Script(script.id, script.start)
+            }
+            None => parser.borrow_mut().run(doc),
+        }
     }
 
     fn prepare(&mut self, doc: &mut Document, script: NodeId, inserted: Option<bool>) {
@@ -781,13 +792,13 @@ impl ScriptHost {
         }
     }
 
-    /// Which of the classic inline scripts that script inserts run at once: those that
+    /// Which of the classic inline scripts that script inserts or writes run at once: those that
     /// [`ScriptHost::prepare`] would run. It gets the others at the end of the turn, and says
     /// what is wrong with them.
     fn inline_gate(&self) -> lode_js::dom::InlineGate {
         let (header, gate, limits) = (self.header_csp.clone(), self.gate.clone(), self.limits);
         let navigation = self.navigation.as_ref().map(|n| n.model.clone());
-        Rc::new(move |doc, script| {
+        Rc::new(move |doc, script, inserted| {
             let Kind::Inline(source) = classify(doc, script) else {
                 return None;
             };
@@ -800,7 +811,8 @@ impl ScriptHost {
             let nonce = doc.element(script).and_then(|el| el.attr("nonce"));
             if doc.in_template_contents(script)
                 || !policy.trusted_types_sink_violations().is_empty()
-                || crate::script_integrity::inline_refusal(&policy, nonce, true, &source).is_some()
+                || crate::script_integrity::inline_refusal(&policy, nonce, inserted, &source)
+                    .is_some()
             {
                 return None;
             }
@@ -1679,8 +1691,8 @@ impl ScriptHost {
         }
         el.js_mut().set_inline_gate(self.inline_gate());
         // The document's first script makes the context.
-        if self.parser_waits {
-            el.js_mut().open_insertion_point();
+        if let Some(parser) = self.lent.as_ref().filter(|_| self.parser_waits) {
+            el.js_mut().open_insertion_point(parser.clone());
         }
         true
     }

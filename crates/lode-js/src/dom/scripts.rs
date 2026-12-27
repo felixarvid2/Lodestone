@@ -29,8 +29,9 @@ pub struct InlineScript {
 
 /// Says whether the classic inline script that script just inserted may run at once. With `None`
 /// nothing happens to it now: the host gets it with [`crate::JsContext::take_inserted_scripts`]
-/// and refuses it, or loads it, there.
-pub type InlineGate = Rc<dyn Fn(&Document, NodeId) -> Option<InlineScript>>;
+/// and refuses it, or loads it, there. The flag is `false` for one that a parser made of what was
+/// written.
+pub type InlineGate = Rc<dyn Fn(&Document, NodeId, bool) -> Option<InlineScript>>;
 
 /// The function of the event driver that runs the script in `Created::next`.
 pub(super) struct Runner(pub(super) JsObject);
@@ -87,7 +88,7 @@ pub(super) fn run_inserted(ctx: &mut Context) -> JsResult<()> {
             }
             // Or have changed the policy.
             match script && result.is_ok() && !trusted {
-                true => gate(&doc, id),
+                true => gate(&doc, id, true),
                 false => None,
             }
         };
@@ -170,7 +171,7 @@ impl Created {
             return None;
         }
         let (gate, limits, runner) = self.gate.as_ref()?;
-        Some((gate(doc, id)?, *limits, runner.clone()))
+        Some((gate(doc, id, false)?, *limits, runner.clone()))
     }
 
     /// The host is to load the script or the link that such a parser made.

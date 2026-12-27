@@ -157,7 +157,7 @@ impl Heap {
 
     fn index(value: u64) -> Option<usize> {
         (value & 3 == 0)
-            .then(|| (value >> 2) as usize)?
+            .then_some((value >> 2) as usize)?
             .checked_sub(1)
     }
 

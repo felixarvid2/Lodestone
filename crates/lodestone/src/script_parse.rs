@@ -14,6 +14,8 @@
 //! The parser also stops before a script when it made a `<link>` since the page was last brought
 //! up to date: the page has to request the sheet, and the script waits for that sheet.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
@@ -42,7 +44,7 @@ pub(crate) fn begin(html: &str, options: ParserOptions) -> (Document, Option<Box
         Step::Script(node, at) => Some(Box::new(Paused {
             links: parser.links(),
             at: At::Script(node, at),
-            parser,
+            parser: Rc::new(RefCell::new(parser)),
         })),
         Step::End | Step::More => None,
     };
@@ -51,7 +53,7 @@ pub(crate) fn begin(html: &str, options: ParserOptions) -> (Document, Option<Box
 
 /// The parser of a page that is shown before all of it is parsed.
 pub(crate) struct Paused {
-    parser: lode_html::Parser,
+    parser: Rc<RefCell<lode_html::Parser>>,
     at: At,
     /// The `<link>` elements that the page has been brought up to date with.
     links: usize,
@@ -108,49 +110,45 @@ impl ScriptHost {
     /// Parses `html` and runs its scripts, to its end or to where the parser stops (see the
     /// module). Returns the parse errors so far too.
     pub(crate) fn parse(&mut self, html: &str) -> lode_html::ParseOutput {
-        let mut parser = lode_html::Parser::new(
+        let parser = Rc::new(RefCell::new(lode_html::Parser::new(
             html,
             ParserOptions {
                 scripting: true,
                 ..Default::default()
             },
-        );
+        )));
         let mut document = Document::new();
         document.set_charset(self.charset);
         let begun = Instant::now();
-        while let Step::Script(node, start) = parser.run(&mut document) {
+        while let Step::Script(node, start) = self.next_step(&parser, &mut document) {
             // What the parser made, before other scripts can change it.
             self.note_parsed(&document, node, start);
             if begun.elapsed() >= LONG_PARSE && self.may_pause(&document) {
                 let errors = self.pause(parser, At::Script(node, start));
                 return lode_html::ParseOutput { document, errors };
             }
-            self.guarded(&mut document, |host, doc| {
+            self.lend(&parser, &mut document, |host, doc| {
                 host.script_ended(doc, node, start)
             });
             if let Some(id) = self.awaited.take() {
                 let errors = self.pause(parser, At::Fetch(id));
                 return lode_html::ParseOutput { document, errors };
             }
-            if let Some(text) = self.take_written() {
-                parser.insert(&text);
-            }
         }
-        lode_html::ParseOutput {
-            document,
-            errors: parser.take_errors(),
-        }
+        let errors = parser.borrow_mut().take_errors();
+        lode_html::ParseOutput { document, errors }
     }
 
     /// Keeps `parser`, which stopped. Returns the parse errors so far.
-    fn pause(&mut self, mut parser: lode_html::Parser, at: At) -> Vec<lode_html::ParseError> {
-        let errors = parser.take_errors();
+    fn pause(
+        &mut self,
+        parser: Rc<RefCell<lode_html::Parser>>,
+        at: At,
+    ) -> Vec<lode_html::ParseError> {
+        let errors = parser.borrow_mut().take_errors();
+        let links = parser.borrow().links();
         self.pausing = Pausing::Always;
-        self.paused = Some(Box::new(Paused {
-            links: parser.links(),
-            at,
-            parser,
-        }));
+        self.paused = Some(Box::new(Paused { links, at, parser }));
         errors
     }
 
@@ -218,12 +216,16 @@ impl ScriptHost {
                     };
                     self.log_refusal();
                     if let Some(done) = done {
-                        self.guarded(doc, |host, doc| host.script_arrived(doc, done));
+                        self.lend(&paused.parser, doc, |host, doc| {
+                            host.script_arrived(doc, done)
+                        });
                     }
                     true
                 }
                 At::Script(node, at) => {
-                    self.guarded(doc, |host, doc| host.script_ended(doc, node, at));
+                    self.lend(&paused.parser, doc, |host, doc| {
+                        host.script_ended(doc, node, at)
+                    });
                     match self.awaited.take() {
                         Some(id) => {
                             paused.at = At::Fetch(id);
@@ -236,21 +238,18 @@ impl ScriptHost {
             if !wrote {
                 continue;
             }
-            if let Some(text) = self.take_written() {
-                paused.parser.insert(&text);
-            }
-            match paused.parser.run(doc) {
+            match self.next_step(&paused.parser, doc) {
                 Step::Script(node, at) => {
                     self.note_parsed(doc, node, at);
                     paused.at = At::Script(node, at);
-                    let links = paused.parser.links();
+                    let links = paused.parser.borrow().links();
                     if std::mem::replace(&mut paused.links, links) != links {
                         break Turn::Links;
                     }
                 }
                 Step::End | Step::More => {
-                    let new_links = paused.parser.links() != paused.links;
-                    self.parse_ended(doc, paused.parser);
+                    let new_links = paused.parser.borrow().links() != paused.links;
+                    self.parse_ended(doc, &paused.parser);
                     // The deferred scripts wait for their sheets too.
                     return new_links.then_some(Turn::Links);
                 }
@@ -283,15 +282,16 @@ impl ScriptHost {
 
     /// The rest of the parse of a page whose load was stopped: there is none.
     pub(crate) fn abandon_parse(&mut self, doc: &mut Document) {
-        if let Some(mut paused) = self.paused.take() {
-            paused.parser.release(doc);
-            self.parse_ended(doc, paused.parser);
+        if let Some(paused) = self.paused.take() {
+            self.written = None;
+            paused.parser.borrow_mut().release(doc);
+            self.parse_ended(doc, &paused.parser);
         }
     }
 
-    fn parse_ended(&mut self, doc: &mut Document, mut parser: lode_html::Parser) {
+    fn parse_ended(&mut self, doc: &mut Document, parser: &RefCell<lode_html::Parser>) {
         crate::details::ensure_exclusivity(doc);
-        self.late_errors = Some(parser.take_errors().len());
+        self.late_errors = Some(parser.borrow_mut().take_errors().len());
         self.begin_finish(doc);
         self.finishing = true;
     }

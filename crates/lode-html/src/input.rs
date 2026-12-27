@@ -19,6 +19,9 @@ struct Written {
 pub(crate) struct Input {
     /// The input, CR LF and lone CR as LF: there is no CR in it.
     text: String,
+    /// What follows, set aside while a script writes before it (see [`Input::hold`]): the end of
+    /// the text first.
+    after: Vec<String>,
     /// Where the LFs that were a CR LF are, counted without the written parts, in order.
     crlf: Vec<usize>,
     /// The written parts, in order, none touching another.
@@ -57,6 +60,7 @@ impl Input {
         };
         Input {
             text,
+            after: Vec::new(),
             crlf,
             written: Vec::new(),
             counted: 0,
@@ -65,9 +69,19 @@ impl Input {
         }
     }
 
-    /// The whole text: what was read and what was not.
+    /// The whole text: what was read and what was not, but for what is set aside.
     pub(crate) fn text(&self) -> &str {
         &self.text
+    }
+
+    /// Sets aside the text from `at` on, so that what is put in at the end comes before it.
+    pub(crate) fn hold(&mut self, at: usize) {
+        self.after.push(self.text.split_off(at));
+    }
+
+    /// Puts back what [`Input::hold`] set aside last.
+    pub(crate) fn go_on(&mut self) {
+        self.text.push_str(&self.after.pop().unwrap_or_default());
     }
 
     /// Puts `text` in at `at`, as written by a script: its newlines are normalised on their

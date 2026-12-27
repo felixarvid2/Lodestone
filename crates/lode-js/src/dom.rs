@@ -158,6 +158,7 @@ pub use web::{encode_text, encodes};
 pub mod windows;
 pub mod workers;
 mod written;
+pub use written::{ParsedScript, ScriptSource, script_source};
 
 use std::cell::{Ref, RefCell, RefMut};
 use std::collections::HashMap;

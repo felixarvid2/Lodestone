@@ -1612,7 +1612,7 @@ fn what_a_frames_script_writes_is_parsed_next() {
             let (_, log) = frame_log(
                 mode,
                 "<p>a</p><script>document.write('<b id=w>b</b><script src=/s.js><\\/script>');\
-                 console.log(!document.querySelector('i, #w'))</script><i>c</i>\
+                 console.log(!!w && !document.querySelector('i'))</script><i>c</i>\
                  <script>console.log(document.body.children.length, !!window.w);\
                  onload = () => console.log('load', document.querySelectorAll('u, i').length)\
                  </script>",

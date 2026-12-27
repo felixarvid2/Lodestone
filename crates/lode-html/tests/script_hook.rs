@@ -121,10 +121,25 @@ fn what_a_script_wrote_is_parsed_where_the_parser_stopped() {
         .find(|&n| doc.is_element(n, "p"));
     doc.detach(p.expect("a paragraph"));
     doc.collect();
-    parser.insert("<b>b</b>");
+    assert!(parser.begin_writing());
+    parser.push("<b>b</b><");
+    // No further than what is written, and what follows is part of it.
+    assert_eq!(parser.run(&mut doc), Step::More);
+    assert_eq!(doc.text_content(p.expect("a paragraph")), "ab");
+    parser.push("i class=x><script></script>e</i>");
+    assert!(matches!(parser.run(&mut doc), Step::Script(..)));
+    // That one writes too, before the rest of what the first wrote.
+    assert!(parser.begin_writing());
+    parser.push("d<");
+    assert_eq!(parser.run(&mut doc), Step::More);
+    parser.push("b>");
+    parser.end_writing();
+    assert_eq!(parser.run(&mut doc), Step::More);
+    assert_eq!(doc.text_content(p.expect("a paragraph")), "abde");
+    parser.end_writing();
     assert_eq!(parser.run(&mut doc), Step::End);
     assert_eq!(parser.links(), 1);
-    assert_eq!(doc.text_content(p.expect("a paragraph")), "abc");
+    assert_eq!(doc.text_content(p.expect("a paragraph")), "abdec");
     assert_eq!(doc.text_content(doc.body().expect("a body")), "");
     assert_eq!(parser.run(&mut doc), Step::End);
 }
