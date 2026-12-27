@@ -3,6 +3,9 @@
     const define = Object.defineProperty, Type = TypeError, Refused = DOMException, document = globalThis.document;
     // The script engine's own kind of error, which only Firefox shows pages: some take it for Firefox.
     delete globalThis.InternalError;
+    // Memory shared between threads makes an exact clock. Pages that are not isolated from other
+    // origins do not have it, and none is here (`crossOriginIsolated`).
+    delete globalThis.SharedArrayBuffer;
     class Navigator { constructor() { throw new TypeError("Illegal constructor"); } }
     const nav = Object.create(Navigator.prototype);
     const ua = agent();

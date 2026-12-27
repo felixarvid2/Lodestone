@@ -3167,6 +3167,10 @@ The encoding stream holds at most one trailing high surrogate.
 
 ### Document, language and media bindings
 
+Pages have no `SharedArrayBuffer` constructor: shared memory makes an exact clock for side channels, and
+no page here is isolated from other origins (`crossOriginIsolated` is `false`). Shared
+`WebAssembly.Memory` is not supported either.
+
 Locale handling uses the fixed navigator language en-US. No system or network
 locale lookup runs. The default time zone is the machine's (D34): its name is read from `TZ`,
 `/etc/localtime` or `/etc/timezone`, and a page can see it. Locale lists take up to 64 names of 128 UTF-16 units. Formatting a list

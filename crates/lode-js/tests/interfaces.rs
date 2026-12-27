@@ -591,6 +591,11 @@ fn navigator_says_what_every_browser_says() {
             ("navigator.cookieEnabled", "false"),
             // Only Firefox shows pages this one.
             ("typeof InternalError", "undefined"),
+            // Shared memory takes a page that is isolated from other origins.
+            (
+                "[typeof SharedArrayBuffer, typeof Atomics, crossOriginIsolated]",
+                "undefined,object,false",
+            ),
             (
                 "typeof Document.prototype.hasStorageAccess + document.requestStorageAccess.name",
                 "functionrequestStorageAccess",
