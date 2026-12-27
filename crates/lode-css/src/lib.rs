@@ -2097,10 +2097,20 @@ pub enum TextSpacingTrim {
     Normal,
     /// Never trim fullwidth punctuation.
     SpaceAll,
-    /// Like `Normal`, but do not trim an opening punctuation at the block's first line.
+    /// Like `Normal`, but do not trim an opening punctuation at the block's first line or on a
+    /// line after a forced break.
     SpaceFirst,
     /// Like `Normal`, and trim an opening punctuation at the start of every line.
     TrimStart,
+    /// Trim adjacent fullwidth punctuation, opening punctuation at every line start and closing
+    /// punctuation at every line end.
+    TrimBoth,
+    /// Trim every fullwidth opening, closing and middle dot punctuation wherever it appears.
+    TrimAll,
+    /// Trim adjacent fullwidth punctuation only, with full-width punctuation at line ends.
+    /// Deliberate extension: CSS Text 4 defines `punctuation` on `text-autospace` rather than
+    /// `text-spacing-trim`.
+    Punctuation,
 }
 
 /// `ruby-position` (CSS Ruby 1 §3.1; inherited). `InterCharacter` is parsed and computed but

@@ -44,6 +44,11 @@ fn initial_values_and_keywords() {
         ("space-all", TextSpacingTrim::SpaceAll),
         ("space-first", TextSpacingTrim::SpaceFirst),
         ("trim-start", TextSpacingTrim::TrimStart),
+        ("trim-both", TextSpacingTrim::TrimBoth),
+        ("trim-all", TextSpacingTrim::TrimAll),
+        ("punctuation", TextSpacingTrim::Punctuation),
+        ("TRIM-ALL", TextSpacingTrim::TrimAll),
+        ("Punctuation", TextSpacingTrim::Punctuation),
     ] {
         assert_eq!(
             one(&format!("text-spacing-trim: {v}")).text_spacing_trim,
@@ -84,8 +89,9 @@ fn invalid_values_are_dropped() {
     for bad in [
         "",
         "auto",
-        "trim-both",
-        "trim-all",
+        "trim-end",
+        "space-end",
+        "trim-both trim-start",
         "normal trim-start",
         "none",
     ] {
@@ -157,6 +163,22 @@ fn properties_are_inherited_and_serialize() {
         computed_property_value(&s, "text-spacing-trim", None).as_deref(),
         Some("space-first")
     );
+    for (v, canonical) in [
+        ("normal", "normal"),
+        ("space-all", "space-all"),
+        ("space-first", "space-first"),
+        ("trim-start", "trim-start"),
+        ("trim-both", "trim-both"),
+        ("trim-all", "trim-all"),
+        ("punctuation", "punctuation"),
+    ] {
+        let s = one(&format!("text-spacing-trim: {v}"));
+        assert_eq!(
+            computed_property_value(&s, "text-spacing-trim", None).as_deref(),
+            Some(canonical),
+            "{v}"
+        );
+    }
 }
 
 #[test]
@@ -183,6 +205,9 @@ fn supports_reports_the_supported_forms() {
         "(text-spacing-trim: space-all)",
         "(text-spacing-trim: space-first)",
         "(text-spacing-trim: trim-start)",
+        "(text-spacing-trim: trim-both)",
+        "(text-spacing-trim: trim-all)",
+        "(text-spacing-trim: punctuation)",
         "(text-autospace: var(--x))",
         "(text-autospace: auto)",
         "(text-autospace: ideograph-alpha)",
@@ -196,8 +221,8 @@ fn supports_reports_the_supported_forms() {
         "(text-autospace: auto normal)",
         "(text-autospace: ideograph-alpha ideograph-alpha)",
         "(text-combine-upright: digits 5)",
-        "(text-spacing-trim: trim-both)",
-        "(text-spacing-trim: trim-all)",
+        "(text-spacing-trim: trim-end)",
+        "(text-spacing-trim: normal trim-start)",
     ] {
         assert_eq!(width(q), LengthPercentageAuto::Px(1.0), "{q}");
     }
@@ -212,6 +237,9 @@ fn hostile_input_does_not_panic() {
         "text-autospace: normal, no-autospace",
         "text-spacing-trim:",
         "text-spacing-trim: trim-start trim-start",
+        "text-spacing-trim: trim-both punctuation",
+        "text-spacing-trim: trim-all trim-all",
+        "text-spacing-trim: !important-ish",
         "text-combine-upright: 'all'",
     ] {
         let mut d = Document::new();

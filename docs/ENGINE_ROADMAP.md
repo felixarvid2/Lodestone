@@ -986,10 +986,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   vertical writing modes `all` draws a shaped run horizontally inside a one-em cell of the
   column, scaled down when wider than one em; `digits` combines ASCII digit runs from two to the given maximum (default two). Runs longer
   than 256 bytes stay uncombined. `text-autospace` (normal, auto, no-autospace and ideograph-alpha or ideograph-numeric or both) and
-  `text-spacing-trim` (`normal | space-all | space-first | trim-start`) use 1/8 em
-  between ideographs/kana/Hangul and letters or digits, and half-advance trimming of blank
-  halves between adjacent fullwidth punctuation and at line starts (`trim-start`, `space-first`),
-  within one shaped run.
+  `text-spacing-trim` (`normal | space-all | space-first | trim-start | trim-both | trim-all |
+  punctuation`) use 1/8 em between ideographs/kana/Hangul and letters or digits, and
+  half-advance trimming of blank halves between adjacent fullwidth punctuation, at line starts
+  (`trim-start`, `space-first`, `trim-both`) and at line ends (`trim-both`); `trim-all` trims
+  every fullwidth opening, closing and middle dot punctuation, and `punctuation` trims adjacent
+  pairs only. Pairs and `trim-all` are applied while shaping runs; pairs split across inline
+  element boundaries and line-edge trimming are applied when a line is finished, on lines
+  separated by forced breaks as well. Only glyphs of a face with `halt`/`chws` (`vhal`/`vchw`
+  in vertical text) are trimmed. `normal`'s `allow-end` fit trimming is not implemented.
 - Ruby layout, `ruby-position` and `ruby-align`: **Implemented** (both properties
   inherited). `display: ruby | ruby-base | ruby-text | ruby-base-container |
   ruby-text-container` parse, compute, serialize, blockify out of flow and work in

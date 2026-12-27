@@ -153,3 +153,223 @@ fn text_spacing_trim_trims_adjacent_punctuation_and_line_start_openings() {
     // A non-opening punctuation at line start is not trimmed by trim-start.
     assert!(approx(width("。a", TextSpacingTrim::TrimStart), 16.0));
 }
+
+#[test]
+fn text_spacing_trim_both_all_and_punctuation() {
+    let width = |text: &str, trim: TextSpacingTrim| {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            text_block(400.0, |s| {
+                s.font_size = 16.0;
+                s.text_spacing_trim = trim;
+            }),
+        );
+        d.text(p, text);
+        let t = d.layout();
+        let b = get(&t, p);
+        b.lines[0].fragments.iter().map(|f| f.width).sum::<f32>()
+    };
+    // `trim-both` trims an opening at line start and a closing at line end.
+    assert!(approx(width("「a", TextSpacingTrim::TrimBoth), 12.0));
+    assert!(approx(width("a」", TextSpacingTrim::TrimBoth), 12.0));
+    assert!(approx(width("「a」", TextSpacingTrim::TrimBoth), 16.0));
+    assert!(approx(width("「a", TextSpacingTrim::Normal), 16.0));
+    assert!(approx(width("a」", TextSpacingTrim::Normal), 16.0));
+    // `trim-all` halves every opening, closing and middle dot punctuation anywhere on the
+    // line, with no dependence on neighbours or position.
+    assert!(approx(width("a「a」a", TextSpacingTrim::TrimAll), 32.0));
+    assert!(approx(width("a「a」a", TextSpacingTrim::Normal), 40.0));
+    assert!(approx(width("a。a", TextSpacingTrim::TrimAll), 20.0));
+    assert!(approx(width("a。a", TextSpacingTrim::Normal), 24.0));
+    assert!(approx(width("a\u{30FB}a", TextSpacingTrim::TrimAll), 20.0));
+    assert!(approx(width("a\u{30FB}a", TextSpacingTrim::Normal), 24.0));
+    assert!(approx(width("「」", TextSpacingTrim::TrimAll), 8.0));
+    // Fullwidth letters, digits and letter-like marks are not punctuation: never trimmed.
+    for text in ["Ａ", "１", "々", "〆", "〇", "ａ１Ａ"] {
+        let normal = width(text, TextSpacingTrim::Normal);
+        assert!(approx(width(text, TextSpacingTrim::TrimAll), normal));
+        assert!(approx(width(text, TextSpacingTrim::TrimBoth), normal));
+    }
+    // `punctuation` trims adjacent pairs only, keeping line edges full-width.
+    assert!(approx(width("「」", TextSpacingTrim::Punctuation), 12.0));
+    assert!(approx(width("「a", TextSpacingTrim::Punctuation), 16.0));
+    assert!(approx(width("a」", TextSpacingTrim::Punctuation), 16.0));
+    assert!(approx(width("a「a」a", TextSpacingTrim::Punctuation), 40.0));
+    // `trim-start` never trims line end, and `space-all` trims nothing.
+    assert!(approx(width("a」", TextSpacingTrim::TrimStart), 16.0));
+    assert!(approx(width("「a」", TextSpacingTrim::SpaceAll), 24.0));
+    // Curly quotation marks and halfwidth corner brackets are fullwidth punctuation too, on
+    // both their opening and closing sides.
+    assert!(approx(
+        width("\u{201C}a\u{201D}", TextSpacingTrim::TrimBoth),
+        16.0
+    ));
+    assert!(approx(
+        width("\u{FF62}a\u{FF63}", TextSpacingTrim::TrimBoth),
+        16.0
+    ));
+    assert!(approx(
+        width("a\u{FF62}a\u{FF63}a", TextSpacingTrim::TrimAll),
+        32.0
+    ));
+}
+
+#[test]
+fn text_spacing_trim_crosses_inline_element_boundaries() {
+    let run = |trim: TextSpacingTrim, inner: &str, outer: &str, span_trim: TextSpacingTrim| {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            text_block(400.0, |s| {
+                s.font_size = 16.0;
+                s.text_spacing_trim = trim;
+            }),
+        );
+        let span = d.el(
+            p,
+            "span",
+            inline_with(|s| {
+                s.font_size = 16.0;
+                s.text_spacing_trim = span_trim;
+            }),
+        );
+        d.text(span, inner);
+        d.text(p, outer);
+        let t = d.layout();
+        let b = get(&t, p);
+        b.lines[0].fragments.iter().map(|f| f.width).sum::<f32>()
+    };
+    // The opening and closing punctuation are different pieces but adjacent on the line.
+    assert!(approx(
+        run(TextSpacingTrim::Normal, "「", "」", TextSpacingTrim::Normal),
+        12.0
+    ));
+    assert!(approx(
+        run(TextSpacingTrim::Normal, "」", "「", TextSpacingTrim::Normal),
+        12.0
+    ));
+    // The style of the glyph being trimmed decides: a `space-all` span keeps its opening
+    // full-width even after a closing punctuation in the parent.
+    assert!(approx(
+        run(
+            TextSpacingTrim::Normal,
+            "「",
+            "」",
+            TextSpacingTrim::SpaceAll
+        ),
+        16.0
+    ));
+    // `trim-all` trims punctuation in each piece regardless of the boundary.
+    assert!(approx(
+        run(
+            TextSpacingTrim::TrimAll,
+            "「",
+            "」",
+            TextSpacingTrim::TrimAll
+        ),
+        8.0
+    ));
+    // `trim-both` trims a closing punctuation that ends a line after an inline boundary.
+    assert!(approx(
+        run(
+            TextSpacingTrim::TrimBoth,
+            "a",
+            "」",
+            TextSpacingTrim::TrimBoth
+        ),
+        12.0
+    ));
+    assert!(approx(
+        run(
+            TextSpacingTrim::TrimBoth,
+            "「",
+            "a",
+            TextSpacingTrim::TrimBoth
+        ),
+        12.0
+    ));
+}
+
+#[test]
+fn text_spacing_trim_applies_across_forced_breaks() {
+    let widths = |trim: TextSpacingTrim, first: &str, second: &str| {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            text_block(400.0, |s| {
+                s.font_size = 16.0;
+                s.text_spacing_trim = trim;
+            }),
+        );
+        d.text(p, first);
+        d.el(
+            p,
+            "br",
+            inline_with(|s| {
+                s.font_size = 16.0;
+                s.text_spacing_trim = trim;
+            }),
+        );
+        d.text(p, second);
+        let t = d.layout();
+        let b = get(&t, p);
+        assert_eq!(b.lines.len(), 2, "{trim:?} {first:?} {second:?}");
+        b.lines
+            .iter()
+            .map(|l| l.fragments.iter().map(|f| f.width).sum::<f32>())
+            .collect::<Vec<_>>()
+    };
+    // Opening punctuation at the start of both the first line and the line after a forced
+    // break is trimmed by `trim-start` and `trim-both`.
+    assert_eq!(
+        widths(TextSpacingTrim::TrimStart, "「a", "「b"),
+        [12.0, 12.0]
+    );
+    assert_eq!(
+        widths(TextSpacingTrim::TrimBoth, "「a", "「b"),
+        [12.0, 12.0]
+    );
+    // `space-first` keeps the opening full-width on both lines.
+    assert_eq!(
+        widths(TextSpacingTrim::SpaceFirst, "「a", "「b"),
+        [16.0, 16.0]
+    );
+    // Closing punctuation before a forced break and at the last line is trimmed by
+    // `trim-both`.
+    assert_eq!(
+        widths(TextSpacingTrim::TrimBoth, "a」", "b」"),
+        [12.0, 12.0]
+    );
+    assert_eq!(widths(TextSpacingTrim::Normal, "a」", "b」"), [16.0, 16.0]);
+}
+
+#[test]
+fn text_spacing_trim_handles_long_punctuation_runs_in_linear_time() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "p",
+        text_block(1_000_000.0, |s| {
+            s.font_size = 16.0;
+            s.text_spacing_trim = TextSpacingTrim::TrimAll;
+        }),
+    );
+    let text = "「」。\u{30FB}".repeat(1024);
+    d.text(p, &text);
+    let t = d.layout();
+    let b = get(&t, p);
+    let width: f32 = b.lines[0].fragments.iter().map(|f| f.width).sum();
+    assert!(width.is_finite());
+    assert!(width > 0.0);
+    // Every character is two bytes or three bytes; the trimmed width is half the untrimmed
+    // one for all of them (the ideographic full stop included).
+    assert!(approx(width, text.chars().count() as f32 * 4.0));
+}

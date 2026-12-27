@@ -6823,6 +6823,9 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 "space-all" => TextSpacingTrim::SpaceAll,
                 "space-first" => TextSpacingTrim::SpaceFirst,
                 "trim-start" => TextSpacingTrim::TrimStart,
+                "trim-both" => TextSpacingTrim::TrimBoth,
+                "trim-all" => TextSpacingTrim::TrimAll,
+                "punctuation" => TextSpacingTrim::Punctuation,
                 _ => return None,
             };
             spec(out, Prop::TextSpacingTrim, Value::TextSpacingTrim(t));
