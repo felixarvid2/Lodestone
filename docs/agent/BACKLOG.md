@@ -6293,11 +6293,16 @@ changed lines.
   entry, inherited down the flat tree in `selection/highlight.rs` under a two-million-step budget;
   tests in `lode-css/tests/pseudo.rs` and `lodestone/tests/text_fragments.rs`; roadmap, security
   model, README and feature note updated.
-- [ ] `@scope` sibling hops in proximity
+- [x] `@scope` sibling hops in proximity
   Implement the sibling combinators after a `@scope` root (`>`, `+`, `~` in the scope start and
   `to` selectors) in proximity evaluation, with the existing scope-test and nesting caps, so
   `@scope (.a) to (+ .b)` scopes as CSS Cascading 6 requires. Tests in `lode-css`; update docs and
   the feature note.
+  Done: `crates/lode-css/src/scope.rs` remembers scoping roots by node and sibling-hop count,
+  carries roots to following element siblings within the 8-root cap, applies relative `+`/`~`
+  limits and nested starts, and `cascade.rs` picks the smallest generational-plus-sibling
+  proximity; incremental restyle falls back when a scoped selector can leave the root subtree.
+  Tests in `lode-css/tests/scope.rs`; roadmap, security model and feature note updated.
 - [ ] `@property` `<url>` syntax component
   Support `<url>` in `@property` `syntax` and `CSS.registerProperty()`, including computed
   absolute URL resolution, serialization, `var()` substitution, invalid-at-computed-value-time

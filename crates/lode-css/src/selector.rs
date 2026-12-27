@@ -3299,7 +3299,7 @@ fn ancestor_hashes(parts: &[Part]) -> Vec<u32> {
 }
 
 /// Whether `:scope` occurs anywhere in `c`, also inside logical and `of S` arguments.
-fn compound_contains_scope(c: &Compound) -> bool {
+pub(crate) fn compound_contains_scope(c: &Compound) -> bool {
     c.scope != 0
         || c.pseudos.iter().any(|p| match p {
             Pseudo::Logical(_, args)
@@ -4169,6 +4169,11 @@ impl<'a> ElementInfo<'a> {
         }
         self.doc.first_dom_child(self.node)
     }
+    /// The previous element sibling of this element, if any.
+    pub(crate) fn prev_element_sibling(&self) -> Option<NodeId> {
+        self.prev_sibling().map(|(node, _)| node)
+    }
+
     /// The nearest previous sibling that is an element.
     fn prev_sibling(&self) -> Option<(NodeId, &'a ElementData)> {
         if self.host {

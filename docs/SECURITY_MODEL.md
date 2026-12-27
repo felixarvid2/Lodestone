@@ -448,11 +448,14 @@ In place or being built:
   - `@scope`: nesting shares the 16-level cap and is also capped at 8 `@scope` levels; 64 blocks
     per stylesheet (later ones dropped with a diagnostic) and 256 tracked per style computation
     (rules of the others never match). Per element and scope at most 8 scoping roots are
-    remembered (the farthest are forgotten), every scope-start / scope-end / rule selector test
-    spends from the `MatchBudget`, and root and limit tests also spend from a document-wide
-    budget of 65536 + 64 per node, after which no element becomes a root or limit; a selector
-    that the element's names and states rule out spends nothing (one comparison). Work per
-    element is therefore at most (tracked scopes x 8 roots) selector tests, all budgeted.
+    remembered (the farthest are forgotten); sibling combinators relative to a root carry roots
+    at the sibling's own depth to the next element sibling with the hop count increased by one
+    (saturating), sharing the same 8-root cap and never adding memory per sibling or depth.
+    Every scope-start / scope-end / rule selector test spends from the `MatchBudget`, and root
+    and limit tests also spend from a document-wide budget of 65536 + 64 per node, after which
+    no element becomes a root or limit; a selector that the element's names and states rule out
+    spends nothing (one comparison). Work per element is therefore at most (tracked scopes x 8
+    roots) selector tests, all budgeted.
     ones false. Style + layout runs at most `MAX_STYLE_LAYOUT_PASSES` = 4 times (once for a
     document without `@container` rules), so the work is at most four times that of one pass.
   - CSS Nesting: style rules nest at most 16 levels (the `@media` / `@supports` / `@layer`
