@@ -2995,9 +2995,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   inline anchor, `display: none`) scrolls to the next box in tree order; scroll containers other
   than the viewport are scrolled too: the target's scroll containers align it to their top edge and the page
   follows (horizontal alignment is not done).
-- `EmbedderDelegate`: `navigation_request`. **Implemented**. Subresource decisions go through the
-  embedder's `ResourcePolicy` (`ResourceRequest`, `ResourceDecision`). **Implemented**. Permission
-  decisions are **Planned**.
+- `EmbedderDelegate`: `navigation_request` and `permission_request`. **Implemented**. Subresource
+  decisions go through the embedder's `ResourcePolicy` (`ResourceRequest`, `ResourceDecision`).
+  **Implemented**. Permission requests from a non-opaque origin are answered first by the
+  delegate's `permission_request` (`Allow` / `Deny`, denied by default; `AllowAll` stays
+  navigation-only so headless permissions are denied), then by the handler installed with
+  `View::set_permission_handler` when allowed (or granted without one), with the `WebPermission`
+  event stream kept; a denied `beforeunload` permission lets the document leave. The view records
+  the delegate's decisions in a bounded list (256 records, about 1 MiB of request data) returned
+  by `View::permission_decisions()`.
 - `lode-shell` PNG output: **Implemented**
 - Window mode in the shell (winit and softbuffer): **Implemented**; keys go to the engine (Tab, Enter, Space, arrows, Page, Home, End) next to the
   shell shortcuts (Esc and Ctrl+Q quit, Ctrl+R / F5 reload, Alt+arrows history); wheel handling (`WheelAt` with the pointer position and both deltas; see "Scroll containers")

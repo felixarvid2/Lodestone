@@ -329,6 +329,8 @@ mod paint_order;
 mod paused_parse;
 #[path = "percentage_heights.rs"]
 mod percentage_heights;
+#[path = "permission_delegate.rs"]
+mod permission_delegate;
 #[path = "pixel_snapping.rs"]
 mod pixel_snapping;
 #[path = "pointer.rs"]
