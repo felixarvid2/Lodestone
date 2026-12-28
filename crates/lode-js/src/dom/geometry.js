@@ -113,7 +113,7 @@
         if (y !== undefined) y = number(y);
         const g = metrics(node);
         scroll(node, x === undefined ? g[4] : relative ? g[4]+x : x,
-                     y === undefined ? g[5] : relative ? g[5]+y : y,behavior);
+                     y === undefined ? g[5] : relative ? g[5]+y : y,behavior,relative);
     }
     for (let i=0;i<2;i++) {
         const obj=i?window:proto;

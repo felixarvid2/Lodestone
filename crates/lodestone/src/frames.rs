@@ -909,6 +909,9 @@ pub(crate) struct FrameDoc {
     /// The scroll offset of each scrolled container, in the frame's document px (never zero,
     /// never past its maximum), kept across relayouts and dropped with the document.
     offsets: NodeMap<(f32, f32)>,
+    /// Physical direction bits of the most recent relative scroll per container (and the
+    /// frame viewport's under the root element), for `scroll-state(scrolled)`.
+    scroll_dirs: NodeMap<u8>,
     list: lode_paint::DisplayList,
     hits: lode_paint::HitMap,
     frames: FrameSet,
@@ -2886,6 +2889,12 @@ impl FrameSet {
                 } else {
                     frame.scroll_x = to;
                 }
+                let before_scroll = if hit.vertical {
+                    (frame.scroll_x, before)
+                } else {
+                    (before, frame.scroll_y)
+                };
+                frame.note_viewport_scroll(before_scroll, (frame.scroll_x, frame.scroll_y));
             }
             Some(owner) => {
                 let Some(c) = frame.scrollers.get(&owner).copied() else {
@@ -2900,7 +2909,7 @@ impl FrameSet {
                 if to == before {
                     return false;
                 }
-                frame.set_offset(owner, to);
+                frame.set_offset_relative(owner, to);
             }
         }
         frame.stale = true;
@@ -3036,7 +3045,8 @@ impl FrameSet {
                     let before = d.offset(n);
                     let x = if x.is_finite() { x } else { before.0 };
                     let y = if y.is_finite() { y } else { before.1 };
-                    d.set_offset(n, (x, y)).is_some_and(|now| now != before)
+                    d.set_offset_relative(n, (x, y))
+                        .is_some_and(|now| now != before)
                 }
                 Some((&n, _)) => d.frames.scroll_layer_to(n, x, y),
                 None => d.frames.scroll_inner_to(alias, x, y),
@@ -3068,7 +3078,9 @@ impl FrameSet {
         if to == (frame.scroll_x, frame.scroll_y) {
             return false;
         }
+        let before = (frame.scroll_x, frame.scroll_y);
         (frame.scroll_x, frame.scroll_y) = to;
+        frame.note_viewport_scroll(before, to);
         frame.stale = true;
         frame.rebuild_paint();
         true
@@ -3937,7 +3949,7 @@ impl FrameDoc {
                 if crate::scroll::moves(oy, c.max_y(), rest) {
                     let to = c.clamp((ox, oy + rest));
                     if to != (ox, oy) {
-                        self.set_offset(n, to);
+                        self.set_offset_relative(n, to);
                         rest = 0.0;
                         changed = true;
                     }
@@ -3958,6 +3970,7 @@ impl FrameDoc {
                 self.scroll_y = to;
                 rest = 0.0;
                 changed = true;
+                self.note_viewport_scroll(before_scroll, (self.scroll_x, self.scroll_y));
             }
         }
         if self.snap_after_scroll(&before, before_scroll) {
@@ -3996,7 +4009,7 @@ impl FrameDoc {
                 if crate::scroll::moves(ox, c.max_x(), rest) {
                     let to = c.clamp((ox + rest, oy));
                     if to != (ox, oy) {
-                        self.set_offset(n, to);
+                        self.set_offset_relative(n, to);
                         rest = 0.0;
                         changed = true;
                     }
@@ -4016,6 +4029,7 @@ impl FrameDoc {
                 self.scroll_x = to;
                 rest = 0.0;
                 changed = true;
+                self.note_viewport_scroll(before_scroll, (self.scroll_x, self.scroll_y));
             }
         }
         if self.snap_after_scroll(&before, before_scroll) {
@@ -4106,6 +4120,35 @@ impl FrameDoc {
             self.offsets.insert(n, to);
         }
         Some(to)
+    }
+
+    /// [`FrameDoc::set_offset`] for a relative scroll: records its physical direction for
+    /// `scroll-state(scrolled)` and asks for a restyle when a sheet queries scroll state.
+    fn set_offset_relative(&mut self, n: NodeId, to: (f32, f32)) -> Option<(f32, f32)> {
+        let before = self.offset(n);
+        let now = self.set_offset(n, to)?;
+        if now != before {
+            crate::scroll::note_relative_scroll(&mut self.scroll_dirs, Some(n), before, now);
+            self.scroll_state_maybe_changed();
+        }
+        Some(now)
+    }
+
+    /// Records a relative scroll of the frame's viewport (`before` -> `after`).
+    fn note_viewport_scroll(&mut self, before: (f32, f32), after: (f32, f32)) {
+        if before == after {
+            return;
+        }
+        let root = self.document.document_element();
+        crate::scroll::note_relative_scroll(&mut self.scroll_dirs, root, before, after);
+        self.scroll_state_maybe_changed();
+    }
+
+    /// Restyles the frame's document at its next refresh when a sheet queries scroll state.
+    fn scroll_state_maybe_changed(&mut self) {
+        if self.author.iter().any(|s| s.has_scroll_state_queries()) {
+            self.dirty.restyle_all();
+        }
     }
 
     /// The colour under the document in an iframe whose used colour scheme is dark or not. A
@@ -4943,6 +4986,7 @@ impl FrameDoc {
             snaps: Default::default(),
             scroll_order: Vec::new(),
             offsets: Default::default(),
+            scroll_dirs: Default::default(),
             list: lode_paint::DisplayList {
                 background: lode_css::Color::TRANSPARENT,
                 items: Vec::new(),
@@ -5078,6 +5122,9 @@ impl FrameDoc {
             }
             None => false,
         });
+        let root = self.document.document_element();
+        self.scroll_dirs
+            .retain(|n, _| Some(*n) == root || scrollers.contains_key(n));
         self.snaps = crate::scroll::build_snaps(
             &self.styles,
             &self.document,
@@ -5092,6 +5139,7 @@ impl FrameDoc {
                 scroll_y: self.scroll_y,
                 offsets: Some(&self.offsets),
                 snaps: Some(&self.snaps),
+                dirs: Some(&self.scroll_dirs),
             };
             let current = crate::container_sizes(&self.document, &self.styles, &self.layout, view);
             if self
@@ -5426,6 +5474,7 @@ impl FrameDoc {
                     scroll_y: self.scroll_y,
                     offsets: Some(&self.offsets),
                     snaps: Some(&self.snaps),
+                    dirs: Some(&self.scroll_dirs),
                 },
                 (&mut self.styles, &mut self.layout, o),
                 |styles| {
@@ -5542,6 +5591,7 @@ impl FrameDoc {
                     scroll_y: self.scroll_y,
                     offsets: Some(&self.offsets),
                     snaps: Some(&self.snaps),
+                    dirs: Some(&self.scroll_dirs),
                 },
             ) {
                 self.restyle_all(cx);
@@ -6310,6 +6360,7 @@ impl FrameDoc {
                 rest.1 = 0.0;
             }
         }
+        self.note_viewport_scroll(before_scroll, (self.scroll_x, self.scroll_y));
         if self.snap_after_scroll(&before, before_scroll) {
             moved = true;
         }
@@ -6350,10 +6401,8 @@ impl FrameDoc {
             }
             if to != (ox, oy) {
                 let to = c.clamp(to);
-                if to == (0.0, 0.0) {
-                    self.offsets.remove(&n);
-                } else {
-                    self.offsets.insert(n, to);
+                if to != (ox, oy) {
+                    self.set_offset_relative(n, to);
                 }
             }
             if rest_x == 0.0 && rest_y == 0.0 {

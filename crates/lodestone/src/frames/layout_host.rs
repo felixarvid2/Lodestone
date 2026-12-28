@@ -273,7 +273,7 @@ impl FrameHost {
     }
 
     /// Scrolls the frame's document or a scroll container in it, clamped.
-    fn scroll_to(&mut self, node: Option<NodeId>, x: f32, y: f32) {
+    fn scroll_to(&mut self, node: Option<NodeId>, x: f32, y: f32, relative: bool) {
         let d = &mut self.frame;
         let root = d.document.document_element();
         if let Some(id) = node.filter(|_| node != root) {
@@ -283,7 +283,12 @@ impl FrameHost {
                 .get(id)
                 .map_or(1.0, |s| zoom_factor(s.effective_zoom));
             let old = d.offset(id);
-            if d.set_offset(id, (x * z, y * z)).is_none_or(|to| to == old) {
+            let now = if relative {
+                d.set_offset_relative(id, (x * z, y * z))
+            } else {
+                d.set_offset(id, (x * z, y * z))
+            };
+            if now.is_none_or(|to| to == old) {
                 return;
             }
         } else {
@@ -291,7 +296,14 @@ impl FrameHost {
             if to == (d.scroll_x, d.scroll_y) {
                 return;
             }
+            let before = (d.scroll_x, d.scroll_y);
             (d.scroll_x, d.scroll_y) = to;
+            if relative {
+                d.note_viewport_scroll(before, to);
+            }
+        }
+        if d.author.iter().any(|s| s.has_scroll_state_queries()) {
+            d.dirty.restyle_all();
         }
         d.stale = true;
         d.rebuild_paint();
@@ -495,8 +507,9 @@ impl LayoutHost for FrameLayout {
         node: Option<NodeId>,
         [x, y]: [f32; 2],
         _: Option<bool>,
+        relative: bool,
     ) -> Result<(), LayoutError> {
-        self.with_fresh(doc, |h| h.scroll_to(node, x, y))
+        self.with_fresh(doc, |h| h.scroll_to(node, x, y, relative))
     }
     fn computed_value(
         &mut self,

@@ -144,6 +144,7 @@ fn scroll_state_queries_match_the_container_state() {
             | ScrollState::SNAPPED_INLINE,
         scrollable: ScrollState::EDGE_TOP | ScrollState::EDGE_RIGHT | ScrollState::EDGE_BOTTOM,
         scroll_axes: ScrollState::AXIS_X | ScrollState::AXIS_Y,
+        scrolled: ScrollState::EDGE_TOP | ScrollState::EDGE_RIGHT,
     };
     sizes.insert_scroll(c, state);
     let base = "#c{container-type:scroll-state} #t{color:black}";
@@ -186,13 +187,30 @@ fn scroll_state_queries_match_the_container_state() {
     // a scroll-state condition alone does not select a size container
     let inline = "#c{container-type:inline-size} #t{color:black} @container scroll-state(scrollable: top){#t{color:red}}";
     assert!(color_of(&d, inline, &sizes, t) == BLACK);
+    // scrolled
+    assert!(m("scroll-state(scrolled: top)"));
+    assert!(m("scroll-state(scrolled: right)"));
+    assert!(!m("scroll-state(scrolled: bottom)"));
+    assert!(!m("scroll-state(scrolled: left)"));
+    assert!(m("scroll-state(scrolled: x)"));
+    assert!(m("scroll-state(scrolled: y)"));
+    assert!(m("scroll-state(scrolled: block)"));
+    assert!(m("scroll-state(scrolled: inline)"));
+    assert!(m("scroll-state(scrolled)"));
+    assert!(!m("scroll-state(scrolled: inline-start)"));
+    assert!(m("scroll-state(scrolled: inline-end)"));
+    assert!(!m("scroll-state(scrolled: none)"));
+    assert!(m("scroll-state((scrolled: top) and (scrolled: right))"));
+    assert!(m("scroll-state(not (scrolled: bottom))"));
     // invalid and unsupported forms are unknown (false, also under not)
     for bad in [
         "scroll-state(stuck: auto)",
         "scroll-state(stuck: true)",
         "scroll-state(stuck:)",
         "scroll-state(--foo)",
-        "scroll-state(scrolled: top)",
+        "scroll-state(scrolled: auto)",
+        "scroll-state(scrolled: true)",
+        "scroll-state(scrolled:)",
         "scroll-state(snapped: auto)",
         "scroll-state(scrollable: auto)",
         "scroll-state((stuck: top) and)",
@@ -243,6 +261,80 @@ fn scroll_state_queries_match_the_container_state() {
     assert!(!q("scroll-state(scrollable: y)"));
     assert!(!q("scroll-state(scrollable: block)"));
     assert!(q("scroll-state(scrollable: inline)"));
+    let _ = WritingMode::HorizontalTb;
+}
+
+#[test]
+fn scrolled_query_matches_relative_scroll_direction_and_scroll_containers() {
+    use lode_css::{ScrollState, WritingMode};
+    let (d, c, t, _) = tree();
+    let base = "#c{container-type:scroll-state} #t{color:black}";
+    let m = |cond: &str, state: ScrollState| -> bool {
+        let mut sizes = ContainerSizes::new();
+        sizes.insert_scroll(c, state);
+        let css = format!("{base} @container {cond}{{#t{{color:red}}}}");
+        color_of(&d, &css, &sizes, t) == RED
+    };
+    // A scroll container that has not had a relative scroll yet matches only none.
+    let fresh = ScrollState {
+        scroll_axes: ScrollState::AXIS_X | ScrollState::AXIS_Y,
+        scrolled: ScrollState::SCROLLED_NONE,
+        ..ScrollState::default()
+    };
+    assert!(m("scroll-state(scrolled: none)", fresh));
+    assert!(!m("scroll-state(scrolled)", fresh));
+    for cond in [
+        "scrolled: top",
+        "scrolled: bottom",
+        "scrolled: left",
+        "scrolled: right",
+        "scrolled: x",
+        "scrolled: y",
+        "scrolled: block",
+        "scrolled: inline",
+    ] {
+        assert!(!m(&format!("scroll-state({cond})"), fresh), "{cond}");
+    }
+    // Not a scroll container: no value matches, not even none (also under not).
+    let none_state = ScrollState::default();
+    assert!(!m("scroll-state(scrolled: none)", none_state));
+    assert!(!m("scroll-state(scrolled)", none_state));
+    assert!(!m("not scroll-state(scrolled: none)", none_state));
+    // A horizontal scroll in both directions is direction, not axis polarity.
+    let right = ScrollState {
+        scrolled: ScrollState::EDGE_RIGHT,
+        ..ScrollState::default()
+    };
+    assert!(m("scroll-state(scrolled: right)", right));
+    assert!(m("scroll-state(scrolled: x)", right));
+    assert!(!m("scroll-state(scrolled: left)", right));
+    assert!(!m("scroll-state(scrolled: y)", right));
+    assert!(!m("scroll-state(scrolled: none)", right));
+    // Logical values follow the query container's writing mode and direction.
+    let pdf = "#c{container-type:scroll-state;writing-mode:vertical-lr} #t{color:black}";
+    let mut sizes = ContainerSizes::new();
+    sizes.insert_scroll(
+        c,
+        ScrollState {
+            scrolled: ScrollState::EDGE_RIGHT | ScrollState::EDGE_BOTTOM,
+            ..ScrollState::default()
+        },
+    );
+    let v = format!(
+        "{pdf} @container scroll-state((scrolled: block-end) and (scrolled: inline-end)){{#t{{color:red}}}}"
+    );
+    assert!(color_of(&d, &v, &sizes, t) == RED);
+    let rtl = "#c{container-type:scroll-state;direction:rtl} #t{color:black}";
+    let mut sizes = ContainerSizes::new();
+    sizes.insert_scroll(
+        c,
+        ScrollState {
+            scrolled: ScrollState::EDGE_LEFT,
+            ..ScrollState::default()
+        },
+    );
+    let r = format!("{rtl} @container scroll-state(scrolled: inline-end){{#t{{color:red}}}}");
+    assert!(color_of(&d, &r, &sizes, t) == RED);
     let _ = WritingMode::HorizontalTb;
 }
 

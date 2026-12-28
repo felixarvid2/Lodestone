@@ -696,6 +696,28 @@ fn shifted_area(b: &LayoutBox, frame: Point, offset: (f32, f32)) -> Rect {
     }
 }
 
+/// The physical direction bits (the [`lode_css::ScrollState`] edge bits) of a relative scroll
+/// that moved a scroll container's offset from `before` to `after`: `EDGE_TOP` when the offset
+/// decreased (scrolled upwards), `EDGE_BOTTOM` when it increased (downwards), `EDGE_LEFT` /
+/// `EDGE_RIGHT` likewise on the horizontal axis. `0` when nothing moved. Non-finite components
+/// count as 0.
+pub fn scrolled_direction(before: (f32, f32), after: (f32, f32)) -> u8 {
+    let (bx, by) = (finite(before.0), finite(before.1));
+    let (ax, ay) = (finite(after.0), finite(after.1));
+    let mut bits = 0u8;
+    if ay < by {
+        bits |= lode_css::ScrollState::EDGE_TOP;
+    } else if ay > by {
+        bits |= lode_css::ScrollState::EDGE_BOTTOM;
+    }
+    if ax < bx {
+        bits |= lode_css::ScrollState::EDGE_LEFT;
+    } else if ax > bx {
+        bits |= lode_css::ScrollState::EDGE_RIGHT;
+    }
+    bits
+}
+
 /// A copy of `tree` with the content of every container in `offsets` moved up and left by its
 /// offset (CSS px, used as given after clamping to `0..=max` of the container; unknown nodes
 /// are ignored). The container's own box, border, background and clip stay where they are.
@@ -762,6 +784,27 @@ mod tests {
             width: w,
             height: h,
         }
+    }
+
+    #[test]
+    fn relative_scroll_direction_follows_the_offset_change() {
+        use lode_css::ScrollState;
+        let edge = |b, a| scrolled_direction(b, a);
+        assert_eq!(edge((0.0, 0.0), (0.0, 0.0)), 0);
+        assert_eq!(edge((0.0, 0.0), (0.0, 10.0)), ScrollState::EDGE_BOTTOM);
+        assert_eq!(edge((0.0, 10.0), (0.0, 0.0)), ScrollState::EDGE_TOP);
+        assert_eq!(edge((0.0, 0.0), (10.0, 0.0)), ScrollState::EDGE_RIGHT);
+        assert_eq!(edge((10.0, 0.0), (0.0, 0.0)), ScrollState::EDGE_LEFT);
+        assert_eq!(
+            edge((10.0, 10.0), (0.0, 0.0)),
+            ScrollState::EDGE_TOP | ScrollState::EDGE_LEFT
+        );
+        // Non-finite inputs count as 0.
+        assert_eq!(
+            edge((f32::NAN, 5.0), (1.0, f32::INFINITY)),
+            ScrollState::EDGE_TOP | ScrollState::EDGE_RIGHT
+        );
+        assert_eq!(edge((0.0, 0.0), (f32::NAN, 0.0)), 0);
     }
 
     #[test]

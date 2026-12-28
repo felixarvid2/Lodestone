@@ -396,10 +396,15 @@ In place or being built:
     at most 256 bytes. Evaluation: a block is evaluated once per element, only the nearest 256
     container ancestors are searched for a name (a farther match is not found, the query is
     false), and a document-wide budget of 4096 + 16 per node block evaluations turns later
-    ones false. The container query length units (`cqw` ...) search the same nearest 256 container
-    ancestors (no container found: the viewport) and add no budget of their own. Style + layout
-    runs at most `MAX_STYLE_LAYOUT_PASSES` = 4 times (once for a document without `@container`
-    rules or `cq` units), so the work is at most four times that of one pass.
+    ones false. A `scroll-state()` query only reads the post-layout snapshot: the due containers'
+    content-box sizes, sticky, snap and scrollable state, and the physical direction of each
+    container's most recent relative scroll (at most one byte per node in a `NodeMap`, pruned to
+    the live scroll containers and root element on every layout; `scrollBy`, wheel, key, touch,
+    scrollbar and compositor scrolls record it, absolute scrolls do not). The container query
+    length units (`cqw` ...) search the same nearest 256 container ancestors (no container found:
+    the viewport) and add no budget of their own. Style + layout runs at most
+    `MAX_STYLE_LAYOUT_PASSES` = 4 times (once for a document without `@container` rules or `cq`
+    units), so the work is at most four times that of one pass.
   - Anchor positioning (`anchor-name`, `position-anchor`, `anchor-scope`, `position-area`): `anchor-name` and
     `anchor-scope` take at most `lode_css::MAX_ANCHOR_NAMES` (16) comma-separated
     `<dashed-ident>` names of at most `MAX_ANCHOR_NAME_BYTES` (256) bytes each; a longer list
