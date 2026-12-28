@@ -763,16 +763,20 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   value differs from the initial value. A condition of `style()` queries alone selects the
   nearest ancestor element (also `container-type: normal`), filtered by the name; a condition
   with a size feature still needs a size container. `scroll-state(stuck: ...)`,
-  `scroll-state(snapped: ...)` and `scroll-state(scrollable: ...)` (also boolean forms, `none`,
-  physical and logical edges/axes, `and` / `or` / `not` and nesting) query the nearest
-  `scroll-state` container: `stuck` when a sticky box is shifted toward the edge, `snapped` when
-  it is a snap target at its snap position, `scrollable` when its user-scrollable scrollport can
-  still move past the edge/axis (logical values follow the query container's writing mode and
-  direction, snapped block/inline the snap container's); scrollable queries select only a
-  container scrollable on the queried axis. Scroll state is snapshotted after layout
-  (`lode_layout::stuck_states`, the snap positions and the scroll offsets) into
-  `ContainerSizes::insert_scroll`, restyle runs when it changes (including scrolling), and
-  `scroll-state(scrolled)` / viewport / unknown features are unknown (false). Containment: `inline-size` and `size` make the box's
+  `scroll-state(snapped: ...)`, `scroll-state(scrollable: ...)` and `scroll-state(scrolled: ...)`
+  (also boolean forms, `none`, physical and logical edges/axes, `and` / `or` / `not` and nesting)
+  query the nearest `scroll-state` container: `stuck` when a sticky box is shifted toward the
+  edge, `snapped` when it is a snap target at its snap position, `scrollable` when its
+  user-scrollable scrollport can still move past the edge/axis, and `scrolled` the direction of
+  its most recent relative scroll (a wheel, key, touch, scrollbar, compositor or script `scrollBy`
+  scroll; absolute scrolls do not change it, and no value matches on a non-scroll container)
+  (logical values follow the query container's writing mode and direction, snapped block/inline
+  the snap container's); scrollable queries select only a container scrollable on the queried
+  axis and scrolled queries only a scroll container. Scroll state is snapshotted after layout
+  (`lode_layout::stuck_states`, `lode_layout::scrolled_direction`, the snap positions and the
+  scroll offsets) into `ContainerSizes::insert_scroll`, restyle runs when it changes (including
+  scrolling), and the viewport is queried through the root element; unknown features are unknown
+  (false). Containment: `inline-size` and `size` make the box's
   intrinsic inline size (shrink-to-fit, `fit-content`, flex basis) that of an empty box; `size`
   also gives an `auto` height of 0 for block boxes (the contents overflow). Style and layout are
   separate passes, so `lodestone` lays out with all `@container` rules false, records the container
@@ -781,9 +785,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `MAX_STYLE_LAYOUT_PASSES` (4) passes have run; the last pass wins as it is. A document without
   `@container` rules takes one pass. **Deviations:** layer order declared inside `@container`
   counts whether or not the query holds; `@counter-style` inside `@container` is dropped;
-  `scroll-state(scrolled)` is not supported (unknown); a scrollable query with a bare/`none`
-  value requires a user-scrollable axis; `snapped` uses the settled snap position; snap state
-  is not computed for the initial
+  a scrollable query with a bare/`none` value requires a user-scrollable axis; `snapped` uses
+  the settled snap position; snap state is not computed for the initial
   `style_and_layout` of an `<iframe>` document until its first refresh.
   **`contain` property** (CSS Containment 2 §2): **Implemented**. `none | strict | content |
   [ [size | inline-size] || layout || style || paint ]`, with `strict` = `size layout style

@@ -1276,6 +1276,10 @@ struct Page {
     /// The scroll offset of each scrolled container (never zero, never past its maximum), kept
     /// across restyles and relayouts and dropped with the page on navigation.
     offsets: lode_dom::NodeMap<(f32, f32)>,
+    /// The physical direction bits (`lode_css::ScrollState` edge bits) of the most recent
+    /// relative scroll per scroll container, and the viewport's under the root element, for
+    /// `scroll-state(scrolled)` queries.
+    scroll_dirs: lode_dom::NodeMap<u8>,
     /// An author sheet has a rule that mentions `:hover` or `:active`: only then is the pointer's
     /// position stored in the document (and restyles the page).
     pointer_rules: bool,
@@ -3383,6 +3387,7 @@ impl View {
                     scroll_y: self.scroll_y,
                     offsets: Some(&page.offsets),
                     snaps: Some(&page.snaps),
+                    dirs: Some(&page.scroll_dirs),
                 },
                 Anim::Live {
                     transitions: &mut page.transitions,
@@ -3512,6 +3517,7 @@ impl View {
                     scroll_y: self.scroll_y,
                     offsets: Some(&page.offsets),
                     snaps: Some(&page.snaps),
+                    dirs: Some(&page.scroll_dirs),
                 },
                 Anim::Live {
                     transitions: &mut page.transitions,
@@ -3540,6 +3546,7 @@ impl View {
                         scroll_y: self.scroll_y,
                         offsets: Some(&page.offsets),
                         snaps: Some(&page.snaps),
+                        dirs: Some(&page.scroll_dirs),
                     },
                     Anim::Live {
                         transitions: &mut page.transitions,
@@ -3669,9 +3676,16 @@ impl View {
         }
     }
 
-    /// Scrolls the page by `delta_y` (ignored unless finite), clamped to the document.
+    /// Scrolls the page by `delta_y` (ignored unless finite), clamped to the document. An
+    /// absolute scroll (a focus reveal, a fragment or `scrollIntoView`).
     pub(crate) fn scroll_page_by(&mut self, delta_y: f32) {
-        self.scroll_viewport_by(0., delta_y);
+        self.scroll_viewport_by_kind(0., delta_y, false);
+    }
+
+    /// Scrolls the page by `delta_y` as a relative scroll (a wheel, key or scrollbar move), so
+    /// `scroll-state(scrolled)` records its direction.
+    pub(crate) fn scroll_page_by_relative(&mut self, delta_y: f32) {
+        self.scroll_viewport_by_kind(0., delta_y, true);
     }
 
     /// The horizontal page offset, in CSS pixels.
@@ -3679,18 +3693,23 @@ impl View {
         self.page.as_ref().map_or(0., |p| p.scroll_x)
     }
 
-    pub(crate) fn scroll_viewport_by(&mut self, delta_x: f32, delta_y: f32) {
+    /// Scrolls the page by `(delta_x, delta_y)`. `relative` marks it as a relative scroll for
+    /// `scroll-state(scrolled)` queries.
+    pub(crate) fn scroll_viewport_by_kind(&mut self, delta_x: f32, delta_y: f32, relative: bool) {
         if !delta_x.is_finite() || !delta_y.is_finite() {
             return;
         }
-        let before = self.scroll_y;
-        let before_x = self.scroll_x();
+        let before = (self.scroll_x(), self.scroll_y);
         if let Some(page) = self.page.as_mut() {
-            page.scroll_x = (before_x + delta_x).clamp(0., page.max_scroll_x());
+            page.scroll_x = (before.0 + delta_x).clamp(0., page.max_scroll_x());
         }
         self.scroll_y += delta_y;
         self.clamp_scroll();
-        if self.scroll_y != before || self.scroll_x() != before_x {
+        let after = (self.scroll_x(), self.scroll_y);
+        if after != before {
+            if relative {
+                self.note_viewport_scroll(before, after);
+            }
             let scroll_y = self.scroll_y;
             let size = self.viewport.css_size();
             let mut anim_changed = false;
@@ -3715,6 +3734,11 @@ impl View {
         }
     }
 
+    /// Kept for the internal callers of [`View::scroll_viewport_by_kind`] that are absolute.
+    pub(crate) fn scroll_viewport_by(&mut self, delta_x: f32, delta_y: f32) {
+        self.scroll_viewport_by_kind(delta_x, delta_y, false);
+    }
+
     /// Dispatches the `wheel` event of a wheel at `(x, y)` (viewport CSS px) that a compositor
     /// already scrolled the page for ([`PaintSnapshot::scroll_limit`]), without scrolling: only
     /// passive listeners were registered when it did, so the event cannot hold the scroll back.
@@ -3734,7 +3758,13 @@ impl View {
     /// Scrolls the page to `scroll_y` CSS px (clamped to the document; ignored unless finite)
     /// as a wheel over the page would, without dispatching `wheel`: for a compositor that
     /// scrolled a page by itself ([`PaintSnapshot::scroll_limit`]). Viewport snapping applies.
+    /// This is a relative scroll for `scroll-state(scrolled)` queries.
     pub fn scroll_page_to(&mut self, scroll_y: f32) {
+        self.scroll_page_to_kind(scroll_y, true);
+    }
+
+    /// [`View::scroll_page_to`], an absolute scroll when `relative` is false.
+    pub(crate) fn scroll_page_to_kind(&mut self, scroll_y: f32, relative: bool) {
         if !scroll_y.is_finite() {
             return;
         }
@@ -3747,7 +3777,11 @@ impl View {
             .map(|p| p.offsets.clone())
             .unwrap_or_default();
         let before_y = self.scroll_y;
-        self.scroll_page_by(scroll_y - self.scroll_y);
+        if relative {
+            self.scroll_page_by_relative(scroll_y - self.scroll_y);
+        } else {
+            self.scroll_page_by(scroll_y - self.scroll_y);
+        }
         self.snap_after_scroll(&before, before_y);
     }
 
@@ -5834,6 +5868,7 @@ impl View {
             snaps: Default::default(),
             smooth: Default::default(),
             offsets: Default::default(),
+            scroll_dirs: Default::default(),
             pointer_rules,
             target_rules,
             paint_stale: false,
@@ -6469,6 +6504,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                 scroll_y: env.scroll_y,
                 offsets: Some(&page.offsets),
                 snaps: Some(&page.snaps),
+                dirs: Some(&page.scroll_dirs),
             },
             (&mut page.styles, &mut page.layout, o),
             |styles| {
@@ -6652,6 +6688,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                 scroll_y: env.scroll_y,
                 offsets: Some(&page.offsets),
                 snaps: Some(&page.snaps),
+                dirs: Some(&page.scroll_dirs),
             },
         );
     }
@@ -6677,6 +6714,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                 scroll_y: env.scroll_y,
                 offsets: Some(&page.offsets),
                 snaps: Some(&page.snaps),
+                dirs: Some(&page.scroll_dirs),
             },
             Anim::Live {
                 transitions: &mut page.transitions,
@@ -6711,6 +6749,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                     scroll_y: env.scroll_y,
                     offsets: Some(&page.offsets),
                     snaps: Some(&page.snaps),
+                    dirs: Some(&page.scroll_dirs),
                 },
                 Anim::Live {
                     transitions: &mut page.transitions,
@@ -6869,6 +6908,9 @@ pub(crate) struct ScrollView<'a> {
     pub(crate) scroll_y: f32,
     pub(crate) offsets: Option<&'a lode_dom::NodeMap<(f32, f32)>>,
     pub(crate) snaps: Option<&'a crate::scroll::SnapData>,
+    /// The physical direction of the most recent relative scroll per container (and of the
+    /// viewport under the root element).
+    pub(crate) dirs: Option<&'a lode_dom::NodeMap<u8>>,
 }
 
 impl ScrollView<'static> {
@@ -6878,6 +6920,7 @@ impl ScrollView<'static> {
             scroll_y: 0.0,
             offsets: None,
             snaps: None,
+            dirs: None,
         }
     }
 }
@@ -6966,6 +7009,14 @@ fn container_sizes(
         }
         state.stuck = stuck.get(&n).copied().unwrap_or(0);
         state.snapped = snapped.get(&n).copied().unwrap_or(0);
+        let is_scroll_container = Some(n) == root_el || scrollers.contains_key(&n);
+        if is_scroll_container {
+            state.scrolled = view
+                .dirs
+                .and_then(|d| d.get(&n).copied())
+                .filter(|&d| d != 0)
+                .unwrap_or(ScrollState::SCROLLED_NONE);
+        }
         sizes.insert_scroll(n, state);
     }
     sizes

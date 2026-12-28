@@ -114,3 +114,88 @@ fn snapped_query_tracks_the_scroll_snap_position() {
     let f = v.render();
     assert_eq!(px(&f, 5, 5), LIME, "at the target's snap position");
 }
+
+#[test]
+fn scrolled_query_tracks_relative_viewport_scroll() {
+    let html = "<!DOCTYPE html><style>html{container-type:scroll-state}\
+        body{margin:0;height:1000px;background:#fff}\
+        #marker{position:fixed;top:0;left:0;width:20px;height:20px;background:red}\
+        @container scroll-state(scrolled: none){#marker{background:blue}}\
+        @container scroll-state(scrolled: bottom){#marker{background:lime}}\
+        @container scroll-state(scrolled: top){#marker{background:#0ff}}\
+        @container scroll-state(scrolled: y){#marker{outline:1px solid #0ff}}\
+        </style><div id=marker></div>";
+    let mut v = view(html);
+    let f = v.render();
+    assert_eq!(px(&f, 5, 5), BLUE, "no relative scroll yet");
+    v.send_input(lodestone::InputEvent::Wheel { delta_y: 100.0 });
+    let f = v.render();
+    assert_eq!(px(&f, 5, 5), LIME, "a wheel down scrolls downwards");
+    v.send_input(lodestone::InputEvent::Wheel { delta_y: -50.0 });
+    let f = v.render();
+    assert_eq!(
+        px(&f, 5, 5),
+        [0, 255, 255, 255],
+        "a wheel up scrolls upwards"
+    );
+    v.scroll_page_to(0.0);
+    let f = v.render();
+    assert_eq!(
+        px(&f, 5, 5),
+        [0, 255, 255, 255],
+        "compositor scrolling is a relative scroll"
+    );
+}
+
+#[test]
+fn scrolled_query_tracks_inner_relative_scrolls_and_ignores_absolute_ones() {
+    let html = "<!DOCTYPE html><style>body{margin:0;background:#fff}\
+        #scroller{container-type:scroll-state;overflow-y:auto;width:200px;height:100px}\
+        #marker{position:sticky;top:0;height:20px;background:red}\
+        #filler{height:400px}\
+        @container scroll-state(scrolled: none){#marker{background:blue}}\
+        @container scroll-state(scrolled: bottom){#marker{background:lime}}\
+        @container scroll-state(scrolled: top){#marker{background:#0ff}}\
+        </style><div id=scroller><div id=marker></div><div id=filler></div></div>";
+    let mut v = view(html);
+    let scroller = handle(&mut v, "scroller");
+    let f = v.render();
+    assert_eq!(px(&f, 5, 10), BLUE, "not scrolled yet");
+    // An absolute programmatic scroll does not change scrolled.
+    v.set_scroll_offset_of(scroller, 0.0, 50.0);
+    let f = v.render();
+    assert_eq!(px(&f, 5, 10), BLUE, "absolute scroll keeps scrolled: none");
+    // A wheel is a relative scroll and records its direction.
+    v.send_input(lodestone::InputEvent::WheelAt {
+        x: 5.0,
+        y: 10.0,
+        delta_x: 0.0,
+        delta_y: 50.0,
+    });
+    let f = v.render();
+    assert_eq!(px(&f, 5, 10), LIME, "wheel down records scrolled: bottom");
+    v.send_input(lodestone::InputEvent::WheelAt {
+        x: 5.0,
+        y: 10.0,
+        delta_x: 0.0,
+        delta_y: -50.0,
+    });
+    let f = v.render();
+    assert_eq!(
+        px(&f, 5, 10),
+        [0, 255, 255, 255],
+        "wheel up records scrolled: top"
+    );
+}
+
+#[test]
+fn scrolled_query_matches_nothing_when_the_container_does_not_scroll() {
+    let html = "<!DOCTYPE html><style>body{margin:0;background:#fff}\
+        #box{container-type:scroll-state;width:100px;height:100px}\
+        #marker{width:20px;height:20px;background:red}\
+        @container scroll-state(scrolled: none){#marker{background:lime}}\
+        </style><div id=box><div id=marker></div></div>";
+    let mut v = view(html);
+    let f = v.render();
+    assert_eq!(px(&f, 5, 10), RED, "not a scroll container");
+}

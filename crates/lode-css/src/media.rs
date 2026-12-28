@@ -404,14 +404,15 @@ enum EnvFallback {
 }
 
 /// A `<scroll-state-query>` inside `scroll-state( ... )` (CSS Conditional Rules 5 §6.3): a
-/// boolean combination of the `stuck`, `snapped` and `scrollable` features. `Unknown` is a
-/// malformed, unsupported (`scrolled`) or unknown feature and is false under negation too.
+/// boolean combination of the `stuck`, `snapped`, `scrollable` and `scrolled` features.
+/// `Unknown` is a malformed or unknown feature and is false under negation too.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ScrollQuery {
     Unknown,
     Stuck(Option<ScrollEdge>),
     Snapped(Option<SnappedAxis>),
     Scrollable(Option<ScrollableValue>),
+    Scrolled(Option<ScrollableValue>),
     Not(Box<ScrollQuery>),
     And(Vec<ScrollQuery>),
     Or(Vec<ScrollQuery>),
@@ -552,46 +553,20 @@ impl ScrollQuery {
                 }
             },
             ScrollQuery::Scrollable(v) => {
-                let top = ScrollState::EDGE_TOP;
-                let right = ScrollState::EDGE_RIGHT;
-                let bottom = ScrollState::EDGE_BOTTOM;
-                let left = ScrollState::EDGE_LEFT;
                 let s = env.scroll.scrollable;
                 let r = match v {
                     None => s != 0,
                     Some(ScrollableValue::None) => s == 0,
-                    Some(ScrollableValue::Top) => s & top != 0,
-                    Some(ScrollableValue::Right) => s & right != 0,
-                    Some(ScrollableValue::Bottom) => s & bottom != 0,
-                    Some(ScrollableValue::Left) => s & left != 0,
-                    Some(ScrollableValue::BlockStart) => {
-                        s & physical_edge(ScrollEdge::BlockStart, env) != 0
-                    }
-                    Some(ScrollableValue::BlockEnd) => {
-                        s & physical_edge(ScrollEdge::BlockEnd, env) != 0
-                    }
-                    Some(ScrollableValue::InlineStart) => {
-                        s & physical_edge(ScrollEdge::InlineStart, env) != 0
-                    }
-                    Some(ScrollableValue::InlineEnd) => {
-                        s & physical_edge(ScrollEdge::InlineEnd, env) != 0
-                    }
-                    Some(ScrollableValue::X) => s & (left | right) != 0,
-                    Some(ScrollableValue::Y) => s & (top | bottom) != 0,
-                    Some(ScrollableValue::Block) => {
-                        if env.wm.is_vertical() {
-                            s & (left | right) != 0
-                        } else {
-                            s & (top | bottom) != 0
-                        }
-                    }
-                    Some(ScrollableValue::Inline) => {
-                        if env.wm.is_vertical() {
-                            s & (top | bottom) != 0
-                        } else {
-                            s & (left | right) != 0
-                        }
-                    }
+                    Some(value) => direction_matches(s, value, env),
+                };
+                Tri::of(r)
+            }
+            ScrollQuery::Scrolled(v) => {
+                let s = env.scroll.scrolled;
+                let r = match v {
+                    None => s & ScrollQuery::ALL_DIRECTIONS != 0,
+                    Some(ScrollableValue::None) => s & ScrollState::SCROLLED_NONE != 0,
+                    Some(value) => direction_matches(s, value, env),
                 };
                 Tri::of(r)
             }
@@ -601,9 +576,18 @@ impl ScrollQuery {
         }
     }
 
-    /// The physical scroll-container axes that a scrollable query needs of its query container,
-    /// and whether any axis at all is enough for a bare/`none` query.
-    fn scroll_axes_needed(&self, wm: WritingMode, req: &mut u8, any: &mut bool) {
+    /// The physical edges of any direction a scroll was toward (`top`, `right`, `bottom`,
+    /// `left`).
+    const ALL_DIRECTIONS: u8 = ScrollState::EDGE_TOP
+        | ScrollState::EDGE_RIGHT
+        | ScrollState::EDGE_BOTTOM
+        | ScrollState::EDGE_LEFT;
+
+    /// Whether a container with `state` can answer this scroll-state query (CSS Conditional
+    /// Rules 5 §6.3): a `scrollable` query needs a user-scrollable axis in each queried
+    /// direction, and a `scrolled` query needs a scroll container (a non-scroll container
+    /// matches none of its values, not even `none`).
+    fn can_answer(&self, wm: WritingMode, state: &ScrollState) -> bool {
         let block_axis = if wm.is_vertical() {
             ScrollState::AXIS_X
         } else {
@@ -615,32 +599,36 @@ impl ScrollQuery {
             ScrollState::AXIS_X
         };
         match self {
-            ScrollQuery::Scrollable(v) => match v {
-                None | Some(ScrollableValue::None) => *any = true,
-                Some(
-                    ScrollableValue::Block
-                    | ScrollableValue::BlockStart
-                    | ScrollableValue::BlockEnd,
-                ) => *req |= block_axis,
-                Some(
-                    ScrollableValue::Inline
-                    | ScrollableValue::InlineStart
-                    | ScrollableValue::InlineEnd,
-                ) => *req |= inline_axis,
-                Some(ScrollableValue::Top | ScrollableValue::Bottom | ScrollableValue::Y) => {
-                    *req |= ScrollState::AXIS_Y
-                }
-                Some(ScrollableValue::Left | ScrollableValue::Right | ScrollableValue::X) => {
-                    *req |= ScrollState::AXIS_X
-                }
-            },
-            ScrollQuery::Not(c) => c.scroll_axes_needed(wm, req, any),
-            ScrollQuery::And(cs) | ScrollQuery::Or(cs) => {
-                for c in cs {
-                    c.scroll_axes_needed(wm, req, any);
+            ScrollQuery::Scrollable(v) => {
+                let axes = state.scroll_axes;
+                match v {
+                    None | Some(ScrollableValue::None) => axes != 0,
+                    Some(
+                        ScrollableValue::Block
+                        | ScrollableValue::BlockStart
+                        | ScrollableValue::BlockEnd,
+                    ) => axes & block_axis != 0,
+                    Some(
+                        ScrollableValue::Inline
+                        | ScrollableValue::InlineStart
+                        | ScrollableValue::InlineEnd,
+                    ) => axes & inline_axis != 0,
+                    Some(ScrollableValue::Top | ScrollableValue::Bottom | ScrollableValue::Y) => {
+                        axes & ScrollState::AXIS_Y != 0
+                    }
+                    Some(ScrollableValue::Left | ScrollableValue::Right | ScrollableValue::X) => {
+                        axes & ScrollState::AXIS_X != 0
+                    }
                 }
             }
-            _ => {}
+            ScrollQuery::Scrolled(_) => state.scrolled != 0,
+            ScrollQuery::Not(c) => c.can_answer(wm, state),
+            ScrollQuery::And(cs) | ScrollQuery::Or(cs) => {
+                cs.iter().all(|c| c.can_answer(wm, state))
+            }
+            ScrollQuery::Unknown | ScrollQuery::Stuck(_) | ScrollQuery::Snapped(_) => {
+                !matches!(self, ScrollQuery::Unknown)
+            }
         }
     }
 }
@@ -722,23 +710,18 @@ impl Cond {
         }
     }
 
-    /// Whether `candidate` with writing mode `wm`, direction `rtl` and `scroll_axes` answers
-    /// every `scroll-state()` feature in the condition.
-    fn scroll_ok(&self, wm: WritingMode, scroll_axes: u8) -> bool {
+    /// Whether a candidate with writing mode `wm` and `state` answers every `scroll-state()`
+    /// feature in the condition.
+    fn scroll_ok(&self, wm: WritingMode, state: &ScrollState) -> bool {
         match self {
             Cond::Scroll(q) => {
                 if matches!(q, ScrollQuery::Unknown) {
                     return false;
                 }
-                let (mut req, mut any) = (0u8, false);
-                q.scroll_axes_needed(wm, &mut req, &mut any);
-                if any && scroll_axes == 0 {
-                    return false;
-                }
-                scroll_axes & req == req
+                q.can_answer(wm, state)
             }
-            Cond::Not(c) => c.scroll_ok(wm, scroll_axes),
-            Cond::And(cs) | Cond::Or(cs) => cs.iter().all(|c| c.scroll_ok(wm, scroll_axes)),
+            Cond::Not(c) => c.scroll_ok(wm, state),
+            Cond::And(cs) | Cond::Or(cs) => cs.iter().all(|c| c.scroll_ok(wm, state)),
             _ => true,
         }
     }
@@ -1135,10 +1118,10 @@ impl ContainerQuery {
     pub(crate) fn matches(&self, env: ContainerEnv<'_>) -> bool {
         self.cond.eval(Env::Container(env)) == Tri::True
     }
-    /// Whether a candidate with writing mode `wm`, direction `rtl` and user-scrollable axes
-    /// `scroll_axes` can answer every `scroll-state()` feature of the condition.
-    pub(crate) fn scroll_axes_ok(&self, wm: WritingMode, scroll_axes: u8) -> bool {
-        self.cond.scroll_ok(wm, scroll_axes)
+    /// Whether a candidate with writing mode `wm` and scroll `state` can answer every
+    /// `scroll-state()` feature of the condition.
+    pub(crate) fn scroll_axes_ok(&self, wm: WritingMode, state: &ScrollState) -> bool {
+        self.cond.scroll_ok(wm, state)
     }
 }
 
@@ -1419,6 +1402,62 @@ fn parse_scroll_primary(toks: &[Token], i: usize, depth: usize) -> Option<(Scrol
     }
 }
 
+/// Whether a physical or logical direction bit set `s` matches the direction `value` under
+/// the query container's writing mode and direction.
+fn direction_matches(s: u8, value: &ScrollableValue, env: ContainerEnv<'_>) -> bool {
+    let top = ScrollState::EDGE_TOP;
+    let right = ScrollState::EDGE_RIGHT;
+    let bottom = ScrollState::EDGE_BOTTOM;
+    let left = ScrollState::EDGE_LEFT;
+    match value {
+        ScrollableValue::None => false,
+        ScrollableValue::Top => s & top != 0,
+        ScrollableValue::Right => s & right != 0,
+        ScrollableValue::Bottom => s & bottom != 0,
+        ScrollableValue::Left => s & left != 0,
+        ScrollableValue::BlockStart => s & physical_edge(ScrollEdge::BlockStart, env) != 0,
+        ScrollableValue::BlockEnd => s & physical_edge(ScrollEdge::BlockEnd, env) != 0,
+        ScrollableValue::InlineStart => s & physical_edge(ScrollEdge::InlineStart, env) != 0,
+        ScrollableValue::InlineEnd => s & physical_edge(ScrollEdge::InlineEnd, env) != 0,
+        ScrollableValue::X => s & (left | right) != 0,
+        ScrollableValue::Y => s & (top | bottom) != 0,
+        ScrollableValue::Block => {
+            if env.wm.is_vertical() {
+                s & (left | right) != 0
+            } else {
+                s & (top | bottom) != 0
+            }
+        }
+        ScrollableValue::Inline => {
+            if env.wm.is_vertical() {
+                s & (top | bottom) != 0
+            } else {
+                s & (left | right) != 0
+            }
+        }
+    }
+}
+
+/// Parses a direction keyword of `scrollable` or `scrolled`.
+fn parse_direction_value(v: &str) -> Option<ScrollableValue> {
+    Some(match v {
+        "none" => ScrollableValue::None,
+        "top" => ScrollableValue::Top,
+        "right" => ScrollableValue::Right,
+        "bottom" => ScrollableValue::Bottom,
+        "left" => ScrollableValue::Left,
+        "block-start" => ScrollableValue::BlockStart,
+        "inline-start" => ScrollableValue::InlineStart,
+        "block-end" => ScrollableValue::BlockEnd,
+        "inline-end" => ScrollableValue::InlineEnd,
+        "x" => ScrollableValue::X,
+        "y" => ScrollableValue::Y,
+        "block" => ScrollableValue::Block,
+        "inline" => ScrollableValue::Inline,
+        _ => return None,
+    })
+}
+
 fn parse_scroll_feature(toks: &[Token]) -> ScrollQuery {
     let t: Vec<&Token> = toks.iter().filter(|t| **t != Token::Whitespace).collect();
     let kw_value = |t: &[&Token]| match t {
@@ -1462,25 +1501,15 @@ fn parse_scroll_feature(toks: &[Token]) -> ScrollQuery {
             ScrollQuery::Snapped(Some(a))
         }
         ("scrollable", None) => ScrollQuery::Scrollable(None),
-        ("scrollable", Some(v)) => {
-            let e = match v {
-                "none" => ScrollableValue::None,
-                "top" => ScrollableValue::Top,
-                "right" => ScrollableValue::Right,
-                "bottom" => ScrollableValue::Bottom,
-                "left" => ScrollableValue::Left,
-                "block-start" => ScrollableValue::BlockStart,
-                "inline-start" => ScrollableValue::InlineStart,
-                "block-end" => ScrollableValue::BlockEnd,
-                "inline-end" => ScrollableValue::InlineEnd,
-                "x" => ScrollableValue::X,
-                "y" => ScrollableValue::Y,
-                "block" => ScrollableValue::Block,
-                "inline" => ScrollableValue::Inline,
-                _ => return ScrollQuery::Unknown,
-            };
-            ScrollQuery::Scrollable(Some(e))
-        }
+        ("scrollable", Some(v)) => match parse_direction_value(v) {
+            Some(e) => ScrollQuery::Scrollable(Some(e)),
+            None => ScrollQuery::Unknown,
+        },
+        ("scrolled", None) => ScrollQuery::Scrolled(None),
+        ("scrolled", Some(v)) => match parse_direction_value(v) {
+            Some(e) => ScrollQuery::Scrolled(Some(e)),
+            None => ScrollQuery::Unknown,
+        },
         _ => ScrollQuery::Unknown,
     }
 }

@@ -6448,11 +6448,19 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   and diagnostics apply, and an invalid nested prelude drops only its block. CSSOM accepts
   nested `@scope` in style rules with style-relative prelude validation (`scope_parts_in_style`).
   Tests in `lode-css/tests/scope.rs`, `lodestone/tests/scope.rs` and `lode-js/tests/platform25.rs`.
-- [ ] `@container` `scroll-state(scrolled)` query
+- [x] `@container` `scroll-state(scrolled)` query
   Implement the `scroll-state(scrolled)` condition alongside the existing stuck, snapped and
   scrollable queries, with its physical and logical forms, boolean and `none` values, bounded
   post-layout snapshot in `ContainerSizes` and restyle after layout and scrolling. Tests in
   `lode-css`, `lode-layout` and `lodestone`; update docs, the security model and the feature note.
+  Done: `@container scroll-state(scrolled)` parses and evaluates physical and logical directions
+  and axes, the boolean form and `none` against the nearest `scroll-state` container that is a
+  scroll container (none match on a non-scroll container); the physical direction of the most
+  recent relative scroll (wheel, key, touch, scrollbar, compositor and script `scrollBy`) is
+  tracked per container and for the viewport under the root element, with absolute scrolls
+  ignored; snapshotted after layout in `ContainerSizes` and restyled after layout and scrolling
+  (page and frames). Tests in `lode-css/tests/container.rs`, `lode-layout/src/scroll.rs` and
+  `lodestone/tests/scroll_state_queries.rs`.
 - [ ] Namespaced `attr()` names and `<url>` type
   Extend typed `attr()` (CSS Values 5 §8.7) with namespace prefixes in the attribute name
   (`ns|attr`, `*|attr`, `|attr`) resolved through the selector namespace map, and the `<url>`

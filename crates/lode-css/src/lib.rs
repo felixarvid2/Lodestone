@@ -1643,6 +1643,11 @@ pub struct ScrollState {
     /// Axes on which the container is a user-scrollable scroll container:
     /// [`ScrollState::AXIS_X`] / `AXIS_Y`.
     pub scroll_axes: u8,
+    /// Physical direction of the container's most recent relative scroll: the edge bits
+    /// `EDGE_TOP` (upwards), `EDGE_RIGHT`, `EDGE_BOTTOM` (downwards), `EDGE_LEFT`.
+    /// [`ScrollState::SCROLLED_NONE`] when it is a scroll container that has not had a relative
+    /// scroll yet, and `0` when it is not a scroll container (no `scrolled` value matches).
+    pub scrolled: u8,
 }
 
 impl ScrollState {
@@ -1656,6 +1661,8 @@ impl ScrollState {
     pub const SNAPPED_Y: u8 = 2;
     pub const SNAPPED_BLOCK: u8 = 4;
     pub const SNAPPED_INLINE: u8 = 8;
+    /// Marks a scroll container that has not had a relative scroll yet (`scrolled: none`).
+    pub const SCROLLED_NONE: u8 = 16;
 }
 
 /// The content-box sizes and scroll states of the query containers, by element, as laid out by a

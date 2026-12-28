@@ -875,7 +875,7 @@ impl View {
                 (self.page.as_ref()).map(|p| p.element_rects(&FromIterator::from_iter([outer])));
             if let Some(rect) = rects.and_then(|r| r.get(&outer).copied()) {
                 let spare = self.viewport.css_size().height - rect.height;
-                self.scroll_page_to(rect.y - (spare / 2.0).max(0.0));
+                self.scroll_page_to_kind(rect.y - (spare / 2.0).max(0.0), false);
                 self.flush_rendering(false);
             }
         }
