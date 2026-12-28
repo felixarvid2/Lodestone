@@ -827,3 +827,181 @@ fn object_view_box_empty_outside_and_broken_cases() {
     });
     assert_eq!(size_of(&b), (0.0, 0.0));
 }
+
+// ------------------------------------------------ `<canvas>` (HTML §4.12.5)
+
+/// Creates a `<canvas>` under `parent` with `style`, setting the given attributes.
+fn canvas(d: &mut Doc, parent: NodeId, style: ComputedStyle, attrs: &[(&str, &str)]) -> NodeId {
+    let c = d.el(parent, "canvas", style);
+    for (name, value) in attrs {
+        assert!(d.doc.set_attribute(c, name, *value));
+    }
+    c
+}
+
+/// Lays out a scripted `<canvas>` block in the body with the given attributes and style edits,
+/// returning its box.
+fn canvas_box(attrs: &[(&str, &str)], f: impl FnOnce(&mut ComputedStyle)) -> LayoutBox {
+    let mut d = Doc::new();
+    d.styles.set_scripting(true);
+    let (_, body) = d.html_body();
+    let mut s = block();
+    f(&mut s);
+    let c = canvas(&mut d, body, s, attrs);
+    let t = d.layout();
+    get(&t, c).clone()
+}
+
+#[test]
+fn canvas_is_replaced_with_attribute_dimensions_and_css_sizing() {
+    // The intrinsic size is the attribute pair, 300 x 150 by default.
+    let b = canvas_box(&[], |_| {});
+    assert_eq!(size_of(&b), (300.0, 150.0));
+    assert_eq!(
+        b.replaced.as_ref().and_then(|r| r.canvas_size),
+        Some((300, 150))
+    );
+    assert!(b.replaced.as_ref().is_some_and(|r| r.image.is_none()));
+    let b = canvas_box(&[("width", "200"), ("height", "100")], |_| {});
+    assert_eq!(size_of(&b), (200.0, 100.0));
+    // HTML integer parsing: surrounding white space, an optional `+` and trailing text are
+    // accepted; a missing, negative or non-numeric value uses the default.
+    let b = canvas_box(&[("width", " 60px "), ("height", "+30")], |_| {});
+    assert_eq!(size_of(&b), (60.0, 30.0));
+    let b = canvas_box(&[("width", "abc"), ("height", "-5")], |_| {});
+    assert_eq!(size_of(&b), (300.0, 150.0));
+    // CSS sizes as for an `<img>`: one side given keeps the natural ratio, min/max and
+    // `aspect-ratio` apply.
+    let b = canvas_box(&[("width", "200"), ("height", "100")], |s| {
+        s.width = LPA::Px(120.0)
+    });
+    assert_eq!(size_of(&b), (120.0, 60.0));
+    let b = canvas_box(&[("width", "200"), ("height", "100")], |s| {
+        s.height = LPA::Px(40.0)
+    });
+    assert_eq!(size_of(&b), (80.0, 40.0));
+    let b = canvas_box(&[("width", "200"), ("height", "100")], |s| {
+        s.width = LPA::Px(500.0);
+        s.max_width = LPA::Px(150.0);
+    });
+    assert_eq!(size_of(&b), (150.0, 75.0));
+    let b = canvas_box(&[("width", "200"), ("height", "100")], |s| {
+        s.width = LPA::Px(80.0);
+        s.aspect_ratio_auto = false;
+        s.aspect_ratio = Some(1.0);
+    });
+    assert_eq!(size_of(&b), (80.0, 80.0));
+    // A zero side gives no natural ratio (as for an image with no area).
+    let b = canvas_box(&[("width", "0"), ("height", "10")], |_| {});
+    assert_eq!(size_of(&b), (0.0, 10.0));
+    let b = canvas_box(&[("width", "0"), ("height", "10")], |s| {
+        s.width = LPA::Px(20.0)
+    });
+    assert_eq!(size_of(&b), (20.0, 10.0));
+    let b = canvas_box(&[("width", "50%"), ("height", "25%")], |_| {});
+    assert_eq!(size_of(&b), (50.0, 25.0));
+}
+
+#[test]
+fn canvas_fallback_content_is_laid_out_without_scripting() {
+    // Inline canvas (the default display) is an ordinary inline element: its text fallback is
+    // on the line.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = canvas(
+        &mut d,
+        body,
+        inline(),
+        &[("width", "200"), ("height", "100")],
+    );
+    d.text(c, "fallback");
+    let t = d.layout();
+    let lines: String = get(&t, body)
+        .lines
+        .iter()
+        .flat_map(|l| l.fragments.iter().map(|f| f.text.as_ref()))
+        .collect();
+    assert!(lines.contains("fallback"), "fallback text: {lines:?}");
+    assert!(
+        t.root.as_ref().and_then(|r| find_any(r, c)).is_none(),
+        "an inline canvas generates no box of its own"
+    );
+
+    // A block canvas is an ordinary block container around its fallback children, which size
+    // it.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = canvas(
+        &mut d,
+        body,
+        ComputedStyle {
+            width: LPA::Px(120.0),
+            ..block()
+        },
+        &[("width", "200"), ("height", "100")],
+    );
+    let fallback = d.el(
+        c,
+        "p",
+        ComputedStyle {
+            width: LPA::Px(40.0),
+            height: LPA::Px(20.0),
+            ..block()
+        },
+    );
+    d.text(fallback, "fallback");
+    let t = d.layout();
+    let cb = get(&t, c);
+    assert!(cb.replaced.is_none());
+    assert_eq!(size_of(cb), (120.0, 20.0), "sized by the fallback content");
+    let fb = get_any(&t, fallback);
+    assert_eq!(size_of(fb), (40.0, 20.0));
+    assert_eq!(fb.dimensions.content.y, cb.dimensions.content.y);
+}
+
+#[test]
+fn canvas_children_are_not_laid_out_when_scripting_is_enabled() {
+    for inline_canvas in [true, false] {
+        let mut d = Doc::new();
+        d.styles.set_scripting(true);
+        let (_, body) = d.html_body();
+        let style = if inline_canvas {
+            inline()
+        } else {
+            ComputedStyle {
+                width: LPA::Px(120.0),
+                ..block()
+            }
+        };
+        let c = canvas(&mut d, body, style, &[("width", "200"), ("height", "100")]);
+        let fallback = d.el(c, "p", sized(20.0));
+        d.text(fallback, "fallback");
+        let t = d.layout();
+        let cb = get_any(&t, c);
+        assert!(cb.replaced.is_some());
+        assert_eq!(
+            cb.replaced.as_ref().and_then(|r| r.canvas_size),
+            Some((200, 100))
+        );
+        assert!(
+            t.root
+                .as_ref()
+                .and_then(|r| find_any(r, fallback))
+                .is_none(),
+            "fallback is not laid out"
+        );
+        if inline_canvas {
+            assert_eq!(cb.kind, BoxKind::InlineBlock);
+            assert_eq!(size_of(cb), (200.0, 100.0));
+        } else {
+            // Width 120 with height auto takes the natural ratio (200 x 100).
+            assert_eq!(size_of(cb), (120.0, 60.0));
+        }
+        let texts: String = get(&t, body)
+            .lines
+            .iter()
+            .flat_map(|l| l.fragments.iter().map(|f| f.text.as_ref()))
+            .collect();
+        assert!(!texts.contains("fallback"), "line text: {texts:?}");
+    }
+}

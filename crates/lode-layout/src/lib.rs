@@ -58,9 +58,12 @@
 //! Replaced elements: `<img>` is a replaced element (see [`replaced`]): atomic inline by default,
 //! or a block when `display: block`, sized from the decoded image (passed in as an [`ImageMap`]
 //! to [`layout_with_images`]) and the CSS sizing properties; the box carries
-//! [`LayoutBox::replaced`] for painting. An `<iframe>` is a replaced box with the natural size
-//! 300 x 150 px and no natural ratio ([`ControlMark::Frame`]); the embedder paints its nested
-//! document. Other replaced elements (`<video>`, `<canvas>`, `<svg>`) are not supported.
+//! [`LayoutBox::replaced`] for painting. A `<canvas>` is a replaced box while scripting is
+//! enabled, with its natural size from the `width` / `height` attributes (300 x 150 by default)
+//! and a transparent image until a drawing context paints it; without scripting its children are
+//! laid out as fallback content (HTML §4.12.5). An `<iframe>` is a replaced box with the natural
+//! size 300 x 150 px and no natural ratio ([`ControlMark::Frame`]); the embedder paints its nested
+//! document. Other replaced elements (`<video>`, `<svg>`) are not supported.
 //!
 //! Not supported in milestone 1: `clear` and float containment, //! `colspan` / `rowspan` and collapsed borders in tables,
 //! `list-style-position: inside`, list images, painting of
