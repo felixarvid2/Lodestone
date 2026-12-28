@@ -57,6 +57,8 @@ mod box_generation_bounds;
 mod box_shadow;
 #[path = "calc_size.rs"]
 mod calc_size;
+#[path = "canvas_element.rs"]
+mod canvas_element;
 #[path = "clip_path.rs"]
 mod clip_path;
 #[path = "color_fonts.rs"]

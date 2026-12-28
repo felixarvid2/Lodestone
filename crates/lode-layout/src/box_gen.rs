@@ -871,7 +871,8 @@ impl Builder<'_> {
         }
         if mark.is_some()
             || self.doc.element(el).is_some_and(|e| {
-                matches!(e.name.as_str(), "canvas" | "video")
+                e.name == "video"
+                    || self.canvas_is_replaced(e)
                     || lode_dom::forms::is_image(e)
                     || self.replaced_svg(el, e)
             })
@@ -1914,22 +1915,24 @@ impl Builder<'_> {
         match cs.display {
             Display::None => false,
             Display::Contents => {
-                e.namespace != lode_dom::Namespace::Html
-                    || !matches!(
-                        e.name.as_str(),
-                        "br" | "img"
-                            | "input"
-                            | "textarea"
-                            | "select"
-                            | "iframe"
-                            | "video"
-                            | "audio"
-                            | "canvas"
-                            | "meter"
-                            | "progress"
-                            | "hr"
-                            | "wbr"
-                    )
+                if e.namespace != lode_dom::Namespace::Html {
+                    return true;
+                }
+                let no_box = matches!(
+                    e.name.as_str(),
+                    "br" | "img"
+                        | "input"
+                        | "textarea"
+                        | "select"
+                        | "iframe"
+                        | "video"
+                        | "audio"
+                        | "meter"
+                        | "progress"
+                        | "hr"
+                        | "wbr"
+                ) || (e.name == "canvas" && self.styles.scripting());
+                !no_box
             }
             _ => true,
         }
@@ -2628,7 +2631,8 @@ impl Builder<'_> {
                 }
                 // A replaced element is an atomic inline.
                 Display::Inline
-                    if matches!(e.name.as_str(), "img" | "canvas" | "video")
+                    if matches!(e.name.as_str(), "img" | "video")
+                        || self.canvas_is_replaced(e)
                         || self.replaced_svg(c, e)
                         || self.content_replaces(cs)
                         || (e.namespace == lode_dom::Namespace::Html
@@ -3444,6 +3448,13 @@ impl Builder<'_> {
     fn push_open(&self, c: NodeId, cs: &SharedStyle, alpha: f32, out: &mut Vec<Child>) {
         let first_line = crate::zoom::first_line(self.styles, c);
         out.push(Child::Inline(open_item(c, cs, alpha, first_line.as_ref())));
+    }
+
+    /// Whether `e` is an HTML `<canvas>` drawn as a replaced element: only while scripting is
+    /// enabled; otherwise its children are the fallback content laid out in its place (HTML
+    /// §4.12.5).
+    fn canvas_is_replaced(&self, e: &lode_dom::ElementData) -> bool {
+        e.namespace == lode_dom::Namespace::Html && e.name == "canvas" && self.styles.scripting()
     }
 
     /// Whether `style`'s `content` is one image or gradient that replaces the element's box.

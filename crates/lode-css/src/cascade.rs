@@ -6456,6 +6456,8 @@ fn animate_pseudo(
 /// Whether `el` generates a replaced box (HTML `img`, form controls, `canvas`, `video` or
 /// `iframe`, or an outermost SVG `svg`). These are atomic inline-level boxes when `display` is
 /// `inline`, not non-atomic inlines (CSS Display 3 §2.2), so containment applies to them.
+/// A `<canvas>` keeps this flag also while scripting is disabled (its layout then lays out the
+/// fallback children; containment follows this flag, as before fallback support).
 fn is_replaced_element(doc: &Document, el: lode_dom::NodeId, inside_svg: bool) -> bool {
     let Some(e) = doc.element(el) else {
         return false;
@@ -6482,7 +6484,8 @@ fn is_replaced_element(doc: &Document, el: lode_dom::NodeId, inside_svg: bool) -
 /// `d` as it is computed for elements that have no choice of an inner display type. A form control
 /// is a block or an atomic inline whatever table part or list item its style makes it, as in
 /// browsers, and what has no contents to show has no box with `contents` (CSS Display 3 §2.5.1).
-fn own_display(doc: &Document, el: lode_dom::NodeId, d: Display) -> Display {
+/// A `<canvas>` is replaced only while scripting is enabled (HTML §4.12.5).
+fn own_display(doc: &Document, el: lode_dom::NodeId, d: Display, scripting: bool) -> Display {
     let part = d.is_table_internal();
     if !part
         && !matches!(
@@ -6506,10 +6509,8 @@ fn own_display(doc: &Document, el: lode_dom::NodeId, d: Display) -> Display {
     match d {
         Display::Contents
             if control && !button
-                || matches!(
-                    name,
-                    "img" | "br" | "video" | "canvas" | "iframe" | "object"
-                ) =>
+                || matches!(name, "img" | "br" | "video" | "iframe" | "object")
+                || (name == "canvas" && scripting) =>
         {
             Display::None
         }
@@ -7834,7 +7835,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         }))
         .then(|| parent.clone());
         // Most have the one that was computed. Writing it would copy a shared style.
-        let display = own_display(doc, el, style.display);
+        let display = own_display(doc, el, style.display, env.scripting);
         if display != style.display {
             style.display = display;
             // It follows from the name of the element, which others with its rules need not have.
@@ -8074,7 +8075,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 );
                 // The root's box is blockified in its starting style too (the other display
                 // fix-ups, of floats and out-of-flow boxes, are in `compute_element_into`).
-                ss.display = own_display(doc, el, ss.display);
+                ss.display = own_display(doc, el, ss.display, env.scripting);
                 ss.replaced = is_replaced_element(doc, el, inside_svg);
                 if Some(el) == *root_el {
                     ss.display = root_display(ss.display);
@@ -9205,6 +9206,7 @@ fn run_with_budget(
     let vp = sane_viewport(vp);
     let env = env.sane();
     let mut out = StyledDocument::new(doc.len());
+    out.set_scripting(env.scripting);
     let list = SheetList::new(doc, sheets);
     out.set_counter_styles(crate::CounterStyles::from_sheets_with_environment(
         list.document(),

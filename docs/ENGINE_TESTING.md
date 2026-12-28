@@ -1752,6 +1752,17 @@ canvas background is rebuilt. `a_transform_that_grows_the_document_paints_the_ca
 in `crates/lodestone/src/repaint_tests.rs` fails without the check under debug assertions, and
 the minimized seed input is in `crates/lode-fuzz/tests/regressions.rs`.
 
+**`<canvas>` replaced sizing and fallback content (2026-12-28).** `crates/lode-dom/src/canvas.rs`
+unit tests check the HTML non-negative integer parsing of the `width` / `height` attributes
+(white space, optional `+`, trailing text, missing or invalid defaults of 300 x 150, saturation
+and long hostile strings). `crates/lode-layout/src/tests/replaced.rs` checks the canvas natural
+size with a default display, CSS width/height/min/max/aspect-ratio sizing, transparent (image-less)
+replaced content, fallback children laid out without scripting (inline and block) and children
+skipped while scripting. `crates/lodestone/tests/canvas_element.rs` renders transparent canvases
+without a drawing context, a 2D bitmap scaled into its content box with `object-fit` `contain`
+and `fill`, the attribute parsing end to end through script and layout, and fallback content
+shown only without scripting.
+
 ## Commands
 
 ```sh

@@ -6083,6 +6083,10 @@ pub struct StyledDocument {
     /// takes them: neither they nor their descendants have a before-change style. At most
     /// `MAX_NOTED_RESTYLES`; past that, the descendants of the others use their stored styles.
     shown: lode_dom::NodeSet,
+    /// Whether the styles were computed with scripting enabled (the environment's
+    /// `scripting` media feature). Layout uses it for `<canvas>` fallback content
+    /// (HTML §4.12.5).
+    scripting: bool,
     lineage: lineage::Lineage,
 }
 
@@ -6339,7 +6343,21 @@ impl StyledDocument {
             restyled: Vec::new(),
             restyled_all: true,
             shown: Default::default(),
+            scripting: false,
         }
+    }
+
+    /// Whether the document's styles were computed with scripting enabled (HTML's
+    /// `scripting` media feature); layout lays out a `<canvas>`'s fallback children when it
+    /// is off (HTML §4.12.5).
+    pub fn scripting(&self) -> bool {
+        self.scripting
+    }
+
+    /// Marks the document as computed with scripting enabled or disabled. The cascade sets
+    /// this from [`Environment::scripting`]; callers that build styles by hand use it.
+    pub fn set_scripting(&mut self, scripting: bool) {
+        self.scripting = scripting;
     }
     /// Whether some element was computed with a non-initial `transition-*` style (a document
     /// without any skips all transition bookkeeping).

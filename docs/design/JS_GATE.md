@@ -1455,7 +1455,10 @@ a complete, filtered Fetch response. Incremental network transport remains unsup
 ### Canvas 2D
 
 `HTMLCanvasElement` owns a transparent 300 × 150 bitmap by default. The bitmap is painted
-as replaced content. Changing either dimension resets the bitmap, drawing state, current
+as replaced content while scripting is enabled; while it is disabled the element is not
+replaced and its children are laid out as fallback content (HTML §4.12.5). Its intrinsic size
+is the `width` / `height` attribute pair parsed as non-negative integers (default 300 × 150).
+Changing either dimension resets the bitmap, drawing state, current
 path and origin-clean flag, even when setting the same dimension. `getContext("2d")`
 supports transforms, save/restore, rectangles, paths, clipping, dashed strokes, solid CSS
 colours, linear and radial gradients and global alpha. Curved arcs are tessellated.

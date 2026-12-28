@@ -31,6 +31,14 @@
 //! keeps the replaced-box sizing above and paints nothing; an image that is still loading
 //! shows neither.
 //!
+//! A `<canvas>` (HTML §4.12.5) is a replaced box while scripting is enabled. Its natural size
+//! is the `width` / `height` attribute pair parsed as non-negative integers (HTML §2.4.4.4;
+//! default 300 x 150), with a natural ratio only when both are non-zero; CSS sizing, `min-*` /
+//! `max-*`, `aspect-ratio` and `object-fit` / `object-position` work as for `<img>`. Until a
+//! drawing context paints the bitmap the box has no image and paints transparently, while
+//! keeping its size. Its children are not laid out. While scripting is disabled, the element
+//! is not replaced and its children are the fallback content laid out in its place.
+//!
 //! An out-of-flow image takes the same used width (CSS 2.2 §10.3.8: the width of an inline
 //! replaced box, so an `auto` width is the natural width) and then the over-constrained offset
 //! rules of that section: `right` is ignored in a left-to-right containing block. A form control

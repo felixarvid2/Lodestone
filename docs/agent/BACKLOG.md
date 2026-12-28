@@ -6328,13 +6328,14 @@ changed lines.
   line-end trimming also influences fitting. Tests in `lode-layout/src/tests/text_spacing.rs`,
   `lode-css/tests/text_spacing.rs` and `lodestone/tests/text_spacing_trim.rs`; roadmap, security
   model and feature note updated.
-- [ ] `<canvas>` replaced element sizing and fallback content
+- [x] `<canvas>` replaced element sizing and fallback content
   Treat `<canvas>` as a replaced element in layout and painting: intrinsic size from the
   `width` / `height` attributes (non-negative integers, default 300 x 150), CSS sizing and
   `object-fit` as for `<img>`, transparent paint without a drawing context, pixels scaled to the
   intrinsic size, and the fallback content not laid out when scripting is enabled (HTML
   §4.12.5). Tests in `lode-layout` and `lodestone`; document the absent 2D context and update
   the feature note.
+  Done: `Document::canvas_size` parses the attributes with the HTML non-negative integer rules; `StyledDocument` records the scripting environment, layout treats `<canvas>` as a replaced box only while scripting is enabled (fallback children laid out otherwise) and the cascade mirrors that for containment; tests in `lode-dom`, `lode-layout` and `lodestone`; documents and the feature note updated.
 - [ ] `<video>` replaced element layout and fallback content
   Treat `<video>` as a replaced element in layout: intrinsic dimensions from its `width` /
   `height` attributes (default 300 x 150), `poster` image or transparent box, child sources and

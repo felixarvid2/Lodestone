@@ -2799,7 +2799,9 @@ settles both promises from a single cancellation of the source.
 ### Canvas 2D
 
 Canvas backing storage is limited to the image decoder's maximum side and pixel count,
-with the pixel budget shared by the document. The DOM keeps taint alongside each bitmap.
+with the pixel budget shared by the document. The `width` / `height` attributes are parsed
+with the HTML rules for non-negative integers in time linear in the attribute length, saturating
+at `u32::MAX`. The DOM keeps taint alongside each bitmap.
 The core reports the origin status of the decoded image. Unknown provenance fails closed.
 A `blob:` image is clean only when decoded from the drawing document's own store (see
 "`blob:` URLs").

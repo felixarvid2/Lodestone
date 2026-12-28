@@ -2,7 +2,7 @@
 
 ## Status
 
-Last updated: 2026-12-27
+Last updated: 2026-12-28
 
 - **M1 (minimal pipeline)** is functionally complete. Most of the scope of **M2 (static web)**
   and **M3 (interactive static web)** in [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md) is implemented.
@@ -1901,8 +1901,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     - Not supported: the percentage-of-table-border-box nuances above, a row group without rows
       generates no box. Anonymous tables inherit `border-spacing` and `border-collapse` from their parent.
 - Replaced elements: `<img>` is **Implemented** (phase 6, M3.7, `http(s)` images asynchronous);
-  `<iframe>` is **Implemented, partial** (parts 1 to 3i, see below); other replaced elements (`video`,
-  `canvas`, `svg`) are **Planned**.
+  `<canvas>` is **Implemented** (HTML §4.12.5: a replaced box while scripting is enabled and its
+  fallback children otherwise); `<iframe>` is **Implemented, partial** (parts 1 to 3i, see below);
+  other replaced elements (`video`, `svg`) are **Planned**.
+  - A `<canvas>` is a replaced box while scripting is enabled: its natural size is the `width` /
+    `height` attribute pair parsed with the HTML rules for parsing non-negative integers (default
+    300 x 150) and it has a natural ratio when both are non-zero. CSS sizing, `min-*` / `max-*`,
+    `aspect-ratio`, percentages and `object-fit` / `object-position` work as for `<img>`; the box
+    paints transparently until a 2D context draws its bitmap, which is scaled into the content box
+    (`lode-dom` `canvas_size`, `lode-layout` `replaced`, `lode-paint` images; the 2D context is in
+    `lode-js`, see "Canvas 2D" in `docs/design/JS_GATE.md`). Its children are not laid out; while
+    scripting is disabled the element is not replaced and its children are the fallback content
+    laid out in its place (HTML §4.12.5). Not supported: a drawing context here (Canvas 2D is
+    script-only) and WebGL/WebGPU.
   - An `<img>` generates one replaced box without children or `::before` / `::after`, whatever its
     `display`: atomic inline by default (baseline on the bottom margin edge, laid out by the
     atomic-inline path of the inline formatting context), a block with `display: block` (auto

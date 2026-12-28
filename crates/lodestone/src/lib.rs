@@ -3002,13 +3002,14 @@ impl View {
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(page.author.iter());
         let none = lode_css::ContainerSizes::new();
-        let full = lode_css::compute_styles_animated(
+        let full = lode_css::compute_styles_with_environment(
             &page.document,
             &sheets,
             self.viewport.style_viewport(),
             page.styles.container_sizes().unwrap_or(&none),
             &fonts::FontUnits::new(&page.fonts.ctx),
             page.transitions.overrides(),
+            &self.environment,
         );
         let Some((node, what, [kept, expected])) =
             page.styles.first_difference(&full, &page.document)
