@@ -197,6 +197,7 @@ pub(crate) fn keyframes(
     body: &[Token],
     media: Option<usize>,
     layer: Option<usize>,
+    ns: &crate::selector::Namespaces,
     diags: &mut Vec<String>,
 ) -> Option<Keyframes> {
     use crate::custom::trim_whitespace as trim;
@@ -229,7 +230,7 @@ pub(crate) fn keyframes(
         if frames.len() + offsets.len() > MAX_OFFSETS {
             return None;
         }
-        let mut d = crate::parser::parse_declarations(block, diags);
+        let mut d = crate::parser::parse_declarations_with(block, diags, ns);
         d.retain(|d| !d.important && !d.quirk);
         let d: Arc<[_]> = d.into();
         frames.extend(offsets.into_iter().map(|p| ((p / 100.) as f32, d.clone())));

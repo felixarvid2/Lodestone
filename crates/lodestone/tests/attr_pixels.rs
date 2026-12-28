@@ -108,3 +108,33 @@ fn attr_url_security_holds_in_the_page() {
     assert_eq!(px(&f, 5, 5), WHITE);
     assert_eq!(px(&f, 5, 15), WHITE);
 }
+
+#[test]
+fn namespaced_attr_reads_a_foreign_attribute() {
+    // The HTML parser puts `xlink:title` on an SVG element in the XLink namespace.
+    let html = "<!DOCTYPE html><style>@namespace xl \"http://www.w3.org/1999/xlink\";\
+        body{margin:0}#a{display:block;height:10px;background:#f00;width:attr(xl|title px, 5px)}\
+        #b{display:block;height:10px;background:#00f;width:attr(|title px, 7px)}</style>\
+        <svg id=a xlink:title=40></svg><svg id=b xlink:title=40></svg>";
+    let (_e, mut v) = make(200, 100, html);
+    let f = v.render();
+    assert_eq!(red_width(&f, 5), 40);
+    // `|title` is the null namespace: the prefixed attribute does not match, so the fallback.
+    assert_eq!(px(&f, 6, 15), BLUE);
+    assert_eq!(px(&f, 7, 15), WHITE);
+    assert_eq!(px(&f, 0, 15), BLUE);
+    assert_eq!(px(&f, 6, 15), BLUE);
+}
+
+#[test]
+fn attr_url_type_is_tainted_in_the_page() {
+    let html = "<!DOCTYPE html><style>body{margin:0}\
+        #a{height:10px;background-image:attr(u type(<url>))}\
+        #b{height:10px;background-image:attr(u type(<url>), none);background-color:#0f0}</style>\
+        <div id=a data-u=\"url(secret.png)\"></div>\
+        <div id=b data-u=\"not-a-url\"></div>";
+    let (_e, mut v) = make(200, 100, html);
+    let f = v.render();
+    assert_eq!(px(&f, 5, 5), WHITE);
+    assert_eq!(px(&f, 5, 15), GREEN);
+}

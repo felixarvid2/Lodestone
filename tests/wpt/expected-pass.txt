@@ -95,6 +95,7 @@ css/CSS2/box-display/block-in-inline-at-start-with-margin-top-collapses-with-par
 css/CSS2/box-display/block-in-inline-followed-by-empty-span.html
 css/CSS2/box-display/block-in-inline-margin-collapses-with-parent-bottom.html
 css/CSS2/box-display/block-in-inline-margin-with-line-break-then-block-in-inline.html
+css/CSS2/box-display/block-in-inline-relpos-001.xht
 css/CSS2/box-display/block-in-inline-self-collapsing-only-child.html
 css/CSS2/box-display/block-in-inline-zero-height-margin-collapse.html
 css/CSS2/box-display/box-generation-001.xht
@@ -124,6 +125,7 @@ css/CSS2/box-display/multiple-block-in-inlines-margins-collapse.html
 css/CSS2/box-display/root-box-003.xht
 css/CSS2/box-display/three-block-in-inlines-cascading-margins.html
 css/CSS2/box/ltr-basic.xht
+css/CSS2/box/ltr-ib.xht
 css/CSS2/box/negative-margin-end-inline-block-no-wrap.html
 css/CSS2/box/negative-margin-inline-001.html
 css/CSS2/box/negative-margin-inline-002.html
@@ -133,6 +135,7 @@ css/CSS2/box/negative-margin-inline-005.html
 css/CSS2/box/negative-margin-inline-006.html
 css/CSS2/box/negative-margin-inline-007.html
 css/CSS2/box/rtl-basic.xht
+css/CSS2/box/rtl-ib.xht
 css/CSS2/colors/color-129.xht
 css/CSS2/colors/color-174.xht
 css/CSS2/colors/color-175.xht
@@ -200,6 +203,8 @@ css/CSS2/floats/float-in-inline-anonymous-block-with-overflow-hidden.html
 css/CSS2/floats/float-nowrap-6.html
 css/CSS2/floats/floats-placement-003.html
 css/CSS2/floats/floats-placement-006.html
+css/CSS2/floats/floats-placement-vertical-001a.xht
+css/CSS2/floats/floats-placement-vertical-001b.xht
 css/CSS2/floats/floats-placement-vertical-003.xht
 css/CSS2/floats/floats-rule3-outside-right-001.xht
 css/CSS2/floats/floats-rule3-outside-right-002.xht
@@ -210,6 +215,7 @@ css/CSS2/floats/floats-wrap-bfc-002-left-table.xht
 css/CSS2/floats/floats-wrap-bfc-002-right-overflow.xht
 css/CSS2/floats/floats-wrap-bfc-003-left-overflow.xht
 css/CSS2/floats/floats-wrap-bfc-003-left-table.xht
+css/CSS2/floats/floats-wrap-bfc-004.xht
 css/CSS2/floats/floats-wrap-bfc-007.xht
 css/CSS2/floats/floats-wrap-top-below-bfc-002l.xht
 css/CSS2/floats/floats-wrap-top-below-inline-002l.xht
@@ -314,7 +320,9 @@ css/CSS2/lists/list-style-021.xht
 css/CSS2/lists/list-style-applies-to-010.xht
 css/CSS2/lists/list-style-image-005.xht
 css/CSS2/lists/list-style-image-applies-to-004.xht
+css/CSS2/lists/list-style-image-applies-to-012.xht
 css/CSS2/lists/list-style-image-applies-to-013.xht
+css/CSS2/lists/list-style-image-applies-to-014.xht
 css/CSS2/lists/list-style-image-applies-to-016.html
 css/CSS2/lists/list-style-position-applies-to-002.xht
 css/CSS2/lists/list-style-position-applies-to-003.xht
@@ -322,6 +330,7 @@ css/CSS2/lists/list-style-position-applies-to-007.xht
 css/CSS2/lists/list-style-position-applies-to-010.xht
 css/CSS2/lists/list-style-position-applies-to-013.xht
 css/CSS2/lists/list-style-type-applies-to-007.xht
+css/CSS2/lists/list-style-type-applies-to-012.xht
 css/CSS2/lists/list-style-type-applies-to-016.html
 css/CSS2/margin-padding-clear/margin-bottom-104.xht
 css/CSS2/margin-padding-clear/margin-collapse-014.xht
@@ -780,6 +789,8 @@ css/css-sizing/aspect-ratio/replaced-element-001.html
 css/css-sizing/aspect-ratio/replaced-element-012.html
 css/css-sizing/aspect-ratio/zero-or-infinity-003.html
 css/css-sizing/block-size-with-min-or-max-content-table-1a.html
+css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-003.html
+css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-024.html
 css/css-sizing/div-max-content-orthogonal-block-size.tentative.html
 css/css-sizing/div-min-content-block-size.tentative.html
 css/css-sizing/fit-content-length-percentage-001.html
@@ -809,12 +820,14 @@ css/css-text/white-space/pre-wrap-align-center-003.html
 css/css-text/white-space/pre-wrap-align-end-003.html
 css/css-text/white-space/pre-wrap-align-left-003.html
 css/css-text/white-space/pre-wrap-tab-006.html
+css/css-text/white-space/text-wrap-balance-float-005.html
 css/css-text/white-space/text-wrap-balance-line-clamp-006.html
 css/css-text/white-space/trailing-ideographic-space-026.html
 css/css-text/white-space/white-space-pre-wrap-justify-005.html
 css/css-text/white-space/ws-break-spaces-applies-to-006.html
 css/css-text/word-break/word-break-keep-all-u002d.html
 css/css-text/word-space-transform/word-space-transform-028.html
+css/css-text/writing-system/writing-system-line-break-002.html
 css/css-text/writing-system/writing-system-text-transform-001.html
 css/css-transforms/3d-rendering-context-and-fixpos.html
 css/css-transforms/backface-visibility-hidden-002.html
@@ -850,10 +863,12 @@ css/css-transforms/transforms-rotate-translate-scale.html
 css/css-transforms/z-index-does-not-apply.html
 css/css-values/attr-color-invalid-cast.html
 css/css-values/attr-length-valid-zero.html
+css/css-values/attr-namespace-non-existing.html
 css/css-values/attr-namespace-wildcard.html
 css/css-values/attr-style-sharing-1.html
 css/css-values/attr-style-sharing-2.html
 css/css-values/calc-background-image-gradient-1.html
+css/css-values/calc-background-size-round-percentage.html
 css/css-values/calc-ch-ex-lang.html
 css/css-values/calc-height-block-1.html
 css/css-values/calc-in-media-queries-002.html

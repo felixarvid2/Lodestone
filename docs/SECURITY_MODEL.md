@@ -368,6 +368,19 @@ In place or being built:
     `attr()`/`sibling-index()`/`sibling-count()` in any branch keep the element out of style
     sharing. A malformed condition, an empty branch or too many branches make the declaration
     invalid at parse time.
+  - Typed `attr()`: attribute values are read up to 64 KiB (`MAX_ATTR_VALUE_BYTES`) and are
+    never parsed as CSS substitutions; every token an `attr()` contributes is tainted and a
+    tainted value used as or in a `<url>` is invalid at computed-value time. Namespace prefixes
+    resolve at parse time through the stylesheet's `@namespace` map under the existing namespace
+    caps (`MAX_NAMESPACE_DECLARATIONS` 256, prefix 256 bytes, URI 4096 bytes); an undeclared
+    prefix makes the attribute missing so the fallback applies. A namespaced lookup scans the
+    element's attributes (at most 1024 from script, 512 from the HTML parser) and resolves
+    `xmlns` attribute namespaces from the element and its ancestors, all within one shared
+    budget of `MAX_ATTR_NAMESPACE_STEPS` (8192) steps per lookup (each attribute examined, each
+    ancestor visited and each ancestor attribute scanned costs one); an exhausted lookup finds
+    no attribute. A `<url>` type matches the `@property` URL forms (one url token or
+    `url(<string>)`, no modifiers, at most `MAX_URL_LEN` 8192 bytes); relative attribute URLs
+    stay as written and resolve against the document base when loaded, as for style attributes.
   - `progress()` is a math function under the same 16-level and 64-term caps as `calc()`;
     its three arguments are folded at parse time only when they are numbers or collinear linear
     combinations, so it allocates no new recursion or unbounded work.

@@ -6461,12 +6461,25 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   ignored; snapshotted after layout in `ContainerSizes` and restyled after layout and scrolling
   (page and frames). Tests in `lode-css/tests/container.rs`, `lode-layout/src/scroll.rs` and
   `lodestone/tests/scroll_state_queries.rs`.
-- [ ] Namespaced `attr()` names and `<url>` type
+- [x] Namespaced `attr()` names and `<url>` type
   Extend typed `attr()` (CSS Values 5 §8.7) with namespace prefixes in the attribute name
   (`ns|attr`, `*|attr`, `|attr`) resolved through the selector namespace map, and the `<url>`
   syntax component in `type(...)` with the existing URL resolution and taint rules; keep the
   token, namespace and substitution caps and document what remains unsupported. Tests in
   `lode-css` and `lodestone`; update docs and the feature note.
+  Done: typed `attr()` headers parse `ns|attr`, `*|attr`, `|attr` and bare names with no
+  whitespace inside; prefixes resolve at parse time through the stylesheet's `@namespace` map
+  and the declared URI matches attributes through the selector namespace rules (HTML, SVG,
+  MathML and inert XML, XLink, explicit namespaces, bounded `xmlns` ancestor walk; `*|`
+  matches namespaced attributes only, so a plain attribute stays missing as the WPT wildcard
+  case requires); an undeclared prefix makes the attribute missing so the fallback applies. `type(<url>)` and its
+  `+`/`#` lists accept a url token or `url(<string>)` without modifiers up to `MAX_URL_LEN`,
+  and keep the existing attr taint rule (a tainted URL used as/in a `<url>` is invalid at
+  computed-value time; attribute URLs stay as written for the loader's document-base
+  resolution). Namespace maps thread through style rules, `@keyframes`, `@page`, `@supports`
+  and `if()` supports tests. Tests in `lode-css` (`src/attr.rs`, `tests/attr.rs`) and
+  `lodestone` (`tests/attr_pixels.rs`); README, roadmap, security model, testing doc and
+  `features.toml` updated.
 - [ ] `text-combine-upright: all` across inline element boundaries
   Combine contiguous combined-upright runs across inline element boundaries and handle the
   horizontal-writing-mode cases CSS Writing Modes 4 specifies, keeping the 256-byte run cap, the

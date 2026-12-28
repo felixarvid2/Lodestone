@@ -389,7 +389,7 @@ fn invalid_content_functions_drop_the_declaration() {
         "counters(a, '.', decimal, x)",
         "attr()",
         "attr('a')",
-        "attr(*|a)",
+        "attr(*||a)",
         "attr(a",
         "counter(a",
         "open-quote close",
