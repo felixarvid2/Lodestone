@@ -1697,6 +1697,7 @@ impl LayoutHost for PageLease {
         node: Option<NodeId>,
         [x, y]: [f32; 2],
         behavior: Option<bool>,
+        relative: bool,
     ) -> Result<(), LayoutError> {
         let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
         slot.as_mut().ok_or_else(gone)?.with_fresh_page(doc, |h| {
@@ -1725,14 +1726,19 @@ impl LayoutHost for PageLease {
             });
             let fits = if viewport { tx == p.scroll_x } else { fits };
             if p.smooth
-                .request(node.filter(|_| !viewport), smooth, (tx, ty), fits)
+                .request(node.filter(|_| !viewport), smooth, (tx, ty), fits, relative)
             {
                 env.invalidate_frame(p);
                 return;
             }
             if let Some(id) = node.filter(|_| !viewport) {
                 let old = p.offset(id);
-                if p.set_offset(id, (tx, ty)).is_none_or(|v| v == old) {
+                let now = if relative {
+                    p.set_offset_relative(id, (tx, ty))
+                } else {
+                    p.set_offset(id, (tx, ty))
+                };
+                if now.is_none_or(|v| v == old) {
                     return;
                 }
             } else {
@@ -1744,9 +1750,16 @@ impl LayoutHost for PageLease {
                     env.scroll_y = y
                 }
                 env.clamp_scroll(p);
-                if (p.scroll_x, env.scroll_y) == old {
+                let now = (p.scroll_x, env.scroll_y);
+                if now == old {
                     return;
                 }
+                if relative {
+                    crate::scroll::note_relative_scroll(&mut p.scroll_dirs, root, old, now);
+                }
+            }
+            if p.author.iter().any(|s| s.has_scroll_state_queries()) {
+                p.dirty.restyle_all();
             }
             if !viewport || p.paint_follows_scroll() {
                 p.paint_stale = true;
@@ -2570,6 +2583,7 @@ impl LayoutHost for ParseHost {
         node: Option<NodeId>,
         [x, y]: [f32; 2],
         behavior: Option<bool>,
+        relative: bool,
     ) -> Result<(), LayoutError> {
         self.refresh(doc)?;
         let (styles, layout, _) = self.cache.as_ref().ok_or_else(gone)?;
@@ -2589,10 +2603,13 @@ impl LayoutHost for ParseHost {
                 let z = zoom_factor(s.effective_zoom);
                 (x * z, y * z)
             });
-        if scroll
-            .smooth
-            .request(node.filter(|_| !viewport), smooth, (tx, ty), false)
-        {
+        if scroll.smooth.request(
+            node.filter(|_| !viewport),
+            smooth,
+            (tx, ty),
+            false,
+            relative,
+        ) {
             return Ok(());
         }
         if let Some(id) = node.filter(|_| !viewport) {

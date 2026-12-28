@@ -316,13 +316,15 @@ pub trait LayoutHost {
         Ok(None)
     }
 
-    /// Scroll the viewport or a scrolling box to an absolute position in CSS pixels.
+    /// Scroll the viewport or a scrolling box to an absolute position in CSS pixels; `relative`
+    /// is set for `scrollBy`, whose scroll counts as a relative scroll.
     fn scroll_to(
         &mut self,
         _: &mut Document,
         _: Option<NodeId>,
         _: [f32; 2],
         _: Option<bool>,
+        _: bool,
     ) -> Result<(), LayoutError> {
         Ok(())
     }

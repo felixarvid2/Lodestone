@@ -1194,6 +1194,9 @@ impl Page {
             }
             None => false,
         });
+        let root = self.document.document_element();
+        self.scroll_dirs
+            .retain(|n, _| Some(*n) == root || scrollers.contains_key(n));
         self.snaps = build_snaps(
             &self.styles,
             &self.document,
@@ -1210,6 +1213,7 @@ impl Page {
                 scroll_y,
                 offsets: Some(&self.offsets),
                 snaps: Some(&self.snaps),
+                dirs: Some(&self.scroll_dirs),
             };
             let current = crate::container_sizes(&self.document, &self.styles, &self.layout, view);
             if self
@@ -1362,6 +1366,21 @@ impl Page {
         Some(to)
     }
 
+    /// [`Page::set_offset`] for a relative scroll (a wheel, key or scrollbar move): records its
+    /// physical direction for `scroll-state(scrolled)` queries when the offset moved.
+    pub(crate) fn set_offset_relative(
+        &mut self,
+        node: NodeId,
+        to: (f32, f32),
+    ) -> Option<(f32, f32)> {
+        let before = self.offset(node);
+        let now = self.set_offset(node, to)?;
+        if now != before {
+            note_relative_scroll(&mut self.scroll_dirs, Some(node), before, now);
+        }
+        Some(now)
+    }
+
     /// The scroll containers among the ancestors-or-self of `node` (`strict`: ancestors only),
     /// innermost first.
     pub(crate) fn container_chain(&self, node: NodeId, strict: bool) -> Vec<NodeId> {
@@ -1487,6 +1506,22 @@ pub(crate) fn moves(off: f32, max: f32, delta: f32) -> bool {
     (delta > 0.0 && off < max) || (delta < 0.0 && off > 0.0)
 }
 
+/// Records the physical direction of a relative scroll from `before` to `after` under `key`
+/// for `scroll-state(scrolled)` queries. Absent when nothing moved.
+pub(crate) fn note_relative_scroll(
+    dirs: &mut NodeMap<u8>,
+    key: Option<NodeId>,
+    before: (f32, f32),
+    after: (f32, f32),
+) {
+    if let Some(key) = key {
+        let d = lode_layout::scrolled_direction(before, after);
+        if d != 0 {
+            dirs.insert(key, d);
+        }
+    }
+}
+
 /// The `overscroll-behavior-x` / `-y` of `node` (CSS Overscroll 1 §3): whether scrolling
 /// past its end chains to its ancestors. A node without a style does not block chaining.
 pub(crate) fn overscroll_of(
@@ -1520,6 +1555,18 @@ impl View {
             self.flush_rendering(false);
         }
         self.invalidate_frame();
+    }
+
+    /// Records the direction of a relative viewport scroll from `before` to `after` for
+    /// `scroll-state(scrolled)` queries on the root element.
+    pub(crate) fn note_viewport_scroll(&mut self, before: (f32, f32), after: (f32, f32)) {
+        if before == after {
+            return;
+        }
+        if let Some(page) = self.page.as_mut() {
+            let root = page.document.document_element();
+            note_relative_scroll(&mut page.scroll_dirs, root, before, after);
+        }
     }
 
     /// Scrolls, per axis, the first container of `chain` (innermost first) that is user
@@ -1556,7 +1603,7 @@ impl View {
                 }
             }
             if to != (ox, oy) {
-                page.set_offset(n, to);
+                page.set_offset_relative(n, to);
                 changed = true;
             }
             if rest_x == 0.0 && rest_y == 0.0 {
@@ -1703,7 +1750,7 @@ impl View {
             self.scroll_y + dy,
         );
         let dx = p.snaps.snap(None, before, after, true).0 - before.0;
-        self.scroll_viewport_by(dx, dy);
+        self.scroll_viewport_by_kind(dx, dy, true);
     }
 
     pub(crate) fn reveal_viewport_x(&mut self, rect: Rect) {
@@ -1745,14 +1792,13 @@ impl View {
             .unwrap_or_default();
         let before_y = self.scroll_y;
         let Some(&n) = chain.first() else {
-            self.scroll_viewport_step(
-                0.,
-                if end {
-                    self.document_height()
-                } else {
-                    -self.scroll_y
-                },
-            );
+            let dy = if end {
+                self.document_height()
+            } else {
+                -self.scroll_y
+            };
+            let user_y = self.page.as_ref().is_some_and(|p| p.user_scrolls().1);
+            self.scroll_viewport_by_kind(0., if user_y { dy } else { 0. }, false);
             self.snap_after_scroll(&before, before_y);
             return;
         };
@@ -1909,7 +1955,7 @@ impl View {
         let x = if x.is_finite() { x } else { before.0 };
         let y = if y.is_finite() { y } else { before.1 };
         if page
-            .set_offset(node, (x, y))
+            .set_offset_relative(node, (x, y))
             .is_some_and(|now| now != before)
         {
             self.offsets_changed();

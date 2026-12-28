@@ -103,7 +103,8 @@ fn scroll(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
             Some("instant") => Some(false),
             _ => None,
         };
-        host.scroll_to(doc, node, [coord(1), coord(2)], behavior)
+        let relative = args.get(4).and_then(JsValue::as_boolean).unwrap_or(false);
+        host.scroll_to(doc, node, [coord(1), coord(2)], behavior, relative)
     })?;
     Ok(JsValue::undefined())
 }

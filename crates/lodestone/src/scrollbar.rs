@@ -747,8 +747,10 @@ impl View {
     fn scroll_bar_to(&mut self, hit: &BarHit, offset: f32) {
         if hit.path.is_empty() {
             match hit.owner {
-                None if !hit.vertical => self.scroll_viewport_by(offset - self.scroll_x(), 0.),
-                None => self.scroll_page_by(offset - self.scroll_y),
+                None if !hit.vertical => {
+                    self.scroll_viewport_by_kind(offset - self.scroll_x(), 0., true)
+                }
+                None => self.scroll_page_by_relative(offset - self.scroll_y),
                 Some(n) => {
                     let Some(page) = self.page.as_mut() else {
                         return;
@@ -759,7 +761,10 @@ impl View {
                     } else {
                         (offset, before.1)
                     };
-                    if page.set_offset(n, to).is_some_and(|now| now != before) {
+                    if page
+                        .set_offset_relative(n, to)
+                        .is_some_and(|now| now != before)
+                    {
                         self.offsets_changed();
                     }
                 }
