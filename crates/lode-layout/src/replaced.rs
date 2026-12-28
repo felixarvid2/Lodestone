@@ -39,6 +39,14 @@
 //! keeping its size. Its children are not laid out. While scripting is disabled, the element
 //! is not replaced and its children are the fallback content laid out in its place.
 //!
+//! A `<video>` (HTML §4.8.6) is always a replaced box. Its natural size is the `width` /
+//! `height` attribute pair parsed like a `<canvas>` (non-negative integers, default 300 x 150;
+//! these attributes are also presentational hints), with a natural ratio when both are non-zero.
+//! A `poster` image that the page has already decoded shows in the content box using
+//! `object-fit` / `object-position` (the UA sheet sets `object-fit: contain`); without one the
+//! box paints transparently. Its `<source>` / `<track>` children and fallback content are not
+//! laid out. There is no media playback, decoder, poster fetch or media controls.
+//!
 //! An out-of-flow image takes the same used width (CSS 2.2 §10.3.8: the width of an inline
 //! replaced box, so an `auto` width is the natural width) and then the over-constrained offset
 //! rules of that section: `right` is ignored in a left-to-right containing block. A form control
@@ -198,8 +206,11 @@ pub(crate) fn sane_density(d: f32) -> f32 {
 /// What a replaced box shows (see [`crate::LayoutBox::replaced`]).
 #[derive(Clone, Debug)]
 pub struct ReplacedContent {
+    /// The intrinsic size of a `<canvas>`, or the attribute-derived placeholder size of a
+    /// `<video>`.
     pub canvas_size: Option<(u32, u32)>,
-    /// The image; `None` for a broken image (nothing paints).
+    /// The image; `None` for a broken image (nothing paints) or a `<video>` without a decoded
+    /// poster.
     pub image: Option<Arc<DecodedImage>>,
     /// A gradient image shown as generated content (`content: linear-gradient(...)`, CSS
     /// Generated Content 3 §2, CSS Images 3 §3); `None` for other replaced content. It has no
@@ -392,7 +403,8 @@ impl ReplacedContent {
     /// With a computed `object-view-box` (CSS Images 5 §5.1) a loaded image's natural size is
     /// the view box's width and height instead (resolved against the natural size), and its
     /// natural ratio is the view box's ratio (none when the view box has no area). Canvas,
-    /// frames and form controls are not affected: the property applies to content images.
+    /// frames, form controls and `<video>` (whose size and poster are independent) are not
+    /// affected: the property applies to content images.
     ///
     /// With size containment it is the `contain-intrinsic-size`, or nothing (CSS Containment 2
     /// §3.3.1), and there is no natural ratio.
@@ -427,6 +439,13 @@ impl ReplacedContent {
         };
         let scaled = |v: f32| non_negative(finite(v * z));
         let d = sane_density(self.density);
+        if let Some((w, h)) = self.canvas_size {
+            return Some(Natural {
+                size: (scaled(w as f32), scaled(h as f32)),
+                has_ratio: w > 0 && h > 0,
+                fills: false,
+            });
+        }
         // An SVG image without a viewBox rectangle on it is sized like an `<svg>`.
         let drawing = self
             .image
@@ -439,13 +458,6 @@ impl ReplacedContent {
                 size: (scaled(w), scaled(h)),
                 has_ratio: svg.ratio().is_some(),
                 fills,
-            });
-        }
-        if let Some((w, h)) = self.canvas_size {
-            return Some(Natural {
-                size: (scaled(w as f32), scaled(h as f32)),
-                has_ratio: w > 0 && h > 0,
-                fills: false,
             });
         }
         if self.control == Some(ControlMark::Frame) {

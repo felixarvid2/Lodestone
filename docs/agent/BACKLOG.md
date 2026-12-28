@@ -6336,11 +6336,20 @@ changed lines.
   §4.12.5). Tests in `lode-layout` and `lodestone`; document the absent 2D context and update
   the feature note.
   Done: `Document::canvas_size` parses the attributes with the HTML non-negative integer rules; `StyledDocument` records the scripting environment, layout treats `<canvas>` as a replaced box only while scripting is enabled (fallback children laid out otherwise) and the cascade mirrors that for containment; tests in `lode-dom`, `lode-layout` and `lodestone`; documents and the feature note updated.
-- [ ] `<video>` replaced element layout and fallback content
+- [x] `<video>` replaced element layout and fallback content
   Treat `<video>` as a replaced element in layout: intrinsic dimensions from its `width` /
   `height` attributes (default 300 x 150), `poster` image or transparent box, child sources and
   fallback content not laid out, and media controls left to a later task. Tests in `lode-layout`
   and `lodestone`; document what is not supported and update the feature note.
+  Done: `<video>` is always an HTML replaced box with its natural size from the `width` / `height`
+  attribute pair parsed as non-negative integers (default 300 x 150, natural ratio when both are
+  non-zero; the same attributes are presentational hints with HTML dimension parsing), regardless
+  of a poster; an already decoded `poster` image paints in the box with `object-fit` (UA
+  `contain`), otherwise the box paints transparently; `<source>` / `<track>` children and
+  fallback content are not laid out and `display: contents` gives no box. Tests in
+  `lode-css/tests/img_hints.rs`, `lode-layout/src/tests/replaced.rs` and
+  `lodestone/tests/video_element.rs`; roadmap, testing doc, README and feature note updated.
+  Not supported: playback, decoding, source/poster fetching and media controls.
 - [ ] `EmbedderDelegate` permission decisions
   Add a permission decision hook to `EmbedderDelegate` that answers `WebRequest` requests for an
   origin before a page's script receives a result, with `Allow` / `Deny` outcomes and a bounded

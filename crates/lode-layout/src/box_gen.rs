@@ -871,7 +871,7 @@ impl Builder<'_> {
         }
         if mark.is_some()
             || self.doc.element(el).is_some_and(|e| {
-                e.name == "video"
+                self.video_is_replaced(e)
                     || self.canvas_is_replaced(e)
                     || lode_dom::forms::is_image(e)
                     || self.replaced_svg(el, e)
@@ -895,8 +895,13 @@ impl Builder<'_> {
                     // the file; `from-image` (initial) the upright ones.
                     image: entry.and_then(|e| e.image_for(style.image_orientation)),
                     gradient: None,
+                    // A `<video>` keeps the intrinsic size of its `width` / `height`
+                    // attributes (default 300 x 150) whether or not a poster image is shown.
                     canvas_size: (self.doc.is_element(el, "canvas")
-                        || (self.doc.is_element(el, "video") && entry.is_none()))
+                        || self
+                            .doc
+                            .element(el)
+                            .is_some_and(|e| self.video_is_replaced(e)))
                     .then(|| self.doc.canvas_size(el)),
                     control: mark,
                     density: entry.map_or(1.0, |e| crate::replaced::sane_density(e.density)),
@@ -2631,7 +2636,8 @@ impl Builder<'_> {
                 }
                 // A replaced element is an atomic inline.
                 Display::Inline
-                    if matches!(e.name.as_str(), "img" | "video")
+                    if (e.namespace == lode_dom::Namespace::Html
+                        && matches!(e.name.as_str(), "img" | "video"))
                         || self.canvas_is_replaced(e)
                         || self.replaced_svg(c, e)
                         || self.content_replaces(cs)
@@ -3455,6 +3461,12 @@ impl Builder<'_> {
     /// §4.12.5).
     fn canvas_is_replaced(&self, e: &lode_dom::ElementData) -> bool {
         e.namespace == lode_dom::Namespace::Html && e.name == "canvas" && self.styles.scripting()
+    }
+
+    /// Whether `e` is an HTML `<video>`, always a replaced element in layout (HTML §4.8.6):
+    /// its child `<source>` / `<track>` elements and fallback content are not laid out.
+    fn video_is_replaced(&self, e: &lode_dom::ElementData) -> bool {
+        e.namespace == lode_dom::Namespace::Html && e.name == "video"
     }
 
     /// Whether `style`'s `content` is one image or gradient that replaces the element's box.

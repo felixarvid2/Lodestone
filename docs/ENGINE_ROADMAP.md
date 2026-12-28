@@ -1902,8 +1902,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
       generates no box. Anonymous tables inherit `border-spacing` and `border-collapse` from their parent.
 - Replaced elements: `<img>` is **Implemented** (phase 6, M3.7, `http(s)` images asynchronous);
   `<canvas>` is **Implemented** (HTML §4.12.5: a replaced box while scripting is enabled and its
-  fallback children otherwise); `<iframe>` is **Implemented, partial** (parts 1 to 3i, see below);
-  other replaced elements (`video`, `svg`) are **Planned**.
+  fallback children otherwise); `<video>` is **Implemented, partial** (HTML §4.8.6: a replaced box
+  with the intrinsic size from its `width` / `height` attributes, 300 x 150 by default, an already
+  decoded `poster` image or transparent paint, children not laid out; no playback, decoding,
+  poster fetch or controls); `<iframe>` is **Implemented, partial** (parts 1 to 3i, see below);
+  `<svg>` is **Implemented** (see the SVG section below).
   - A `<canvas>` is a replaced box while scripting is enabled: its natural size is the `width` /
     `height` attribute pair parsed with the HTML rules for parsing non-negative integers (default
     300 x 150) and it has a natural ratio when both are non-zero. CSS sizing, `min-*` / `max-*`,
@@ -1914,6 +1917,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     scripting is disabled the element is not replaced and its children are the fallback content
     laid out in its place (HTML §4.12.5). Not supported: a drawing context here (Canvas 2D is
     script-only) and WebGL/WebGPU.
+  - A `<video>` is always a replaced box (HTML §4.8.6): its natural size is the `width` / `height`
+    attribute pair parsed with the HTML non-negative integer rules (default 300 x 150), with a
+    natural ratio when both are non-zero, and those attributes are also presentational hints
+    (HTML §15.3.1). CSS sizing, `min-*` / `max-*`, `aspect-ratio` and `object-fit` /
+    `object-position` work as for `<img>`. A `poster` image that the page has already decoded is
+    painted in the content box (`object-fit: contain` from the UA sheet); without one the box
+    paints transparently. Its `<source>` / `<track>` children and fallback content are not laid
+    out, and `display: contents` gives it no box (CSS Display 3 §2.5.1). Not supported: media
+    playback, decoding, `<source>` fetching, poster requests (a poster reuses a decoded image of
+    the same URL; see `docs/SECURITY_MODEL.md`) and media controls.
   - An `<img>` generates one replaced box without children or `::before` / `::after`, whatever its
     `display`: atomic inline by default (baseline on the bottom margin edge, laid out by the
     atomic-inline path of the inline formatting context), a block with `display: block` (auto

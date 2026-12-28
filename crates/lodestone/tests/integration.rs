@@ -491,6 +491,8 @@ mod unseen_animations;
 mod vertical_align;
 #[path = "vertical_flow.rs"]
 mod vertical_flow;
+#[path = "video_element.rs"]
+mod video_element;
 #[path = "visibility_canvas.rs"]
 mod visibility_canvas;
 #[path = "visible.rs"]
