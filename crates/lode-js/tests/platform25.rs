@@ -282,6 +282,15 @@ let at=deep.cssRules[0];
 for(let i=1;i<16;i++)at=at.cssRules[0];
 ok(at instanceof CSSScopeRule,'16 nested scopes');
 throws('QuotaExceededError',()=>at.insertRule('@scope {}',0));
+const nsheet=new CSSStyleSheet();
+nsheet.replaceSync('.a { @scope (&.b) to (& .lim) { color: red; p { color: blue } } }');
+const nstyle=nsheet.cssRules[0], nscope=nstyle.cssRules[0];
+ok(nscope instanceof CSSScopeRule && nscope.start==='&.b' && nscope.end==='& .lim','nested in style rule');
+ok(nscope.cssRules.length===2 && nscope.cssRules[0] instanceof CSSNestedDeclarations && nscope.cssRules[1].selectorText==='& p','nested children');
+throws('SyntaxError',()=>nstyle.insertRule('@scope () {}',1));
+throws('SyntaxError',()=>nstyle.insertRule('@scope (p::before) {}',1));
+nstyle.insertRule('@scope (.c) { b {} }',1);
+ok(nstyle.cssRules.length===2 && nstyle.cssRules[1].start==='.c','insert nested scope');
 "#,
     );
 }

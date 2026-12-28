@@ -398,6 +398,148 @@ fn nested_scopes_are_relative_to_the_outer_root() {
 }
 
 #[test]
+fn scope_nested_inside_a_style_rule_is_relative_to_the_parent_rule() {
+    let (mut d, body) = skeleton();
+    let a = el(&mut d, body, "div", "a");
+    let b_in = el(&mut d, a, "div", "b");
+    let p_in = el(&mut d, b_in, "p", "");
+    let p_a = el(&mut d, a, "p", "");
+    let b_out = el(&mut d, body, "div", "b");
+    let p_out = el(&mut d, b_out, "p", "");
+    // `.b` inside `.a` is `& .b` (a root inside `.a`), and `.p` is scoped to it.
+    let css = ".a { @scope (.b) { p { width: 5px } } }";
+    assert_eq!(widths(&d, css, &[p_in, p_a, p_out]), [5.0, -1.0, -1.0]);
+    // `&` in the scope-start refers to the parent style rule's elements.
+    let b_only = el(&mut d, body, "div", "b");
+    let ab = el(&mut d, a, "div", "a b");
+    let css = ".a { @scope (&.b) { :scope { width: 7px } } }";
+    assert_eq!(
+        widths(&d, css, &[b_only, ab, a, b_in]),
+        [-1.0, 7.0, -1.0, -1.0]
+    );
+    // A nested @scope through a conditional group rule keeps the parent-relative start.
+    let css = ".a { @media (min-width: 1px) { @scope (.b) { p { width: 6px } } } }";
+    assert_eq!(widths(&d, css, &[p_in, p_out]), [6.0, -1.0]);
+    let css = ".a { @media (min-width: 99999px) { @scope (.b) { p { width: 6px } } } }";
+    assert_eq!(widths(&d, css, &[p_in, p_out]), [-1.0, -1.0]);
+}
+
+#[test]
+fn scope_nested_in_a_style_rule_ampersand_is_where_scope() {
+    let (mut d, body) = skeleton();
+    let a = el(&mut d, body, "div", "a");
+    let b = el(&mut d, a, "div", "b");
+    let c = el(&mut d, b, "div", "c");
+    let ac = el(&mut d, b, "div", "a c");
+    let abc = el(&mut d, b, "div", "a b c");
+    // `&` in a scoped rule is `:where(:scope)`: it matches the scoping root, not the parent
+    // style rule's elements.
+    let css = ".a { @scope (.b) { &.c { width: 2px } } }";
+    assert_eq!(widths(&d, css, &[b, c, ac, abc]), [-1.0, -1.0, -1.0, 2.0]);
+    // `&` in the scope-end is relative to the root: `& > .lim` is a child limit of each root.
+    let keep = el(&mut d, b, "p", "");
+    let lim = el(&mut d, b, "div", "lim");
+    let plim = el(&mut d, lim, "p", "");
+    let css = ".a { @scope (.b) to (& > .lim) { p { width: 4px } } }";
+    assert_eq!(widths(&d, css, &[keep, plim]), [4.0, -1.0]);
+    // Direct declarations match the scoping root with zero specificity.
+    let css = ".a { @scope (.b) { width: 1px } } .b { width: 2px }";
+    assert_eq!(widths(&d, css, &[b, c]), [2.0, -1.0]);
+    // The implicit rule has zero specificity, so a type selector written later still wins.
+    let (mut d, body) = skeleton();
+    let a = el(&mut d, body, "div", "a");
+    let b = el(&mut d, a, "div", "b");
+    let css = ".a { @scope (.b) { width: 1px } } div { width: 3px }";
+    assert_eq!(widths(&d, css, &[b]), [3.0]);
+    // The zero-specificity scoped declaration still wins at zero proximity against an
+    // unscoped `:where()` rule of the same specificity, regardless of source order.
+    let (mut d, body) = skeleton();
+    let a = el(&mut d, body, "div", "a");
+    let b = el(&mut d, a, "div", "b");
+    let c = el(&mut d, b, "div", "c");
+    let css = ".a { @scope (:where(& .b)) { width: 1px } } :where(.b) { width: 2px }";
+    assert_eq!(widths(&d, css, &[b, c]), [1.0, -1.0]);
+}
+
+#[test]
+fn scope_nested_in_a_style_rule_keeps_order_and_drops_bad_preludes_alone() {
+    let (mut d, body) = skeleton();
+    let a = el(&mut d, body, "div", "a");
+    let b = el(&mut d, a, "div", "b");
+    let p = el(&mut d, a, "p", "");
+    let q = el(&mut d, a, "q", "");
+    // Declarations and sibling rules around a nested @scope keep their order and targets.
+    let css =
+        ".a { width: 6px; @scope (.b) { p { width: 1px } } p { width: 2px } q { width: 3px } }";
+    assert_eq!(widths(&d, css, &[a, b, p, q]), [6.0, -1.0, 2.0, 3.0]);
+    // An invalid nested prelude drops only the block, not sibling rules or declarations.
+    let css =
+        ".a { width: 6px; p { width: 2px } @scope (.b) to { p { width: 9px } } q { width: 3px } }";
+    let sheet = parse_stylesheet(css, Origin::Author);
+    assert_eq!(sheet.rule_count(), 3);
+    assert!(
+        sheet
+            .diagnostics()
+            .iter()
+            .any(|m| m.contains("@scope rule dropped")),
+        "{:?}",
+        sheet.diagnostics()
+    );
+    let st = compute_styles(&d, &[&sheet]);
+    for (n, want) in [(a, 6.0), (p, 2.0), (q, 3.0)] {
+        assert!(
+            matches!(
+                st.get(n).unwrap().width,
+                LengthPercentageAuto::Px(v) if v == want
+            ),
+            "{n:?}"
+        );
+    }
+}
+
+#[test]
+fn nested_scopes_in_style_rules_proximity_and_outer_scope() {
+    let (mut d, body) = skeleton();
+    let a = el(&mut d, body, "div", "a");
+    let b = el(&mut d, a, "div", "b");
+    let p_b = el(&mut d, b, "p", "");
+    let c = el(&mut d, b, "div", "c");
+    let p_c = el(&mut d, c, "p", "");
+    let css = ".a { @scope (.b) { p { width: 1px } @scope (.c) { p { width: 2px } } } }";
+    assert_eq!(widths(&d, css, &[p_b, p_c]), [1.0, 2.0]);
+    // Inside an outer @scope, the nested style rule's elements and the nested @scope start
+    // stay within the outer scope.
+    let (mut d, body) = skeleton();
+    let outer = el(&mut d, body, "div", "outer");
+    let card = el(&mut d, outer, "div", "card");
+    let b = el(&mut d, card, "div", "b");
+    let p_in = el(&mut d, b, "p", "");
+    let b_outside = el(&mut d, outer, "div", "b");
+    let p_out = el(&mut d, b_outside, "p", "");
+    let far = el(&mut d, body, "div", "card");
+    let b_far = el(&mut d, far, "div", "b");
+    let p_far = el(&mut d, b_far, "p", "");
+    let css = "@scope (.outer) { .card { @scope (.b) { p { width: 4px } } } }";
+    assert_eq!(widths(&d, css, &[p_in, p_out, p_far]), [4.0, -1.0, -1.0]);
+}
+
+#[test]
+fn cssom_parts_accept_style_rule_nested_prefixes() {
+    let pair =
+        |a: Option<&str>, b: Option<&str>| Some((a.map(str::to_owned), b.map(str::to_owned)));
+    assert_eq!(scope_parts_in_style("(&.b)"), pair(Some("&.b"), None));
+    assert_eq!(scope_parts_in_style("(> .b)"), pair(Some("> .b"), None));
+    assert_eq!(
+        scope_parts_in_style("(.b) to (& .lim)"),
+        pair(Some(".b"), Some("& .lim"))
+    );
+    assert_eq!(scope_parts_in_style("()"), None);
+    assert_eq!(scope_parts_in_style("(.b::before)"), None);
+    // Top-level scope-start still rejects a leading combinator.
+    assert_eq!(scope_parts("(> .a)", false), None);
+}
+
+#[test]
 fn scope_nesting_is_capped() {
     let mut css = String::new();
     for _ in 0..12 {
@@ -425,6 +567,35 @@ fn scope_nesting_is_capped() {
         css.push('}');
     }
     assert_eq!(rules(&css), 1);
+}
+
+#[test]
+fn hostile_nested_scopes_in_style_rules_are_bounded() {
+    let (mut d, body) = skeleton();
+    let a = el(&mut d, body, "div", "a");
+    let mut css = String::from(".a { ");
+    for _ in 0..40 {
+        css.push_str("@scope (div) {");
+    }
+    css.push_str("p { width: 1px }");
+    css.push_str(&"}".repeat(40));
+    css.push('}');
+    let sheet = parse_stylesheet(&css, Origin::Author);
+    assert!(
+        sheet
+            .diagnostics()
+            .iter()
+            .any(|m| m.contains("@scope nested deeper")),
+        "{:?}",
+        sheet.diagnostics()
+    );
+    let st = compute_styles(&d, &[&sheet]);
+    assert!(st.get(a).is_some());
+    // A wide parent selector list in a nested scope start is bounded by the selector caps.
+    let parents = vec![".a"; 20].join(",");
+    let css = format!("{parents} {{ @scope (& & & p) {{ p {{ width: 1px }} }} }}");
+    let sheet = parse_stylesheet(&css, Origin::Author);
+    assert!(sheet.rule_count() <= 2);
 }
 
 #[test]

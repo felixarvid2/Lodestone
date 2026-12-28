@@ -2829,16 +2829,29 @@ fn parse_complex_parts(
 }
 
 fn parse_complex(toks: &[Token], ns: &Namespaces) -> Result<Selector, String> {
-    parse_complex_counted(toks, None, ns).map(|(s, _)| s)
+    parse_complex_counted(toks, Nesting::Top, ns).map(|(s, _)| s)
 }
 
-/// Parses one complex selector. With `parent`, the selector is a nested one (CSS Nesting 1):
-/// a leading combinator or the absence of `&` makes it relative to `&`, and `&` becomes
-/// `:is(<parent>)`; without, `&` is `:root` (`:scope` of a stylesheet). Also returns the
-/// number of compounds the expansion of `&` added beyond the source.
+/// How the nesting selector `&` is resolved in a complex selector.
+#[derive(Clone, Copy)]
+enum Nesting<'a> {
+    /// A top-level selector: `&` is `:root`.
+    Top,
+    /// A nested style rule (CSS Nesting 1 §3): a leading combinator or the absence of `&`
+    /// makes it relative to `&`, and `&` becomes `:is(<parent>)`.
+    Parent(&'a NestParent),
+    /// A scoped rule or `@scope` prelude (CSS Cascade 6 §2.5): `&` behaves like
+    /// `:where(:scope)` (specificity zero, matching the scoping root) and a leading
+    /// combinator or the absence of `:scope`/`&` makes it relative to the scoping root.
+    Scoped,
+}
+
+/// Parses one complex selector. `nesting` decides what `&` stands for and whether the
+/// selector is relative. Also returns the number of compounds the expansion of `&` added
+/// beyond the source.
 fn parse_complex_counted(
     toks: &[Token],
-    parent: Option<&NestParent>,
+    nesting: Nesting<'_>,
     ns: &Namespaces,
 ) -> Result<(Selector, usize), String> {
     let mut pos = 0;
@@ -2851,10 +2864,11 @@ fn parse_complex_counted(
     if toks.is_empty() {
         return Err("empty selector".into());
     }
+    let is_parent = matches!(nesting, Nesting::Parent(_));
     let lead = match toks.first() {
-        Some(Token::Delim('>')) if parent.is_some() => Some(Combinator::Child),
-        Some(Token::Delim('+')) if parent.is_some() => Some(Combinator::NextSibling),
-        Some(Token::Delim('~')) if parent.is_some() => Some(Combinator::SubsequentSibling),
+        Some(Token::Delim('>')) if is_parent => Some(Combinator::Child),
+        Some(Token::Delim('+')) if is_parent => Some(Combinator::NextSibling),
+        Some(Token::Delim('~')) if is_parent => Some(Combinator::SubsequentSibling),
         _ => None,
     };
     if lead.is_some() {
@@ -2964,9 +2978,10 @@ fn parse_complex_counted(
         pseudo_element = Some(pe);
     }
     let mut added = 0;
-    match parent {
-        None => resolve_complex(&mut parts, &Repl::Root),
-        Some(np) => {
+    match nesting {
+        Nesting::Top => resolve_complex(&mut parts, &Repl::Root),
+        Nesting::Scoped => resolve_complex(&mut parts, &Repl::Scope),
+        Nesting::Parent(np) => {
             if lead.is_some() || !parts.iter().any(|p| count_nesting(&p.compound) > 0) {
                 // Relative selector: `& ` (or `& <lead> `) in front.
                 parts[0].combinator = lead.unwrap_or(Combinator::Descendant);
@@ -3045,6 +3060,8 @@ enum Repl<'a> {
     Root,
     /// A nested rule: `:is(<list>)`.
     Parent(&'a [Complex]),
+    /// A scoped rule or prelude: `:where(:scope)` (specificity zero, matching the root).
+    Scope,
 }
 
 /// Number of `&` in `c`, also inside its logical and `:has()` arguments.
@@ -3087,6 +3104,11 @@ fn resolve_compound(c: &mut Compound, repl: &Repl<'_>) {
                     Repl::Root => c.root = true,
                     Repl::Parent(list) => {
                         c.pseudos.push(Pseudo::Logical(Logical::Is, list.to_vec()));
+                    }
+                    Repl::Scope => {
+                        if c.scope == 0 {
+                            c.scope = 2;
+                        }
                     }
                 }
                 continue;
@@ -3205,7 +3227,7 @@ impl NestParent {
         let mut out = Vec::new();
         let mut added = 0usize;
         for piece in split_commas(prelude) {
-            let (s, a) = parse_complex_counted(piece, Some(self), ns)?;
+            let (s, a) = parse_complex_counted(piece, Nesting::Parent(self), ns)?;
             added = added.saturating_add(a);
             out.push(s);
         }
@@ -3242,6 +3264,41 @@ impl NestParent {
             ancestor_hashes: Vec::new(),
         }]
     }
+}
+
+/// The selector for declarations directly inside an `@scope` block (CSS Cascade 6 §3.5.6):
+/// `:where(:scope)`, matching the scoping root with zero specificity.
+pub(crate) fn scope_declaration_selector() -> Selector {
+    let parts = vec![Part {
+        combinator: Combinator::Descendant,
+        compound: Compound {
+            scope: 2,
+            ..Compound::default()
+        },
+    }];
+    let specificity = specificity(&parts);
+    let ancestor_hashes = ancestor_hashes(&parts);
+    Selector {
+        parts,
+        specificity,
+        pseudo_element: None,
+        highlight_name: None,
+        part: Vec::new(),
+        ancestor_hashes,
+    }
+}
+
+/// Parses a nested style-rule selector list against an arbitrary parent (`*`), for the CSSOM
+/// when the parent selector is not known. Returns whether it is valid.
+pub(crate) fn parse_nested_selector_list_syntax(
+    prelude: &[Token],
+    ns: &Namespaces,
+) -> Result<Vec<Selector>, String> {
+    let Ok(own) = parse_complex(&[Token::Delim('*')], ns) else {
+        return Err("invalid universal selector".into());
+    };
+    let parent = NestParent::new(&[own]);
+    parent.parse_list(prelude, ns).map(|(s, _)| s)
 }
 
 /// Splits `prelude` at the commas outside parentheses and brackets.
@@ -3322,11 +3379,10 @@ pub(crate) fn complex_contains_scope(parts: &[Part]) -> bool {
 }
 
 /// Parses a selector list that is relative to a scoping root (`@scope` preludes and the style
-/// rules inside `@scope`, CSS Cascade 6 §2.5): a selector that contains no `:scope` gets an
-/// implicit `:scope` (specificity zero) and a descendant combinator, or the leading `>`, `+` or
-/// `~` it was written with, in front. `&` is not supported by the engine. Any invalid selector
-/// invalidates the whole list.
-/// Parses a relative selector list with the stylesheet's `@namespace` declarations.
+/// rules inside `@scope`, CSS Cascade 6 §2.5): a selector that contains no `:scope` or `&` gets
+/// an implicit `:scope` (specificity zero) and a descendant combinator, or the leading `>`, `+`
+/// or `~` it was written with, in front. `&` behaves like `:where(:scope)` (specificity zero).
+/// Any invalid selector invalidates the whole list.
 pub(crate) fn parse_relative_selector_list_with(
     prelude: &[Token],
     ns: &Namespaces,
@@ -3356,7 +3412,7 @@ pub(crate) fn parse_relative_selector_list_with(
             _ => None,
         };
         let body = if lead.is_some() { &piece[1..] } else { piece };
-        let mut sel = parse_complex(body, ns)?;
+        let mut sel = parse_complex_counted(body, Nesting::Scoped, ns)?.0;
         if lead.is_some() || !complex_contains_scope(&sel.parts) {
             sel.parts[0].combinator = lead.unwrap_or(Combinator::Descendant);
             sel.parts.insert(

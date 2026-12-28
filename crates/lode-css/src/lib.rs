@@ -34,8 +34,8 @@ pub use inline_style::{CssomBlock, InlineStyle, ValueToken, cssom_prelude};
 pub use known_sheets::{KnownSheets, ParsedSheet, SheetContext};
 pub use rule_text::{
     MAX_RULE_LIST_BYTES, MAX_RULES_PER_LIST, NestedPart, RuleNamespaces, RuleText,
-    nested_selector_text, page_parts, scope_parts, split_nested_body, split_rule_text,
-    valid_nested_selector,
+    nested_selector_text, page_parts, scope_parts, scope_parts_in_style, split_nested_body,
+    split_rule_text, valid_nested_selector,
 };
 mod attr;
 mod container;

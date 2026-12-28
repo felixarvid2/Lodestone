@@ -4,8 +4,8 @@
 //! are parsed as flat declaration lists unless they contain a `{` block (CSS Nesting 1, see
 //! [`RuleParser::nested_body`]), so arbitrarily deep `{[(` nesting cannot overflow the call
 //! stack. `@media`, `@container`, `@supports`, `@layer` and `@scope` nest rule lists, and style
-//! rules nest style rules and the first four, with recursion bounded by `MAX_MEDIA_DEPTH` (they share one depth
-//! counter).
+//! rules nest style rules, those at-rules, `@starting-style` and `@scope`, with recursion bounded
+//! by `MAX_MEDIA_DEPTH` (they share one depth counter).
 
 use std::sync::Arc;
 
@@ -22,7 +22,8 @@ use crate::media::{
 use crate::properties::{DeclKind, Declaration, longhands_of, parse_property};
 use crate::registered::{MAX_PROPERTY_RULES, SheetProperty, parse_property_rule};
 use crate::selector::{
-    Namespaces, NestParent, Selector, parse_relative_selector_list_with, parse_selector_list_with,
+    Namespaces, NestParent, Selector, parse_nested_selector_list_syntax,
+    parse_relative_selector_list_with, parse_selector_list_with, scope_declaration_selector,
 };
 use crate::tokenizer::{Token, tokenize};
 
@@ -509,6 +510,37 @@ pub(crate) enum BlockCond {
     Container(ContainerQuery),
 }
 
+/// The nesting context of a style-rule body being parsed: the parent style rule (`&` expands
+/// to its selector list) or the scoping root of an enclosing `@scope` (declarations match
+/// `:where(:scope)` and nested rules are relative to the scoping root).
+#[derive(Clone)]
+enum NestFrame {
+    Style(Arc<NestParent>),
+    Scope,
+}
+
+impl NestFrame {
+    fn parse_list(
+        &self,
+        prelude: &[Token],
+        ns: &Namespaces,
+    ) -> Result<(Vec<Selector>, usize), String> {
+        match self {
+            NestFrame::Style(parent) => parent.parse_list(prelude, ns),
+            NestFrame::Scope => {
+                parse_relative_selector_list_with(prelude, ns).map(|selectors| (selectors, 0))
+            }
+        }
+    }
+
+    fn declaration_selectors(&self) -> Vec<Selector> {
+        match self {
+            NestFrame::Style(parent) => parent.declaration_selectors(),
+            NestFrame::Scope => vec![scope_declaration_selector()],
+        }
+    }
+}
+
 struct RuleParser<'a> {
     rules: Vec<Rule>,
     media: Vec<MediaBlock>,
@@ -546,9 +578,9 @@ struct RuleParser<'a> {
     /// Compounds added by `&` expansion so far (see [`MAX_NESTING_NODES`]).
     nesting_nodes: usize,
     nesting_dropped: usize,
-    /// Enclosing style rules while their bodies are parsed; while non-empty, rule lists are
-    /// nested bodies.
-    nest: Vec<Arc<NestParent>>,
+    /// Enclosing style rules or `@scope` blocks while their bodies are parsed; while
+    /// non-empty, rule lists are nested bodies.
+    nest: Vec<NestFrame>,
     over_budget: usize,
     media_dropped: usize,
     diags: &'a mut Vec<String>,
@@ -776,7 +808,8 @@ impl RuleParser<'_> {
 
     /// Handles the `@scope` at `toks[i]`; returns the index after it. The prelude is
     /// `[(<scope-start>)] [to (<scope-end>)]`; the style rules of the block are kept with the
-    /// block as their innermost scope.
+    /// block as their innermost scope. Inside a style rule the start is parent-relative and the
+    /// body holds scoped rules and scoped declarations.
     fn parse_scope(
         &mut self,
         toks: &[Token],
@@ -820,14 +853,26 @@ impl RuleParser<'_> {
             self.scopes_dropped += 1;
             return end;
         }
-        let (start, limit) =
-            match parse_scope_prelude(&toks[i + 1..j], self.scope.is_some(), &self.namespaces) {
+        let frame = self.nest.last().cloned();
+        let start_mode = match &frame {
+            Some(NestFrame::Style(parent)) => ScopeStartMode::Style(parent),
+            Some(NestFrame::Scope) => ScopeStartMode::Relative,
+            None if self.scope.is_some() => ScopeStartMode::Relative,
+            None => ScopeStartMode::Top,
+        };
+        let (start, limit, added) =
+            match parse_scope_prelude(&toks[i + 1..j], start_mode, &self.namespaces) {
                 Ok(p) => p,
                 Err(e) => {
                     self.diags.push(format!("@scope rule dropped: {e}"));
                     return end;
                 }
             };
+        if self.nesting_nodes.saturating_add(added) > MAX_NESTING_NODES {
+            self.nesting_dropped += 1;
+            return end;
+        }
+        self.nesting_nodes += added;
         self.scopes.push(ScopeBlock {
             parent: self.scope,
             start,
@@ -836,7 +881,16 @@ impl RuleParser<'_> {
         let id = self.scopes.len() - 1;
         let saved = self.scope.replace(id);
         let body = &toks[j + 1..if closed { end - 1 } else { end }];
+        // A nested `@scope` inside a style rule parses its block contents as scoped rules and
+        // declarations (not as nested style rules of the parent style rule).
+        let scoped_body = !self.nest.is_empty();
+        if scoped_body {
+            self.nest.push(NestFrame::Scope);
+        }
         self.parse_list(body, depth + 1, parent);
+        if scoped_body {
+            self.nest.pop();
+        }
         self.scope = saved;
         end
     }
@@ -862,7 +916,7 @@ impl RuleParser<'_> {
             });
             return;
         }
-        let frame = Arc::new(NestParent::new(&selectors));
+        let frame = NestFrame::Style(Arc::new(NestParent::new(&selectors)));
         let idx = self.rules.len();
         self.rules.push(Rule {
             selectors,
@@ -877,10 +931,11 @@ impl RuleParser<'_> {
         self.nest.pop();
     }
 
-    /// Parses the contents of a style rule's block (CSS Nesting 1) or of a conditional group
-    /// rule inside one: declarations, nested style rules and nested `@media`, `@container`,
-    /// `@supports` and `@layer` blocks; any other at-rule is invalid there and dropped. The
-    /// innermost entry of `self.nest` is the style rule.
+    /// Parses the contents of a style rule's block (CSS Nesting 1), of a conditional group
+    /// rule inside one, or of a scoped block: declarations, nested style rules and nested
+    /// `@media`, `@container`, `@supports`, `@layer`, `@starting-style` and `@scope` blocks;
+    /// any other at-rule is invalid there and dropped. The innermost entry of `self.nest` is
+    /// the style rule or scoping frame.
     ///
     /// Everything is flattened into `self.rules` in source order, so the cascade needs no
     /// support: the declarations before the first nested rule go to the rule `first` (already
@@ -907,7 +962,7 @@ impl RuleParser<'_> {
                     let n = name.to_ascii_lowercase();
                     if matches!(
                         n.as_str(),
-                        "media" | "container" | "supports" | "layer" | "starting-style"
+                        "media" | "container" | "supports" | "layer" | "starting-style" | "scope"
                     ) {
                         self.flush_nested(&frame, &mut cur, &mut first, media);
                         i = match n.as_str() {
@@ -915,6 +970,7 @@ impl RuleParser<'_> {
                             "container" => self.parse_container(toks, i, depth, media),
                             "supports" => self.parse_supports(toks, i, depth, media),
                             "starting-style" => self.parse_starting_style(toks, i, depth, media),
+                            "scope" => self.parse_scope(toks, i, depth, media),
                             _ => self.parse_layer(toks, i, depth, media),
                         };
                     } else {
@@ -962,7 +1018,7 @@ impl RuleParser<'_> {
     /// Ends a run of declarations of a nested body (see [`Self::nested_body`]).
     fn flush_nested(
         &mut self,
-        frame: &NestParent,
+        frame: &NestFrame,
         cur: &mut Vec<Declaration>,
         first: &mut Option<usize>,
         media: Option<usize>,
@@ -1000,7 +1056,7 @@ impl RuleParser<'_> {
         brace: usize,
         depth: usize,
         media: Option<usize>,
-        frame: &NestParent,
+        frame: &NestFrame,
     ) -> usize {
         let (end, closed) = skip_block(toks, brace);
         if depth >= MAX_MEDIA_DEPTH {
@@ -2020,19 +2076,31 @@ pub(crate) fn parse_rules(
     }
 }
 
+/// Where the `<scope-start>` selector list of an `@scope` rule is parsed: at the sheet top
+/// level, relative to an enclosing `@scope` root, or relative to the nearest ancestor style
+/// rule (CSS Nesting 1 §3.3.1), where `&` refers to the parent style rule's elements.
+#[derive(Clone, Copy)]
+pub(crate) enum ScopeStartMode<'a> {
+    Top,
+    Relative,
+    Style(&'a NestParent),
+    /// The nested style-rule syntax with an unknown parent (CSSOM validation only).
+    StyleSyntax,
+}
+
 /// Parses the prelude of an `@scope`: `[(<scope-start>)] [to (<scope-end>)]`. Returns the start
-/// selectors (`None` when omitted) and the end selectors (empty when omitted). Neither list may
-/// contain a pseudo-element. The scope-end is always relative to the scoping root; the
-/// scope-start is when `nested` (the `@scope` sits in another one).
+/// selectors (`None` when omitted), the end selectors (empty when omitted) and the compounds
+/// added by nesting expansion in `<scope-start>`. Neither list may contain a pseudo-element.
+/// The scope-end is always relative to the scoping root.
 #[allow(clippy::type_complexity)]
 pub(crate) fn parse_scope_prelude(
     prelude: &[Token],
-    nested: bool,
+    mode: ScopeStartMode<'_>,
     ns: &Namespaces,
-) -> Result<(Option<Vec<Selector>>, Vec<Selector>), String> {
+) -> Result<(Option<Vec<Selector>>, Vec<Selector>, usize), String> {
     let toks = trim_whitespace(prelude);
     if toks.is_empty() {
-        return Ok((None, Vec::new()));
+        return Ok((None, Vec::new(), 0));
     }
     // The inside of the block that opens at `toks[0]`, and what follows it.
     fn group(toks: &[Token]) -> Result<(&[Token], &[Token]), String> {
@@ -2061,9 +2129,32 @@ pub(crate) fn parse_scope_prelude(
     }
     let mut rest = toks;
     let mut start = None;
+    let mut added = 0;
     if rest.first() == Some(&Token::LParen) {
         let (inner, after) = group(rest)?;
-        start = Some(selectors(inner, nested, "<scope-start>", ns)?);
+        let (list, compounds) = match mode {
+            ScopeStartMode::Top => (selectors(inner, false, "<scope-start>", ns)?, 0),
+            ScopeStartMode::Relative => (selectors(inner, true, "<scope-start>", ns)?, 0),
+            ScopeStartMode::Style(parent) => {
+                let (list, compounds) = parent
+                    .parse_list(inner, ns)
+                    .map_err(|e| format!("invalid <scope-start> ({e})"))?;
+                if list.iter().any(|s| s.pseudo_element.is_some()) {
+                    return Err("pseudo-elements are not allowed in the <scope-start>".into());
+                }
+                (list, compounds)
+            }
+            ScopeStartMode::StyleSyntax => {
+                let list = parse_nested_selector_list_syntax(inner, ns)
+                    .map_err(|e| format!("invalid <scope-start> ({e})"))?;
+                if list.iter().any(|s| s.pseudo_element.is_some()) {
+                    return Err("pseudo-elements are not allowed in the <scope-start>".into());
+                }
+                (list, 0)
+            }
+        };
+        start = Some(list);
+        added = compounds;
         rest = after;
     }
     let mut limit = Vec::new();
@@ -2086,7 +2177,7 @@ pub(crate) fn parse_scope_prelude(
         }
         limit = selectors(inner, true, "<scope-end>", ns)?;
     }
-    Ok((start, limit))
+    Ok((start, limit, added))
 }
 
 /// Parses an `@namespace` prelude: `<namespace-prefix>? <url>`, where `<url>` is a string,
