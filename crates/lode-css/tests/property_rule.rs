@@ -263,7 +263,7 @@ fn invalid_rules_register_nothing() {
         // Does not match the syntax.
         "@property --w { syntax: '<length>'; inherits: true; initial-value: red }",
         // Unsupported syntax strings are rejected, not ignored.
-        "@property --w { syntax: '<image>'; inherits: true; initial-value: none }",
+        "@property --w { syntax: '<foo>'; inherits: true; initial-value: 5px }",
         "@property --w { syntax: 'auto auto'; inherits: true; initial-value: auto }",
         "@property --w { syntax: 'inherit | auto'; inherits: true; initial-value: auto }",
         "@property --w { syntax: 'auto |'; inherits: true; initial-value: auto }",
@@ -764,7 +764,7 @@ fn register_property_reports_each_invalid_descriptor() {
             "{name:?}"
         );
     }
-    for syntax in ["", "<image>", "<length", "<length> |", "auto auto", "\"x\""] {
+    for syntax in ["", "<foo>", "<length", "<length> |", "auto auto", "\"x\""] {
         assert_eq!(
             register_property("--w", syntax, true, Some("1px")),
             Err(RegistrationError::Syntax),
@@ -773,7 +773,7 @@ fn register_property_reports_each_invalid_descriptor() {
     }
     // Syntax and name are still validated without an initial value.
     assert_eq!(
-        register_property("--w", "<image>", true, None),
+        register_property("--w", "<foo>", true, None),
         Err(RegistrationError::Syntax)
     );
     assert_eq!(
@@ -1435,5 +1435,243 @@ fn transform_syntax_components() {
         .unwrap()
         .syntax,
         "<transform-list>"
+    );
+}
+
+#[test]
+fn image_syntax_component() {
+    let (d, p) = url_document();
+    let base = url::Url::parse("https://x.test/css/style.css").unwrap();
+    let b = Some(&base);
+    let rule = reg(
+        "--i",
+        "<image>",
+        false,
+        "linear-gradient(to right, red, blue)",
+    );
+    // The initial gradient computes canonically.
+    let css = format!("{rule} p {{ width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--i").as_deref(),
+        Some("linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255))")
+    );
+    // ... and feeds another image property through var().
+    let css = format!("{rule} p {{ background-image: var(--i); width: 1px }}");
+    let sheet = parse_stylesheet_with_base(&css, Origin::Author, &[], b);
+    let styled = compute_styles(&d, &[&sheet]);
+    let style = styled.get(p).unwrap();
+    assert_eq!(style.background_image.len(), 1);
+    assert_eq!(
+        computed_property_value(style, "background-image", None).as_deref(),
+        Some("linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255))")
+    );
+
+    // Declared lengths resolve against the element; percentages and currentcolor stay.
+    let css = format!(
+        "{rule} p {{ font-size: 10px; \
+         --i: radial-gradient(circle closest-side at 1em 20px, currentcolor, blue 50%) }}"
+    );
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--i").as_deref(),
+        Some("radial-gradient(circle closest-side at 10px 20px, currentcolor, rgb(0, 0, 255) 50%)")
+    );
+
+    // A url() image resolves against the sheet base and keeps the quoted canonical form.
+    let css = format!("{rule} p {{ --i: url(../img/a.png); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--i").as_deref(),
+        Some(r#"url("https://x.test/img/a.png")"#)
+    );
+    let css =
+        format!("{rule} p {{ --i: url(../img/a.png); background-image: var(--i); width: 1px }}");
+    let sheet = parse_stylesheet_with_base(&css, Origin::Author, &[], b);
+    let styled = compute_styles(&d, &[&sheet]);
+    assert_eq!(
+        styled
+            .get(p)
+            .unwrap()
+            .background_urls
+            .iter()
+            .map(|u| u.as_deref().map(str::to_string))
+            .collect::<Vec<_>>(),
+        vec![Some("https://x.test/img/a.png".to_string())]
+    );
+
+    // image-set(): sheet-relative URLs (quoted and bare strings) resolve against the base,
+    // resolutions are normalized to dppx and the value feeds an image property.
+    let css =
+        format!(r#"{rule} p {{ --i: image-set("pic.png" 2x, url(b.png) 96dpi); width: 1px }}"#);
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--i").as_deref(),
+        Some(
+            r#"image-set(url("https://x.test/css/pic.png") 2x, url("https://x.test/css/b.png") 1x)"#
+        )
+    );
+    let css = format!(
+        "{rule} p {{ --i: image-set(\"pic.png\" 2x, url(b.png) 96dpi); \
+         background-image: var(--i); width: 1px }}"
+    );
+    let sheet = parse_stylesheet_with_base(&css, Origin::Author, &[], b);
+    let styled = compute_styles(&d, &[&sheet]);
+    let style = styled.get(p).unwrap();
+    assert_eq!(
+        style.background_sets[0].as_ref().map(|s| s.options.len()),
+        Some(2)
+    );
+    assert_eq!(
+        style.background_urls[0].as_deref(),
+        Some("https://x.test/css/b.png"),
+        "the 1x candidate is chosen at device pixel ratio 1"
+    );
+
+    // `none` is a literal keyword alternative, not part of <image>; multipliers work.
+    let none_rule = reg("--n", "none | <image>", false, "none");
+    let css = format!("{none_rule} p {{ --n: none }}");
+    assert_eq!(computed_url(&d, p, &css, b, "--n").as_deref(), Some("none"));
+    let css = format!("{none_rule} p {{ --n: linear-gradient(red, blue) }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--n").as_deref(),
+        Some("linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))")
+    );
+    let hash = reg("--h", "<image>#", false, "url(a.png)");
+    let css = format!("{hash} p {{ --h: url(b.png), linear-gradient(red, blue) }}");
+    assert_eq!(
+        computed_url(&d, p, &css, None, "--h").as_deref(),
+        Some(r#"url("b.png"),linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))"#)
+    );
+    // A value that does not match falls back to the initial value.
+    let css = format!("{rule} p {{ --i: none }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--i").as_deref(),
+        Some("linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255))")
+    );
+
+    // Invalid rules and values: relative initial lengths, none, unsupported image functions,
+    // over the gradient-stop and image-set-option caps.
+    let many_stops = format!("linear-gradient({})", vec!["red"; 257].join(", "));
+    let many_options = format!(
+        "image-set({})",
+        (0..65)
+            .map(|i| format!("url(a{i}.png) 1x"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    for src in [
+        "@property --a { syntax: '<image>'; inherits: true; initial-value: linear-gradient(red 1em, blue) }".to_string(),
+        "@property --a { syntax: '<image>'; inherits: true; initial-value: none }".to_string(),
+        "@property --a { syntax: '<image>'; inherits: true; initial-value: image(url(a.png)) }".to_string(),
+        "@property --a { syntax: '<image>'; inherits: true; initial-value: cross-fade(url(a), url(b), 50%) }".to_string(),
+        format!("@property --a {{ syntax: '<image>'; inherits: true; initial-value: {many_stops} }}"),
+        format!("@property --a {{ syntax: '<image>'; inherits: true; initial-value: {many_options} }}"),
+    ] {
+        assert_eq!(
+            parse_stylesheet(&src, Origin::Author).property_rule_count(),
+            0,
+            "{src}"
+        );
+    }
+
+    // CSS.registerProperty() canonical syntax strings and source round-trip with a base.
+    for (syntax, initial, computed) in [
+        (
+            "<image>",
+            "linear-gradient(red, blue)",
+            "linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))",
+        ),
+        (
+            "<image>",
+            "url(a.png)",
+            r#"url("https://x.test/css/a.png")"#,
+        ),
+        (
+            "<image>",
+            r#"image-set("a.png" 2x)"#,
+            r#"image-set(url("https://x.test/css/a.png") 2x)"#,
+        ),
+    ] {
+        let r = register_property("--a", syntax, true, Some(initial)).unwrap();
+        assert_eq!(r.syntax, syntax);
+        let css = format!("{} p {{ --got: var(--a) }}", r.source);
+        assert_eq!(
+            computed_url(&d, p, &css, b, "--got").as_deref(),
+            Some(computed)
+        );
+    }
+    assert_eq!(
+        register_property("--a", "<image>", true, Some("none")),
+        Err(RegistrationError::InitialValue)
+    );
+    assert_eq!(
+        register_property(
+            "--a",
+            "<image>",
+            true,
+            Some("linear-gradient(red 1em, blue)")
+        ),
+        Err(RegistrationError::InitialValue)
+    );
+    assert_eq!(
+        register_property("--a", "<image>", true, Some("paint(x)")),
+        Err(RegistrationError::InitialValue)
+    );
+}
+
+#[test]
+fn image_syntax_taint_is_invalid_at_computed_value_time() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let p = el(
+        &mut d,
+        body,
+        "p",
+        &[
+            ("data-u", "url(evil.png)"),
+            ("data-g", "linear-gradient(red, blue)"),
+        ],
+    );
+    let base = url::Url::parse("https://x.test/").unwrap();
+    let rule = reg("--i", "<image>", false, "url(init.png)");
+    // A tainted attribute that produces a url token makes the declaration invalid at
+    // computed-value time.
+    let css = format!("{rule} p {{ --i: attr(data-u type(*)); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, Some(&base), "--i").as_deref(),
+        Some(r#"url("https://x.test/init.png")"#)
+    );
+    // Taint follows through registered and unregistered custom properties.
+    let css = format!("{rule} p {{ --s: attr(data-u type(*)); --i: var(--s); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, Some(&base), "--i").as_deref(),
+        Some(r#"url("https://x.test/init.png")"#)
+    );
+    // A tainted URL inside image-set() is invalid too.
+    let p_json = el(
+        &mut d,
+        body,
+        "p",
+        &[("data-s", "image-set(url(evil.png) 1x)")],
+    );
+    let css = format!("{rule} p[data-s] {{ --i: attr(data-s type(*)); width: 1px }}");
+    assert_eq!(
+        compute_styles(
+            &d,
+            &[&parse_stylesheet_with_base(
+                &css,
+                Origin::Author,
+                &[],
+                Some(&base)
+            )]
+        )
+        .custom_property(p_json, "--i")
+        .as_deref(),
+        Some(r#"url("https://x.test/init.png")"#)
+    );
+    // A tainted gradient has no URL, so it stays valid.
+    let css = format!("{rule} p {{ --i: attr(data-g type(*)); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, Some(&base), "--i").as_deref(),
+        Some("linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))")
     );
 }

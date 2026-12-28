@@ -15,12 +15,12 @@
 //!   `@property` rule still requires `initial-value` unless the syntax is `"*"`.
 //! - Syntax strings: `"*"` (universal), or `|`-separated alternatives of `<length>`,
 //!   `<number>`, `<percentage>`, `<length-percentage>`, `<color>`, `<integer>`, `<angle>`,
-//!   `<time>`, `<resolution>`, `<string>`, `<custom-ident>`, `<url>`, `<transform-function>`,
-//!   `<transform-list>` and literal keyword components (an `<ident>` that is not a CSS-wide
-//!   keyword or `default`), each optionally followed by `+` (space-separated list) or `#`
-//!   (comma-separated list). Keywords match identifiers ASCII case-insensitively and compute
-//!   to the lowercase keyword. Anything else (`<image>`, ...) makes the rule invalid: it is
-//!   never accepted and ignored.
+//!   `<time>`, `<resolution>`, `<string>`, `<custom-ident>`, `<url>`, `<image>`,
+//!   `<transform-function>`, `<transform-list>` and literal keyword components (an `<ident>`
+//!   that is not a CSS-wide keyword or `default`), each optionally followed by `+`
+//!   (space-separated list) or `#` (comma-separated list). Keywords match identifiers ASCII
+//!   case-insensitively and compute to the lowercase keyword. Anything else (`<foo>`, ...) makes
+//!   the rule invalid: it is never accepted and ignored.
 //! - The registry of a document is built from all sheets in order (user agent first) and
 //!   skips rules in `@media` blocks that do not match; `@supports` and `@layer` are
 //!   transparent. The last rule for a name wins.
@@ -40,7 +40,16 @@
 //!   `transform` does (lengths resolved to px, angles to degrees, aliases to their two-axis
 //!   forms, 3D functions to `matrix3d()`, percentages kept) and are serialized as the
 //!   canonical function list; `none` is not part of either component (write `none | ...` to
-//!   accept it). A `<length-percentage>`
+//!   accept it). An `<image>` is one of the engine's supported images: a `url()` (the same
+//!   canonical `url("...")` token as `<url>`), a gradient (`linear-`, `radial-`, `conic-` and
+//!   their `repeating-` forms, computed the way a background gradient is: lengths resolved to
+//!   px, angles to degrees, `currentcolor` kept, canonical colours, at most
+//!   `MAX_GRADIENT_STOPS` stops) or an `image-set()` (URLs as canonical `url("...")` tokens,
+//!   resolutions in `dppx` as `x`, at most `MAX_IMAGE_SET_OPTIONS` options). Image URLs are at
+//!   most `MAX_URL_LEN` bytes. `none` is not part of `<image>` (write `none | <image>` to accept
+//!   it), and unsupported image functions (`image()`, `cross-fade()`, `element()`, `paint()`,
+//!   `src()`) are invalid. A
+//!   `<length-percentage>`
 //!   `calc()` keeps its canonical calculation when it mixes px and percentages
 //!   (`calc(50% + 16px)`), with relative units resolved. A value that does not match is invalid
 //!   at computed-value time: it behaves as `unset` (inherited for `inherits: true`, the
@@ -65,9 +74,14 @@
 //!
 //! # Not supported
 //!
-//! - Syntax components other than those above, including `<image>`, and `<url>` modifiers
+//! - Syntax components other than those above, and `<url>` modifiers
 //!   (`url("..." cross-origin)`). `<string>` is one `<string>` token; `<time>` and
 //!   `<resolution>` math functions use the existing `calc()` grammar and caps.
+//! - `<image>` accepts only the engine's supported images (`url()`, gradients and their
+//!   `repeating-` forms, `image-set()`); `image()`, `cross-fade()`, `element()`, `paint()`,
+//!   `src()`, SVG image functions and gradient options of `image-set()` are not supported and
+//!   make the value invalid. A gradient initial value must use absolute lengths or percentages
+//!   (no relative length units).
 //! - `<transform-function>` and `<transform-list>` use the engine's `transform` parser, so
 //!   their function forms and caps are those of `transform`; `none` is not a value of either
 //!   component, and initial values must use absolute length units (percentages stay
@@ -163,6 +177,8 @@ pub(crate) enum Type {
     String,
     CustomIdent,
     Url,
+    /// One of the engine's supported images (`url()`, a gradient or `image-set()`).
+    Image,
     /// One transform function (the engine's `transform` syntax).
     TransformFunction,
     /// One or more transform functions (the engine's `transform` syntax).
@@ -224,6 +240,7 @@ fn parse_component(part: &str) -> Result<(Type, Mult), String> {
             "string" => Type::String,
             "custom-ident" => Type::CustomIdent,
             "url" => Type::Url,
+            "image" => Type::Image,
             "transform-function" => Type::TransformFunction,
             "transform-list" => Type::TransformList,
             _ => return Err(format!("unsupported syntax type `<{name}>`")),
@@ -284,6 +301,7 @@ impl Syntax {
                         Type::String => "<string>".to_string(),
                         Type::CustomIdent => "<custom-ident>".to_string(),
                         Type::Url => "<url>".to_string(),
+                        Type::Image => "<image>".to_string(),
                         Type::TransformFunction => "<transform-function>".to_string(),
                         Type::TransformList => "<transform-list>".to_string(),
                         Type::Keyword(k) => ident_text(k),
@@ -407,6 +425,32 @@ fn url_value(c: &[Token]) -> Option<&str> {
         }
         _ => None,
     }
+}
+
+/// An `<image>` component: a `url()`, a gradient or an `image-set()`, as canonical tokens.
+/// Unsupported image functions (`image()`, `cross-fade()`, `element()`, `paint()`, `src()`)
+/// make the value invalid (CSS Values 4 §4.4).
+fn image_tokens(c: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> {
+    if let Some(u) = url_value(c) {
+        if u.len() > crate::background::MAX_URL_LEN {
+            return None;
+        }
+        return Some(url_tokens(u));
+    }
+    let Token::Function(name) = c.first()? else {
+        return None;
+    };
+    if crate::gradient::is_gradient_function(name) {
+        let (gradient, end) = crate::gradient::parse_gradient_call(c, 0)?;
+        return (end == c.len())
+            .then(|| gradient.canonical_tokens(ctx))
+            .flatten();
+    }
+    if crate::image_set::is_image_set_function(name) {
+        let set = crate::image_set::parse_image_set(c)?;
+        return Some(tokenize(&crate::computed_value::images::image_set(&set)));
+    }
+    None
 }
 
 /// Serializes tokens so that the stylesheet tokenizer reads the same tokens back.
@@ -1097,7 +1141,7 @@ fn absolute_lin(l: &Lin) -> bool {
 
 /// Whether an expression is computationally independent (CSS Properties and Values API 1
 /// §2.1): it uses no relative unit, so it computes without an element.
-fn is_absolute(c: &SCalc) -> bool {
+pub(crate) fn is_absolute(c: &SCalc) -> bool {
     c.anchors.is_empty()
         && absolute_lin(&c.value)
         && c.lo.iter().all(absolute_lin)
@@ -1435,6 +1479,7 @@ fn compute_one(ty: &Type, c: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> 
             _ => None,
         },
         Type::Url => url_value(c).map(url_tokens),
+        Type::Image => image_tokens(c, ctx),
         Type::TransformFunction => transform_value(c, ctx, false).map(|(v, _)| v),
         Type::TransformList => transform_value(c, ctx, true).map(|(v, _)| v),
         Type::CustomIdent => match single? {
@@ -1497,11 +1542,13 @@ mod tests {
             "string",
             "custom-ident",
             "url",
+            "image",
             "transform-function",
             "transform-list",
         ] {
             assert!(syn(&format!("<{ty}>")).is_ok(), "{ty}");
         }
+        assert_eq!(syn("<image># | none").unwrap().text(), "<image># | none");
         assert_eq!(
             syn("<transform-function>+ | none").unwrap().text(),
             "<transform-function>+ | none"
@@ -1535,7 +1582,7 @@ mod tests {
     fn unsupported_syntax_strings_are_rejected() {
         for s in [
             "",
-            "<image>",
+            "<foo>",
             "<length",
             "* | <length>",
             "<length>++",
@@ -1907,6 +1954,254 @@ mod tests {
                 "--u",
                 &format!("syntax: '<url>'; inherits: true; initial-value: {v}"),
             );
+        }
+    }
+
+    #[test]
+    fn image_values_are_canonicalized() {
+        let text = |syntax: &str, v: &str| {
+            let toks: Vec<Token> = tokenize(v)
+                .into_iter()
+                .filter(|t| *t != Token::Whitespace)
+                .collect();
+            let ctx = Ctx::new(10.0, 16.0, Viewport::default());
+            compute(&syn(syntax).unwrap(), &toks, Some(&ctx))
+                .map(|t| crate::computed_value::tokens_text(&t))
+        };
+        // A url() image is the same canonical token as a <url>.
+        assert_eq!(
+            text("<image>", "url(a.png)").as_deref(),
+            Some(r#"url("a.png")"#)
+        );
+        assert_eq!(
+            text("<image>", r#"URL('a.png')"#).as_deref(),
+            Some(r#"url("a.png")"#)
+        );
+        assert_eq!(text("<image>", "url()").as_deref(), Some(r#"url("")"#));
+        // Gradients compute like computed background gradients: direction in degrees, colours
+        // canonical, lengths resolved against the element, percentages kept.
+        assert_eq!(
+            text("<image>", "linear-gradient(red, blue)").as_deref(),
+            Some("linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))")
+        );
+        assert_eq!(
+            text("<image>", "linear-gradient(to right, red, blue)").as_deref(),
+            Some("linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255))")
+        );
+        assert_eq!(
+            text(
+                "<image>",
+                "linear-gradient(90deg, red 1em, blue 50%, green 2px)"
+            )
+            .as_deref(),
+            Some(
+                "linear-gradient(90deg, rgb(255, 0, 0) 10px, rgb(0, 0, 255) 50%, rgb(0, 128, 0) 2px)"
+            )
+        );
+        assert_eq!(
+            text(
+                "<image>",
+                "radial-gradient(circle closest-side at 1em 20px, red, blue)"
+            )
+            .as_deref(),
+            Some(
+                "radial-gradient(circle closest-side at 10px 20px, rgb(255, 0, 0), rgb(0, 0, 255))"
+            )
+        );
+        assert_eq!(
+            text(
+                "<image>",
+                "conic-gradient(from 0.5turn at center, red, blue)"
+            )
+            .as_deref(),
+            Some("conic-gradient(from 180deg, rgb(255, 0, 0), rgb(0, 0, 255))")
+        );
+        assert_eq!(
+            text(
+                "<image>",
+                "repeating-linear-gradient(in oklab, currentcolor, red)"
+            )
+            .as_deref(),
+            Some("repeating-linear-gradient(in oklab, currentcolor, rgb(255, 0, 0))")
+        );
+        // image-set(): URLs canonical, resolutions in dppx, type() kept.
+        assert_eq!(
+            text(
+                "<image>",
+                r#"image-set(url(a.png) 2x, "b.png" 96dpi, url(c.png) type("image/png"))"#
+            )
+            .as_deref(),
+            Some(
+                r#"image-set(url("a.png") 2x, url("b.png") 1x, url("c.png") 1x type("image/png"))"#
+            )
+        );
+        assert_eq!(
+            text("<image>", r#"-webkit-image-set(url(a.png) 1x)"#).as_deref(),
+            Some(r#"image-set(url("a.png") 1x)"#)
+        );
+        // Multipliers and alternatives.
+        assert_eq!(
+            text("<image>+", "url(a.png) linear-gradient(red, blue)").as_deref(),
+            Some(r#"url("a.png") linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))"#)
+        );
+        assert_eq!(
+            text("<image>#", "url(a.png), url(b.png)").as_deref(),
+            Some(r#"url("a.png"),url("b.png")"#)
+        );
+        assert_eq!(text("none | <image>", "NONE").as_deref(), Some("none"));
+        assert_eq!(
+            text("none | <image>", "url(a.png)").as_deref(),
+            Some(r#"url("a.png")"#)
+        );
+        // Unsupported or invalid image values.
+        let long = format!("url({})", "a".repeat(crate::background::MAX_URL_LEN + 1));
+        assert_eq!(text("<image>", &long), None, "image URLs are capped");
+        for bad in [
+            "none",
+            "red",
+            r#""a.png""#,
+            "10px",
+            "url(a b)",
+            r#"url("a" cross-origin)"#,
+            "image(url(a.png))",
+            "image-set(linear-gradient(red, blue) 1x)",
+            "cross-fade(url(a), url(b), 50%)",
+            "element(#a)",
+            "paint(foo)",
+            r#"src("a.png")"#,
+            "linear-gradient(red)",
+            "linear-gradient(red, blue, )",
+            "radial-gradient()",
+            "conic-gradient(red)",
+            "linear-gradient(red, blue) url(a.png)",
+            "url(a.png) url(b.png)",
+            "image-set()",
+            "image-set(url(a.png) 0x)",
+            "image-set(url(a.png) 1x 2x)",
+            "image-set(url(a.png) type(\"image/png\") type(\"image/png\"))",
+            "image-set(url(a.png) type(\"x\")) extra",
+            "linear-gradient(, red, blue)",
+        ] {
+            assert_eq!(text("<image>", bad), None, "{bad:?}");
+        }
+        // Initial values: absolute lengths and percentages are allowed; relative length units
+        // are not computationally independent.
+        let initial = |value: &str| {
+            let body = format!("syntax: '<image>'; inherits: true; initial-value: {value}");
+            rule("--i", &body).and_then(|(_, r)| {
+                r.initial
+                    .map(|v| crate::computed_value::tokens_text(&v.tokens))
+            })
+        };
+        assert_eq!(
+            initial("linear-gradient(red, blue)").as_deref(),
+            Some("linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))")
+        );
+        assert_eq!(
+            initial("linear-gradient(red 1in, blue 50%)").as_deref(),
+            Some("linear-gradient(rgb(255, 0, 0) 96px, rgb(0, 0, 255) 50%)")
+        );
+        assert_eq!(initial("url(a.png)").as_deref(), Some(r#"url("a.png")"#));
+        assert_eq!(
+            initial("image-set(url(a.png) 2x)").as_deref(),
+            Some(r#"image-set(url("a.png") 2x)"#)
+        );
+        assert_eq!(initial("linear-gradient(red 1em, blue)"), None);
+        assert_eq!(
+            initial("linear-gradient(calc(1em + 2px), blue)"),
+            None,
+            "a relative unit inside calc() is rejected"
+        );
+        assert_eq!(
+            initial("linear-gradient(red calc(50% + 10px), blue)").as_deref(),
+            Some("linear-gradient(rgb(255, 0, 0) calc(50% + 10px), rgb(0, 0, 255))")
+        );
+        assert_eq!(initial("none"), None);
+        assert_eq!(initial("image(url(a.png))"), None);
+        assert_eq!(initial("cross-fade(url(a), url(b), 50%)"), None);
+        // A rule with syntax '<image>' needs an initial-value unless it is registered by script.
+        assert!(rule("--i", "syntax: '<image>'; inherits: true").is_none());
+        assert_eq!(
+            register_property("--i", "<image>", true, Some("linear-gradient(red, blue)"))
+                .unwrap()
+                .syntax,
+            "<image>"
+        );
+        assert_eq!(
+            register_property("--i", "<image>", true, Some("none")),
+            Err(RegistrationError::InitialValue)
+        );
+        assert_eq!(
+            register_property(
+                "--i",
+                "<image>",
+                true,
+                Some("linear-gradient(red 1em, blue)")
+            ),
+            Err(RegistrationError::InitialValue)
+        );
+    }
+
+    #[test]
+    fn image_robustness() {
+        let long = format!("url({})", "a".repeat(20000));
+        let deep_grad = format!("linear-gradient(red {}px, blue)", "calc(".repeat(100));
+        let many_stops = format!(
+            "linear-gradient({})",
+            (0..300)
+                .map(|i| format!("rgb({i} 0 0)"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let many_options = format!(
+            "image-set({})",
+            (0..70)
+                .map(|i| format!("url(a{i}.png) 1x"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let deep_set = format!("image-set({})", "(".repeat(200));
+        let hostile = [
+            "url(",
+            "url(a b)",
+            "url(())",
+            r#"url("\0\7f")"#,
+            long.as_str(),
+            "image(",
+            "image()",
+            "image(url(a.png)",
+            "image-set(",
+            "image-set()",
+            "image-set(,)",
+            "image-set(url(a.png) 1x,)",
+            "image-set(url(a.png) 1e400dppx)",
+            "image-set(url(a.png) -1x)",
+            "image-set(url(a.png) 1x type())",
+            "image-set(url(a.png) 1x type(\"\\0\"))",
+            "linear-gradient(",
+            "linear-gradient()",
+            "linear-gradient(red)",
+            "linear-gradient(red,)",
+            "linear-gradient(red 1e400px, blue)",
+            "linear-gradient(1e400deg, red, blue)",
+            "radial-gradient(circle at, red, blue)",
+            "conic-gradient(from, red, blue)",
+            deep_grad.as_str(),
+            many_stops.as_str(),
+            many_options.as_str(),
+            deep_set.as_str(),
+            "-webkit-gradient(linear, left top, right bottom, from(red))",
+            "-webkit-gradient(radial, 0 0, 0, 0 0, 1e400, from(red), to(blue))",
+        ];
+        for v in hostile {
+            let _ = val("<image>", v);
+            let _ = val("<image>+", v);
+            let _ = val("<image>#", v);
+            let _ = rule(
+                "--i",
+                &format!("syntax: '<image>'; inherits: true; initial-value: {v}"),
+            );
+            let _ = register_property("--i", "<image>", true, Some(v));
         }
     }
 

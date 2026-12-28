@@ -11,7 +11,7 @@ use crate::{
     RadialSize, ShapeRadius,
 };
 
-fn axis(p: f32, x: f32) -> String {
+pub(crate) fn axis(p: f32, x: f32) -> String {
     if x == 0.0 {
         percent(p)
     } else if p == 0.0 {
@@ -26,7 +26,7 @@ fn axis(p: f32, x: f32) -> String {
     }
 }
 
-pub(super) fn point(p: GradientPoint) -> String {
+pub(crate) fn point(p: GradientPoint) -> String {
     format!(
         "{} {}",
         axis(p.x_percent, p.x_px),
@@ -34,7 +34,7 @@ pub(super) fn point(p: GradientPoint) -> String {
     )
 }
 
-fn stop(p: GradientPosition) -> String {
+pub(crate) fn stop(p: GradientPosition) -> String {
     match p {
         GradientPosition::Px(x) => px(x),
         GradientPosition::Calc(p, x) => axis(p, x),
@@ -42,7 +42,7 @@ fn stop(p: GradientPosition) -> String {
     }
 }
 
-fn radial(size: RadialSize) -> String {
+pub(crate) fn radial(size: RadialSize) -> String {
     match size {
         RadialSize::Circle(r) => px(r),
         RadialSize::Ellipse(x, y) => format!("{} {}", stop(x), stop(y)),
