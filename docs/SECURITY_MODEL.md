@@ -923,10 +923,13 @@ In place or being built:
   is linear in the value; each typed value is charged one `var()`
   substitution budget unit per token, and resetting non-inheriting properties costs one lookup
   per such registration per element (at most 256). Math functions in typed values (percentages,
-  angles, integers and length-percentages) use the existing `calc()` limits (`MAX_DEPTH` 16,
+  angles, times, resolutions, integers and length-percentages) use the existing `calc()` limits (`MAX_DEPTH` 16,
   `MAX_TERMS` 64, `MAX_PARTS` 128), fold to canonical tokens or a canonical `calc()` whose
   serialization is linear in the parsed expression, and an initial value that depends on a relative
-  unit is rejected as not computationally independent. `<url>` values accept a single URL token
+  unit is rejected as not computationally independent. `<time>` values are canonical seconds,
+  `<resolution>` values canonical positive `dppx`, and `<string>` is one string token; their
+  matching and serialization are linear in the token count, and time and resolution math map
+  units to a synthetic unit before parsing under the same `calc()` caps. `<url>` values accept a single URL token
   or `url(<string>)` (no modifiers); matching and canonical `url("...")` serialization are linear
   in the URL length, relative URLs are resolved only by the existing stylesheet parser (which has
   its own base) or not at all, registration and computation fetch nothing, and a tainted `attr()`

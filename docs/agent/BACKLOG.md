@@ -6366,3 +6366,70 @@ changed lines.
   `MAX_PERMISSION_DECISIONS` = 256 records and `MAX_PERMISSION_DECISION_BYTES` = 1 MiB of request
   data, oldest dropped). Tests in `lodestone/tests/permission_delegate.rs`; security model,
   architecture, roadmap, testing doc, README and feature note updated.
+
+## CSS values, selectors and properties, part 39
+
+Eight tasks for the DeepSeek agent drawn from the **Planned** items in `docs/ENGINE_ROADMAP.md`
+(further selectors and properties, and the gaps recorded in the feature status entries). The
+rules of part 37 apply: parsing and computed-value tests in `lode-css`, layout or pixel tests where
+the feature draws, a robustness test for every new parser path, bounded work with any new caps in
+`docs/SECURITY_MODEL.md`, an entry in `docs/features.toml`, and a plain note of what is not
+supported instead of a stub. Split a task that grows past about 800 changed lines.
+
+- [x] `@property` syntax components `<string>`, `<time>` and `<resolution>`
+  Add the `<string>`, `<time>` and `<resolution>` syntax components of CSS Properties and Values
+  API 1 §2.1 to `@property` and `CSS.registerProperty()`: accept string tokens, positive
+  resolution dimensions (`dpi`, `dpcm`, `dppx`, `x`) and time dimensions (`s`, `ms`), compute them
+  to their canonical forms (the string as written, seconds, `dppx`), accept math functions over
+  times and resolutions under the existing calculation caps, reject relative lengths in initial
+  values, serialize canonical syntax strings and document any limits. Tests in `lode-css` and
+  `lodestone`, including malformed and hostile input; update docs and the feature note.
+  Done: `lode-css` `registered.rs` parses and computes `<string>` (one string token kept as
+  written), `<time>` (canonical seconds from `s`/`ms`, including math through `fold::seconds`) and
+  `<resolution>` (canonical positive `dppx` from `dpi`/`dpcm`/`dppx`/`x`, including math over
+  synthetic angles) for declared and initial values, rejects relative units, non-positive and NaN
+  resolutions, and serializes the canonical syntax; tests in `registered.rs`,
+  `lode-css/tests/property_rule.rs` and `lodestone/tests/register_property.rs`; roadmap, security
+  model and feature note updated.
+- [ ] `@property` syntax components `<transform-function>` and `<transform-list>`
+  Add the `<transform-function>` and `<transform-list>` syntax components of CSS Properties and
+  Values API 1 §2.1 to `@property` and `CSS.registerProperty()`: parse transform functions and
+  lists with the existing transform parser and caps, compute relative lengths against the element
+  for declared values (absolute units only in initial values), serialize canonical transform
+  lists, reject invalid values, and document any transform forms that remain unsupported. Tests
+  in `lode-css` and `lodestone`; update docs and the feature note.
+- [ ] `@property` syntax component `<image>`
+  Add the `<image>` syntax component of CSS Properties and Values API 1 §2.1 to `@property` and
+  `CSS.registerProperty()`: accept the engine's supported image values (`url()`, gradients and
+  `image-set()`), resolve sheet-relative URLs and compute images under the existing image and
+  content caps, apply the existing URL taint rules, serialize canonical computed tokens, and
+  document unsupported image functions. Tests in `lode-css` and `lodestone`; update docs and the
+  feature note.
+- [ ] Legacy SVG baseline aliases `text-before-edge` and `text-after-edge`
+  Accept the legacy SVG `text-before-edge` and `text-after-edge` values in `alignment-baseline`
+  and `dominant-baseline` (CSS Inline Layout 3 and SVG 1.1 compatibility), map them like the
+  existing SVG presentation-attribute aliases, serialize canonical computed values, and keep the
+  layout baseline behaviour. Tests in `lode-css`, `lode-layout` and `lodestone`; update docs and
+  the feature note.
+- [ ] `@scope` nested inside style rules
+  Allow `@scope` blocks inside style rules as CSS Nesting requires: parse them with CSS Nesting's
+  parent-relative scoping semantics, flatten them under the existing nesting, scope and selector
+  caps, keep specificity, proximity and CSSOM serialization correct, and drop an invalid nested
+  prelude without affecting sibling rules. Tests in `lode-css` and `lodestone`; update docs and
+  the feature note.
+- [ ] `@container` `scroll-state(scrolled)` query
+  Implement the `scroll-state(scrolled)` condition alongside the existing stuck, snapped and
+  scrollable queries, with its physical and logical forms, boolean and `none` values, bounded
+  post-layout snapshot in `ContainerSizes` and restyle after layout and scrolling. Tests in
+  `lode-css`, `lode-layout` and `lodestone`; update docs, the security model and the feature note.
+- [ ] Namespaced `attr()` names and `<url>` type
+  Extend typed `attr()` (CSS Values 5 §8.7) with namespace prefixes in the attribute name
+  (`ns|attr`, `*|attr`, `|attr`) resolved through the selector namespace map, and the `<url>`
+  syntax component in `type(...)` with the existing URL resolution and taint rules; keep the
+  token, namespace and substitution caps and document what remains unsupported. Tests in
+  `lode-css` and `lodestone`; update docs and the feature note.
+- [ ] `text-combine-upright: all` across inline element boundaries
+  Combine contiguous combined-upright runs across inline element boundaries and handle the
+  horizontal-writing-mode cases CSS Writing Modes 4 specifies, keeping the 256-byte run cap, the
+  one-em cell and the existing shaping and line-breaking budgets. Tests in `lode-css`,
+  `lode-layout` and `lodestone`; update docs and the feature note.

@@ -15,11 +15,12 @@
 //!   `@property` rule still requires `initial-value` unless the syntax is `"*"`.
 //! - Syntax strings: `"*"` (universal), or `|`-separated alternatives of `<length>`,
 //!   `<number>`, `<percentage>`, `<length-percentage>`, `<color>`, `<integer>`, `<angle>`,
-//!   `<custom-ident>`, `<url>` and literal keyword components (an `<ident>` that is not a
-//!   CSS-wide keyword or `default`), each optionally followed by `+` (space-separated list)
-//!   or `#` (comma-separated list). Keywords match identifiers ASCII case-insensitively and
-//!   compute to the lowercase keyword. Anything else (`<image>`, `<transform-function>`,
-//!   `<string>`, ...) makes the rule invalid: it is never accepted and ignored.
+//!   `<time>`, `<resolution>`, `<string>`, `<custom-ident>`, `<url>` and literal keyword
+//!   components (an `<ident>` that is not a CSS-wide keyword or `default`), each optionally
+//!   followed by `+` (space-separated list) or `#` (comma-separated list). Keywords match
+//!   identifiers ASCII case-insensitively and compute to the lowercase keyword. Anything else
+//!   (`<image>`, `<transform-function>`, ...) makes the rule invalid: it is never accepted
+//!   and ignored.
 //! - The registry of a document is built from all sheets in order (user agent first) and
 //!   skips rules in `@media` blocks that do not match; `@supports` and `@layer` are
 //!   transparent. The last rule for a name wins.
@@ -29,7 +30,8 @@
 //!   element's custom properties are computed (see `custom.rs`). A match gives the computed
 //!   value, as tokens: lengths in `px` (`em`, `rem`, viewport units and `calc()` are resolved
 //!   against the element), percentages and angles folded to a single token (`calc(10% + 20%)`
-//!   is `30%`, angle units become `deg`), integers rounded per CSS Values 4 §10.12, colours
+//!   is `30%`, angle units become `deg`), times in `s`, resolutions in `dppx`, strings kept
+//!   as written, integers rounded per CSS Values 4 §10.12, colours
 //!   as `#rrggbbaa` (`currentcolor` stays), URLs as a quoted `url("...")` token (the absolute
 //!   URL a stylesheet parser resolved a relative `url()` to against the sheet's base URL;
 //!   a URL with no base stays as written), a list per component. A `<length-percentage>`
@@ -57,8 +59,10 @@
 //!
 //! # Not supported
 //!
-//! - Syntax components other than those above, including `<image>`, `<string>` and
-//!   `<transform-list>`, and `<url>` modifiers (`url("..." cross-origin)`).
+//! - Syntax components other than those above, including `<image>`, `<transform-function>`
+//!   and `<transform-list>`, and `<url>` modifiers (`url("..." cross-origin)`). `<string>`
+//!   is one `<string>` token; `<time>` and `<resolution>` math functions use the existing
+//!   `calc()` grammar and caps.
 //! - `ch` / `ex` in a registered property use the parent's font family.
 //! - A registered property in `em` that the element's own `font-size` depends on makes the
 //!   `font-size` invalid, as it should be, but keeps a value of its own (in the parent's `em`).
@@ -143,6 +147,9 @@ pub(crate) enum Type {
     Color,
     Integer,
     Angle,
+    Time,
+    Resolution,
+    String,
     CustomIdent,
     Url,
     /// A literal keyword component, stored lowercase so matching canonicalizes the value.
@@ -197,6 +204,9 @@ fn parse_component(part: &str) -> Result<(Type, Mult), String> {
             "color" => Type::Color,
             "integer" => Type::Integer,
             "angle" => Type::Angle,
+            "time" => Type::Time,
+            "resolution" => Type::Resolution,
+            "string" => Type::String,
             "custom-ident" => Type::CustomIdent,
             "url" => Type::Url,
             _ => return Err(format!("unsupported syntax type `<{name}>`")),
@@ -252,6 +262,9 @@ impl Syntax {
                         Type::Color => "<color>".to_string(),
                         Type::Integer => "<integer>".to_string(),
                         Type::Angle => "<angle>".to_string(),
+                        Type::Time => "<time>".to_string(),
+                        Type::Resolution => "<resolution>".to_string(),
+                        Type::String => "<string>".to_string(),
                         Type::CustomIdent => "<custom-ident>".to_string(),
                         Type::Url => "<url>".to_string(),
                         Type::Keyword(k) => ident_text(k),
@@ -1072,6 +1085,99 @@ fn angle_deg(c: &[Token], ctx: Option<&Ctx>) -> Option<f64> {
     }
 }
 
+/// A `<time>` component in seconds: a single `s`/`ms` dimension or a math function over
+/// times. NaN becomes 0 and an infinity saturates to the largest finite time.
+fn time_seconds(c: &[Token]) -> Option<f64> {
+    let secs = if let [Token::Dimension { value, unit, .. }] = c {
+        if !value.is_finite() {
+            return None;
+        }
+        match unit.to_ascii_lowercase().as_str() {
+            "s" => *value,
+            "ms" => *value / 1000.0,
+            _ => return None,
+        }
+    } else {
+        crate::fold::seconds(c)?
+    };
+    let max = f64::from(f32::MAX);
+    Some(if secs.is_nan() {
+        0.0
+    } else if secs.is_infinite() {
+        if secs > 0.0 { max } else { -max }
+    } else {
+        secs.clamp(-max, max)
+    })
+}
+
+/// The factor from `unit` to `dppx` for a resolution unit.
+fn resolution_factor(unit: &str) -> Option<f64> {
+    match unit.to_ascii_lowercase().as_str() {
+        "dppx" | "x" => Some(1.0),
+        "dpi" => Some(1.0 / 96.0),
+        "dpcm" => Some(2.54 / 96.0),
+        _ => None,
+    }
+}
+
+/// A positive finite resolution in `dppx`, saturated at the largest finite `f32`.
+fn finite_resolution(v: f64) -> Option<f64> {
+    if v.is_nan() {
+        return None;
+    }
+    let max = f64::from(f32::MAX);
+    let v = if v.is_infinite() {
+        if v > 0.0 {
+            max
+        } else {
+            return None;
+        }
+    } else {
+        v.clamp(-max, max)
+    };
+    (v > 0.0).then_some(v)
+}
+
+/// A `<resolution>` component in `dppx`: a single positive dimension or a math function over
+/// resolutions (evaluated by substituting a synthetic angle in `dppx`).
+fn resolution_dppx(c: &[Token]) -> Option<f64> {
+    if let [Token::Dimension { value, unit, .. }] = c {
+        let factor = resolution_factor(unit)?;
+        if !value.is_finite() {
+            return None;
+        }
+        return finite_resolution(*value * factor);
+    }
+    let mut any = false;
+    let mut toks = Vec::with_capacity(c.len());
+    for t in c {
+        match t {
+            Token::Dimension { value, unit, .. } => {
+                let factor = resolution_factor(unit)?;
+                let dppx = *value * factor;
+                if !value.is_finite() || !dppx.is_finite() {
+                    return None;
+                }
+                any = true;
+                toks.push(Token::Dimension {
+                    value: dppx,
+                    is_int: false,
+                    unit: "deg".into(),
+                });
+            }
+            Token::Percentage(_) => return None,
+            t => toks.push(t.clone()),
+        }
+    }
+    if !any {
+        return None;
+    }
+    match parse_math(&toks)? {
+        CalcValue::Angle(v) => finite_resolution(v),
+        _ => None,
+    }
+}
+
 /// An `<integer>` component: a single integer token or a math function rounded to the
 /// nearest integer, with ties toward +infinity (CSS Values 4 §10.12).
 fn integer_value(c: &[Token], ctx: Option<&Ctx>) -> Option<f64> {
@@ -1154,6 +1260,24 @@ fn compute_one(ty: &Type, c: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> 
                 unit: "deg".into(),
             }]
         }),
+        Type::Time => time_seconds(c).map(|secs| {
+            vec![Token::Dimension {
+                value: secs,
+                is_int: false,
+                unit: "s".into(),
+            }]
+        }),
+        Type::Resolution => resolution_dppx(c).map(|dppx| {
+            vec![Token::Dimension {
+                value: dppx,
+                is_int: false,
+                unit: "dppx".into(),
+            }]
+        }),
+        Type::String => match single? {
+            Token::String(s) => Some(vec![Token::String(s.clone())]),
+            _ => None,
+        },
         Type::Url => url_value(c).map(url_tokens),
         Type::CustomIdent => match single? {
             Token::Ident(i)
@@ -1210,6 +1334,9 @@ mod tests {
             "percentage",
             "length-percentage",
             "angle",
+            "time",
+            "resolution",
+            "string",
             "custom-ident",
             "url",
         ] {
@@ -1243,11 +1370,8 @@ mod tests {
     fn unsupported_syntax_strings_are_rejected() {
         for s in [
             "",
-            "<string>",
             "<image>",
             "<transform-list>",
-            "<time>",
-            "<resolution>",
             "<length",
             "* | <length>",
             "<length>++",
@@ -1385,7 +1509,7 @@ mod tests {
         assert!(
             rule(
                 "--a",
-                "syntax: '<string>'; inherits: true; initial-value: 'x'"
+                "syntax: '<transform-list>'; inherits: true; initial-value: none"
             )
             .is_none()
         );
@@ -1829,6 +1953,9 @@ mod tests {
                 "<angle>",
                 "<integer>",
                 "<length-percentage>",
+                "<time>",
+                "<resolution>",
+                "<string>",
             ] {
                 let _ = val(syntax, v);
                 let _ = rule(
@@ -1837,5 +1964,100 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn string_time_and_resolution_values() {
+        let text = |syntax: &str, v: &str| {
+            let toks: Vec<Token> = tokenize(v)
+                .into_iter()
+                .filter(|t| *t != Token::Whitespace)
+                .collect();
+            let ctx = Ctx::new(10.0, 16.0, Viewport::default());
+            compute(&syn(syntax).unwrap(), &toks, Some(&ctx))
+                .map(|t| crate::computed_value::tokens_text(&t))
+        };
+        // `<string>` is one string token, escapes resolved, other tokens rejected.
+        assert_eq!(text("<string>", "\"hello\"").as_deref(), Some("\"hello\""));
+        assert_eq!(
+            text("<string>", "\"a b\"").as_deref(),
+            Some("\"a b\""),
+            "spaces inside a string stay"
+        );
+        assert_eq!(text("<string>", "hello"), None);
+        assert_eq!(text("<string>", "'a' 'b'"), None);
+        assert_eq!(text("<string>+", "'a' 'b'").as_deref(), Some("\"a\" \"b\""));
+        assert_eq!(
+            text("<string>", "\"unterminated").as_deref(),
+            Some("\"unterminated\""),
+            "EOF closes a string"
+        );
+        assert_eq!(
+            text("<string>", "\"a\n"),
+            None,
+            "a newline makes a bad string"
+        );
+        // `<time>` computes to seconds, from a dimension or math.
+        assert_eq!(text("<time>", "500ms").as_deref(), Some("0.5s"));
+        assert_eq!(text("<time>", "2s").as_deref(), Some("2s"));
+        assert_eq!(text("<time>", "calc(1s + 500ms)").as_deref(), Some("1.5s"));
+        assert_eq!(text("<time>", "min(1s, 800ms)").as_deref(), Some("0.8s"));
+        assert_eq!(text("<time>", "-1.5s").as_deref(), Some("-1.5s"));
+        assert_eq!(text("<time>", "1deg"), None);
+        assert_eq!(text("<time>", "1px"), None);
+        assert_eq!(text("<time>", "1"), None);
+        assert_eq!(text("<time>", "calc(1s + 1px)"), None);
+        assert_eq!(text("<time>", "calc(1s / 0)"), None);
+        // `<resolution>` computes to dppx, from a dimension or math.
+        assert_eq!(text("<resolution>", "1x").as_deref(), Some("1dppx"));
+        assert_eq!(text("<resolution>", "2dppx").as_deref(), Some("2dppx"));
+        assert_eq!(text("<resolution>", "96dpi").as_deref(), Some("1dppx"));
+        assert_eq!(
+            text("<resolution>", "75.59055118110236dpcm").as_deref(),
+            Some("2dppx")
+        );
+        assert_eq!(
+            text("<resolution>", "calc(96dpi + 1x)").as_deref(),
+            Some("2dppx")
+        );
+        assert_eq!(
+            text("<resolution>", "min(2x, 3dppx)").as_deref(),
+            Some("2dppx")
+        );
+        assert_eq!(text("<resolution>", "0x"), None);
+        assert_eq!(text("<resolution>", "-1x"), None);
+        assert_eq!(text("<resolution>", "2px"), None);
+        assert_eq!(text("<resolution>", "1deg"), None);
+        assert_eq!(text("<resolution>", "1"), None);
+        assert_eq!(text("<resolution>", "calc(1x * 1px)"), None);
+        assert_eq!(text("<resolution>", "calc(1x / 0)"), None);
+        assert_eq!(text("<resolution>", "calc(1x - 1x)"), None);
+    }
+
+    #[test]
+    fn string_time_and_resolution_initial_values() {
+        let initial = |syntax: &str, value: &str| {
+            let body = format!("syntax: '{syntax}'; inherits: true; initial-value: {value}");
+            rule("--x", &body).and_then(|(_, r)| {
+                r.initial
+                    .map(|v| crate::computed_value::tokens_text(&v.tokens))
+            })
+        };
+        assert_eq!(initial("<string>", "\"x\"").as_deref(), Some("\"x\""));
+        assert_eq!(initial("<string>", "x"), None);
+        assert_eq!(initial("<time>", "1s").as_deref(), Some("1s"));
+        assert_eq!(
+            initial("<time>", "calc(1s + 500ms)").as_deref(),
+            Some("1.5s")
+        );
+        assert_eq!(initial("<time>", "1em"), None);
+        assert_eq!(initial("<time>", "calc(1em + 1s)"), None);
+        assert_eq!(initial("<resolution>", "2x").as_deref(), Some("2dppx"));
+        assert_eq!(
+            initial("<resolution>", "calc(96dpi + 1x)").as_deref(),
+            Some("2dppx")
+        );
+        assert_eq!(initial("<resolution>", "0x"), None);
+        assert_eq!(initial("<resolution>", "2px"), None);
     }
 }

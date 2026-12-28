@@ -263,7 +263,7 @@ fn invalid_rules_register_nothing() {
         // Does not match the syntax.
         "@property --w { syntax: '<length>'; inherits: true; initial-value: red }",
         // Unsupported syntax strings are rejected, not ignored.
-        "@property --w { syntax: '<string>'; inherits: true; initial-value: 'a' }",
+        "@property --w { syntax: '<image>'; inherits: true; initial-value: none }",
         "@property --w { syntax: 'auto auto'; inherits: true; initial-value: auto }",
         "@property --w { syntax: 'inherit | auto'; inherits: true; initial-value: auto }",
         "@property --w { syntax: 'auto |'; inherits: true; initial-value: auto }",
@@ -454,6 +454,96 @@ fn keyword_list_syntax_components() {
         value("none | <length>#", "none", "none").as_deref(),
         Some("none")
     );
+}
+
+#[test]
+fn string_time_and_resolution_syntax_components() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let p = el(&mut d, body, "p", &[]);
+    let run = |css: &str, name: &str| {
+        let s = parse_stylesheet(css, Origin::Author);
+        let styled = compute_styles(&d, &[&s]);
+        styled.custom_property(p, name)
+    };
+    let s_rule = reg("--s", "<string>", true, "\"init\"");
+    let t_rule = reg("--t", "<time>", true, "1s");
+    let r_rule = reg("--r", "<resolution>", true, "2x");
+    let css = format!(
+        "{s_rule}{t_rule}{r_rule} p {{ --s: 'a b'; --t: 500ms; --r: 96dpi; \
+         transition-duration: var(--t) }}"
+    );
+    assert_eq!(run(&css, "--s").as_deref(), Some("\"a b\""));
+    assert_eq!(run(&css, "--t").as_deref(), Some("0.5s"));
+    assert_eq!(run(&css, "--r").as_deref(), Some("1dppx"));
+    let s = parse_stylesheet(&css, Origin::Author);
+    let styled = compute_styles(&d, &[&s]);
+    assert_eq!(
+        computed_property_text(styled.get(p).unwrap(), "transition-duration").as_deref(),
+        Some("0.5s")
+    );
+    // Values that do not match fall back to the initial value.
+    let css = format!("{s_rule}{t_rule}{r_rule} p {{ --s: oops; --t: 1deg; --r: 2px }}");
+    assert_eq!(run(&css, "--s").as_deref(), Some("\"init\""));
+    assert_eq!(run(&css, "--t").as_deref(), Some("1s"));
+    assert_eq!(run(&css, "--r").as_deref(), Some("2dppx"));
+    // Math functions compute to canonical tokens.
+    let css =
+        format!("{s_rule}{t_rule}{r_rule} p {{ --t: calc(1s + 250ms); --r: min(2x, 96dpi) }}");
+    assert_eq!(run(&css, "--t").as_deref(), Some("1.25s"));
+    assert_eq!(run(&css, "--r").as_deref(), Some("1dppx"));
+    // Lists of strings.
+    let css = format!(
+        "{} p {{ --l: 'a' 'b' }}",
+        reg("--l", "<string>+", true, "\"x\"")
+    );
+    assert_eq!(run(&css, "--l").as_deref(), Some("\"a\" \"b\""));
+    // Errors are rejected in rules and in script registrations.
+    for src in [
+        "@property --a { syntax: '<string>'; inherits: true; initial-value: x }",
+        "@property --a { syntax: '<time>'; inherits: true; initial-value: 1em }",
+        "@property --a { syntax: '<time>'; inherits: true; initial-value: calc(1s + 1em) }",
+        "@property --a { syntax: '<resolution>'; inherits: true; initial-value: 0x }",
+        "@property --a { syntax: '<resolution>'; inherits: true; initial-value: 2px }",
+    ] {
+        assert_eq!(
+            parse_stylesheet(src, Origin::Author).property_rule_count(),
+            0,
+            "{src}"
+        );
+    }
+    for (syntax, initial) in [
+        ("<string>", Some("x")),
+        ("<time>", Some("1em")),
+        ("<time>", Some("calc(1s + 1em)")),
+        ("<resolution>", Some("0x")),
+        ("<resolution>", Some("2px")),
+    ] {
+        assert_eq!(
+            register_property("--a", syntax, true, initial),
+            Err(RegistrationError::InitialValue),
+            "{syntax} {initial:?}"
+        );
+    }
+    for (syntax, initial, computed) in [
+        ("<string>", "\"hello\"", "\"hello\""),
+        ("<time>", "500ms", "0.5s"),
+        ("<resolution>", "96dpi", "1dppx"),
+        ("<time>+", "1s 500ms", "1s 0.5s"),
+        ("<resolution>#", "1x, 2x", "1dppx,2dppx"),
+    ] {
+        let r = register_property("--a", syntax, true, Some(initial)).unwrap();
+        assert_eq!(r.syntax, syntax);
+        assert!(r.initial_value.is_some());
+        let css = format!("{} p {{ --got: var(--a) }}", r.source);
+        assert_eq!(
+            run(&css, "--got").as_deref(),
+            Some(computed),
+            "{syntax} {initial}"
+        );
+    }
 }
 
 /// The widths and font sizes are Chromium's (archive.org sizes its menu this way).

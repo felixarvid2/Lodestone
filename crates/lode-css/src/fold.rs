@@ -68,7 +68,7 @@ fn dimension(value: f64, unit: &str, fit: Fit) -> Token {
 
 /// The value of a math function over times, in seconds. The sums and products of times and
 /// numbers are those of angles and numbers.
-fn seconds(toks: &[Token]) -> Option<f64> {
+pub(crate) fn seconds(toks: &[Token]) -> Option<f64> {
     let mut any = false;
     let toks: Vec<Token> = toks
         .iter()

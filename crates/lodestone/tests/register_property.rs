@@ -436,3 +436,40 @@ console.log(cs("parent").getPropertyValue("--u"));
         let _ = v.render();
     })
 }
+
+#[test]
+fn string_time_and_resolution_syntax_in_script() {
+    big_stack(|| {
+        let (_, ev) = load(
+            r#"<div class=b id=box></div><script>
+const t = f => { try { f(); return "ok"; } catch (e) { return e.name; } };
+const el = document.getElementById("box");
+const cs = getComputedStyle(el);
+const r = [];
+r.push(t(() => CSS.registerProperty({name:"--s", syntax:"<string>", inherits:false, initialValue:'"a b"'})));
+r.push(t(() => CSS.registerProperty({name:"--t", syntax:"<time>", inherits:false, initialValue:"500ms"})));
+r.push(t(() => CSS.registerProperty({name:"--r", syntax:"<resolution>", inherits:false, initialValue:"96dpi"})));
+r.push(t(() => CSS.registerProperty({name:"--bad-t", syntax:"<time>", inherits:false, initialValue:"1em"})));
+r.push(t(() => CSS.registerProperty({name:"--bad-r", syntax:"<resolution>", inherits:false, initialValue:"2px"})));
+console.log(r.join(","));
+console.log(cs.getPropertyValue("--s"), cs.getPropertyValue("--t"), cs.getPropertyValue("--r"));
+el.style.setProperty("--s", "'x y'");
+el.style.setProperty("--t", "calc(1s + 250ms)");
+el.style.setProperty("--r", "1x");
+console.log(cs.getPropertyValue("--s"), cs.getPropertyValue("--t"), cs.getPropertyValue("--r"));
+el.style.setProperty("--t", "2px");
+el.style.setProperty("--r", "1deg");
+console.log(cs.getPropertyValue("--t"), cs.getPropertyValue("--r"));
+</script>"#,
+        );
+        assert_eq!(
+            messages(&ev),
+            [
+                "ok,ok,ok,SyntaxError,SyntaxError",
+                "\"a b\" 0.5s 1dppx",
+                "\"x y\" 1.25s 1dppx",
+                "0.5s 1dppx",
+            ]
+        );
+    })
+}
