@@ -2095,7 +2095,8 @@ pub enum TextAutospace {
 /// `text-spacing-trim` (CSS Text 4 §6.2; inherited).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum TextSpacingTrim {
-    /// Trim between adjacent fullwidth punctuation; no opening trim at line start.
+    /// Trim between adjacent fullwidth punctuation, and trim a closing punctuation at line end
+    /// when the line would otherwise not fit (`allow-end`); no opening trim at line start.
     #[default]
     Normal,
     /// Never trim fullwidth punctuation.
