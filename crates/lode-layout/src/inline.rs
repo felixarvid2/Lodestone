@@ -1362,6 +1362,26 @@ fn trims_adjacent(trim: TextSpacingTrim) -> bool {
     )
 }
 
+/// Whether `trim` trims a fullwidth closing punctuation at the end of a line (CSS Text 4 §8.6):
+/// always for `trim-both`, and only when the line would otherwise not fit (`allow-end`) for
+/// `normal`, `space-first` and `trim-start`.
+fn trims_line_end(trim: TextSpacingTrim) -> bool {
+    matches!(
+        trim,
+        TextSpacingTrim::Normal
+            | TextSpacingTrim::SpaceFirst
+            | TextSpacingTrim::TrimStart
+            | TextSpacingTrim::TrimBoth
+    )
+}
+
+/// Whether `trim` has the `allow-end` line-end rule: it trims a fullwidth closing punctuation
+/// only when the line would otherwise not fit (CSS Text 4 §8.6). `punctuation` keeps line ends
+/// full-width.
+fn trims_allow_end(trim: TextSpacingTrim) -> bool {
+    trims_line_end(trim) && trim != TextSpacingTrim::TrimBoth
+}
+
 /// Trims the blank half between adjacent fullwidth punctuation characters in `text` (CSS Text 4
 /// `text-spacing-trim`): an opening punctuation after any punctuation, else the punctuation
 /// before an opening, loses half its advance, where the face `trims`. Returns the total width
@@ -2231,6 +2251,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let (mut stack, mut clone_end) = self.line_open(&line);
         let mut opening_discount = None;
         let mut line_width = line.iter().map(|p| p.width).sum::<f32>() + self.clone_start_edges();
+        // The line-end trim currently available on the line being built, so checking whether a
+        // segment fits does not rescan the whole line for every segment.
+        let mut line_end_trim = self.trailing_line_end_trim(&p.text, &line).unwrap_or(0.0);
         let mut extra: Vec<usize> = Vec::new();
         let mut start = 0;
         // The item of a soft hyphen the line built so far ends at: shown when the line breaks.
@@ -2260,6 +2283,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 .then(|| p.run_at(end - 1).map(|r| r.item))
                 .flatten();
             let hyphen = shy_item.map_or(0.0, |item| self.hyphen_piece(item).width);
+            // The closing punctuation that a line ending with this segment would trim: the
+            // segment's own last text decides, else the line keeps the trim it already had.
+            let mut segment_end_trim = self.trailing_line_end_trim(&p.text, &segment);
+            let candidate_end_trim = segment_end_trim.unwrap_or(line_end_trim);
             if !self.line_floats.is_empty() {
                 self.meet_floats(&segment, &line, line_width, true);
             }
@@ -2331,7 +2358,13 @@ impl<T: TextSystem> InlineContext<'_, T> {
                                 true,
                                 self.base_level(),
                             )
-                            .1);
+                            .1)
+                // Line-end punctuation trimming (`allow-end` fit trimming and `trim-both`)
+                // lets the line fit when the blank half of the trailing closing punctuation is
+                // what makes it overflow (CSS Text 4 §8.6).
+                || (hyphen == 0.0
+                    && candidate_end_trim > 0.0
+                    && needed - candidate_end_trim <= available);
             if !line.is_empty() && !all_hang && !fits {
                 // The line breaks at the cut before this one: `text-wrap: pretty` moves that
                 // break there (`None` at the start of a paragraph).
@@ -2358,6 +2391,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 if self.probe_hit(start) {
                     return;
                 }
+                line_end_trim = self.trailing_line_end_trim(&p.text, &line).unwrap_or(0.0);
                 (stack, clone_end) = self.line_open(&line);
                 line_width = line.iter().map(|p| p.width).sum::<f32>() + self.clone_start_edges();
                 if tabs && let Some(before) = open_before.clone() {
@@ -2365,6 +2399,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     let origin = finite(self.line_indent() + line_width);
                     segment = self.shape_segment(p, start..end, origin);
                     body = segment.iter().filter(|s| !s.hang).map(|s| s.width).sum();
+                    segment_end_trim = self.trailing_line_end_trim(&p.text, &segment);
                 }
             }
             if seg_ext > self.line_extent() {
@@ -2380,14 +2415,16 @@ impl<T: TextSystem> InlineContext<'_, T> {
             }
             if emergency
                 && let Some(open_before) = open_before
-                && body > self.line_width() + FIT_EPSILON
+                && body - segment_end_trim.unwrap_or(0.0) > self.line_width() + FIT_EPSILON
             {
                 // The word does not fit a line of its own: break it between clusters.
                 if let Some(last) =
                     self.break_word(p, start..end, &mut line, &mut line_width, open_before)
                 {
                     segment = last;
+                    segment_end_trim = self.trailing_line_end_trim(&p.text, &segment);
                 }
+                line_end_trim = self.trailing_line_end_trim(&p.text, &line).unwrap_or(0.0);
                 if self.cut.is_some() {
                     return;
                 }
@@ -2411,6 +2448,11 @@ impl<T: TextSystem> InlineContext<'_, T> {
             line.append(&mut segment);
             self.spare = segment;
             line_width += full;
+            // A segment with no text (only edges or hanging spaces) leaves the line's trailing
+            // punctuation as the line end.
+            if let Some(trim) = segment_end_trim {
+                line_end_trim = trim;
+            }
             pending_hyphen = shy_item;
             if forced {
                 // The trial breaks a soft line here: what follows goes on the next line (the
@@ -2420,6 +2462,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     insert_hyphen(&mut line, h);
                 }
                 line = self.finish_line(&p.text, std::mem::take(&mut line), true);
+                line_end_trim = self.trailing_line_end_trim(&p.text, &line).unwrap_or(0.0);
                 (stack, clone_end) = self.line_open(&line);
                 line_width = line.iter().map(|p| p.width).sum::<f32>() + self.clone_start_edges();
                 self.last_break = None;
@@ -2433,6 +2476,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 }
                 (stack, clone_end) = self.line_open(&[]);
                 line_width = self.clone_start_edges();
+                line_end_trim = 0.0;
                 // No word moves across a forced break (`text-wrap: pretty`).
                 self.last_break = None;
             }
@@ -3396,6 +3440,50 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 .all(|p| p.edge != Edge::None && p.width == 0.0)
     }
 
+    /// The width `text-spacing-trim` would remove from the trailing fullwidth closing
+    /// punctuation of piece `p` at the end of a line (CSS Text 4 §8.6), or `0.0` when `p` does
+    /// not end in one, its style has no line-end trimming, or its face has no spacing halves.
+    /// Does not change the glyphs.
+    fn line_end_trim(&self, para: &str, p: &Piece) -> f32 {
+        let Some(style) = self.item_style(p.item) else {
+            return 0.0;
+        };
+        if !trims_line_end(style.text_spacing_trim) {
+            return 0.0;
+        }
+        let text = p.text.get(para);
+        let Some((off, c)) = text.char_indices().next_back() else {
+            return 0.0;
+        };
+        if !is_fullwidth_closing(c) {
+            return 0.0;
+        }
+        let end = off + c.len_utf8();
+        let Some(g) = p
+            .glyphs
+            .iter()
+            .rev()
+            .find(|g| (g.cluster as usize) >= off && (g.cluster as usize) < end)
+            .filter(|g| self.trims(g.font))
+        else {
+            return 0.0;
+        };
+        0.5 * g.x_advance.max(0.0)
+    }
+
+    /// The line-end trim of the last non-hanging text piece of `pieces`, scanning from the
+    /// end; `None` when there is none (only element edges or hanging spaces). Linear in
+    /// `pieces`.
+    fn trailing_line_end_trim(&self, para: &str, pieces: &[Piece]) -> Option<f32> {
+        for p in pieces.iter().rev() {
+            if p.edge != Edge::None || p.hang || p.text.get(para).is_empty() {
+                continue;
+            }
+            return Some(self.line_end_trim(para, p));
+        }
+        None
+    }
+
     /// `text-spacing-trim`: trims the leading blank half of a fullwidth opening punctuation at
     /// the start of this line (`trim-start`, `trim-both`, and `space-first` except on the
     /// block's first line and lines after a forced break). `normal` and `punctuation` keep
@@ -3438,13 +3526,15 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
     }
 
-    /// `text-spacing-trim: trim-both`: trims the trailing blank half of a fullwidth closing
-    /// punctuation at the end of this line.
+    /// `text-spacing-trim` line end (CSS Text 4 §8.6): trims the trailing blank half of a
+    /// fullwidth closing punctuation at the end of this line. `trim-both` always trims it;
+    /// `normal`, `space-first` and `trim-start` (`allow-end`) trim it only when `overflow`, that
+    /// is when the line would otherwise not fit before justification.
     #[inline(never)]
-    fn trim_line_end_punctuation(&self, para: &str, pieces: &mut [Piece]) {
+    fn trim_line_end_punctuation(&self, para: &str, pieces: &mut [Piece], overflow: bool) {
         let Some(i) = pieces
             .iter()
-            .rposition(|p| p.edge == Edge::None && !p.text.get(para).is_empty())
+            .rposition(|p| p.edge == Edge::None && !p.hang && !p.text.get(para).is_empty())
         else {
             return;
         };
@@ -3452,7 +3542,13 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let Some(style) = self.item_style(item) else {
             return;
         };
-        if style.text_spacing_trim != TextSpacingTrim::TrimBoth {
+        let trim = style.text_spacing_trim;
+        let allowed = if trims_allow_end(trim) {
+            overflow
+        } else {
+            trim == TextSpacingTrim::TrimBoth
+        };
+        if !allowed {
             return;
         }
         let p = &mut pieces[i];
@@ -3593,7 +3689,12 @@ impl<T: TextSystem> InlineContext<'_, T> {
         };
         self.trim_punctuation_across_pieces(para, &mut pieces);
         self.trim_line_start_punctuation(para, &mut pieces);
-        self.trim_line_end_punctuation(para, &mut pieces);
+        // `allow-end` trims a closing punctuation at the line end only when the line does not
+        // otherwise fit before justification (CSS Text 4 §8.6).
+        let line_end_overflow =
+            pieces.iter().map(|p| p.width).sum::<f32>() + clone_start + clone_end - hanging
+                > self.line_width() + FIT_EPSILON;
+        self.trim_line_end_punctuation(para, &mut pieces, line_end_overflow);
         let (line_x, avail) = (self.line_x(), self.full_line_width());
         // Soft-wrapped lines follow `text-align`; the last line of the block and lines before a
         // forced break (the calls without `carry`) follow `text-align-last`.

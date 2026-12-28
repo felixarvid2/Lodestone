@@ -198,7 +198,8 @@ fn text_spacing_trim_both_all_and_punctuation() {
     assert!(approx(width("「a", TextSpacingTrim::Punctuation), 16.0));
     assert!(approx(width("a」", TextSpacingTrim::Punctuation), 16.0));
     assert!(approx(width("a「a」a", TextSpacingTrim::Punctuation), 40.0));
-    // `trim-start` never trims line end, and `space-all` trims nothing.
+    // `trim-start` trims the line end only when the line would otherwise not fit (`allow-end`),
+    // and `space-all` trims nothing.
     assert!(approx(width("a」", TextSpacingTrim::TrimStart), 16.0));
     assert!(approx(width("「a」", TextSpacingTrim::SpaceAll), 24.0));
     // Curly quotation marks and halfwidth corner brackets are fullwidth punctuation too, on
@@ -372,4 +373,147 @@ fn text_spacing_trim_handles_long_punctuation_runs_in_linear_time() {
     // Every character is two bytes or three bytes; the trimmed width is half the untrimmed
     // one for all of them (the ideographic full stop included).
     assert!(approx(width, text.chars().count() as f32 * 4.0));
+}
+
+#[test]
+fn text_spacing_trim_allow_end_trims_only_when_the_line_does_not_fit() {
+    let layout = |text: &str, width: f32, trim: TextSpacingTrim| {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            text_block(width, |s| {
+                s.font_size = 16.0;
+                s.text_spacing_trim = trim;
+            }),
+        );
+        d.text(p, text);
+        let t = d.layout();
+        let b = get(&t, p);
+        (
+            line_texts(b),
+            b.lines
+                .iter()
+                .map(|l| l.fragments.iter().map(|f| f.width).sum::<f32>())
+                .collect::<Vec<_>>(),
+        )
+    };
+    // Each character is 8px; `中中中」` is 32px full-width, or 28px with its trailing
+    // closing punctuation half-width.
+    let (lines, widths) = layout("中中中」", 32.0, TextSpacingTrim::Normal);
+    assert_eq!(lines, ["中中中」"]);
+    assert!(approx(widths[0], 32.0), "{widths:?}");
+    // `allow-end`: at 28px the closing punctuation is trimmed so the run fits on one line.
+    for trim in [
+        TextSpacingTrim::Normal,
+        TextSpacingTrim::SpaceFirst,
+        TextSpacingTrim::TrimStart,
+        TextSpacingTrim::TrimBoth,
+    ] {
+        let (lines, widths) = layout("中中中」", 28.0, trim);
+        assert_eq!(lines, ["中中中」"], "{trim:?}");
+        assert!(approx(widths[0], 28.0), "{trim:?} {widths:?}");
+    }
+    // At 20px trimming is not enough: the line breaks before the last segment, and the
+    // closing punctuation that still ends the second line fits, so it stays full-width.
+    for trim in [TextSpacingTrim::Normal, TextSpacingTrim::TrimStart] {
+        let (lines, widths) = layout("中中中」", 20.0, trim);
+        assert_eq!(lines, ["中中", "中」"], "{trim:?}");
+        assert!(
+            approx(widths[0], 16.0) && approx(widths[1], 16.0),
+            "{widths:?}"
+        );
+    }
+    // An unbreakable last segment overflows: `allow-end` trims its closing punctuation.
+    for trim in [TextSpacingTrim::Normal, TextSpacingTrim::SpaceFirst] {
+        let (lines, widths) = layout("中中中」", 12.0, trim);
+        assert_eq!(lines, ["中", "中", "中」"], "{trim:?}");
+        assert!(approx(widths[0], 8.0) && approx(widths[1], 8.0));
+        assert!(approx(widths[2], 12.0), "{trim:?} {widths:?}");
+    }
+    // `space-all` and `punctuation` have no line-end trimming.
+    for trim in [TextSpacingTrim::SpaceAll, TextSpacingTrim::Punctuation] {
+        let (lines, widths) = layout("中中中」", 28.0, trim);
+        assert_eq!(lines, ["中中", "中」"], "{trim:?}");
+        assert!(
+            approx(widths[0], 16.0) && approx(widths[1], 16.0),
+            "{widths:?}"
+        );
+    }
+    // `trim-both` trims a closing punctuation at the line end even when the line fits.
+    let (_, widths) = layout("中中中」", 32.0, TextSpacingTrim::TrimBoth);
+    assert!(approx(widths[0], 28.0), "{widths:?}");
+    // A segment with a trailing hanging space still sees its closing punctuation as the line
+    // end and trims it to fit.
+    let (lines, widths) = layout("中中中」 中", 28.0, TextSpacingTrim::Normal);
+    assert_eq!(lines, ["中中中」", "中"]);
+    assert!(
+        approx(widths[0], 28.0) && approx(widths[1], 8.0),
+        "{widths:?}"
+    );
+}
+
+#[test]
+fn text_spacing_trim_allow_end_uses_the_punctuation_style_across_inline_boundaries() {
+    let run = |para_trim: TextSpacingTrim, span_trim: TextSpacingTrim| {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            text_block(28.0, |s| {
+                s.font_size = 16.0;
+                s.text_spacing_trim = para_trim;
+            }),
+        );
+        d.text(p, "中中中");
+        let span = d.el(
+            p,
+            "span",
+            inline_with(|s| {
+                s.font_size = 16.0;
+                s.text_spacing_trim = span_trim;
+            }),
+        );
+        d.text(span, "」");
+        let t = d.layout();
+        let b = get(&t, p);
+        line_texts(b)
+    };
+    // The closing punctuation's own `normal` style allows the fit trimming at 28px.
+    assert_eq!(
+        run(TextSpacingTrim::SpaceAll, TextSpacingTrim::Normal),
+        ["中中中」"]
+    );
+    // A `space-all` span keeps its closing punctuation full-width, so the line breaks.
+    assert_eq!(
+        run(TextSpacingTrim::Normal, TextSpacingTrim::SpaceAll),
+        ["中中", "中」"]
+    );
+}
+
+#[test]
+fn text_spacing_trim_allow_end_handles_long_lines_and_punctuation_runs() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "p",
+        text_block(12.0, |s| {
+            s.font_size = 16.0;
+            s.text_spacing_trim = TextSpacingTrim::Normal;
+        }),
+    );
+    let text = "中」 ".repeat(256);
+    d.text(p, &text);
+    let t = d.layout();
+    let b = get(&t, p);
+    assert!(b.lines.len() > 1);
+    for line in &b.lines {
+        let width: f32 = line.fragments.iter().map(|f| f.width).sum();
+        assert!(width.is_finite(), "{width}");
+        // Every line trims its trailing closing punctuation to fit the 12px line.
+        assert!(width <= 12.0 + 1e-3, "{width}");
+    }
 }

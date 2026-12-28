@@ -250,3 +250,38 @@ fn hostile_input_does_not_panic() {
         let _ = compute_styles(&d, &[]);
     }
 }
+
+#[test]
+fn normal_is_an_explicit_keyword_that_resets_inherited_line_end_values() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "text-spacing-trim: trim-both")],
+    );
+    let inner = el(
+        &mut d,
+        outer,
+        "p",
+        &[("style", "text-spacing-trim: normal")],
+    );
+    let st = compute_styles(&d, &[]);
+    assert_eq!(
+        st.get(outer).unwrap().text_spacing_trim,
+        TextSpacingTrim::TrimBoth
+    );
+    let s = st.get(inner).unwrap();
+    assert_eq!(s.text_spacing_trim, TextSpacingTrim::Normal);
+    assert_eq!(
+        computed_property_value(s, "text-spacing-trim", None).as_deref(),
+        Some("normal")
+    );
+    assert_eq!(
+        one("text-spacing-trim: trim-start; text-spacing-trim: normal").text_spacing_trim,
+        TextSpacingTrim::Normal
+    );
+}

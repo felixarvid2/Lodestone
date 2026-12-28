@@ -265,3 +265,40 @@ fn trimming_crosses_inline_boundaries_and_forced_breaks() {
     // A closing punctuation just before the forced break is trimmed by trim-both.
     assert!(approx(one("trim-both", "<p>a」<br>a「</p>")[0], 30.0));
 }
+
+#[test]
+fn normal_allow_end_trims_a_closing_punctuation_only_when_the_line_does_not_fit() {
+    // Each test-face character is 20px wide. `「a」` is one unbreakable 60px run; trimming its
+    // trailing closing punctuation removes 10px.
+    let one = |trim: &str, width: f32| {
+        let v = line_widths(
+            &format!("p{{text-spacing-trim:{trim};width:{width}px}}"),
+            "<p>「a」</p>",
+        );
+        assert_eq!(v.len(), 1, "{trim} {width}");
+        v[0]
+    };
+    // It fits: `normal` keeps both punctuation full-width.
+    assert!(approx(one("normal", 60.0), 60.0));
+    // At 50px the trailing closing punctuation is trimmed (`allow-end`) so the line fits.
+    for trim in ["normal", "space-first"] {
+        assert!(approx(one(trim, 50.0), 50.0), "{trim}");
+        assert!(approx(one(trim, 60.0), 60.0), "{trim}");
+    }
+    // `trim-start` always trims the opening punctuation at the line start (50px either way);
+    // at 60px the line now fits, so its closing punctuation stays full-width.
+    assert!(approx(one("trim-start", 50.0), 50.0));
+    assert!(approx(one("trim-start", 60.0), 50.0));
+    // `space-all` and `punctuation` keep the line end full-width: the run overflows.
+    assert!(approx(one("space-all", 50.0), 60.0));
+    assert!(approx(one("punctuation", 50.0), 60.0));
+    // `trim-both` trims both punctuation at the line edges even when the run fits.
+    assert!(approx(one("trim-both", 60.0), 40.0));
+    // Lines separated by a forced break get the same fit trimming.
+    let forced = line_widths(
+        "p{text-spacing-trim:normal;width:50px}",
+        "<p>「a」<br>「a」</p>",
+    );
+    assert_eq!(forced.len(), 2);
+    assert!(approx(forced[0], 50.0) && approx(forced[1], 50.0));
+}

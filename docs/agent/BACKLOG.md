@@ -6316,11 +6316,18 @@ changed lines.
   from `attr()` invalidates the value at computed-value time; tests in `registered.rs`,
   `lode-css/tests/property_rule.rs` and `lodestone/tests/register_property.rs`; roadmap, security
   model and feature note updated.
-- [ ] `text-spacing-trim: normal` allow-end fit trimming
+- [x] `text-spacing-trim: normal` allow-end fit trimming
   Implement the `allow-end` fit trimming of CSS Text 4 §8.6 for `text-spacing-trim: normal`: at a
   line end, trim fullwidth closing punctuation only when the line would otherwise not fit, under
   the existing shape and line-breaking caps. Tests in `lode-css` and `lode-layout`; update docs
   and the feature note.
+  Done: `crates/lode-layout/src/inline.rs` applies the `allow-end` rule for `normal`,
+  `space-first` and `trim-start` (a trailing fullwidth closing punctuation is trimmed at line end
+  only when the line would otherwise not fit before justification) and accounts for line-end
+  trimming in line breaking and emergency word breaking without rescanning the line; `trim-both`
+  line-end trimming also influences fitting. Tests in `lode-layout/src/tests/text_spacing.rs`,
+  `lode-css/tests/text_spacing.rs` and `lodestone/tests/text_spacing_trim.rs`; roadmap, security
+  model and feature note updated.
 - [ ] `<canvas>` replaced element sizing and fallback content
   Treat `<canvas>` as a replaced element in layout and painting: intrinsic size from the
   `width` / `height` attributes (non-negative integers, default 300 x 150), CSS sizing and
