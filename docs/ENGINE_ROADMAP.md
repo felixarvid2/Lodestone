@@ -1456,7 +1456,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Layout 3 §A.3). Deviations: `middle` and `mathematical` use the x-middle baseline (the
   mathematical baseline has no metric table), `central` the midpoint of the content area,
   `hanging` the §A.2 0.6em fallback, and `ideographic` the text-under baseline; the legacy
-  SVG aliases `text-before-edge` / `text-after-edge` are invalid; `vertical-align` is not
+  SVG aliases `text-before-edge` / `text-after-edge` are accepted as `text-top` / `text-bottom`
+  and serialize canonically; `vertical-align` is not
   expanded into `alignment-baseline` / `baseline-shift` (its `top` / `bottom` still align
   with the line box, its `sub` / `super` and lengths still shift, it resets `baseline-source` and
   `alignment-baseline`, and its `text-top` / `text-bottom` / `middle` keywords keep the

@@ -35,6 +35,8 @@ mod background_images;
 mod background_layers;
 #[path = "base_url.rs"]
 mod base_url;
+#[path = "baseline_aliases.rs"]
+mod baseline_aliases;
 #[path = "bidi.rs"]
 mod bidi;
 #[path = "blend_modes.rs"]

@@ -397,7 +397,8 @@ and highlighting does not change it.
   initial `auto`) align the matching `<baseline-metric>` baseline of an inline box or atomic
   inline with its parent's (`middle`/`mathematical` use the x-middle, `central` the content
   area midpoint, `hanging` the 0.6em fallback, `ideographic` text-under; the legacy SVG aliases
-  `text-before-edge`/`text-after-edge` are not supported; `vertical-align` does not reset
+  `text-before-edge`/`text-after-edge` are accepted as `text-top`/`text-bottom` and serialize
+  canonically; `vertical-align` does not reset
   `alignment-baseline`, and its `text-top`/`text-bottom`/`middle` keywords keep their CSS 2.1
   offsets while `alignment-baseline` is `baseline`; `vertical-align: baseline`, `sub`, `super`
   and lengths align to the parent's dominant baseline). Floats are placed

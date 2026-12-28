@@ -7797,6 +7797,9 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 "mathematical" => crate::AlignmentBaseline::Mathematical,
                 "hanging" => crate::AlignmentBaseline::Hanging,
                 "text-top" => crate::AlignmentBaseline::TextTop,
+                // Legacy SVG 1.1 aliases, as in the SVG presentation attribute mapping.
+                "text-before-edge" => crate::AlignmentBaseline::TextTop,
+                "text-after-edge" => crate::AlignmentBaseline::TextBottom,
                 _ => return None,
             };
             spec(out, Prop::AlignmentBaseline, Value::AlignmentBaseline(v));
@@ -7812,6 +7815,9 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 "mathematical" => crate::DominantBaseline::Mathematical,
                 "hanging" => crate::DominantBaseline::Hanging,
                 "text-top" => crate::DominantBaseline::TextTop,
+                // Legacy SVG 1.1 aliases, as in the SVG presentation attribute mapping.
+                "text-before-edge" => crate::DominantBaseline::TextTop,
+                "text-after-edge" => crate::DominantBaseline::TextBottom,
                 _ => return None,
             };
             spec(out, Prop::DominantBaseline, Value::DominantBaseline(v));
