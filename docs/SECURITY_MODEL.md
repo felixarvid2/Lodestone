@@ -1548,7 +1548,8 @@ Planned, for the phases that need them:
   `<iframe>` requests already carry its opaque origin: they are cross-site for cookies and
   `X-Frame-Options: SAMEORIGIN` refuses them even from its base URL's origin; its frames'
   subresources use their own real origin (see CORS above).
-- Permission decisions delegated to the embedder through `EmbedderDelegate` (phase 6)
+- Permission decisions are delegated to the embedder through `EmbedderDelegate::permission_request`
+  (phase 6): see "Editing, data transfer and host permissions".
 - Full private browsing support, including the embedder transport, HTTP cache and cookie jar.
 - Script isolation (phase 7)
 - Process isolation, evaluated in phases 6 to 8
@@ -2848,6 +2849,18 @@ invalid patterns are ignored. Validation shares the existing bounded control sca
 
 ### Editing, data transfer and host permissions
 
+Every non-opaque permission request is first answered by
+`EmbedderDelegate::permission_request(origin, request)` (`Allow` or `Deny`, denied by default)
+before a script sees a result: `Deny` refuses the request (for `beforeunload` it means no prompt,
+so the document may still leave; only `Cancel` from an allowed handler keeps it), while `Allow`
+uses the answer of the permission handler installed with `View::set_permission_handler`, or
+grants the request when there is none. `AllowAll` stays navigation-only and denies permissions,
+so headless views deny every request unless their delegate allows it. The `WebPermission` event
+stream stays for requests with a handler. The view records the delegate's answers in a bounded
+list (`View::permission_decisions()`): at most 256 records and about 1 MiB of origin and request
+data (`MAX_PERMISSION_DECISIONS`, `MAX_PERMISSION_DECISION_BYTES`), oldest dropped first; one
+larger request is recorded alone. Requests from opaque origins are refused without asking and
+not recorded.
 Clipboard writes, sharing and fullscreen require a host grant and an unconsumed
 primary pointer press or non-shortcut key press that activated the requesting window.
 Transient activation expires after five seconds of monotonic time. Compatibility
@@ -3274,7 +3287,8 @@ import. No configuration enables foreign content, active markup, event attribute
 
 ### Accessibility, peripherals, speech and stream uploads
 
-All host requests use the document permission handler and its 128-request budget.
+All host requests pass the delegate's permission hook and, when installed, the document
+permission handler, under the existing 128-request budget.
 Announcements accept 1,024 bytes and eight messages per second. Headless announcements
 are dropped. The gamepad interfaces and polling method are exposed only in secure contexts.
 Snapshots require a host-confirmed physical button press.

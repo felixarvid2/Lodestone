@@ -1773,6 +1773,15 @@ content hidden, the attribute and CSS sizing paths, a poster fitted with `object
 and the default 300 x 150 size kept with a poster, an unloaded poster remaining transparent, and
 `display: contents` generating no box.
 
+**`EmbedderDelegate` permission decisions (2026-12-28).**
+`crates/lodestone/tests/permission_delegate.rs` checks `Allow` and `Deny` answers before a script
+sees a result, origin-specific answers in frames and in frames cloned with `cloneNode(true)`, the
+event stream and delegate veto with a permission handler, opaque frames refused without asking,
+the 128-request budget per document and `find_in_page`'s separate record bound (256 entries),
+`find_in_page` routed through the hook, `AllowAll` staying navigation-only (headless permissions
+denied), and `beforeunload` where a denied permission allows departure and only an allowed
+`Cancel` keeps the document.
+
 ## Commands
 
 ```sh

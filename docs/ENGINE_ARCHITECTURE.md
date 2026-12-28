@@ -162,8 +162,11 @@ is same-document: no fetch, no rebuild, `UrlChanged` only (no `NavigationStarted
 `LoadFinished`). `View::load_error_page` and `View::document_origin` are described in
 `crates/lodestone/src/fragment.rs`.
 
-Only one decision method exists so far: `EmbedderDelegate::navigation_request`. Resource and
-permission decisions come with subresource loading and permission-gated APIs (phase 6).
+`EmbedderDelegate` has two decision methods: `navigation_request` and `permission_request`
+(`Allow` / `Deny` for a `WebRequest` and origin, denied by default, before the page's script sees
+a result; the view records the answers in a bounded list). `AllowAll` stays navigation-only, so
+headless views deny permissions unless their delegate allows them. Subresource decisions go
+through the embedder's `ResourcePolicy`.
 
 This matches how Ferrite handles CEF callbacks: thread-local state on the UI thread and deferred
 closures.

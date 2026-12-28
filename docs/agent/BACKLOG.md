@@ -6350,9 +6350,19 @@ changed lines.
   `lode-css/tests/img_hints.rs`, `lode-layout/src/tests/replaced.rs` and
   `lodestone/tests/video_element.rs`; roadmap, testing doc, README and feature note updated.
   Not supported: playback, decoding, source/poster fetching and media controls.
-- [ ] `EmbedderDelegate` permission decisions
+- [x] `EmbedderDelegate` permission decisions
   Add a permission decision hook to `EmbedderDelegate` that answers `WebRequest` requests for an
   origin before a page's script receives a result, with `Allow` / `Deny` outcomes and a bounded
   record of decisions, and route the existing `WebPermission` paths through it (keeping the event
   stream). Tests for allow, deny, origin-specific answers, cloned frames and the request caps;
   add the new cap to `docs/SECURITY_MODEL.md` and update the feature note.
+  Done: `EmbedderDelegate::permission_request(origin, &WebRequest)` returns `PermissionDecision::Allow`
+  or `Deny` (Deny by default; `AllowAll` stays navigation-only so headless permissions are denied)
+  and answers first in every non-opaque permission path (`ContextWindows::permission`, used by
+  script permissions, `find_in_page` and `beforeunload`); a `Deny` refuses the request (for
+  `beforeunload` no prompt, so the document may leave) and an `Allow` uses the installed
+  `set_permission_handler` answer or grants otherwise, with the `WebPermission` event stream kept.
+  Every answer is kept in a bounded record (`View::permission_decisions()`, at most
+  `MAX_PERMISSION_DECISIONS` = 256 records and `MAX_PERMISSION_DECISION_BYTES` = 1 MiB of request
+  data, oldest dropped). Tests in `lodestone/tests/permission_delegate.rs`; security model,
+  architecture, roadmap, testing doc, README and feature note updated.
