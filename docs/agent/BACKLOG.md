@@ -6405,13 +6405,23 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   relative lengths in initial values, and documents the limits; tests in `registered.rs`,
   `lode-css/tests/property_rule.rs` and `lodestone/tests/register_property.rs`; roadmap, security
   model and feature note updated.
-- [ ] `@property` syntax component `<image>`
+- [x] `@property` syntax component `<image>`
   Add the `<image>` syntax component of CSS Properties and Values API 1 §2.1 to `@property` and
   `CSS.registerProperty()`: accept the engine's supported image values (`url()`, gradients and
   `image-set()`), resolve sheet-relative URLs and compute images under the existing image and
   content caps, apply the existing URL taint rules, serialize canonical computed tokens, and
   document unsupported image functions. Tests in `lode-css` and `lodestone`; update docs and the
   feature note.
+  Done: `lode-css` `registered.rs` parses `<image>` in declared and initial values: a `url()`
+  (canonical `url("...")`, at most 8192 bytes), a gradient (computed with the gradient parser to
+  canonical tokens: lengths resolved to px, angles to degrees, canonical colours, `currentcolor`
+  kept, at most 256 stops) or an `image-set()` (canonical URLs, resolutions in dppx as `x`, at
+  most 64 options), with `+`/`#` multipliers; sheet-relative URLs resolve through the existing
+  parser, relative gradient lengths are rejected in initial values, URL taint is invalid at
+  computed-value time, and `none` plus unsupported functions (`image()`, `cross-fade()`,
+  `element()`, `paint()`, `src()`) are documented as not part of `<image>`; tests in
+  `registered.rs`, `lode-css/tests/property_rule.rs` and `lodestone/tests/register_property.rs`;
+  roadmap, security model and feature note updated.
 - [ ] Legacy SVG baseline aliases `text-before-edge` and `text-after-edge`
   Accept the legacy SVG `text-before-edge` and `text-after-edge` values in `alignment-baseline`
   and `dominant-baseline` (CSS Inline Layout 3 and SVG 1.1 compatibility), map them like the

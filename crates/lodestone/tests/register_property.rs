@@ -516,3 +516,72 @@ console.log(cs.transform);
         );
     })
 }
+
+#[test]
+fn image_syntax_component_in_script() {
+    big_stack(|| {
+        let (mut v, ev) = load(
+            r#"<div class=b id=box></div><script>
+const t = f => { try { f(); return "ok"; } catch (e) { return e.name; } };
+const el = document.getElementById("box");
+const cs = getComputedStyle(el);
+el.style.fontSize = "10px";
+const r = [];
+r.push(t(() => CSS.registerProperty({name:"--img", syntax:"<image>", inherits:false, initialValue:"linear-gradient(to right, red, blue)"})));
+r.push(t(() => CSS.registerProperty({name:"--u", syntax:"<image>", inherits:false, initialValue:"url(pic.png)"})));
+r.push(t(() => CSS.registerProperty({name:"--set", syntax:"<image>", inherits:false, initialValue:'image-set("a.png" 2x, url(b.png) 96dpi)'})));
+r.push(t(() => CSS.registerProperty({name:"--none", syntax:"none | <image>", inherits:false, initialValue:"none"})));
+r.push(t(() => CSS.registerProperty({name:"--bad1", syntax:"<image>", inherits:false, initialValue:"none"})));
+r.push(t(() => CSS.registerProperty({name:"--bad2", syntax:"<image>", inherits:false, initialValue:"linear-gradient(red 1em, blue)"})));
+r.push(t(() => CSS.registerProperty({name:"--bad3", syntax:"<image>", inherits:false, initialValue:"image(url(a.png))"})));
+r.push(t(() => CSS.registerProperty({name:"--bad4", syntax:"<image>", inherits:false, initialValue:"paint(x)"})));
+r.push(t(() => CSS.registerProperty({name:"--list", syntax:"<image>#", inherits:false, initialValue:"url(a.png),url(b.png)"})));
+console.log(r.join(","));
+console.log(cs.getPropertyValue("--img"));
+console.log(cs.getPropertyValue("--u"), cs.getPropertyValue("--set"), cs.getPropertyValue("--none"), cs.getPropertyValue("--list"));
+el.style.setProperty("--img", "radial-gradient(circle closest-side at 1em 20px, currentcolor, blue)");
+el.style.setProperty("--u", "url(../img/b.png)");
+el.style.setProperty("--set", "image-set(url(c.png) 2x, url(d.png) 1x)");
+console.log(cs.getPropertyValue("--img"));
+console.log(cs.getPropertyValue("--u"), cs.getPropertyValue("--set"));
+el.style.setProperty("--img", "none");
+el.style.setProperty("--u", "cross-fade(url(a), url(b), 50%)");
+console.log(cs.getPropertyValue("--img"), cs.getPropertyValue("--u"));
+el.setAttribute("data-u", "url(https://evil.test/x.png)");
+el.style.setProperty("--u", "attr(data-u type(*))");
+console.log(cs.getPropertyValue("--u"));
+el.setAttribute("data-g", "linear-gradient(90deg, red 50%, blue 50%)");
+el.style.setProperty("--img", "attr(data-g type(*))");
+console.log(cs.getPropertyValue("--img"));
+el.style.setProperty("background-image", "var(--img)");
+console.log(cs.backgroundImage);
+</script>"#,
+        );
+        assert_eq!(
+            messages(&ev),
+            [
+                "ok,ok,ok,ok,SyntaxError,SyntaxError,SyntaxError,SyntaxError,ok",
+                "linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255))",
+                r#"url("https://a.test/pic.png") image-set(url("https://a.test/a.png") 2x, url("https://a.test/b.png") 1x) none url("https://a.test/a.png"),url("https://a.test/b.png")"#,
+                "radial-gradient(circle closest-side at 10px 20px, currentcolor, rgb(0, 0, 255))",
+                r#"url("../img/b.png") image-set(url("c.png") 2x, url("d.png") 1x)"#,
+                r#"linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255)) url("https://a.test/pic.png")"#,
+                r#"url("https://a.test/pic.png")"#,
+                "linear-gradient(90deg, rgb(255, 0, 0) 50%, rgb(0, 0, 255) 50%)",
+                "linear-gradient(90deg, rgb(255, 0, 0) 50%, rgb(0, 0, 255) 50%)",
+            ]
+        );
+        let _ = settle(&mut v);
+        let f = v.render();
+        assert_eq!(
+            px(&f, 50, 5),
+            RED,
+            "the image gradient paints its left half"
+        );
+        assert_eq!(
+            px(&f, 150, 5),
+            BLUE,
+            "the image gradient paints its right half"
+        );
+    })
+}

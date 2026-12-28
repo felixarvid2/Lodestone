@@ -40,7 +40,7 @@ use std::fmt::Write as _;
 
 mod grid;
 pub use grid::used as used_grid_tracks;
-mod images;
+pub(crate) mod images;
 mod shorthand;
 #[cfg(test)]
 mod specified;
@@ -59,7 +59,7 @@ fn quad([t, r, b, l]: [String; 4]) -> String {
 fn pair(a: String, b: String) -> String {
     if a == b { a } else { format!("{a} {b}") }
 }
-fn scalar(v: f32) -> String {
+pub(crate) fn scalar(v: f32) -> String {
     number(f64::from(v))
 }
 
@@ -186,11 +186,11 @@ fn significant(v: f32) -> String {
     number((v * scale).round() / scale)
 }
 
-fn px(v: f32) -> String {
+pub(crate) fn px(v: f32) -> String {
     format!("{}px", significant(v))
 }
 
-fn percent(v: f32) -> String {
+pub(crate) fn percent(v: f32) -> String {
     format!("{}%", significant(v))
 }
 

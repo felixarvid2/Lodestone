@@ -936,7 +936,14 @@ In place or being built:
   URL is invalid at computed-value time. `<transform-function>` and `<transform-list>` reuse the
   `transform` parser and its 32-function cap (`MAX_TRANSFORM_FUNCTIONS`): matching is linear in
   the input token count, initial values reject relative length units, and canonical function
-  serialization is bounded by the capped function list and its `calc()` limits.
+  serialization is bounded by the capped function list and its `calc()` limits. `<image>` reuses
+  the existing image limits: a `url()` of at most `MAX_URL_LEN` (8192 bytes), a gradient parsed
+  by the gradient parser under `MAX_GRADIENT_STOPS` (256 stops) and the calculation caps, and an
+  `image-set()` under `MAX_IMAGE_SET_OPTIONS` (64 options), 8192-byte URLs and
+  `MAX_IMAGE_SET_TYPE_BYTES` (256 bytes); matching is linear in the token count,
+  canonical serialization is bounded by those caps, relative gradient lengths are rejected in
+  initial values, and a tainted `attr()` URL is invalid at computed-value time. Unsupported
+  image functions are invalid and fetch nothing.
   `CSS.registerProperty` (`lode-js` `dom/sheets.rs`) reads the descriptor members once in IDL order,
   caps each string conversion at 2 MiB (`QuotaExceededError`), then validates the name, syntax and
   initial value through the same parser: a name over 256 bytes (`MAX_PROPERTY_NAME_BYTES`), a
