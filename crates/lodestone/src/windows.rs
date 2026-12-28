@@ -60,6 +60,13 @@ const MAX_QUEUED_BYTES: usize = 64 << 20;
 /// Messages delivered in one pump; the rest wait for the next.
 pub(crate) const MAX_DELIVERED_PER_PUMP: usize = 64;
 
+/// The most permission decisions a view records (see [`crate::View::permission_decisions`]);
+/// older ones are dropped first.
+pub const MAX_PERMISSION_DECISIONS: usize = 256;
+/// The most bytes of origin and request data the decision record holds together. Older
+/// records are dropped first; one larger request is still recorded alone.
+pub const MAX_PERMISSION_DECISION_BYTES: usize = 1 << 20;
+
 /// The window tree of a view, shared by the view and every script context in it.
 pub(crate) type Tree = Rc<RefCell<WindowTree>>;
 
@@ -74,6 +81,10 @@ pub(crate) struct WindowTree {
     next_port: u64,
     ports: HashMap<u64, Port>,
     permissions: Option<PermissionHandler>,
+    /// The embedder's delegate, shared with the view: answers permission requests.
+    delegate: Option<Rc<dyn crate::EmbedderDelegate>>,
+    /// Bounded record of the delegate's permission decisions, oldest first.
+    permission_log: PermissionLog,
     next: WindowId,
     /// The windows of iframes, by the parent window and the element there. A frame has its
     /// window from the first time a script or a document asks for it, and keeps it while its
@@ -349,8 +360,26 @@ impl Drop for WindowHandle {
 }
 
 impl WindowTree {
-    pub(crate) fn new_tree() -> Tree {
-        Rc::new(RefCell::new(WindowTree::default()))
+    pub(crate) fn new_tree(delegate: Rc<dyn crate::EmbedderDelegate>) -> Tree {
+        Rc::new(RefCell::new(WindowTree {
+            delegate: Some(delegate),
+            ..WindowTree::default()
+        }))
+    }
+
+    /// The permission decisions recorded so far, oldest first.
+    pub(crate) fn permission_decisions(&self) -> Vec<crate::PermissionDecisionRecord> {
+        self.permission_log.records.iter().cloned().collect()
+    }
+
+    /// Records one permission decision of the delegate.
+    fn record_permission(
+        &mut self,
+        origin: &str,
+        request: &crate::WebRequest,
+        decision: crate::PermissionDecision,
+    ) {
+        self.permission_log.push(origin, request, decision);
     }
 
     /// Adds a window: the page's (`parent` is `None`, and it becomes the top), or a frame's,
@@ -843,14 +872,87 @@ struct ContextWindows {
 }
 
 type PermissionHandler = Rc<dyn Fn(&crate::ViewEvent) -> crate::WebDecision>;
+
+/// The view's bounded record of permission decisions: at most [`MAX_PERMISSION_DECISIONS`]
+/// entries and [`MAX_PERMISSION_DECISION_BYTES`] bytes of origin and request data (the newest
+/// replace the oldest; the last entry fits even if it alone exceeds the byte budget).
+#[derive(Default)]
+struct PermissionLog {
+    records: VecDeque<crate::PermissionDecisionRecord>,
+    bytes: usize,
+}
+
+/// Roughly how many bytes one record keeps alive (the fixed overhead plus the request's data).
+fn request_bytes(request: &crate::WebRequest) -> usize {
+    let payload = match request {
+        crate::WebRequest::Query(s) | crate::WebRequest::AriaNotify { text: s, .. } => s.len(),
+        crate::WebRequest::Speak {
+            text, lang, voice, ..
+        } => text.len() + lang.len() + voice.len(),
+        crate::WebRequest::WriteClipboard(s) => s.len(),
+        crate::WebRequest::WriteClipboardPng(bytes) => bytes.len(),
+        crate::WebRequest::ShowNotification {
+            title, body, tag, ..
+        } => title.len() + body.len() + tag.len(),
+        crate::WebRequest::CanShare { title, text, url }
+        | crate::WebRequest::Share { title, text, url } => title.len() + text.len() + url.len(),
+        crate::WebRequest::Vibrate(steps) => steps.len() * std::mem::size_of::<u32>(),
+        crate::WebRequest::Picker { kind, accept, .. } => kind.len() + accept.len(),
+        _ => 0,
+    };
+    payload + 128
+}
+
+impl PermissionLog {
+    fn push(
+        &mut self,
+        origin: &str,
+        request: &crate::WebRequest,
+        decision: crate::PermissionDecision,
+    ) {
+        let cost = origin.len() + request_bytes(request);
+        while !self.records.is_empty()
+            && (self.records.len() >= MAX_PERMISSION_DECISIONS
+                || self.bytes.saturating_add(cost) > MAX_PERMISSION_DECISION_BYTES)
+        {
+            if let Some(old) = self.records.pop_front() {
+                self.bytes = self
+                    .bytes
+                    .saturating_sub(old.origin.len() + request_bytes(&old.request));
+            }
+        }
+        self.bytes = self.bytes.saturating_add(cost);
+        self.records.push_back(crate::PermissionDecisionRecord {
+            origin: origin.to_owned(),
+            request: request.clone(),
+            decision,
+        });
+    }
+}
+
 impl crate::View {
-    /// Install before loading. No handler means denial. The embedder should
-    /// check the requesting origin and approve only the presented action.
+    /// Install before loading. Without a handler only the delegate's
+    /// [`crate::EmbedderDelegate::permission_request`] decides (it denies by default). The
+    /// embedder should check the requesting origin and approve only the presented action.
+    ///
+    /// The delegate's [`crate::EmbedderDelegate::permission_request`] answers first: a `Deny`
+    /// refuses the request without using this handler's answer, while `Allow` lets the handler
+    /// supply the detailed decision. The handler still sees every request of a non-opaque
+    /// origin as a [`crate::ViewEvent::WebPermission`] event.
     pub fn set_permission_handler(
         &mut self,
         handler: impl Fn(&crate::ViewEvent) -> crate::WebDecision + 'static,
     ) {
         self.windows.borrow_mut().permissions = Some(Rc::new(handler));
+    }
+
+    /// The permission decisions the delegate made so far, oldest first: at most
+    /// [`crate::MAX_PERMISSION_DECISIONS`] records and about
+    /// [`crate::MAX_PERMISSION_DECISION_BYTES`] bytes of origin and request data, the oldest
+    /// dropped first. Requests from opaque origins are refused without asking and are not
+    /// recorded.
+    pub fn permission_decisions(&self) -> Vec<crate::PermissionDecisionRecord> {
+        self.windows.borrow().permission_decisions()
     }
 }
 impl WindowsHost for ContextWindows {
@@ -988,18 +1090,43 @@ impl WindowsHost for ContextWindows {
                 .is_some_and(|e| !e.origin.is_opaque())
     }
     fn permission(&self, request: crate::WebRequest, emit: &dyn Fn(String)) -> crate::WebDecision {
-        let (origin, handler) = {
+        let (origin, handler, delegate) = {
             let t = self.tree.borrow();
             let Some(entry) = t.windows.get(&self.own).filter(|e| !e.origin.is_opaque()) else {
                 return crate::WebDecision::Deny;
             };
-            (entry.origin.ascii_serialization(), t.permissions.clone())
+            (
+                entry.origin.ascii_serialization(),
+                t.permissions.clone(),
+                t.delegate.clone(),
+            )
+        };
+        // The delegate answers first, before the page's script or the handler sees anything.
+        let decision = match &delegate {
+            Some(delegate) => delegate.permission_request(&origin, &request),
+            None => crate::PermissionDecision::Deny,
+        };
+        self.tree
+            .borrow_mut()
+            .record_permission(&origin, &request, decision);
+        let allow = decision == crate::PermissionDecision::Allow;
+        // `Cancel` keeps a beforeunload document; any other decision allows departure.
+        let refusal = match request {
+            crate::WebRequest::BeforeUnload => crate::WebDecision::Cancel,
+            _ => crate::WebDecision::Deny,
         };
         let Some(handler) = handler else {
-            return crate::WebDecision::Deny;
+            return if allow {
+                crate::WebDecision::Grant
+            } else {
+                refusal
+            };
         };
+        // The event stream stays: with a handler installed every request of a non-opaque
+        // origin is presented to it and queued for the embedder.
         emit(origin.clone());
-        handler(&crate::ViewEvent::WebPermission { origin, request })
+        let answer = handler(&crate::ViewEvent::WebPermission { origin, request });
+        if allow { answer } else { refusal }
     }
     fn notify_activation(&self) -> bool {
         self.tree
@@ -1453,7 +1580,7 @@ mod tests {
     }
 
     fn fixture() -> Fixture {
-        let tree = WindowTree::new_tree();
+        let tree = WindowTree::new_tree(Rc::new(crate::AllowAll));
         let a = origin("https://a.test/");
         let b = origin("https://b.test/");
         let top = WindowTree::register(&tree, None, at(a.clone()));
@@ -1578,7 +1705,7 @@ mod tests {
 
     #[test]
     fn an_opaque_origin_is_same_origin_with_nothing_even_a_copy_of_itself() {
-        let tree = WindowTree::new_tree();
+        let tree = WindowTree::new_tree(Rc::new(crate::AllowAll));
         let o = Origin::opaque();
         let top = WindowTree::register(&tree, None, at(o.clone()));
         let iframe = lode_dom::Document::new().root();

@@ -1553,9 +1553,15 @@ painting. View::drop_external delivers only host-supplied text and file bytes.
 It requires a target in the current page that accepts dragover. Protected items
 do not expose file contents. No cross-frame drags or OS data access are implicit.
 
-Set View::set_permission_handler before loading to handle WebPermission events synchronously.
-Check the supplied origin and WebRequest and return WebDecision. The same request appears in
-the event queue. Without a handler, permission queries return denied and clipboard promises reject.
+Permission requests are answered first by EmbedderDelegate::permission_request(origin,
+WebRequest) (Allow or Deny, denied by default) before a script sees a result. Set
+View::set_permission_handler before loading to handle WebPermission events synchronously and
+return WebDecision for a detailed grant: an Allow from the delegate reaches the handler (or grants
+the request when there is none), a Deny refuses it before the handler's answer is used, and the
+same request appears in the event queue whenever a handler is installed. The view records the
+delegate's answers in View::permission_decisions() (at most 256 records and about 1 MiB of request
+data). Without a handler or an allowing delegate, permission queries return denied and clipboard
+promises reject.
 A clipboard read needs an explicit Text or ClipboardPng reply. Writes use
 WriteClipboard or WriteClipboardPng with one preferred representation. User
 activation is single-use and expires after five seconds. In a view it is kept per window in the

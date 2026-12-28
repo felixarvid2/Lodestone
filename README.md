@@ -114,6 +114,11 @@ Last updated: 2026-12-28
   `contain`), otherwise the box paints transparently. Its `<source>` / `<track>` children and
   fallback content are not laid out. Media playback, decoding, poster fetching and controls are
   not supported.
+- Permission requests are answered first by `EmbedderDelegate::permission_request(origin, request)`
+  with `Allow` or `Deny` (denied by default), before a page's script sees a result; an `Allow`
+  reaches the `View::set_permission_handler` handler (or grants without one), the `WebPermission`
+  event stream stays, and `View::permission_decisions()` returns a bounded record (at most 256
+  decisions and about 1 MiB of request data).
 - Test results (2026-12-17, Linux x86_64, Rust 1.97, `cargo test --workspace` on `main` at `9eb3c29`): 6280 passed, 0 failed, 13 ignored. `cargo fmt --all --check` and
   `cargo clippy --workspace --all-targets -- -D warnings` pass; `cargo deny check bans licenses
   sources` passes in CI.

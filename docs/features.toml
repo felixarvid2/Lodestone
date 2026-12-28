@@ -1040,7 +1040,7 @@ note = "Live form, label and option collections, selectedness, values, attribute
 [[category.feature]]
 name = "Editing, clipboard, drag and fullscreen"
 status = "supported"
-note = "Boundary events for mouse and pointer input, auxclick, editable hosts, designMode, selection painting, text commands, clipboard events and in-page drags. Clipboard writes and fullscreen require trusted input and a host grant. Transient user activation follows HTML across frames: a gesture activates its window, its ancestors and its same-origin descendants, and one use consumes it in the whole frame tree. Headless permissions are denied. DataTransfer checks the receiver before converting the format or data. Invalid writes leave the drag store intact."
+note = "Boundary events for mouse and pointer input, auxclick, editable hosts, designMode, selection painting, text commands, clipboard events and in-page drags. Clipboard writes and fullscreen require trusted input and a grant. Permission requests are first answered by `EmbedderDelegate::permission_request` (origin and `WebRequest`, Allow or Deny, denied by default) before script sees a result; the `WebPermission` event stream and `View::set_permission_handler` remain for non-opaque origins, and `View::permission_decisions()` records at most 256 answers and about 1 MiB of request data. Transient user activation follows HTML across frames: a gesture activates its window, its ancestors and its same-origin descendants, and one use consumes it in the whole frame tree. DataTransfer checks the receiver before converting the format or data. Invalid writes leave the drag store intact."
 
 [[category.feature]]
 name = "Constraint validation"

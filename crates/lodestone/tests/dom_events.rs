@@ -5,9 +5,13 @@
 //! recurse on the native stack).
 
 use lodestone::{
-    AllowAll, Destination, Engine, EngineConfig, Frame, InputEvent, Key, Modifiers, PointerButton,
-    Url, View, ViewConfig, ViewEvent,
+    AllowAll, Destination, EmbedderDelegate, Engine, EngineConfig, Frame, InputEvent, Key,
+    Modifiers, PointerButton, Url, View, ViewConfig, ViewEvent,
 };
+
+/// A headless delegate: allows navigations, denies permissions (the trait defaults).
+struct Foreground;
+impl EmbedderDelegate for Foreground {}
 
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
@@ -44,7 +48,7 @@ fn load_on(touch_points: u8, scripting: bool, html: &str) -> (View, Vec<ViewEven
             height: 300,
             scale_factor: 1.0,
         },
-        Box::new(AllowAll),
+        Box::new(Foreground),
     );
     v.set_max_touch_points(touch_points);
     v.load_html(
