@@ -83,7 +83,7 @@ fn clamp_to(v: f32, min: f32, max: f32) -> f32 {
     if v.is_nan() { 0.0 } else { v.clamp(min, max) }
 }
 
-fn clamp_length(v: f32) -> f32 {
+pub(crate) fn clamp_length(v: f32) -> f32 {
     clamp_to(v, -MAX_LENGTH, MAX_LENGTH)
 }
 
@@ -1710,7 +1710,7 @@ pub(crate) fn calc_px(c: &SCalc, ctx: &Ctx, base: f32) -> f32 {
     }
 }
 
-fn resolve_lp(v: &Lp, ctx: &Ctx) -> LengthPercentage {
+pub(crate) fn resolve_lp(v: &Lp, ctx: &Ctx) -> LengthPercentage {
     match v {
         Lp::Len(l) => LengthPercentage::Px(clamp_length(l.resolve(ctx))),
         Lp::Percent(p) => LengthPercentage::Percent(clamp_length(*p)),

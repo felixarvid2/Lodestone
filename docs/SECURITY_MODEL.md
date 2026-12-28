@@ -933,7 +933,10 @@ In place or being built:
   or `url(<string>)` (no modifiers); matching and canonical `url("...")` serialization are linear
   in the URL length, relative URLs are resolved only by the existing stylesheet parser (which has
   its own base) or not at all, registration and computation fetch nothing, and a tainted `attr()`
-  URL is invalid at computed-value time.
+  URL is invalid at computed-value time. `<transform-function>` and `<transform-list>` reuse the
+  `transform` parser and its 32-function cap (`MAX_TRANSFORM_FUNCTIONS`): matching is linear in
+  the input token count, initial values reject relative length units, and canonical function
+  serialization is bounded by the capped function list and its `calc()` limits.
   `CSS.registerProperty` (`lode-js` `dom/sheets.rs`) reads the descriptor members once in IDL order,
   caps each string conversion at 2 MiB (`QuotaExceededError`), then validates the name, syntax and
   initial value through the same parser: a name over 256 bytes (`MAX_PROPERTY_NAME_BYTES`), a

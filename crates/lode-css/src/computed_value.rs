@@ -2604,7 +2604,7 @@ pub fn computed_property_text(style: &ComputedStyle, name: &str) -> Option<Strin
     computed_property_value(style, name, None)
 }
 
-fn transform_functions(functions: &[TransformFunction]) -> String {
+pub(crate) fn transform_functions(functions: &[TransformFunction]) -> String {
     let list = |name: &str, values: &[f32]| {
         let values: Vec<_> = values.iter().map(|v| scalar(*v)).collect();
         format!("{name}({})", values.join(", "))

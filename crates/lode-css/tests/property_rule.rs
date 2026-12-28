@@ -267,7 +267,6 @@ fn invalid_rules_register_nothing() {
         "@property --w { syntax: 'auto auto'; inherits: true; initial-value: auto }",
         "@property --w { syntax: 'inherit | auto'; inherits: true; initial-value: auto }",
         "@property --w { syntax: 'auto |'; inherits: true; initial-value: auto }",
-        "@property --w { syntax: '<transform-list>'; inherits: true; initial-value: none }",
         "@property --w { syntax: <length>; inherits: true; initial-value: 5px }",
         "@property --w { syntax: '<length>'; inherits: yes; initial-value: 5px }",
     ];
@@ -1307,5 +1306,134 @@ fn url_syntax_taint_is_invalid_at_computed_value_time() {
     assert_eq!(
         computed_url(&d, p, &css, Some(&base), "--u").as_deref(),
         Some(r#"url("https://x.test/init.png")"#)
+    );
+}
+
+#[test]
+fn transform_syntax_components() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let p = el(&mut d, body, "p", &[]);
+    let run = |css: &str, name: &str| {
+        let s = parse_stylesheet(css, Origin::Author);
+        let styled = compute_styles(&d, &[&s]);
+        styled.custom_property(p, name)
+    };
+    let t_rule = reg(
+        "--t",
+        "<transform-list>",
+        true,
+        "translate(1in, 10%) rotate(0.5turn)",
+    );
+    let f_rule = reg("--f", "<transform-function>", true, "scaleX(2)");
+    // Initial values compute to canonical transform functions.
+    assert_eq!(
+        run(&t_rule, "--t").as_deref(),
+        Some("translate(96px, 10%) rotate(180deg)")
+    );
+    assert_eq!(run(&f_rule, "--f").as_deref(), Some("scale(2, 1)"));
+    // Declared relative lengths resolve against the element.
+    let css = format!(
+        "{t_rule}{f_rule} p {{ font-size: 10px; \
+         --t: translate(1em, 2px) rotate(90deg); --f: scaleX(3) }}"
+    );
+    assert_eq!(
+        run(&css, "--t").as_deref(),
+        Some("translate(10px, 2px) rotate(90deg)")
+    );
+    assert_eq!(run(&css, "--f").as_deref(), Some("scale(3, 1)"));
+    // A value that does not match falls back to the initial value.
+    let css = format!("{t_rule}{f_rule} p {{ --t: none; --f: scaleX(2) scaleY(3) }}");
+    assert_eq!(
+        run(&css, "--t").as_deref(),
+        Some("translate(96px, 10%) rotate(180deg)")
+    );
+    assert_eq!(run(&css, "--f").as_deref(), Some("scale(2, 1)"));
+    // A registered transform list feeds the transform property through var().
+    let css = format!(
+        "{t_rule} p {{ font-size: 10px; --t: translate(1em, 2px) rotate(90deg); \
+         transform: var(--t) }}"
+    );
+    let s = parse_stylesheet(&css, Origin::Author);
+    let styled = compute_styles(&d, &[&s]);
+    assert_eq!(
+        styled.get(p).unwrap().transform,
+        vec![
+            TransformFunction::Translate(LengthPercentage::Px(10.0), LengthPercentage::Px(2.0)),
+            TransformFunction::Rotate(90.0),
+        ]
+    );
+    // `none` is a literal keyword alternative, not part of either component.
+    let none_rule = reg("--n", "none | <transform-list>", true, "none");
+    let css = format!("{none_rule} p {{ --n: none }}");
+    assert_eq!(run(&css, "--n").as_deref(), Some("none"));
+    let css = format!("{none_rule} p {{ --n: translateX(1px) }}");
+    assert_eq!(run(&css, "--n").as_deref(), Some("translate(1px, 0px)"));
+    // Multipliers.
+    let plus = reg("--p", "<transform-function>+", true, "scale(2)");
+    let css = format!("{plus} p {{ --p: scale(2) rotate(90deg) }}");
+    assert_eq!(
+        run(&css, "--p").as_deref(),
+        Some("scale(2, 2) rotate(90deg)")
+    );
+    let hash = reg("--h", "<transform-function>#", true, "scale(2)");
+    let css = format!("{hash} p {{ --h: scale(2), rotate(90deg) }}");
+    assert_eq!(
+        run(&css, "--h").as_deref(),
+        Some("scale(2, 2),rotate(90deg)")
+    );
+    // Invalid rules: relative initial lengths, `none`, multiple functions in a single
+    // function component, malformed functions.
+    for src in [
+        "@property --a { syntax: '<transform-function>'; inherits: true; initial-value: translate(1em) }",
+        "@property --a { syntax: '<transform-list>'; inherits: true; initial-value: none }",
+        "@property --a { syntax: '<transform-function>'; inherits: true; initial-value: scale(2) rotate(1deg) }",
+        "@property --a { syntax: '<transform-list>'; inherits: true; initial-value: translate(1px, 2px, 3px) }",
+        "@property --a { syntax: '<transform-list>'; inherits: true; initial-value: bogus(1) }",
+    ] {
+        assert_eq!(
+            parse_stylesheet(src, Origin::Author).property_rule_count(),
+            0,
+            "{src}"
+        );
+    }
+    // CSS.registerProperty() canonical syntax strings and source round-trip.
+    for (syntax, initial, computed) in [
+        (
+            "<transform-function>",
+            "translateX(10px)",
+            "translate(10px, 0px)",
+        ),
+        (
+            "<transform-list>",
+            "translate(1in) rotate(0.25turn)",
+            "translate(96px, 0px) rotate(90deg)",
+        ),
+    ] {
+        let r = register_property("--a", syntax, true, Some(initial)).unwrap();
+        assert_eq!(r.syntax, syntax);
+        let css = format!("{} p {{ --got: var(--a) }}", r.source);
+        assert_eq!(run(&css, "--got").as_deref(), Some(computed));
+    }
+    assert_eq!(
+        register_property("--a", "<transform-function>", true, Some("translate(1em)")),
+        Err(RegistrationError::InitialValue)
+    );
+    assert_eq!(
+        register_property("--a", "<transform-list>", true, Some("none")),
+        Err(RegistrationError::InitialValue)
+    );
+    assert_eq!(
+        register_property(
+            "--a",
+            "<transform-list>",
+            true,
+            Some("scale(2) rotate(1deg)")
+        )
+        .unwrap()
+        .syntax,
+        "<transform-list>"
     );
 }
