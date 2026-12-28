@@ -1535,8 +1535,10 @@ paragraph below); further URLs wait in a queue of
   file name cannot inject markup or cause a request. The click toggle only sets or removes one
   class on that `<img>` through the DOM mutation API. No new cap was added.
 - Paint: an image is a pattern over the content box, so its work is bounded by the box area,
-  clipped to the surface. A replaced element's size comes from its image and the style, clamped
-  to the layout coordinate bound like every other length.
+  clipped to the surface. A replaced element's size comes from its image (or for `<canvas>` and
+  `<video>`, from the `width` / `height` attributes parsed with the bounded non-negative integer
+  rules, default 300 x 150) and the style, clamped to the layout coordinate bound like every other
+  length.
 
 Planned, for the phases that need them:
 

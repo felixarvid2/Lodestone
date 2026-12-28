@@ -5587,10 +5587,11 @@ fn is_block_container(d: Display) -> bool {
     )
 }
 
-/// The declarations an element's presentational attributes stand for. `<img>` and `<iframe>` `width` and
-/// `height` are mapped (an HTML dimension: digits with an optional fraction, then an optional
-/// `%`; anything else is ignored, as are a zero or negative value and a number too large to be
-/// a length), and the size of form controls: a text field's `size` (default 20)
+/// The declarations an element's presentational attributes stand for. `<img>`, `<iframe>`,
+/// `<canvas>` and `<video>` `width` and `height` are mapped (an HTML dimension: digits with an
+/// optional fraction, then an optional `%`; anything else is ignored, as are a zero or negative
+/// value and a number too large to be a length), and the size of form controls: a text field's
+/// `size` (default 20)
 /// and a `textarea`'s `cols` (default 20) and `rows` (default 2) are `contain-intrinsic-size`, in
 /// characters and lines instead of px; layout multiplies them with the measures of the font.
 /// A list box `select` (`multiple`, or `size` above 1; HTML §4.10.7) gets `line-height: 1.275`
@@ -5679,7 +5680,14 @@ fn presentational_hint_css(
                 css.push_str(&ratio_hint(data));
             }
         }
-        "video" if html => css.push_str(&ratio_hint(data)),
+        "video" if html => {
+            for name in ["width", "height"] {
+                if let Some(v) = data.attr(name).and_then(html_dimension) {
+                    css.push_str(&format!("{name}:{v};"));
+                }
+            }
+            css.push_str(&ratio_hint(data));
+        }
         "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if html => {
             // HTML rendering hints have lower priority than author declarations.
             // Only emit fixed CSS strings, never the attribute itself.

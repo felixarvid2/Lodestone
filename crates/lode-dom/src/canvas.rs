@@ -33,9 +33,9 @@ fn non_negative_integer(text: &str) -> Option<u32> {
 }
 
 impl Document {
-    /// The intrinsic size of the canvas element `id` (HTML §4.12.5): the `width` and
-    /// `height` attributes parsed as non-negative integers, defaulting to 300 x 150 when
-    /// missing or invalid.
+    /// The intrinsic size of the canvas element `id` (HTML §4.12.5) or the placeholder size
+    /// of a `<video>` element: the `width` and `height` attributes parsed as non-negative
+    /// integers, defaulting to 300 x 150 when missing or invalid.
     pub fn canvas_size(&self, id: NodeId) -> (u32, u32) {
         let dim = |name: &str, default| {
             self.element(id)

@@ -1763,6 +1763,16 @@ without a drawing context, a 2D bitmap scaled into its content box with `object-
 and `fill`, the attribute parsing end to end through script and layout, and fallback content
 shown only without scripting.
 
+**`<video>` replaced element layout (2026-12-28).** `crates/lode-css/tests/img_hints.rs` checks the
+`width` / `height` presentational hints on `<video>`. `crates/lode-layout/src/tests/replaced.rs`
+checks the intrinsic size from the attributes (default 300 x 150, HTML non-negative integer
+parsing, hostile long values bounded), CSS width/height/min/max/aspect-ratio sizing, a decoded
+poster keeping the attribute intrinsic size, and children / fallback not laid out (inline and
+block). `crates/lodestone/tests/video_element.rs` renders transparent video boxes with fallback
+content hidden, the attribute and CSS sizing paths, a poster fitted with `object-fit: contain`
+and the default 300 x 150 size kept with a poster, an unloaded poster remaining transparent, and
+`display: contents` generating no box.
+
 ## Commands
 
 ```sh
