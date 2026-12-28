@@ -324,6 +324,119 @@ const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
 const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
 
+/// Total work budget of one namespaced `attr()` lookup: each attribute examined, each ancestor
+/// visited and each ancestor attribute scanned while resolving a prefix costs one step; a
+/// lookup that runs out finds no attribute. The selector matcher bounds the same walk with its
+/// per-document match budget instead.
+pub(crate) const MAX_ATTR_NAMESPACE_STEPS: usize = 8192;
+
+/// The namespace URI of the attribute `a` of the element `data` at `node`; `None` when the
+/// attribute is in no namespace. An explicit namespace from script (`setAttributeNS`) wins;
+/// otherwise `xmlns` on a non-HTML element is the XMLNS namespace, `xlink` on HTML, SVG and
+/// MathML elements is the XLink namespace, and any other prefix resolves from `xmlns`
+/// declarations on the element and its ancestors. `spend` is called once per ancestor visited
+/// and returning false aborts the walk with `Err(())`. An unprefixed attribute is in no
+/// namespace: the default namespace never applies to attributes.
+fn attribute_namespace_uri_in<'a>(
+    doc: &'a Document,
+    node: NodeId,
+    data: &'a ElementData,
+    a: &'a Attribute,
+    mut spend: impl FnMut(usize) -> bool,
+) -> Result<Option<&'a str>, ()> {
+    if let Some(uri) = &a.namespace {
+        return Ok(Some(&**uri));
+    }
+    match a.prefix.as_deref() {
+        None if a.name == "xmlns" && data.namespace != lode_dom::Namespace::Html => {
+            Ok(Some(XMLNS_NS))
+        }
+        None => Ok(None),
+        Some("xlink") if data.namespace != lode_dom::Namespace::Xml => Ok(Some(XLINK_NS)),
+        Some(prefix) => xml_prefix_uri_in(doc, node, prefix, &mut spend),
+    }
+}
+
+/// The namespace URI bound to `prefix` by the nearest `xmlns:prefix` declaration on `node` or
+/// an ancestor; `xml` and `xmlns` are fixed. An empty declaration means no namespace. Calls
+/// `spend` once per ancestor visited; false aborts the walk.
+fn xml_prefix_uri_in<'a>(
+    doc: &'a Document,
+    node: NodeId,
+    prefix: &str,
+    spend: &mut impl FnMut(usize) -> bool,
+) -> Result<Option<&'a str>, ()> {
+    if prefix == "xml" {
+        return Ok(Some(XML_NS));
+    }
+    if prefix == "xmlns" {
+        return Ok(Some(XMLNS_NS));
+    }
+    let mut cur = Some(node);
+    while let Some(id) = cur {
+        let Some(data) = doc.element(id) else {
+            break;
+        };
+        if !spend(1 + data.attrs.len()) {
+            return Err(());
+        }
+        for a in &data.attrs {
+            if a.prefix.as_deref() == Some("xmlns") && a.name == prefix {
+                return Ok((!a.value.is_empty()).then_some(a.value.as_str()));
+            }
+        }
+        cur = doc.node(id).parent();
+    }
+    Ok(None)
+}
+
+/// The value of the attribute `name` in namespace `ns` on the element `node`, using the
+/// selector namespace resolution: `None` matches attributes in no namespace, `Uri` matches
+/// attributes whose namespace URI equals it (resolving `xmlns` declarations on the element and
+/// ancestors within one shared [`MAX_ATTR_NAMESPACE_STEPS`] budget; an exhausted lookup matches
+/// nothing), `Any` (`*|`) matches attributes that have a namespace (a prefixed, XLink or script
+/// namespace), and `None` matches only attributes in no namespace (a bare `xmlns` on a non-HTML
+/// element is in the XMLNS namespace). Local names are compared ASCII case-insensitively.
+pub(crate) fn attribute_value<'a>(
+    doc: &'a Document,
+    node: NodeId,
+    name: &str,
+    ns: &NsConstraint,
+) -> Option<&'a str> {
+    let data = doc.element(node)?;
+    // One budget for the whole lookup: every attribute examined and every ancestor attribute
+    // scanned while resolving a prefix spends from it, so total work is bounded.
+    let mut steps = MAX_ATTR_NAMESPACE_STEPS;
+    for a in &data.attrs {
+        if steps == 0 {
+            return None;
+        }
+        steps -= 1;
+        if !a.name.eq_ignore_ascii_case(name) {
+            continue;
+        }
+        let uri = attribute_namespace_uri_in(doc, node, data, a, |cost| {
+            if steps < cost {
+                steps = 0;
+                false
+            } else {
+                steps -= cost;
+                true
+            }
+        })
+        .ok()?;
+        let matches = match ns {
+            NsConstraint::None => uri.is_none(),
+            NsConstraint::Any => uri.is_some(),
+            NsConstraint::Uri(want) => uri == Some(want.as_ref()),
+        };
+        if matches {
+            return Some(a.value.as_str());
+        }
+    }
+    None
+}
+
 /// The local name of an element. An inert XML element keeps its qualified name (with its
 /// prefix) in `name`; selectors match the local part after the single colon.
 pub(crate) fn element_local_name(data: &ElementData) -> &str {
@@ -4093,57 +4206,13 @@ impl<'a> ElementInfo<'a> {
         }
         Ok(None)
     }
-    /// The namespace URI of `a`; `None` when the attribute is in no namespace. An explicit
-    /// namespace from script (`setAttributeNS`) wins; otherwise `xmlns` on a non-HTML element
-    /// is the XMLNS namespace, `xlink` on HTML, SVG and MathML elements is the XLink
-    /// namespace, and any other prefix resolves from `xmlns` declarations on the element and
-    /// its ancestors, spending one unit of the ancestor budget per element visited (`Err` when
-    /// the budget runs out). An unprefixed attribute is in no namespace: the default
-    /// namespace never applies to attributes.
+    /// The namespace URI of `a`; see [`attribute_namespace_uri_in`].
     fn attribute_namespace_uri(
         &self,
         a: &'a Attribute,
         m: &Meter<'_>,
     ) -> Result<Option<&'a str>, ()> {
-        if let Some(uri) = &a.namespace {
-            return Ok(Some(&**uri));
-        }
-        match a.prefix.as_deref() {
-            None if a.name == "xmlns" && self.data.namespace != lode_dom::Namespace::Html => {
-                Ok(Some(XMLNS_NS))
-            }
-            None => Ok(None),
-            Some("xlink") if self.data.namespace != lode_dom::Namespace::Xml => Ok(Some(XLINK_NS)),
-            Some(prefix) => self.xml_prefix_uri(prefix, m),
-        }
-    }
-
-    /// The namespace URI bound to `prefix` by the nearest `xmlns:prefix` declaration on the
-    /// element or an ancestor; `xml` and `xmlns` are fixed. An empty declaration means no
-    /// namespace. Spends one unit of the ancestor budget per element visited.
-    fn xml_prefix_uri(&self, prefix: &str, m: &Meter<'_>) -> Result<Option<&'a str>, ()> {
-        if prefix == "xml" {
-            return Ok(Some(XML_NS));
-        }
-        if prefix == "xmlns" {
-            return Ok(Some(XMLNS_NS));
-        }
-        let mut cur = Some(self.node);
-        while let Some(id) = cur {
-            if !m.spend() {
-                return Err(());
-            }
-            let Some(data) = self.doc.element(id) else {
-                break;
-            };
-            for a in &data.attrs {
-                if a.prefix.as_deref() == Some("xmlns") && a.name == prefix {
-                    return Ok((!a.value.is_empty()).then_some(a.value.as_str()));
-                }
-            }
-            cur = self.doc.node(id).parent();
-        }
-        Ok(None)
+        attribute_namespace_uri_in(self.doc, self.node, self.data, a, |_| m.spend())
     }
     pub(crate) fn id(&self) -> Option<&'a str> {
         if self.light { self.data.id() } else { self.id }

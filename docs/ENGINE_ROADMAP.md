@@ -660,8 +660,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   parentheses drops the rule. Evaluated once at parse time; nests with `@media`.
   `font-tech()` and `font-format()` share the font loader's checks for OpenType features,
   variations, COLR v0, palettes and supported formats.
-- Typed attribute syntax accepts space and comma lists, URL-free images, transform functions
-  and transform lists. Substituted values still carry URL taint.
+- Typed `attr()` accepts space and comma lists, `<url>` (`url` token or `url(<string>)` without
+  modifiers, up to `MAX_URL_LEN`), URL-free images, transform functions and transform lists,
+  and namespaced attribute names (`ns|attr`, `*|attr`, `|attr`) resolved at parse time through
+  the stylesheet's `@namespace` map (`*|` matches namespaced attributes only; an undeclared
+  prefix makes the attribute missing).
+  Substituted values still carry URL taint, including values typed as `<url>`.
 - `@page` parsing stores selectors, size, margins, rotation, bleed, marks and margin boxes.
   Limits per sheet are 256 rules, with 256 selectors and 64 boxes per rule. These descriptors
   have no effect on screen styles. There is no print renderer.

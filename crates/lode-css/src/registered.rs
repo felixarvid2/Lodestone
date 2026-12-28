@@ -415,7 +415,7 @@ fn url_tokens(u: &str) -> Vec<Token> {
 
 /// A `<url>` component: the unquoted `url(a.png)` token, or `url(` with one string and `)`.
 /// URL modifiers are not supported and make the component invalid (CSS Values 4 §4.5.1).
-fn url_value(c: &[Token]) -> Option<&str> {
+pub(crate) fn url_value(c: &[Token]) -> Option<&str> {
     match c {
         [Token::Url(u)] => Some(u.as_str()),
         [Token::Function(name), Token::String(u), Token::RParen]

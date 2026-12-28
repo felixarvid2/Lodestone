@@ -122,7 +122,13 @@ fn property(tokens: &[Token], ends: &[usize], chars: &[char]) -> Option<Vec<Prop
         "size" | "bleed" | "marks" | "page-orientation"
     ) {
         // Use the print metadata parser's grammar and importance handling.
-        let rule = super::parse(&[], tokens, None, &mut Vec::new())?;
+        let rule = super::parse(
+            &[],
+            tokens,
+            None,
+            &crate::selector::Namespaces::default(),
+            &mut Vec::new(),
+        )?;
         let important = match key.as_str() {
             "size" => {
                 rule.size.as_ref()?;

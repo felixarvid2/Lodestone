@@ -118,7 +118,7 @@ fn invalid_content_values_drop_the_declaration() {
         "counters(n, 5)",
         "counters(n, '.', default)",
         "attr()",
-        "attr(ns|title)",
+        "attr(ns||title)",
         "open-quotes",
         "'a' none",
         "none 'a'",

@@ -1782,6 +1782,16 @@ the 128-request budget per document and `find_in_page`'s separate record bound (
 denied), and `beforeunload` where a denied permission allows departure and only an allowed
 `Cancel` keeps the document.
 
+**Namespaced `attr()` names and `<url>` type (2026-12-28).** `crates/lode-css/src/attr.rs`
+unit tests cover namespaced header grammar (declared, wildcard, null, undeclared and malformed
+prefixes, case sensitivity), the `<url>` type with its forms, modifiers, length cap, `+`/`#`
+lists and hostile inputs. `crates/lode-css/tests/attr.rs` checks namespace resolution through
+`@namespace` for HTML and inert XML attributes, explicit script namespaces, XLink, null and
+wildcard forms, undeclared prefixes falling back, `@supports`, and that `<url>` values are
+tainted while fallback URLs and lengths are not. `crates/lodestone/tests/attr_pixels.rs`
+checks a namespaced attribute reading a foreign HTML attribute and a tainted `<url>` value in
+a rendered page.
+
 ## Commands
 
 ```sh

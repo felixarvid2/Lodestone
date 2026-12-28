@@ -42,6 +42,13 @@ Last updated: 2026-12-28
   queries, `@scope`, `:has()` and `:nth-child(of S)`; default namespace does not apply to the
   subject compound of `:not()`/`:is()`/`:where()`, and attribute namespaces resolve from
   `xmlns` declarations under the matcher budget.
+- Typed `attr()` (CSS Values 5 §8.7) takes namespaced attribute names (`ns|attr`, `*|attr`,
+  `|attr`) resolved through the stylesheet's `@namespace` map (`*|` matches namespaced
+  attributes only), with an undeclared prefix making the attribute missing, and a `<url>`
+  syntax component (`type(<url>)`, `type(<url>+)`,
+  `type(<url>#)`) accepting a url token or `url(<string>)` without modifiers under the URL
+  length cap; as for every `attr()` value, the result stays tainted, so using it as or in a
+  `<url>` is invalid at computed-value time.
 - List boxes (`<select multiple>` or `size > 1`) style `option` and `optgroup` rows with the
   author's CSS (background, colour, font, padding and the other box properties), show each
   shown `optgroup`'s `label` as a non-selectable row above its options (inheriting the group's
@@ -364,7 +371,7 @@ and highlighting does not change it.
   `::first-letter`, `::first-line`, `::placeholder`, `::details-content` and `::file-selector-button`
   (the last accepting user action pseudo-classes after it) are supported).
   `@import layer()`,
-  `env()` and `attr()` outside `content` are not supported. `display: grid-lanes | inline-grid-lanes`,
+  `env()` and `attr()` work outside `content` (other substitution functions are not supported). `display: grid-lanes | inline-grid-lanes`,
   `grid-lanes-direction` and `fit-tolerance` parse and compute; column and row lanes are laid out (placement in the
   lowest lane run within the `fit-tolerance`, `dense` packing into a skipped space with `grid-auto-flow`,
   stacking, `track-reverse`, `fill-reverse`, `align-content`, `justify-items` / `justify-self` in the
