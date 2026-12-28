@@ -184,8 +184,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `mixed` for characters without an upright orientation) or upright per character (`upright`,
   and `mixed` for upright characters using a small Unicode Vertical_Orientation table); glyphs
   advance by horizontal advances and upright glyphs are centred in the column;
-  `text-combine-upright: all` sets a run horizontally inside one em of the column (see the
-  `text-combine-upright` entry). A horizontal
+  `text-combine-upright: all` sets a run (including across inline element boundaries)
+  horizontally inside one em of the column (see the `text-combine-upright` entry). A horizontal
   box inside a vertical one (the reverse orthogonal flow) is laid out in a horizontal copy of
   its subtree in its own axes, with the vertical parent's block content size (or the viewport
   width when indefinite) as the available inline size for `auto` and percentage `width`, and
@@ -1042,8 +1042,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   justification opportunities each value gives.
 - `text-combine-upright`: **Implemented** (inherited). `none | all | digits [2-4]?`; in
   vertical writing modes `all` draws a shaped run horizontally inside a one-em cell of the
-  column, scaled down when wider than one em; `digits` combines ASCII digit runs from two to the given maximum (default two). Runs longer
-  than 256 bytes stay uncombined. `text-autospace` (normal, auto, no-autospace and ideograph-alpha or ideograph-numeric or both) and
+  column, scaled down when wider than one em; contiguous runs across zero-width inline element
+  boundaries share one cell (pieces keep their fonts, colours and decorations; box spacing,
+  `vertical-align`, bidi level changes, a different used font size and bidi boundaries split
+  the cell), and a combined cell never breaks at a
+  soft wrap; `digits` combines ASCII digit runs from two to the given maximum (default two),
+  including across inline element boundaries. Runs longer than 256 bytes stay uncombined;
+  horizontal writing modes (including a horizontal inline-block in vertical text) are
+  unaffected; forced line breaks split a run. `text-autospace` (normal, auto, no-autospace and ideograph-alpha or ideograph-numeric or both) and
   `text-spacing-trim` (`normal | space-all | space-first | trim-start | trim-both | trim-all |
   punctuation`) use 1/8 em between ideographs/kana/Hangul and letters or digits, and
   half-advance trimming of blank halves between adjacent fullwidth punctuation, at line starts

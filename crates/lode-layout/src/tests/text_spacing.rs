@@ -517,3 +517,319 @@ fn text_spacing_trim_allow_end_handles_long_lines_and_punctuation_runs() {
         assert!(width <= 12.0 + 1e-3, "{width}");
     }
 }
+
+/// One fragment of the cross-boundary helper: `(width, combined scale, glyph count, origin y)`.
+type BoundaryFragment = (f32, Option<f32>, usize, f32);
+
+/// A vertical block of 16px text holding an outer `all` span with pieces `"1"`, a nested span
+/// `"2"` (also `all`, or `digits` as given), and `"3"`. Returns the line's total width and
+/// fragments.
+fn boundary_fragments(
+    outer: TextCombineUpright,
+    inner: TextCombineUpright,
+) -> (f32, Vec<BoundaryFragment>) {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        block_with(|s| {
+            s.writing_mode = WritingMode::VerticalRl;
+            s.width = LPA::Px(120.0);
+            s.height = LPA::Px(200.0);
+            s.font_size = 16.0;
+        }),
+    );
+    let style = |combine| {
+        inline_with(|s| {
+            s.writing_mode = WritingMode::VerticalRl;
+            s.font_size = 16.0;
+            s.text_combine_upright = combine;
+        })
+    };
+    let outer_el = d.el(c, "span", style(outer));
+    d.text(outer_el, "1");
+    let inner_el = d.el(outer_el, "span", style(inner));
+    d.text(inner_el, "2");
+    d.text(outer_el, "3");
+    let t = d.layout();
+    let b = get(&t, c);
+    let line = &b.lines[0];
+    let total: f32 = line.fragments.iter().map(|f| f.width).sum();
+    let fragments = line
+        .fragments
+        .iter()
+        .map(|f| {
+            (
+                f.width,
+                f.vertical.as_ref().and_then(|v| v.combined),
+                f.glyphs.len(),
+                f.origin.y,
+            )
+        })
+        .collect();
+    (total, fragments)
+}
+
+#[test]
+fn text_combine_upright_combines_across_inline_element_boundaries() {
+    let (total, fragments) = boundary_fragments(TextCombineUpright::All, TextCombineUpright::All);
+    // "123" is 24px raw at 8px a digit, compressed into one 16px em cell.
+    assert!(approx(total, 16.0), "{total}");
+    assert_eq!(fragments.len(), 3);
+    for (width, combined, glyphs, y) in &fragments {
+        assert_eq!(*combined, Some(16.0 / 24.0));
+        assert_eq!(*glyphs, 1);
+        assert!(approx(*y, fragments[0].3), "{y}");
+        assert!(
+            *width == 0.0 || approx(*width, 16.0),
+            "the last piece advances the cell: {fragments:?}"
+        );
+    }
+    assert!(fragments.iter().filter(|f| f.0 != 0.0).count() == 1);
+    // The same declaration on one span produces the same one-em cell.
+    let (plain, plain_combined, plain_glyphs) = run_vertical("123", TextCombineUpright::All);
+    assert!(approx(plain, total));
+    assert_eq!(plain_combined, Some(16.0 / 24.0));
+    assert_eq!(plain_glyphs, 3);
+}
+
+#[test]
+fn text_combine_upright_digits_combines_across_inline_element_boundaries() {
+    let (total, fragments) =
+        boundary_fragments(TextCombineUpright::Digits3, TextCombineUpright::Digits3);
+    assert!(approx(total, 16.0), "{total}");
+    assert_eq!(fragments.len(), 3);
+    for (_, combined, _, _) in &fragments {
+        assert_eq!(*combined, Some(16.0 / 24.0));
+    }
+    // A run of three digits exceeds `digits` (maximum two), so it stays uncombined.
+    let (total, fragments) =
+        boundary_fragments(TextCombineUpright::Digits, TextCombineUpright::Digits);
+    assert!(approx(total, 24.0), "{total}");
+    for (_, combined, _, _) in &fragments {
+        assert_eq!(*combined, None);
+    }
+}
+
+#[test]
+fn text_combine_upright_is_ignored_in_horizontal_writing_modes() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "p",
+        text_block(400.0, |s| {
+            s.font_size = 16.0;
+        }),
+    );
+    let span = d.el(
+        p,
+        "span",
+        inline_with(|s| {
+            s.font_size = 16.0;
+            s.text_combine_upright = TextCombineUpright::All;
+        }),
+    );
+    d.text(span, "123");
+    let t = d.layout();
+    let b = get(&t, p);
+    let line = &b.lines[0];
+    let total: f32 = line.fragments.iter().map(|f| f.width).sum();
+    // No vertical cell: the three characters keep their 24px advance and no combined scale.
+    assert!(approx(total, 24.0), "{total}");
+    assert!(line.fragments.iter().all(|f| f.vertical.is_none()));
+    // A horizontal box (an inline-block) inside a vertical paragraph likewise has no effect,
+    // while vertical text in the same paragraph still combines.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        block_with(|s| {
+            s.writing_mode = WritingMode::VerticalRl;
+            s.width = LPA::Px(120.0);
+            s.height = LPA::Px(200.0);
+            s.font_size = 16.0;
+        }),
+    );
+    d.text(c, "x");
+    let h = d.el(
+        c,
+        "span",
+        inline_with(|s| {
+            s.display = lode_css::Display::InlineBlock;
+            s.writing_mode = WritingMode::HorizontalTb;
+            s.font_size = 16.0;
+            s.text_combine_upright = TextCombineUpright::All;
+        }),
+    );
+    d.text(h, "123");
+    let t = d.layout();
+    let b = get(&t, c);
+    assert_eq!(b.lines[0].atomics.len(), 1);
+    let ib = &b.lines[0].atomics[0].layout;
+    let total: f32 = if ib.lines.is_empty() {
+        ib.dimensions.content.width
+    } else {
+        ib.lines[0].fragments.iter().map(|f| f.width).sum()
+    };
+    assert!(approx(total, 24.0), "horizontal inline-block text: {total}");
+    assert!(
+        ib.lines
+            .iter()
+            .flat_map(|l| &l.fragments)
+            .all(|f| f.vertical.is_none())
+    );
+}
+
+#[test]
+fn text_combine_upright_cap_applies_to_the_whole_cross_boundary_run() {
+    for (count, combined_width) in [(256usize, Some(16.0f32)), (257, None)] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            block_with(|s| {
+                s.writing_mode = WritingMode::VerticalRl;
+                s.width = LPA::Px(120.0);
+                s.height = LPA::Px(100_000.0);
+                s.font_size = 16.0;
+            }),
+        );
+        for _ in 0..count {
+            let span = d.el(
+                c,
+                "span",
+                inline_with(|s| {
+                    s.writing_mode = WritingMode::VerticalRl;
+                    s.font_size = 16.0;
+                    s.text_combine_upright = TextCombineUpright::All;
+                }),
+            );
+            d.text(span, "1");
+        }
+        let t = d.layout();
+        let b = get(&t, c);
+        let line = &b.lines[0];
+        let total: f32 = line.fragments.iter().map(|f| f.width).sum();
+        assert!(total.is_finite());
+        if let Some(expected) = combined_width {
+            assert!(approx(total, expected), "{count} bytes: {total}");
+            assert!(
+                line.fragments
+                    .iter()
+                    .all(|f| f.vertical.as_ref().is_some_and(|v| v.combined.is_some()))
+            );
+        } else {
+            // A longer run stays uncombined: 257 characters at 8px each.
+            assert!(approx(total, 257.0 * 8.0), "{count} bytes: {total}");
+            assert!(
+                line.fragments
+                    .iter()
+                    .all(|f| f.vertical.as_ref().is_some_and(|v| v.combined.is_none()))
+            );
+        }
+    }
+}
+
+#[test]
+fn text_combine_upright_does_not_cross_box_spacing_or_horizontal_text() {
+    // An inline box with padding takes space and interrupts the combined run: each piece
+    // beside it combines on its own.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        block_with(|s| {
+            s.writing_mode = WritingMode::VerticalRl;
+            s.width = LPA::Px(120.0);
+            s.height = LPA::Px(200.0);
+            s.font_size = 16.0;
+        }),
+    );
+    let outer = d.el(
+        c,
+        "span",
+        inline_with(|s| {
+            s.writing_mode = WritingMode::VerticalRl;
+            s.font_size = 16.0;
+            s.text_combine_upright = TextCombineUpright::All;
+        }),
+    );
+    d.text(outer, "1");
+    let padded = d.el(
+        outer,
+        "span",
+        inline_with(|s| {
+            s.writing_mode = WritingMode::VerticalRl;
+            s.font_size = 16.0;
+            s.text_combine_upright = TextCombineUpright::All;
+            s.padding.top = LP::Px(4.0);
+        }),
+    );
+    d.text(padded, "2");
+    d.text(outer, "3");
+    let t = d.layout();
+    let b = get(&t, c);
+    let total: f32 = b.lines[0].fragments.iter().map(|f| f.width).sum();
+    // Three separate em cells (16 each) plus the 4px padding on both sides of the middle span.
+    assert!(total >= 48.0, "{total}");
+    assert!(total.is_finite());
+    for f in &b.lines[0].fragments {
+        if let Some(v) = &f.vertical
+            && let Some(scale) = v.combined
+        {
+            // Each piece is a cell of its own, not compressed with its neighbours.
+            assert!(approx(scale, 1.0), "scale {scale}");
+        }
+    }
+}
+
+#[test]
+fn text_combine_upright_across_inline_boundaries_never_breaks_inside_the_cell() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    // The height is the inline size in vertical text: two 16px cells do not fit on one line.
+    let c = d.el(
+        body,
+        "div",
+        block_with(|s| {
+            s.writing_mode = WritingMode::VerticalRl;
+            s.width = LPA::Px(120.0);
+            s.height = LPA::Px(20.0);
+            s.font_size = 16.0;
+        }),
+    );
+    let style = |s: &mut ComputedStyle| {
+        s.writing_mode = WritingMode::VerticalRl;
+        s.font_size = 16.0;
+        s.text_combine_upright = TextCombineUpright::All;
+    };
+    d.text(c, "AA ");
+    let outer = d.el(c, "span", inline_with(style));
+    d.text(outer, "1");
+    let inner = d.el(outer, "span", inline_with(style));
+    d.text(inner, "2");
+    let t = d.layout();
+    let b = get(&t, c);
+    assert_eq!(b.lines.len(), 2);
+    let first: f32 = b.lines[0].fragments.iter().map(|f| f.width).sum();
+    let second: f32 = b.lines[1].fragments.iter().map(|f| f.width).sum();
+    assert!(approx(first, 16.0), "first line {first}");
+    assert!(approx(second, 16.0), "second line {second}");
+    let combined: Vec<_> = b.lines[1]
+        .fragments
+        .iter()
+        .filter(|f| f.vertical.as_ref().and_then(|v| v.combined).is_some())
+        .collect();
+    assert_eq!(combined.len(), 2, "both pieces on the same cell");
+    assert!(
+        combined
+            .iter()
+            .all(|f| approx(f.origin.y, combined[0].origin.y))
+    );
+    assert_eq!(b.lines[1].fragments.len(), 2);
+}

@@ -355,6 +355,10 @@ pub struct VerticalText {
     /// `text-combine-upright: all`: scale of a horizontally combined run drawn in one em of
     /// the vertical line, `None` for ordinary vertical text.
     pub combined: Option<f32>,
+    /// With `combined`, when the run is split over fragments with different styles across
+    /// inline element boundaries: this fragment's start offset in the run and the run's total
+    /// advance, both unscaled px. `None` for a run that is one fragment.
+    pub combined_span: Option<(f32, f32)>,
 }
 
 /// The highlight behind a selected option row in a list box: the default document selection

@@ -535,3 +535,63 @@ fn vertical_skip_ink_cuts_the_underline_around_the_glyph_ink() {
         );
     }
 }
+
+#[test]
+fn text_combine_upright_combines_across_inline_element_boundaries_when_painted() {
+    let page = |inner: &str| {
+        format!(
+            "<!DOCTYPE html><style>{BASE} p{{writing-mode:vertical-rl;width:48px;height:160px}}\
+             span{{text-combine-upright:all}}</style><p>{inner}</p>"
+        )
+    };
+    let single = render(&page("<span>123</span>"));
+    for markup in [
+        "<span>1<span>2</span>3</span>",
+        "<span>1</span><span>2</span><span>3</span>",
+    ] {
+        let split = render(&page(markup));
+        assert_eq!(
+            split.rgba, single.rgba,
+            "digits across inline element boundaries do not paint as one composition: {markup}"
+        );
+    }
+    let nested = render(&page("<span>1<span>2</span>3</span>"));
+    let b = ink_box(&nested, (0, 0, 240, 240)).expect("ink");
+    let (w, h) = (b.2 - b.0 + 1, b.3 - b.1 + 1);
+    assert!(w > h, "combined ink {b:?} is not horizontal");
+    assert!(
+        w <= 34 && h <= 34,
+        "combined ink {b:?} is wider than one em"
+    );
+}
+
+#[test]
+fn text_combine_upright_has_no_effect_in_horizontal_writing_modes() {
+    let page = |combine: &str| {
+        format!(
+            "<!DOCTYPE html><style>{BASE} p{{writing-mode:horizontal-tb}}\
+             span{{text-combine-upright:{combine}}}</style><p><span>12</span></p>"
+        )
+    };
+    let all = render(&page("all"));
+    let none = render(&page("none"));
+    assert_eq!(
+        all.rgba, none.rgba,
+        "text-combine-upright changed horizontal writing-mode text"
+    );
+    // A horizontal (orthogonal) inline-block inside a vertical paragraph inherits the property
+    // but its own writing mode is horizontal, so it does not combine either.
+    let orth = |combine: &str| {
+        format!(
+            "<!DOCTYPE html><style>{BASE} p{{writing-mode:vertical-rl;width:48px;height:160px}}\
+             span{{display:inline-block;writing-mode:horizontal-tb;\
+             text-combine-upright:{combine}}}</style><p><span>12</span></p>"
+        )
+    };
+    let all = render(&orth("all"));
+    let none = render(&orth("none"));
+    assert_eq!(
+        all.rgba, none.rgba,
+        "text-combine-upright changed a horizontal inline-block's text"
+    );
+}

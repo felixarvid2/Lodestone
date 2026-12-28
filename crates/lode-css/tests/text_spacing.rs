@@ -285,3 +285,36 @@ fn normal_is_an_explicit_keyword_that_resets_inherited_line_end_values() {
         TextSpacingTrim::Normal
     );
 }
+
+#[test]
+fn text_combine_upright_computes_in_both_writing_modes() {
+    // CSS Writing Modes 4 §9.1: the property applies to inline boxes and text and inherits;
+    // whether it has an effect depends on the writing mode at used-value time, so its computed
+    // value is the same in horizontal and vertical writing modes.
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    for mode in ["horizontal-tb", "vertical-rl", "vertical-lr"] {
+        let block = el(
+            &mut d,
+            body,
+            "div",
+            &[(
+                "style",
+                &format!("writing-mode: {mode}; text-combine-upright: all")[..],
+            )],
+        );
+        let span = el(&mut d, block, "span", &[]);
+        let st = compute_styles(&d, &[]);
+        for n in [block, span] {
+            let s = st.get(n).unwrap();
+            assert_eq!(s.text_combine_upright, TextCombineUpright::All, "{mode}");
+            assert_eq!(
+                computed_property_value(s, "text-combine-upright", None).as_deref(),
+                Some("all"),
+                "{mode}"
+            );
+        }
+    }
+}

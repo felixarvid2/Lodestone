@@ -828,8 +828,13 @@ In place or being built:
   glyph run per fragment, so the work and the display list are bounded by the fragment's glyph
   count and that cap. The mark is shaped once per fragment.
 - `text-combine-upright`: one combined run is at most `MAX_COMBINED_UPRIGHT_BYTES` (256) bytes
-  of text; a longer run is left uncombined, so the scale factor stays finite and non-zero and
-  the painted transform stays bounded. The pass is linear in the run's glyphs. `text-autospace`
+  of text, including a run that spans inline element boundaries; a longer run is left uncombined,
+  so the scale factor stays finite and non-zero and the painted transform stays bounded. The
+  combinable ranges of a paragraph are computed in one pass over its runs, marks (already in
+  offset order) and styles; grouping the shaped pieces of a segment scans its pieces once,
+  looks up each piece's range by binary search and applies a second pass per cell, and
+  painting each cell is linear in its glyphs. Combined cells are atomic for soft line breaking
+  (each of the paragraph's cuts is checked once against the sorted combined ranges). `text-autospace`
   and `text-spacing-trim` make one linear pass over the shaped run's glyphs (bounded by the
   layout text caps and the vertical `MAX_VERTICAL_TEXT` budget of 100 000 bytes); `trim-all`
   trims every fullwidth punctuation glyph, and the other values change at most one advance per
