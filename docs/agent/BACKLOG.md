@@ -6434,12 +6434,20 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   values and answer `@supports`; layout baseline behaviour is unchanged. Tests in
   `lode-css/tests/css.rs`, `lode-css/tests/svg.rs`, `lode-layout/src/tests.rs` and
   `lodestone/tests/baseline_aliases.rs`; README, roadmap and feature note updated.
-- [ ] `@scope` nested inside style rules
+- [x] `@scope` nested inside style rules
   Allow `@scope` blocks inside style rules as CSS Nesting requires: parse them with CSS Nesting's
   parent-relative scoping semantics, flatten them under the existing nesting, scope and selector
   caps, keep specificity, proximity and CSSOM serialization correct, and drop an invalid nested
   prelude without affecting sibling rules. Tests in `lode-css` and `lodestone`; update docs and
   the feature note.
+  Done: `crates/lode-css/src/parser.rs` parses `@scope` inside style rule bodies as a nested
+  scoping frame: its `<scope-start>` is relative to the nearest ancestor style rule (`&` refers
+  to that rule's elements, its implicit prefix is `& `), its block contents become scoped rules
+  and scoped declarations (`:where(:scope)`, zero specificity), and `&` in scoped rules,
+  `<scope-end>` and nested scope starts behaves as `:where(:scope)`; nesting/scope/selector caps
+  and diagnostics apply, and an invalid nested prelude drops only its block. CSSOM accepts
+  nested `@scope` in style rules with style-relative prelude validation (`scope_parts_in_style`).
+  Tests in `lode-css/tests/scope.rs`, `lodestone/tests/scope.rs` and `lode-js/tests/platform25.rs`.
 - [ ] `@container` `scroll-state(scrolled)` query
   Implement the `scroll-state(scrolled)` condition alongside the existing stuck, snapped and
   scrollable queries, with its physical and logical forms, boolean and `none` values, bounded

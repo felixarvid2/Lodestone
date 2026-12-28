@@ -133,7 +133,7 @@ installFeatures=>(function (P, share, split, adopt, linkText, pageParts,property
         if(r===null)throw new Exception("QuotaExceededError","Stylesheet limit exceeded");
         return r;
     }
-    const nestedAt={__proto__:null,media:1,supports:1,container:1,layer:1,"starting-style":1};
+    const nestedAt={__proto__:null,media:1,supports:1,container:1,layer:1,"starting-style":1,scope:1};
     function buildNestedRule(kind,head,body,s,parent,depth,strict,ns){
         if(kind===""){
             if(body===null){if(strict)fail("SyntaxError");return array();}
@@ -769,9 +769,14 @@ installFeatures=>(function (P, share, split, adopt, linkText, pageParts,property
                 if(!info.descriptors){if(strict)fail("SyntaxError");continue}
             }
             if(Class===CSSScopeRule){
-                let nested=false;
-                for(let p=parent;p!==null;p=state(p).parent)if(state(p).kind===CSSScopeRule){nested=true;break;}
-                info.scope=body===null?null:scopeParts(P.trim(P.cut(head,6)),nested,out.ns);
+                let nested=false, styleNested=false;
+                for(let p=parent;p!==null;p=state(p).parent){
+                    const k=state(p).kind;
+                    if(k===CSSStyleRule){styleNested=true;break;}
+                    if(k===CSSScopeRule){nested=true;break;}
+                }
+                const kind=nested?1:(styleNested?2:0);
+                info.scope=body===null?null:scopeParts(P.trim(P.cut(head,6)),kind,out.ns);
                 if(!info.scope){if(strict)fail("SyntaxError");continue}
             }
             const rule=make(Class,info);

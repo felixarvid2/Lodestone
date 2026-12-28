@@ -447,7 +447,9 @@ In place or being built:
     budget above.
   - `@scope`: nesting shares the 16-level cap and is also capped at 8 `@scope` levels; 64 blocks
     per stylesheet (later ones dropped with a diagnostic) and 256 tracked per style computation
-    (rules of the others never match). Per element and scope at most 8 scoping roots are
+    (rules of the others never match). `@scope` nested inside a style rule uses the same caps;
+    its `<scope-start>` `&` expansion counts against the CSS Nesting compound budget and its
+    scoped declarations count against the selectors-per-sheet cap. Per element and scope at most 8 scoping roots are
     remembered (the farthest are forgotten); sibling combinators relative to a root carry roots
     at the sibling's own depth to the next element sibling with the hop count increased by one
     (saturating), sharing the same 8-root cap and never adding memory per sibling or depth.

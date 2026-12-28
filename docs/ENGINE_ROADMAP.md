@@ -679,11 +679,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `unicode-bidi`. Leading named layer statements order subsequent imports. Imports accept
   `layer`, `layer(name)` and `supports()`. Capped at 1024 layers and at 131072 history entries
   looked at per element's rollbacks (see `SECURITY_MODEL.md`).
-- `@scope` (CSS Cascade 6 §2.5): **Implemented** (partial: no `&`). `@scope [(<scope-start>)] [to
+- `@scope` (CSS Cascade 6 §2.5): **Implemented**. `@scope [(<scope-start>)] [to
   (<scope-end>)] { rules }` with selector lists in both preludes (no pseudo-elements), the
   prelude-less form (scoping root = parent element of the `<style>` element, or the document
   element for a sheet without an owner node), `:scope` (a pseudo-class `(0,1,0)`; outside
-  `@scope` it matches the document element). Style rules inside match the root and its
+  `@scope` it matches the document element), and `&` behaving like `:where(:scope)` (specificity
+  zero, matching the scoping root) in scoped rules, `<scope-end>` and nested `<scope-start>`.
+  `@scope` nests inside style rules (CSS Nesting 1 §3.3.1): its `<scope-start>` is relative to
+  the nearest ancestor style rule (`&` refers to that rule's elements), its block contents are
+  scoped rules and scoped declarations, and the CSSOM exposes it among the parent style rule's
+  `cssRules`. Direct declarations in a top-level `@scope` are not supported yet. Style rules inside match the root and its
   descendants minus the limit elements (and their subtrees; a root inside a limit starts a new
   scope); selectors without `:scope` get an implicit `:scope ` descendant combinator (specificity
   zero, so the root itself only matches through `:scope`), and a leading `>`, `+` or `~` is
@@ -718,14 +723,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   there and dropped with a diagnostic. An invalid nested selector drops only that nested rule.
   Caps: 16 levels (shared with `@media`), `&` expansion limited to 512 compounds and 8 levels
   of `:is()` per selector and 262144 added compounds per sheet (see `SECURITY_MODEL.md`).
-  `@starting-style` nests too (its declarations apply to the parent selector in starting
-  styles only). In the CSSOM `CSSStyleRule` is a `CSSGroupingRule`: declarations before the
-  first nested rule are its `style`, later declaration runs and nested rules are its `cssRules`
-  (declarations after nested rules, and all declarations directly in a nested group rule, are
-  `CSSNestedDeclarations` rules with `style` and `cssText`). Nested selectors serialize
-  absolutized (`> .a` becomes `& > .a`), `insertRule` accepts nested rules and declaration
-  runs, and the 16-level, 32768-rule and 2 MiB limits apply. Not supported: `@scope` inside
-  style rules.
+  `@starting-style` and `@scope` nest too (their declarations apply to the parent selector in
+  starting styles only, or as scoped declarations for `@scope`). In the CSSOM `CSSStyleRule` is
+  a `CSSGroupingRule`: declarations before the first nested rule are its `style`, later
+  declaration runs and nested rules are its `cssRules` (declarations after nested rules, and all
+  declarations directly in a nested group rule, are `CSSNestedDeclarations` rules with `style`
+  and `cssText`). Nested selectors serialize absolutized (`> .a` becomes `& > .a`),
+  `insertRule` accepts nested rules and declaration runs (including nested `@scope`), and the
+  16-level, 32768-rule and 2 MiB limits apply.
 - `contain-intrinsic-size`, `contain-intrinsic-width`, `contain-intrinsic-height` and the logical
   `contain-intrinsic-inline-size` / `-block-size` (CSS Sizing 4 §5.1): **Implemented**. Grammar
   `auto? [none | <length>]` (non-negative length or `calc()`, no percentage); the shorthand takes
