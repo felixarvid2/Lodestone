@@ -2184,7 +2184,8 @@ impl BaselineSource {
 /// `dominant-baseline` (CSS Inline Layout 3 §4.1; inherited): the baseline type used to align
 /// the box's contents (its text and inline-level child boxes). `auto` is `alphabetic` in
 /// horizontal writing modes and in vertical writing modes with `text-orientation: sideways`, and
-/// `central` in vertical writing modes otherwise.
+/// `central` in vertical writing modes otherwise. The legacy SVG 1.1 keywords `text-before-edge`
+/// and `text-after-edge` are aliases for `text-top` and `text-bottom` and serialize canonically.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum DominantBaseline {
     #[default]
@@ -2217,7 +2218,8 @@ impl DominantBaseline {
 
 /// `alignment-baseline` (CSS Inline Layout 3 §4.2.2; not inherited): the baseline of the box
 /// that is aligned with the corresponding baseline of its parent. `baseline` uses the dominant
-/// baseline choice of the parent.
+/// baseline choice of the parent. The legacy SVG 1.1 keywords `text-before-edge` and
+/// `text-after-edge` are aliases for `text-top` and `text-bottom` and serialize canonically.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum AlignmentBaseline {
     #[default]

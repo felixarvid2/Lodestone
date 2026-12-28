@@ -6422,12 +6422,18 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   `element()`, `paint()`, `src()`) are documented as not part of `<image>`; tests in
   `registered.rs`, `lode-css/tests/property_rule.rs` and `lodestone/tests/register_property.rs`;
   roadmap, security model and feature note updated.
-- [ ] Legacy SVG baseline aliases `text-before-edge` and `text-after-edge`
+- [x] Legacy SVG baseline aliases `text-before-edge` and `text-after-edge`
   Accept the legacy SVG `text-before-edge` and `text-after-edge` values in `alignment-baseline`
   and `dominant-baseline` (CSS Inline Layout 3 and SVG 1.1 compatibility), map them like the
   existing SVG presentation-attribute aliases, serialize canonical computed values, and keep the
   layout baseline behaviour. Tests in `lode-css`, `lode-layout` and `lodestone`; update docs and
   the feature note.
+  Done: `alignment-baseline` and `dominant-baseline` accept `text-before-edge` (alias of
+  `text-top`) and `text-after-edge` (alias of `text-bottom`) case-insensitively, including in
+  `var()` and SVG presentation attributes, serialize canonical `text-top`/`text-bottom` computed
+  values and answer `@supports`; layout baseline behaviour is unchanged. Tests in
+  `lode-css/tests/css.rs`, `lode-css/tests/svg.rs`, `lode-layout/src/tests.rs` and
+  `lodestone/tests/baseline_aliases.rs`; README, roadmap and feature note updated.
 - [ ] `@scope` nested inside style rules
   Allow `@scope` blocks inside style rules as CSS Nesting requires: parse them with CSS Nesting's
   parent-relative scoping semantics, flatten them under the existing nesting, scope and selector
