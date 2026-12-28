@@ -6577,8 +6577,8 @@ counts other failing pages that match the same area, not all of which need have 
   cases pass) and 3 more in the sample.
 - [ ] Serialize specified `calc()` values in the canonical order
   CSS Values 4 §10.13: a specified math function serializes simplified, with the number, the
-  percentage and then the dimensions in alphabetical order (`calc(10px + 1vmin + 10%)` is `calc(10% + 10px
-  + 1vmin)`), nested `calc()` flattened (`calc(20px + calc(80px))` is `calc(100px)`), and
+  percentage and then the dimensions in alphabetical order (`calc(10px + 1vmin + 10%)` is `calc(10% + 10px + 1vmin)`),
+  nested `calc()` flattened (`calc(20px + calc(80px))` is `calc(100px)`), and
   arguments of `min()`, `max()` and `clamp()` without an inner `calc()` (`min(180px, -24px +
   80vw)`). Today the text is kept as written. The rule belongs in one place that every property uses
   (`fold.rs`); keep its depth and size caps. Failing pages: `css/css-values/calc-nesting.html` (1 of
