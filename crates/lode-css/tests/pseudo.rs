@@ -119,7 +119,6 @@ fn invalid_content_values_drop_the_declaration() {
         "counters(n, '.', default)",
         "attr()",
         "attr(ns|title)",
-        "linear-gradient(red, blue)",
         "open-quotes",
         "'a' none",
         "none 'a'",
@@ -297,6 +296,39 @@ fn supports_selector_accepts_the_pseudo_elements() {
 }
 
 #[test]
+fn target_text_is_a_highlight_pseudo_element() {
+    let (mut d, body) = skeleton();
+    let p = el(&mut d, body, "p", &[("class", "x")]);
+    let child = el(&mut d, p, "span", &[]);
+    let s = author(
+        "::target-text { color: red; background-color: #00ff00; \
+         text-decoration: underline blue; text-shadow: 1px 1px black; width: 99px } \
+         .x::target-text { background-color: blue }",
+    );
+    let st = compute_styles(&d, &[&s]);
+    let mark = st.target_text_style(p).expect("target-text style");
+    assert_eq!(mark.background, Some(Color::rgb(0, 0, 255)));
+    assert_eq!(mark.color, Some(Color::rgb(255, 0, 0)));
+    assert!(mark.decoration.is_some());
+    assert!(mark.shadows.is_some());
+    assert_eq!(st.get(p).unwrap().width, LengthPercentageAuto::Auto);
+    assert_eq!(st.get(p).unwrap().color, Color::rgb(0, 0, 0));
+    let child_mark = st.target_text_style(child).expect("universal target-text");
+    assert_eq!(child_mark.background, Some(Color::rgb(0, 255, 0)));
+    // Only the double-colon form is valid, and a target-text rule selects no box of its own.
+    let s = author(
+        "p:target-text { color: red } p::target-text b { color: red } p::target-text { color: lime }",
+    );
+    assert_eq!(s.rule_count(), 1);
+    assert_eq!(s.diagnostics().len(), 2, "{:?}", s.diagnostics());
+    // `@supports selector()` knows the pseudo-element.
+    let (mut d, body) = skeleton();
+    let p = el(&mut d, body, "p", &[]);
+    let s = author("@supports selector(::target-text) { p { width: 4px } }");
+    assert_eq!(compute_styles(&d, &[&s]).get(p).unwrap().width, px(4.0));
+}
+
+#[test]
 fn placeholder_applies_to_text_fields_and_textareas() {
     let (mut d, body) = skeleton();
     let text = el(&mut d, body, "input", &[("placeholder", "Name")]);
@@ -398,6 +430,123 @@ fn content_mixes_images_and_text_and_takes_an_alternative_text() {
         "url(a.png), url(b.png)",
     ] {
         assert_eq!(content(invalid), None, "{invalid}");
+    }
+}
+
+#[test]
+fn content_gradients_are_computed_gradient_images() {
+    let (mut d, body) = skeleton();
+    let p = el(&mut d, body, "p", &[]);
+    let gradient = |value: &str| {
+        let css = format!("p{{font-size:10px;color:#123456}}p::before{{content:{value}}}");
+        let st = only(&d, &css);
+        let before = st.pseudo(p, PseudoElement::Before)?;
+        match before.content.as_deref() {
+            Some([ContentItem::Gradient(g)]) => Some(g.clone()),
+            _ => None,
+        }
+    };
+    let g = gradient("linear-gradient(to right, currentcolor 1em, blue 50%)").unwrap();
+    assert_eq!(g.kind, GradientKind::Linear(GradientDirection::Angle(90.0)));
+    assert_eq!(
+        g.items[0],
+        GradientItem::Stop {
+            color: Color::rgb(0x12, 0x34, 0x56),
+            position: Some(GradientPosition::Px(10.0)),
+        }
+    );
+    assert_eq!(
+        g.items[1],
+        GradientItem::Stop {
+            color: Color::rgb(0, 0, 255),
+            position: Some(GradientPosition::Percent(50.0)),
+        }
+    );
+    for value in [
+        "radial-gradient(circle, red, blue)",
+        "conic-gradient(red, blue)",
+        "repeating-linear-gradient(red, blue 10px)",
+        "repeating-radial-gradient(circle, red, blue)",
+        "repeating-conic-gradient(red, blue)",
+    ] {
+        assert!(gradient(value).is_some(), "{value}");
+    }
+    // The computed value serializes like a background gradient.
+    let st = only(
+        &d,
+        "p::before{content:linear-gradient(to right,red,blue 50%)}",
+    );
+    assert_eq!(
+        computed_property_value(
+            st.pseudo(p, PseudoElement::Before).unwrap(),
+            "content",
+            None
+        )
+        .as_deref(),
+        Some("linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255) 50%)")
+    );
+    // Mixed with text and images; the alternative text after `/` is dropped.
+    let st = only(
+        &d,
+        "p::before{content:'a' linear-gradient(red, blue) url(x.png) / 'alt'}",
+    );
+    let items = st
+        .pseudo(p, PseudoElement::Before)
+        .unwrap()
+        .content
+        .clone()
+        .unwrap();
+    assert_eq!(items.len(), 3);
+    assert!(matches!(items[1], ContentItem::Gradient(_)));
+    // An invalid gradient invalidates the declaration, and gradients are not alternative text.
+    for bad in [
+        "linear-gradient(red)",
+        "linear-gradient(red, blue) 1",
+        "linear-gradient(red, blue) / linear-gradient(blue, red)",
+    ] {
+        let css = format!("p::before{{content:'ok';content:{bad}}}");
+        assert_eq!(
+            content_of(&css, PseudoElement::Before).as_deref(),
+            Some("ok"),
+            "{bad}"
+        );
+    }
+    // Stops keep the gradient parser's cap.
+    let stops: Vec<&str> = vec!["red"; MAX_GRADIENT_STOPS + 1];
+    let many = format!("linear-gradient({})", stops.join(","));
+    let css = format!("p::before{{content:'ok';content:{many}}}");
+    assert_eq!(
+        content_of(&css, PseudoElement::Before).as_deref(),
+        Some("ok")
+    );
+    let stops: Vec<&str> = vec!["red"; MAX_GRADIENT_STOPS];
+    let most = format!("linear-gradient({})", stops.join(","));
+    let css = format!("p::before{{content:{most}}}");
+    let st = only(&d, &css);
+    assert!(
+        st.pseudo(p, PseudoElement::Before)
+            .and_then(|s| s.content.clone())
+            .is_some()
+    );
+    // `light-dark()` resolves against the used colour scheme like a background gradient.
+    let st = only(
+        &d,
+        "p{color-scheme:dark}p::before{content:linear-gradient(light-dark(red, blue), green)}",
+    );
+    match st
+        .pseudo(p, PseudoElement::Before)
+        .unwrap()
+        .content
+        .as_deref()
+    {
+        Some([ContentItem::Gradient(g)]) => assert_eq!(
+            g.items[0],
+            GradientItem::Stop {
+                color: Color::rgb(0, 0, 255),
+                position: None,
+            }
+        ),
+        _ => panic!("not a gradient"),
     }
 }
 

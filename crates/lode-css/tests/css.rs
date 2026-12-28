@@ -9998,6 +9998,9 @@ fn alignment_baseline_parses_computes_and_is_not_inherited() {
         ("mathematical", AB::Mathematical),
         ("hanging", AB::Hanging),
         ("text-top", AB::TextTop),
+        ("text-before-edge", AB::TextTop),
+        ("text-after-edge", AB::TextBottom),
+        ("TEXT-BEFORE-EDGE", AB::TextTop),
         ("TEXT-TOP", AB::TextTop),
         ("Middle", AB::Middle),
     ] {
@@ -10015,6 +10018,10 @@ fn alignment_baseline_parses_computes_and_is_not_inherited() {
         one("--b: central; alignment-baseline: var(--b)").alignment_baseline,
         AB::Central
     );
+    assert_eq!(
+        one("--b: text-after-edge; alignment-baseline: var(--b)").alignment_baseline,
+        AB::TextBottom
+    );
     for bad in [
         "",
         "auto",
@@ -10023,8 +10030,8 @@ fn alignment_baseline_parses_computes_and_is_not_inherited() {
         "top",
         "center",
         "bottom",
-        "text-before-edge",
-        "text-after-edge",
+        "before-edge",
+        "after-edge",
         "baseline text-bottom",
         "middle central",
         "1",
@@ -10083,6 +10090,25 @@ fn alignment_baseline_parses_computes_and_is_not_inherited() {
         .as_deref(),
         Some("central")
     );
+    // The legacy SVG 1.1 aliases serialize as their CSS keywords.
+    assert_eq!(
+        computed_property_value(
+            &one("alignment-baseline: text-before-edge"),
+            "alignment-baseline",
+            None
+        )
+        .as_deref(),
+        Some("text-top")
+    );
+    assert_eq!(
+        computed_property_value(
+            &one("alignment-baseline: text-after-edge"),
+            "alignment-baseline",
+            None
+        )
+        .as_deref(),
+        Some("text-bottom")
+    );
     assert_eq!(
         computed_property_value(&one("color: red"), "alignment-baseline", None).as_deref(),
         Some("baseline")
@@ -10108,6 +10134,9 @@ fn dominant_baseline_parses_computes_and_is_inherited() {
         ("mathematical", DB::Mathematical),
         ("hanging", DB::Hanging),
         ("text-top", DB::TextTop),
+        ("text-before-edge", DB::TextTop),
+        ("text-after-edge", DB::TextBottom),
+        ("TEXT-AFTER-EDGE", DB::TextBottom),
         ("TEXT-TOP", DB::TextTop),
         ("Auto", DB::Auto),
     ] {
@@ -10125,6 +10154,10 @@ fn dominant_baseline_parses_computes_and_is_inherited() {
         one("--b: hanging; dominant-baseline: var(--b)").dominant_baseline,
         DB::Hanging
     );
+    assert_eq!(
+        one("--b: text-before-edge; dominant-baseline: var(--b)").dominant_baseline,
+        DB::TextTop
+    );
     for bad in [
         "",
         "baseline",
@@ -10133,8 +10166,8 @@ fn dominant_baseline_parses_computes_and_is_inherited() {
         "top",
         "center",
         "bottom",
-        "text-before-edge",
-        "text-after-edge",
+        "before-edge",
+        "after-edge",
         "alphabetic, ideographic",
         "middle central",
         "1",
@@ -10193,6 +10226,25 @@ fn dominant_baseline_parses_computes_and_is_inherited() {
         .as_deref(),
         Some("hanging")
     );
+    // The legacy SVG 1.1 aliases serialize as their CSS keywords.
+    assert_eq!(
+        computed_property_value(
+            &one("dominant-baseline: text-before-edge"),
+            "dominant-baseline",
+            None
+        )
+        .as_deref(),
+        Some("text-top")
+    );
+    assert_eq!(
+        computed_property_value(
+            &one("dominant-baseline: text-after-edge"),
+            "dominant-baseline",
+            None
+        )
+        .as_deref(),
+        Some("text-bottom")
+    );
     assert_eq!(
         computed_property_value(&one("color: red"), "dominant-baseline", None).as_deref(),
         Some("auto")
@@ -10216,13 +10268,16 @@ fn alignment_and_dominant_baseline_are_reported_by_supports() {
     assert!(red("(alignment-baseline: text-bottom)"));
     assert!(red("(alignment-baseline: hanging)"));
     assert!(red("(alignment-baseline: text-top)"));
+    assert!(red("(alignment-baseline: text-before-edge)"));
+    assert!(red("(alignment-baseline: text-after-edge)"));
     assert!(!red("(alignment-baseline: auto)"));
     assert!(!red("(alignment-baseline: top)"));
-    assert!(!red("(alignment-baseline: text-before-edge)"));
     assert!(red("(dominant-baseline: auto)"));
     assert!(red("(dominant-baseline: alphabetic)"));
     assert!(red("(dominant-baseline: central)"));
     assert!(red("(dominant-baseline: text-top)"));
+    assert!(red("(dominant-baseline: text-before-edge)"));
+    assert!(red("(dominant-baseline: text-after-edge)"));
     assert!(!red("(dominant-baseline: baseline)"));
     assert!(!red("(dominant-baseline: normal)"));
 }

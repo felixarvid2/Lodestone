@@ -5,9 +5,23 @@
 //! recurse on the native stack).
 
 use lodestone::{
-    AllowAll, Destination, Engine, EngineConfig, Frame, InputEvent, Key, Modifiers, PointerButton,
-    Url, View, ViewConfig, ViewEvent,
+    AllowAll, Destination, EmbedderDelegate, Engine, EngineConfig, Frame, InputEvent, Key,
+    Modifiers, PointerButton, Url, View, ViewConfig, ViewEvent,
 };
+
+/// A delegate that allows every navigation and permission request, for tests with a host
+/// permission handler; the handler still decides each request's detailed answer.
+struct Permissions;
+
+impl EmbedderDelegate for Permissions {
+    fn permission_request(
+        &self,
+        _origin: &str,
+        _request: &lodestone::WebRequest,
+    ) -> lodestone::PermissionDecision {
+        lodestone::PermissionDecision::Allow
+    }
+}
 
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
@@ -1882,7 +1896,7 @@ fn permission_host_requires_real_input_and_fullscreen_is_a_layer() {
                 scale_factor: 1.,
             },
             lodestone::ViewServices {
-                delegate: Box::new(AllowAll),
+                delegate: Box::new(Permissions),
                 fetcher: Some(mock),
                 policy: None,
             },
@@ -2573,7 +2587,7 @@ fn hosted_page(
             scale_factor: 1.,
         },
         lodestone::ViewServices {
-            delegate: Box::new(AllowAll),
+            delegate: Box::new(Permissions),
             fetcher: Some(mock),
             policy: None,
         },

@@ -550,15 +550,37 @@ fn scope_parts(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
     if s.len() > MAX_TEXT {
         return Err(quota(ctx));
     }
-    let nested = args.get(1).is_some_and(JsValue::to_boolean);
+    let mode = match args.get(1) {
+        Some(v) if v.is_boolean() => {
+            if v.to_boolean() {
+                1
+            } else {
+                0
+            }
+        }
+        Some(v) => v.as_number().map_or(0, |n| n as i32),
+        None => 0,
+    };
     let source = s.to_std_string_lossy();
-    let parts = match args.get(2).and_then(JsValue::as_object) {
-        Some(o) => o
+    let parts = match (args.get(2).and_then(JsValue::as_object), mode) {
+        (Some(o), 2) => o
             .downcast_ref::<NamespaceTable>()
             .ok_or_else(illegal)?
             .0
-            .scope_parts(&source, nested),
-        None => lode_css::scope_parts(&source, nested),
+            .scope_parts_in_style(&source),
+        (Some(o), 1) => o
+            .downcast_ref::<NamespaceTable>()
+            .ok_or_else(illegal)?
+            .0
+            .scope_parts(&source, true),
+        (Some(o), _) => o
+            .downcast_ref::<NamespaceTable>()
+            .ok_or_else(illegal)?
+            .0
+            .scope_parts(&source, false),
+        (None, 2) => lode_css::scope_parts_in_style(&source),
+        (None, 1) => lode_css::scope_parts(&source, true),
+        (None, _) => lode_css::scope_parts(&source, false),
     };
     let Some((start, end)) = parts else {
         return Ok(JsValue::null());

@@ -263,11 +263,10 @@ fn invalid_rules_register_nothing() {
         // Does not match the syntax.
         "@property --w { syntax: '<length>'; inherits: true; initial-value: red }",
         // Unsupported syntax strings are rejected, not ignored.
-        "@property --w { syntax: '<string>'; inherits: true; initial-value: 'a' }",
+        "@property --w { syntax: '<foo>'; inherits: true; initial-value: 5px }",
         "@property --w { syntax: 'auto auto'; inherits: true; initial-value: auto }",
         "@property --w { syntax: 'inherit | auto'; inherits: true; initial-value: auto }",
         "@property --w { syntax: 'auto |'; inherits: true; initial-value: auto }",
-        "@property --w { syntax: '<transform-list>'; inherits: true; initial-value: none }",
         "@property --w { syntax: <length>; inherits: true; initial-value: 5px }",
         "@property --w { syntax: '<length>'; inherits: yes; initial-value: 5px }",
     ];
@@ -454,6 +453,96 @@ fn keyword_list_syntax_components() {
         value("none | <length>#", "none", "none").as_deref(),
         Some("none")
     );
+}
+
+#[test]
+fn string_time_and_resolution_syntax_components() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let p = el(&mut d, body, "p", &[]);
+    let run = |css: &str, name: &str| {
+        let s = parse_stylesheet(css, Origin::Author);
+        let styled = compute_styles(&d, &[&s]);
+        styled.custom_property(p, name)
+    };
+    let s_rule = reg("--s", "<string>", true, "\"init\"");
+    let t_rule = reg("--t", "<time>", true, "1s");
+    let r_rule = reg("--r", "<resolution>", true, "2x");
+    let css = format!(
+        "{s_rule}{t_rule}{r_rule} p {{ --s: 'a b'; --t: 500ms; --r: 96dpi; \
+         transition-duration: var(--t) }}"
+    );
+    assert_eq!(run(&css, "--s").as_deref(), Some("\"a b\""));
+    assert_eq!(run(&css, "--t").as_deref(), Some("0.5s"));
+    assert_eq!(run(&css, "--r").as_deref(), Some("1dppx"));
+    let s = parse_stylesheet(&css, Origin::Author);
+    let styled = compute_styles(&d, &[&s]);
+    assert_eq!(
+        computed_property_text(styled.get(p).unwrap(), "transition-duration").as_deref(),
+        Some("0.5s")
+    );
+    // Values that do not match fall back to the initial value.
+    let css = format!("{s_rule}{t_rule}{r_rule} p {{ --s: oops; --t: 1deg; --r: 2px }}");
+    assert_eq!(run(&css, "--s").as_deref(), Some("\"init\""));
+    assert_eq!(run(&css, "--t").as_deref(), Some("1s"));
+    assert_eq!(run(&css, "--r").as_deref(), Some("2dppx"));
+    // Math functions compute to canonical tokens.
+    let css =
+        format!("{s_rule}{t_rule}{r_rule} p {{ --t: calc(1s + 250ms); --r: min(2x, 96dpi) }}");
+    assert_eq!(run(&css, "--t").as_deref(), Some("1.25s"));
+    assert_eq!(run(&css, "--r").as_deref(), Some("1dppx"));
+    // Lists of strings.
+    let css = format!(
+        "{} p {{ --l: 'a' 'b' }}",
+        reg("--l", "<string>+", true, "\"x\"")
+    );
+    assert_eq!(run(&css, "--l").as_deref(), Some("\"a\" \"b\""));
+    // Errors are rejected in rules and in script registrations.
+    for src in [
+        "@property --a { syntax: '<string>'; inherits: true; initial-value: x }",
+        "@property --a { syntax: '<time>'; inherits: true; initial-value: 1em }",
+        "@property --a { syntax: '<time>'; inherits: true; initial-value: calc(1s + 1em) }",
+        "@property --a { syntax: '<resolution>'; inherits: true; initial-value: 0x }",
+        "@property --a { syntax: '<resolution>'; inherits: true; initial-value: 2px }",
+    ] {
+        assert_eq!(
+            parse_stylesheet(src, Origin::Author).property_rule_count(),
+            0,
+            "{src}"
+        );
+    }
+    for (syntax, initial) in [
+        ("<string>", Some("x")),
+        ("<time>", Some("1em")),
+        ("<time>", Some("calc(1s + 1em)")),
+        ("<resolution>", Some("0x")),
+        ("<resolution>", Some("2px")),
+    ] {
+        assert_eq!(
+            register_property("--a", syntax, true, initial),
+            Err(RegistrationError::InitialValue),
+            "{syntax} {initial:?}"
+        );
+    }
+    for (syntax, initial, computed) in [
+        ("<string>", "\"hello\"", "\"hello\""),
+        ("<time>", "500ms", "0.5s"),
+        ("<resolution>", "96dpi", "1dppx"),
+        ("<time>+", "1s 500ms", "1s 0.5s"),
+        ("<resolution>#", "1x, 2x", "1dppx,2dppx"),
+    ] {
+        let r = register_property("--a", syntax, true, Some(initial)).unwrap();
+        assert_eq!(r.syntax, syntax);
+        assert!(r.initial_value.is_some());
+        let css = format!("{} p {{ --got: var(--a) }}", r.source);
+        assert_eq!(
+            run(&css, "--got").as_deref(),
+            Some(computed),
+            "{syntax} {initial}"
+        );
+    }
 }
 
 /// The widths and font sizes are Chromium's (archive.org sizes its menu this way).
@@ -675,7 +764,7 @@ fn register_property_reports_each_invalid_descriptor() {
             "{name:?}"
         );
     }
-    for syntax in ["", "<url>", "<length", "<length> |", "auto auto", "\"x\""] {
+    for syntax in ["", "<foo>", "<length", "<length> |", "auto auto", "\"x\""] {
         assert_eq!(
             register_property("--w", syntax, true, Some("1px")),
             Err(RegistrationError::Syntax),
@@ -684,7 +773,7 @@ fn register_property_reports_each_invalid_descriptor() {
     }
     // Syntax and name are still validated without an initial value.
     assert_eq!(
-        register_property("--w", "<url>", true, None),
+        register_property("--w", "<foo>", true, None),
         Err(RegistrationError::Syntax)
     );
     assert_eq!(
@@ -1023,4 +1112,566 @@ fn register_property_accepts_math_functions() {
             "{syn} {init}"
         );
     }
+}
+
+// ---- `@property` `<url>` syntax component ----
+
+fn url_document() -> (Document, NodeId) {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let p = el(&mut d, body, "p", &[]);
+    (d, p)
+}
+
+fn computed_url(
+    doc: &Document,
+    p: NodeId,
+    css: &str,
+    base: Option<&url::Url>,
+    name: &str,
+) -> Option<String> {
+    let sheet = parse_stylesheet_with_base(css, Origin::Author, &[], base);
+    compute_styles(doc, &[&sheet]).custom_property(p, name)
+}
+
+#[test]
+fn url_syntax_component() {
+    let (d, p) = url_document();
+    let base = url::Url::parse("https://x.test/css/style.css").unwrap();
+    let b = Some(&base);
+
+    // The initial value is a computed absolute URL, serialized as a quoted url().
+    let rule = reg("--u", "<url>", false, "url(pic.png)");
+    let css = format!("{rule} p {{ width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--u").as_deref(),
+        Some(r#"url("https://x.test/css/pic.png")"#)
+    );
+    // Without a base the URL stays as written, still canonicalized.
+    assert_eq!(
+        computed_url(&d, p, &css, None, "--u").as_deref(),
+        Some(r#"url("pic.png")"#)
+    );
+
+    // A declared value resolves against the sheet's base too.
+    let css = format!("{rule} p {{ --u: url(../img/a.png); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--u").as_deref(),
+        Some(r#"url("https://x.test/img/a.png")"#)
+    );
+    let css = format!(r#"{rule} p {{ --u: url("https://cdn.test/x.png"); width: 1px }}"#);
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--u").as_deref(),
+        Some(r#"url("https://cdn.test/x.png")"#)
+    );
+    // A quoted URL with a space is percent-encoded by resolution and serialized quoted.
+    let css = format!(r#"{rule} p {{ --u: url("https://cdn.test/a b.png"); width: 1px }}"#);
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--u").as_deref(),
+        Some(r#"url("https://cdn.test/a%20b.png")"#)
+    );
+
+    // var() substitution: an unregistered URL and another registered one are both typed.
+    let css = format!("{rule} p {{ --a: url(../a.png); --u: var(--a); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--u").as_deref(),
+        Some(r#"url("https://x.test/a.png")"#)
+    );
+    let reg_a = reg("--a", "<url>", true, "url(a.png)");
+    let css = format!("{rule} {reg_a} p {{ --u: var(--a); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--u").as_deref(),
+        Some(r#"url("https://x.test/css/a.png")"#)
+    );
+    // The computed canonical URL tokens substitute into another property's longhand.
+    let css = format!("{rule} p {{ background-image: var(--u); width: 1px }}");
+    let sheet = parse_stylesheet_with_base(&css, Origin::Author, &[], b);
+    let styled = compute_styles(&d, &[&sheet]);
+    assert_eq!(
+        styled
+            .get(p)
+            .unwrap()
+            .background_urls
+            .iter()
+            .map(|u| u.as_deref().map(str::to_string))
+            .collect::<Vec<_>>(),
+        vec![Some("https://x.test/css/pic.png".to_string())]
+    );
+    // A substituted value that is not a URL is invalid at computed-value time.
+    let css = format!("{rule} p {{ --a: 10px; --u: var(--a); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--u").as_deref(),
+        Some(r#"url("https://x.test/css/pic.png")"#)
+    );
+
+    // Invalid values (bad URL, modifiers, another type) are invalid at computed-value time and
+    // behave as `unset`: the initial value for inherits:false, the parent's for inherits:true.
+    for bad in [
+        "red",
+        "10px",
+        "url(a b)",
+        "url(\"a\" cross-origin)",
+        "\"a.png\"",
+        "linear-gradient(red, blue)",
+    ] {
+        let css = format!("{rule} p {{ --u: {bad}; width: 1px }}");
+        assert_eq!(
+            computed_url(&d, p, &css, b, "--u").as_deref(),
+            Some(r#"url("https://x.test/css/pic.png")"#),
+            "{bad}"
+        );
+    }
+    let inheriting = reg("--u", "<url>", true, "url(init.png)");
+    let css =
+        format!("{inheriting} div {{ --u: url(parent.png) }} p {{ --u: url(a b); width: 1px }}");
+    let (d2, p2) = {
+        let mut d2 = Document::new();
+        let root = d2.root();
+        let html = el(&mut d2, root, "html", &[]);
+        let body = el(&mut d2, html, "body", &[]);
+        let div = el(&mut d2, body, "div", &[]);
+        let p = el(&mut d2, div, "p", &[]);
+        (d2, p)
+    };
+    assert_eq!(
+        computed_url(&d2, p2, &css, b, "--u").as_deref(),
+        Some(r#"url("https://x.test/css/parent.png")"#)
+    );
+
+    // Alternatives and lists.
+    let alt = reg("--u", "none | <url>", false, "none");
+    let css = format!("{alt} p {{ --u: url(a.png); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--u").as_deref(),
+        Some(r#"url("https://x.test/css/a.png")"#)
+    );
+    let css = format!("{alt} p {{ --u: NONE; width: 1px }}");
+    assert_eq!(computed_url(&d, p, &css, b, "--u").as_deref(), Some("none"));
+    let space = reg("--u", "<url>+", false, "url(a.png)");
+    let css = format!("{space} p {{ --u: url(b.png) url(c.png); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--u").as_deref(),
+        Some(r#"url("https://x.test/css/b.png") url("https://x.test/css/c.png")"#)
+    );
+    let comma = reg("--u", "<url>#", false, "url(a.png)");
+    let css = format!("{comma} p {{ --u: url(b.png), url(c.png); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--u").as_deref(),
+        Some(r#"url("https://x.test/css/b.png"),url("https://x.test/css/c.png")"#)
+    );
+    // A comma list with the wrong separator is invalid.
+    let css = format!("{comma} p {{ --u: url(b.png) url(c.png); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--u").as_deref(),
+        Some(r#"url("https://x.test/css/a.png")"#)
+    );
+
+    // The rule source of registerProperty() composes and round-trips with relative URLs,
+    // resolved when the rule is parsed with the document base.
+    let r = register_property("--u", "<url>", true, Some("url(a.png)")).unwrap();
+    assert_eq!(r.syntax, "<url>");
+    assert_eq!(
+        computed_url(&d, p, &r.source, b, "--u").as_deref(),
+        Some(r#"url("https://x.test/css/a.png")"#)
+    );
+    assert_eq!(
+        register_property("--u", "<url>", true, Some("none")),
+        Err(RegistrationError::InitialValue)
+    );
+    let r = register_property("--u", "<url>+", true, None).unwrap();
+    assert_eq!(r.initial_value, None);
+    assert_eq!(r.syntax, "<url>+");
+}
+
+#[test]
+fn url_syntax_taint_is_invalid_at_computed_value_time() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let p = el(&mut d, body, "p", &[("data-u", "url(evil.png)")]);
+    let base = url::Url::parse("https://x.test/").unwrap();
+    let rule = reg("--u", "<url>", false, "url(init.png)");
+    // A tainted attribute that produces a url token makes the declaration invalid at
+    // computed-value time.
+    let css = format!("{rule} p {{ --u: attr(data-u type(*)); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, Some(&base), "--u").as_deref(),
+        Some(r#"url("https://x.test/init.png")"#)
+    );
+    // Taint follows through registered and unregistered custom properties.
+    let css = format!("{rule} p {{ --s: attr(data-u type(*)); --u: var(--s); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, Some(&base), "--u").as_deref(),
+        Some(r#"url("https://x.test/init.png")"#)
+    );
+}
+
+#[test]
+fn transform_syntax_components() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let p = el(&mut d, body, "p", &[]);
+    let run = |css: &str, name: &str| {
+        let s = parse_stylesheet(css, Origin::Author);
+        let styled = compute_styles(&d, &[&s]);
+        styled.custom_property(p, name)
+    };
+    let t_rule = reg(
+        "--t",
+        "<transform-list>",
+        true,
+        "translate(1in, 10%) rotate(0.5turn)",
+    );
+    let f_rule = reg("--f", "<transform-function>", true, "scaleX(2)");
+    // Initial values compute to canonical transform functions.
+    assert_eq!(
+        run(&t_rule, "--t").as_deref(),
+        Some("translate(96px, 10%) rotate(180deg)")
+    );
+    assert_eq!(run(&f_rule, "--f").as_deref(), Some("scale(2, 1)"));
+    // Declared relative lengths resolve against the element.
+    let css = format!(
+        "{t_rule}{f_rule} p {{ font-size: 10px; \
+         --t: translate(1em, 2px) rotate(90deg); --f: scaleX(3) }}"
+    );
+    assert_eq!(
+        run(&css, "--t").as_deref(),
+        Some("translate(10px, 2px) rotate(90deg)")
+    );
+    assert_eq!(run(&css, "--f").as_deref(), Some("scale(3, 1)"));
+    // A value that does not match falls back to the initial value.
+    let css = format!("{t_rule}{f_rule} p {{ --t: none; --f: scaleX(2) scaleY(3) }}");
+    assert_eq!(
+        run(&css, "--t").as_deref(),
+        Some("translate(96px, 10%) rotate(180deg)")
+    );
+    assert_eq!(run(&css, "--f").as_deref(), Some("scale(2, 1)"));
+    // A registered transform list feeds the transform property through var().
+    let css = format!(
+        "{t_rule} p {{ font-size: 10px; --t: translate(1em, 2px) rotate(90deg); \
+         transform: var(--t) }}"
+    );
+    let s = parse_stylesheet(&css, Origin::Author);
+    let styled = compute_styles(&d, &[&s]);
+    assert_eq!(
+        styled.get(p).unwrap().transform,
+        vec![
+            TransformFunction::Translate(LengthPercentage::Px(10.0), LengthPercentage::Px(2.0)),
+            TransformFunction::Rotate(90.0),
+        ]
+    );
+    // `none` is a literal keyword alternative, not part of either component.
+    let none_rule = reg("--n", "none | <transform-list>", true, "none");
+    let css = format!("{none_rule} p {{ --n: none }}");
+    assert_eq!(run(&css, "--n").as_deref(), Some("none"));
+    let css = format!("{none_rule} p {{ --n: translateX(1px) }}");
+    assert_eq!(run(&css, "--n").as_deref(), Some("translate(1px, 0px)"));
+    // Multipliers.
+    let plus = reg("--p", "<transform-function>+", true, "scale(2)");
+    let css = format!("{plus} p {{ --p: scale(2) rotate(90deg) }}");
+    assert_eq!(
+        run(&css, "--p").as_deref(),
+        Some("scale(2, 2) rotate(90deg)")
+    );
+    let hash = reg("--h", "<transform-function>#", true, "scale(2)");
+    let css = format!("{hash} p {{ --h: scale(2), rotate(90deg) }}");
+    assert_eq!(
+        run(&css, "--h").as_deref(),
+        Some("scale(2, 2),rotate(90deg)")
+    );
+    // Invalid rules: relative initial lengths, `none`, multiple functions in a single
+    // function component, malformed functions.
+    for src in [
+        "@property --a { syntax: '<transform-function>'; inherits: true; initial-value: translate(1em) }",
+        "@property --a { syntax: '<transform-list>'; inherits: true; initial-value: none }",
+        "@property --a { syntax: '<transform-function>'; inherits: true; initial-value: scale(2) rotate(1deg) }",
+        "@property --a { syntax: '<transform-list>'; inherits: true; initial-value: translate(1px, 2px, 3px) }",
+        "@property --a { syntax: '<transform-list>'; inherits: true; initial-value: bogus(1) }",
+    ] {
+        assert_eq!(
+            parse_stylesheet(src, Origin::Author).property_rule_count(),
+            0,
+            "{src}"
+        );
+    }
+    // CSS.registerProperty() canonical syntax strings and source round-trip.
+    for (syntax, initial, computed) in [
+        (
+            "<transform-function>",
+            "translateX(10px)",
+            "translate(10px, 0px)",
+        ),
+        (
+            "<transform-list>",
+            "translate(1in) rotate(0.25turn)",
+            "translate(96px, 0px) rotate(90deg)",
+        ),
+    ] {
+        let r = register_property("--a", syntax, true, Some(initial)).unwrap();
+        assert_eq!(r.syntax, syntax);
+        let css = format!("{} p {{ --got: var(--a) }}", r.source);
+        assert_eq!(run(&css, "--got").as_deref(), Some(computed));
+    }
+    assert_eq!(
+        register_property("--a", "<transform-function>", true, Some("translate(1em)")),
+        Err(RegistrationError::InitialValue)
+    );
+    assert_eq!(
+        register_property("--a", "<transform-list>", true, Some("none")),
+        Err(RegistrationError::InitialValue)
+    );
+    assert_eq!(
+        register_property(
+            "--a",
+            "<transform-list>",
+            true,
+            Some("scale(2) rotate(1deg)")
+        )
+        .unwrap()
+        .syntax,
+        "<transform-list>"
+    );
+}
+
+#[test]
+fn image_syntax_component() {
+    let (d, p) = url_document();
+    let base = url::Url::parse("https://x.test/css/style.css").unwrap();
+    let b = Some(&base);
+    let rule = reg(
+        "--i",
+        "<image>",
+        false,
+        "linear-gradient(to right, red, blue)",
+    );
+    // The initial gradient computes canonically.
+    let css = format!("{rule} p {{ width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--i").as_deref(),
+        Some("linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255))")
+    );
+    // ... and feeds another image property through var().
+    let css = format!("{rule} p {{ background-image: var(--i); width: 1px }}");
+    let sheet = parse_stylesheet_with_base(&css, Origin::Author, &[], b);
+    let styled = compute_styles(&d, &[&sheet]);
+    let style = styled.get(p).unwrap();
+    assert_eq!(style.background_image.len(), 1);
+    assert_eq!(
+        computed_property_value(style, "background-image", None).as_deref(),
+        Some("linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255))")
+    );
+
+    // Declared lengths resolve against the element; percentages and currentcolor stay.
+    let css = format!(
+        "{rule} p {{ font-size: 10px; \
+         --i: radial-gradient(circle closest-side at 1em 20px, currentcolor, blue 50%) }}"
+    );
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--i").as_deref(),
+        Some("radial-gradient(circle closest-side at 10px 20px, currentcolor, rgb(0, 0, 255) 50%)")
+    );
+
+    // A url() image resolves against the sheet base and keeps the quoted canonical form.
+    let css = format!("{rule} p {{ --i: url(../img/a.png); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--i").as_deref(),
+        Some(r#"url("https://x.test/img/a.png")"#)
+    );
+    let css =
+        format!("{rule} p {{ --i: url(../img/a.png); background-image: var(--i); width: 1px }}");
+    let sheet = parse_stylesheet_with_base(&css, Origin::Author, &[], b);
+    let styled = compute_styles(&d, &[&sheet]);
+    assert_eq!(
+        styled
+            .get(p)
+            .unwrap()
+            .background_urls
+            .iter()
+            .map(|u| u.as_deref().map(str::to_string))
+            .collect::<Vec<_>>(),
+        vec![Some("https://x.test/img/a.png".to_string())]
+    );
+
+    // image-set(): sheet-relative URLs (quoted and bare strings) resolve against the base,
+    // resolutions are normalized to dppx and the value feeds an image property.
+    let css =
+        format!(r#"{rule} p {{ --i: image-set("pic.png" 2x, url(b.png) 96dpi); width: 1px }}"#);
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--i").as_deref(),
+        Some(
+            r#"image-set(url("https://x.test/css/pic.png") 2x, url("https://x.test/css/b.png") 1x)"#
+        )
+    );
+    let css = format!(
+        "{rule} p {{ --i: image-set(\"pic.png\" 2x, url(b.png) 96dpi); \
+         background-image: var(--i); width: 1px }}"
+    );
+    let sheet = parse_stylesheet_with_base(&css, Origin::Author, &[], b);
+    let styled = compute_styles(&d, &[&sheet]);
+    let style = styled.get(p).unwrap();
+    assert_eq!(
+        style.background_sets[0].as_ref().map(|s| s.options.len()),
+        Some(2)
+    );
+    assert_eq!(
+        style.background_urls[0].as_deref(),
+        Some("https://x.test/css/b.png"),
+        "the 1x candidate is chosen at device pixel ratio 1"
+    );
+
+    // `none` is a literal keyword alternative, not part of <image>; multipliers work.
+    let none_rule = reg("--n", "none | <image>", false, "none");
+    let css = format!("{none_rule} p {{ --n: none }}");
+    assert_eq!(computed_url(&d, p, &css, b, "--n").as_deref(), Some("none"));
+    let css = format!("{none_rule} p {{ --n: linear-gradient(red, blue) }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--n").as_deref(),
+        Some("linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))")
+    );
+    let hash = reg("--h", "<image>#", false, "url(a.png)");
+    let css = format!("{hash} p {{ --h: url(b.png), linear-gradient(red, blue) }}");
+    assert_eq!(
+        computed_url(&d, p, &css, None, "--h").as_deref(),
+        Some(r#"url("b.png"),linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))"#)
+    );
+    // A value that does not match falls back to the initial value.
+    let css = format!("{rule} p {{ --i: none }}");
+    assert_eq!(
+        computed_url(&d, p, &css, b, "--i").as_deref(),
+        Some("linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255))")
+    );
+
+    // Invalid rules and values: relative initial lengths, none, unsupported image functions,
+    // over the gradient-stop and image-set-option caps.
+    let many_stops = format!("linear-gradient({})", vec!["red"; 257].join(", "));
+    let many_options = format!(
+        "image-set({})",
+        (0..65)
+            .map(|i| format!("url(a{i}.png) 1x"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    for src in [
+        "@property --a { syntax: '<image>'; inherits: true; initial-value: linear-gradient(red 1em, blue) }".to_string(),
+        "@property --a { syntax: '<image>'; inherits: true; initial-value: none }".to_string(),
+        "@property --a { syntax: '<image>'; inherits: true; initial-value: image(url(a.png)) }".to_string(),
+        "@property --a { syntax: '<image>'; inherits: true; initial-value: cross-fade(url(a), url(b), 50%) }".to_string(),
+        format!("@property --a {{ syntax: '<image>'; inherits: true; initial-value: {many_stops} }}"),
+        format!("@property --a {{ syntax: '<image>'; inherits: true; initial-value: {many_options} }}"),
+    ] {
+        assert_eq!(
+            parse_stylesheet(&src, Origin::Author).property_rule_count(),
+            0,
+            "{src}"
+        );
+    }
+
+    // CSS.registerProperty() canonical syntax strings and source round-trip with a base.
+    for (syntax, initial, computed) in [
+        (
+            "<image>",
+            "linear-gradient(red, blue)",
+            "linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))",
+        ),
+        (
+            "<image>",
+            "url(a.png)",
+            r#"url("https://x.test/css/a.png")"#,
+        ),
+        (
+            "<image>",
+            r#"image-set("a.png" 2x)"#,
+            r#"image-set(url("https://x.test/css/a.png") 2x)"#,
+        ),
+    ] {
+        let r = register_property("--a", syntax, true, Some(initial)).unwrap();
+        assert_eq!(r.syntax, syntax);
+        let css = format!("{} p {{ --got: var(--a) }}", r.source);
+        assert_eq!(
+            computed_url(&d, p, &css, b, "--got").as_deref(),
+            Some(computed)
+        );
+    }
+    assert_eq!(
+        register_property("--a", "<image>", true, Some("none")),
+        Err(RegistrationError::InitialValue)
+    );
+    assert_eq!(
+        register_property(
+            "--a",
+            "<image>",
+            true,
+            Some("linear-gradient(red 1em, blue)")
+        ),
+        Err(RegistrationError::InitialValue)
+    );
+    assert_eq!(
+        register_property("--a", "<image>", true, Some("paint(x)")),
+        Err(RegistrationError::InitialValue)
+    );
+}
+
+#[test]
+fn image_syntax_taint_is_invalid_at_computed_value_time() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let p = el(
+        &mut d,
+        body,
+        "p",
+        &[
+            ("data-u", "url(evil.png)"),
+            ("data-g", "linear-gradient(red, blue)"),
+        ],
+    );
+    let base = url::Url::parse("https://x.test/").unwrap();
+    let rule = reg("--i", "<image>", false, "url(init.png)");
+    // A tainted attribute that produces a url token makes the declaration invalid at
+    // computed-value time.
+    let css = format!("{rule} p {{ --i: attr(data-u type(*)); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, Some(&base), "--i").as_deref(),
+        Some(r#"url("https://x.test/init.png")"#)
+    );
+    // Taint follows through registered and unregistered custom properties.
+    let css = format!("{rule} p {{ --s: attr(data-u type(*)); --i: var(--s); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, Some(&base), "--i").as_deref(),
+        Some(r#"url("https://x.test/init.png")"#)
+    );
+    // A tainted URL inside image-set() is invalid too.
+    let p_json = el(
+        &mut d,
+        body,
+        "p",
+        &[("data-s", "image-set(url(evil.png) 1x)")],
+    );
+    let css = format!("{rule} p[data-s] {{ --i: attr(data-s type(*)); width: 1px }}");
+    assert_eq!(
+        compute_styles(
+            &d,
+            &[&parse_stylesheet_with_base(
+                &css,
+                Origin::Author,
+                &[],
+                Some(&base)
+            )]
+        )
+        .custom_property(p_json, "--i")
+        .as_deref(),
+        Some(r#"url("https://x.test/init.png")"#)
+    );
+    // A tainted gradient has no URL, so it stays valid.
+    let css = format!("{rule} p {{ --i: attr(data-g type(*)); width: 1px }}");
+    assert_eq!(
+        computed_url(&d, p, &css, Some(&base), "--i").as_deref(),
+        Some("linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))")
+    );
 }

@@ -61,6 +61,7 @@ mod font_variations;
 mod forms;
 mod generated;
 mod grid_baseline;
+mod grid_calc_size;
 mod grid_lanes;
 mod grid_part2;
 mod grid_subgrid;
@@ -8292,6 +8293,59 @@ mod baseline_alignment {
             // The top margin edge of the empty inline-block is at baseline - shift.
             let got = l.baseline - c.y;
             assert!(approx(got, 30.0 - off), "{ab:?}: {got} {off}");
+        }
+    }
+
+    #[test]
+    fn legacy_svg_baseline_aliases_in_css_keep_the_layout_baselines() {
+        use lode_css::{Origin, compute_styles, parse_stylesheet, user_agent_stylesheet};
+        use lode_dom::Attribute;
+
+        // The 8px span's fragment offset from the 16px block's baseline, with CSS-driven
+        // styles: ascent 12.8/6.4 and descent 3.2/1.6.
+        let offset = |parent: &str, child: &str| -> f32 {
+            let mut d = Document::new();
+            let root = d.root();
+            let html = d.create_element("html", vec![]);
+            d.append_child(root, html).unwrap();
+            let body = d.create_element("body", vec![]);
+            d.append_child(html, body).unwrap();
+            let p = d.create_element("p", vec![]);
+            d.append_child(body, p).unwrap();
+            let x = d.create_text("x");
+            d.append_child(p, x).unwrap();
+            let s = d.create_element("span", vec![Attribute::new("id", "s")]);
+            d.append_child(p, s).unwrap();
+            let y = d.create_text("y");
+            d.append_child(s, y).unwrap();
+            let css = format!(
+                "html,body,p{{display:block;margin:0;font-size:16px}} \
+                 p{{{parent}}} #s{{font-size:8px;{child}}}"
+            );
+            let sheet = parse_stylesheet(&css, Origin::Author);
+            let styles = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
+            let t = layout_with(&d, &styles, &FakeText, VIEWPORT, None);
+            let pb = get(&t, p);
+            assert_eq!(pb.lines.len(), 1);
+            let l = &pb.lines[0];
+            l.fragments.last().unwrap().origin.y - l.baseline
+        };
+
+        for (parent, child, want) in [
+            ("", "alignment-baseline:text-top", -6.4),
+            ("", "alignment-baseline:text-before-edge", -6.4),
+            ("", "alignment-baseline:text-bottom", 1.6),
+            ("", "alignment-baseline:text-after-edge", 1.6),
+            ("dominant-baseline:text-top", "", -6.4),
+            ("dominant-baseline:text-before-edge", "", -6.4),
+            ("dominant-baseline:text-bottom", "", 1.6),
+            ("dominant-baseline:text-after-edge", "", 1.6),
+        ] {
+            let got = offset(parent, child);
+            assert!(
+                approx(got, want),
+                "{parent} {child}: got {got}, want {want}"
+            );
         }
     }
 

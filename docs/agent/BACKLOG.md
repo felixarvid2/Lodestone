@@ -6196,30 +6196,271 @@ that grows past about 800 changed lines.
   with the previous propagation rules. Tests in `crates/lode-css/tests/text_box.rs`,
   `crates/lode-layout/src/tests.rs` (`text_box`), `crates/lode-text/src/lib.rs` and
   `crates/lodestone/tests/text_box_trim.rs`; roadmap, security model and feature note updated.
-- [ ] `@font-face` ranged `font-feature-settings` entries
+- [x] `@font-face` ranged `font-feature-settings` entries
   Accept `[<string> [<integer> | on | off]? [<start> <end>]?]` entries in the `@font-face`
   `font-feature-settings` descriptor (CSS Fonts 4) and apply the face's default features only
   to the code points in their ranges, with the element's settings still winning per tag.
   Tests in `lode-css` and through `lodestone`; update docs and the feature note.
-- [ ] Nested anchor functions as fallback arguments
-  Allow `anchor-size()` (and nested `anchor()`) inside an `anchor()` fallback value in the
-  properties CSS Anchor Positioning 1 §5.1 permits, resolving them against the chosen anchor
-  with the existing anchor lookup and depth/work budgets and the fallback when missing. Tests in
-  `lode-css`, `lode-layout` and `lodestone` for each property, missing anchors, cycles and
-  caps; update docs and the feature note.
-- [ ] `text-spacing-trim: punctuation | trim-both | trim-all`
+  Done: `lode-css` parses the descriptor with the property's range grammar, bounds and 32-entry
+  cap; `lode-text::ShapingFeature` ranges are carried on web faces and applied per code point in
+  shaping by splitting the face's text at range boundaries (bounded by `MAX_RANGE_RUNS`) with
+  emoji variation selectors following their base character, while a style feature for a tag
+  replaces the face default (and its range) for that tag. Tests in `font_face.rs`,
+  `web_tests.rs`, `lodestone/tests/web_fonts.rs` and `lode-fuzz`; roadmap, security model,
+  README and feature note updated.
+- [x] Nested anchor functions as fallback arguments
+  Done: anchor fallbacks store a recursive `AnchorValue` (a length-percentage whose math
+  functions may contain anchor terms, or a nested `anchor()` / `anchor-size()`), parsed in
+  property context (both functions in insets, only `anchor-size()` in sizing/margin
+  properties, direct functions only where the property allows them) up to `MAX_ANCHOR_DEPTH`
+  (8) levels. Computed `Calc::anchors` holds `AnchorTerm` values (both functions), and layout
+  resolves nested fallbacks recursively with the same anchor lookup, `MAX_ANCHOR_WORK` budget
+  and depth cap, using each function's fallback (or the property's initial value) when the
+  anchor is missing, on the wrong axis, out of scope or a cycle; `anchor()` also works as a
+  term inside math functions in inset properties. Tests in `lode-css/tests/anchor.rs`,
+  `lode-layout/src/tests/anchor.rs`, `lodestone/tests/anchor_position.rs` and
+  `lode-fuzz/tests/regressions.rs`; roadmap, security model, README and the feature note updated.
+- [x] `text-spacing-trim: punctuation | trim-both | trim-all`
   Add the remaining `text-spacing-trim` values of CSS Text 4 (`punctuation`, `trim-both`,
   `trim-all`), including trimming at inline element boundaries and across forced breaks under
   the existing shaped-run caps. Tests in `lode-css` and `lodestone`; update docs and the feature
   note.
-- [ ] `calc-size()` in `flex-basis` and grid tracks
+  Done: `lode-css` parses, inherits and serializes all seven values and accepts them in
+  `@supports`; layout trims adjacent pairs across inline element boundaries and edges of lines
+  separated by forced breaks when finishing a line, `trim-both` trims opening punctuation at
+  line starts and closing punctuation at line ends, `trim-all` halves every fullwidth opening,
+  closing and middle dot punctuation in a linear pass, and `punctuation` trims adjacent pairs
+  only. Tests in `lode-css/tests/text_spacing.rs`, `lode-layout/src/tests/text_spacing.rs` and
+  `lodestone/tests/text_spacing_trim.rs` (with a small in-memory test face carrying `halt`);
+  roadmap, security model and feature note updated.
+- [x] `calc-size()` in `flex-basis` and grid tracks
   Accept `calc-size()` on `flex-basis` and in grid track sizes (CSS Box Sizing 4 §7), resolving
   the keyword bases and `size` in the flex and grid sizing algorithms under the existing
   calculation caps; keep `fit-content()`/`stretch()` keyword transitions documented as
   unsupported. Tests in `lode-css`, `lode-layout` and `lodestone`; update docs and the feature
   note.
-- [ ] Gradient images in generated content
+  Split (earlier runs grew past 1400 lines): first `calc-size()` in `flex-basis` only, then grid
+  tracks.
+  Done: `flex-basis` and the `flex` shorthand parse `calc-size()`; a simplified value is a
+  plain basis, a keyword basis is kept and resolved by the existing row-item width path
+  (column items use the measured content size). Tests in `lode-css/tests/calc_size.rs` and
+  `lodestone/tests/calc_size.rs`.
+- [x] `calc-size()` in grid track sizes
+  Accept `calc-size()` in grid track breadths (`grid-template-columns`/`rows`,
+  `grid-auto-columns`/`rows`, `minmax()` and `repeat()`), resolving keyword bases and `size`
+  in the grid track sizing algorithm under the existing calculation caps. Tests in `lode-css`,
+  `lode-layout` and `lodestone`; update docs and the feature note.
+  Done: `lode-css` parses `calc-size()` in track breadths (`minmax()`, `repeat()` and
+  `grid-auto-*` included), simplifies length bases, maps simplified keyword bases to track
+  keywords and keeps keyword bases as `TrackBreadth::CalcSize` with serialization and zoom
+  scaling. `lode-layout` resolves each breadth once: a definite basis is evaluated at track
+  setup and an intrinsic basis applies its calculation to the base size (minimum breadth) or
+  finite growth limit (maximum breadth), with auto-repeat hypothetical sizes transformed,
+  bounds on nesting depth 8 and the existing calculation/grid caps. Tests in
+  `lode-css/tests/calc_size.rs`, `lode-layout/src/tests/grid_calc_size.rs` and
+  `lodestone/tests/calc_size.rs`; roadmap, testing doc, security model and feature note
+  updated.
+- [x] Gradient images in generated content
   Support `linear-gradient()`/`radial-gradient()`/`conic-gradient()` images in the `content`
   property (CSS Generated Content 3, CSS Images 3), painting them in the generated box with
   its normal sizing, under the existing content item, layer and paint caps. Tests in `lode-css`,
   `lode-paint` and `lodestone`; update docs and the feature note.
+  Done: `content` parses linear/radial/conic and repeating gradients as computed gradient items
+  (currentcolor, light-dark(), lengths and zoom resolved in the cascade, existing stop and item caps);
+  layout makes them replaced boxes (default object size 300 x 150 px, element sizes and inline
+  element replacement included) painted once in the content box as `DisplayItem::Gradient` with
+  border-radius clipping; tests in lode-css/pseudo.rs, zoom.rs, computed_value/specified.rs,
+  lode-paint/image_tests.rs, lodestone/generated_content.rs and lode-fuzz/regressions.rs; docs and
+  the feature table updated.
+
+## CSS, layout and paint, part 38
+
+Seven tasks for the DeepSeek agent drawn from the **Planned** items in `docs/ENGINE_ROADMAP.md`
+(further selectors and properties, other replaced elements, and permission decisions in
+`EmbedderDelegate`). The rules of part 37 apply: parsing and computed-value tests in `lode-css`,
+layout or pixel tests where the feature draws, a robustness test for every new parser path,
+bounded work with any new caps in `docs/SECURITY_MODEL.md`, an entry in `docs/features.toml`, and
+a plain note of what is not supported instead of a stub. Split a task that grows past about 800
+changed lines.
+
+- [x] `::target-text` highlight styling for `#:~:text=` passages
+  Implement the `::target-text` highlight pseudo-element of CSS Pseudo-Elements 4: parse it as a
+  pseudo-element (not an unrendered one), share the highlight property set of named highlights
+  (`color`, `background-color`, `text-decoration-*`, `text-shadow`), inherit rules along the flat
+  tree in painting, and keep the default passage colours. Update the cascade/share tests, the
+  text fragment tests, docs and the feature note.
+  Done: `::target-text` is a cascade pseudo-element with its own rule buckets and highlight style
+  entry, inherited down the flat tree in `selection/highlight.rs` under a two-million-step budget;
+  tests in `lode-css/tests/pseudo.rs` and `lodestone/tests/text_fragments.rs`; roadmap, security
+  model, README and feature note updated.
+- [x] `@scope` sibling hops in proximity
+  Implement the sibling combinators after a `@scope` root (`>`, `+`, `~` in the scope start and
+  `to` selectors) in proximity evaluation, with the existing scope-test and nesting caps, so
+  `@scope (.a) to (+ .b)` scopes as CSS Cascading 6 requires. Tests in `lode-css`; update docs and
+  the feature note.
+  Done: `crates/lode-css/src/scope.rs` remembers scoping roots by node and sibling-hop count,
+  carries roots to following element siblings within the 8-root cap, applies relative `+`/`~`
+  limits and nested starts, and `cascade.rs` picks the smallest generational-plus-sibling
+  proximity; incremental restyle falls back when a scoped selector can leave the root subtree.
+  Tests in `lode-css/tests/scope.rs`; roadmap, security model and feature note updated.
+- [x] `@property` `<url>` syntax component
+  Support `<url>` in `@property` `syntax` and `CSS.registerProperty()`, including computed
+  absolute URL resolution, serialization, `var()` substitution, invalid-at-computed-value-time
+  handling and the existing registration caps. Tests in `lode-css` and `lodestone`; document
+  unsupported syntax components and update the feature note.
+  Done: `crates/lode-css/src/registered.rs` parses `<url>` (also with `+` and `#`), accepts a
+  url token or `url(<string>)` without modifiers, and computes the canonical quoted
+  `url("...")` token (absolute when the sheet or document base resolved it); relative URLs in
+  sheet and `CSS.registerProperty()` initial values resolve through the existing parser base,
+  while a style attribute or CSSOM URL stays as written (as for other URL properties). Taint
+  from `attr()` invalidates the value at computed-value time; tests in `registered.rs`,
+  `lode-css/tests/property_rule.rs` and `lodestone/tests/register_property.rs`; roadmap, security
+  model and feature note updated.
+- [x] `text-spacing-trim: normal` allow-end fit trimming
+  Implement the `allow-end` fit trimming of CSS Text 4 §8.6 for `text-spacing-trim: normal`: at a
+  line end, trim fullwidth closing punctuation only when the line would otherwise not fit, under
+  the existing shape and line-breaking caps. Tests in `lode-css` and `lode-layout`; update docs
+  and the feature note.
+  Done: `crates/lode-layout/src/inline.rs` applies the `allow-end` rule for `normal`,
+  `space-first` and `trim-start` (a trailing fullwidth closing punctuation is trimmed at line end
+  only when the line would otherwise not fit before justification) and accounts for line-end
+  trimming in line breaking and emergency word breaking without rescanning the line; `trim-both`
+  line-end trimming also influences fitting. Tests in `lode-layout/src/tests/text_spacing.rs`,
+  `lode-css/tests/text_spacing.rs` and `lodestone/tests/text_spacing_trim.rs`; roadmap, security
+  model and feature note updated.
+- [x] `<canvas>` replaced element sizing and fallback content
+  Treat `<canvas>` as a replaced element in layout and painting: intrinsic size from the
+  `width` / `height` attributes (non-negative integers, default 300 x 150), CSS sizing and
+  `object-fit` as for `<img>`, transparent paint without a drawing context, pixels scaled to the
+  intrinsic size, and the fallback content not laid out when scripting is enabled (HTML
+  §4.12.5). Tests in `lode-layout` and `lodestone`; document the absent 2D context and update
+  the feature note.
+  Done: `Document::canvas_size` parses the attributes with the HTML non-negative integer rules; `StyledDocument` records the scripting environment, layout treats `<canvas>` as a replaced box only while scripting is enabled (fallback children laid out otherwise) and the cascade mirrors that for containment; tests in `lode-dom`, `lode-layout` and `lodestone`; documents and the feature note updated.
+- [x] `<video>` replaced element layout and fallback content
+  Treat `<video>` as a replaced element in layout: intrinsic dimensions from its `width` /
+  `height` attributes (default 300 x 150), `poster` image or transparent box, child sources and
+  fallback content not laid out, and media controls left to a later task. Tests in `lode-layout`
+  and `lodestone`; document what is not supported and update the feature note.
+  Done: `<video>` is always an HTML replaced box with its natural size from the `width` / `height`
+  attribute pair parsed as non-negative integers (default 300 x 150, natural ratio when both are
+  non-zero; the same attributes are presentational hints with HTML dimension parsing), regardless
+  of a poster; an already decoded `poster` image paints in the box with `object-fit` (UA
+  `contain`), otherwise the box paints transparently; `<source>` / `<track>` children and
+  fallback content are not laid out and `display: contents` gives no box. Tests in
+  `lode-css/tests/img_hints.rs`, `lode-layout/src/tests/replaced.rs` and
+  `lodestone/tests/video_element.rs`; roadmap, testing doc, README and feature note updated.
+  Not supported: playback, decoding, source/poster fetching and media controls.
+- [x] `EmbedderDelegate` permission decisions
+  Add a permission decision hook to `EmbedderDelegate` that answers `WebRequest` requests for an
+  origin before a page's script receives a result, with `Allow` / `Deny` outcomes and a bounded
+  record of decisions, and route the existing `WebPermission` paths through it (keeping the event
+  stream). Tests for allow, deny, origin-specific answers, cloned frames and the request caps;
+  add the new cap to `docs/SECURITY_MODEL.md` and update the feature note.
+  Done: `EmbedderDelegate::permission_request(origin, &WebRequest)` returns `PermissionDecision::Allow`
+  or `Deny` (Deny by default; `AllowAll` stays navigation-only so headless permissions are denied)
+  and answers first in every non-opaque permission path (`ContextWindows::permission`, used by
+  script permissions, `find_in_page` and `beforeunload`); a `Deny` refuses the request (for
+  `beforeunload` no prompt, so the document may leave) and an `Allow` uses the installed
+  `set_permission_handler` answer or grants otherwise, with the `WebPermission` event stream kept.
+  Every answer is kept in a bounded record (`View::permission_decisions()`, at most
+  `MAX_PERMISSION_DECISIONS` = 256 records and `MAX_PERMISSION_DECISION_BYTES` = 1 MiB of request
+  data, oldest dropped). Tests in `lodestone/tests/permission_delegate.rs`; security model,
+  architecture, roadmap, testing doc, README and feature note updated.
+
+## CSS values, selectors and properties, part 39
+
+Eight tasks for the DeepSeek agent drawn from the **Planned** items in `docs/ENGINE_ROADMAP.md`
+(further selectors and properties, and the gaps recorded in the feature status entries). The
+rules of part 37 apply: parsing and computed-value tests in `lode-css`, layout or pixel tests where
+the feature draws, a robustness test for every new parser path, bounded work with any new caps in
+`docs/SECURITY_MODEL.md`, an entry in `docs/features.toml`, and a plain note of what is not
+supported instead of a stub. Split a task that grows past about 800 changed lines.
+
+- [x] `@property` syntax components `<string>`, `<time>` and `<resolution>`
+  Add the `<string>`, `<time>` and `<resolution>` syntax components of CSS Properties and Values
+  API 1 §2.1 to `@property` and `CSS.registerProperty()`: accept string tokens, positive
+  resolution dimensions (`dpi`, `dpcm`, `dppx`, `x`) and time dimensions (`s`, `ms`), compute them
+  to their canonical forms (the string as written, seconds, `dppx`), accept math functions over
+  times and resolutions under the existing calculation caps, reject relative lengths in initial
+  values, serialize canonical syntax strings and document any limits. Tests in `lode-css` and
+  `lodestone`, including malformed and hostile input; update docs and the feature note.
+  Done: `lode-css` `registered.rs` parses and computes `<string>` (one string token kept as
+  written), `<time>` (canonical seconds from `s`/`ms`, including math through `fold::seconds`) and
+  `<resolution>` (canonical positive `dppx` from `dpi`/`dpcm`/`dppx`/`x`, including math over
+  synthetic angles) for declared and initial values, rejects relative units, non-positive and NaN
+  resolutions, and serializes the canonical syntax; tests in `registered.rs`,
+  `lode-css/tests/property_rule.rs` and `lodestone/tests/register_property.rs`; roadmap, security
+  model and feature note updated.
+- [x] `@property` syntax components `<transform-function>` and `<transform-list>`
+  Add the `<transform-function>` and `<transform-list>` syntax components of CSS Properties and
+  Values API 1 §2.1 to `@property` and `CSS.registerProperty()`: parse transform functions and
+  lists with the existing transform parser and caps, compute relative lengths against the element
+  for declared values (absolute units only in initial values), serialize canonical transform
+  lists, reject invalid values, and document any transform forms that remain unsupported. Tests
+  in `lode-css` and `lodestone`; update docs and the feature note.
+  Done: `lode-css` `registered.rs` parses and computes `<transform-function>` and
+  `<transform-list>` (including `+`/`#` multipliers and the 32-function cap) with the `transform`
+  parser, canonical function-list serialization (aliases to two-axis forms, 3D to `matrix3d()`,
+  relative lengths resolved against the element, percentages kept, `none` not included), rejects
+  relative lengths in initial values, and documents the limits; tests in `registered.rs`,
+  `lode-css/tests/property_rule.rs` and `lodestone/tests/register_property.rs`; roadmap, security
+  model and feature note updated.
+- [x] `@property` syntax component `<image>`
+  Add the `<image>` syntax component of CSS Properties and Values API 1 §2.1 to `@property` and
+  `CSS.registerProperty()`: accept the engine's supported image values (`url()`, gradients and
+  `image-set()`), resolve sheet-relative URLs and compute images under the existing image and
+  content caps, apply the existing URL taint rules, serialize canonical computed tokens, and
+  document unsupported image functions. Tests in `lode-css` and `lodestone`; update docs and the
+  feature note.
+  Done: `lode-css` `registered.rs` parses `<image>` in declared and initial values: a `url()`
+  (canonical `url("...")`, at most 8192 bytes), a gradient (computed with the gradient parser to
+  canonical tokens: lengths resolved to px, angles to degrees, canonical colours, `currentcolor`
+  kept, at most 256 stops) or an `image-set()` (canonical URLs, resolutions in dppx as `x`, at
+  most 64 options), with `+`/`#` multipliers; sheet-relative URLs resolve through the existing
+  parser, relative gradient lengths are rejected in initial values, URL taint is invalid at
+  computed-value time, and `none` plus unsupported functions (`image()`, `cross-fade()`,
+  `element()`, `paint()`, `src()`) are documented as not part of `<image>`; tests in
+  `registered.rs`, `lode-css/tests/property_rule.rs` and `lodestone/tests/register_property.rs`;
+  roadmap, security model and feature note updated.
+- [x] Legacy SVG baseline aliases `text-before-edge` and `text-after-edge`
+  Accept the legacy SVG `text-before-edge` and `text-after-edge` values in `alignment-baseline`
+  and `dominant-baseline` (CSS Inline Layout 3 and SVG 1.1 compatibility), map them like the
+  existing SVG presentation-attribute aliases, serialize canonical computed values, and keep the
+  layout baseline behaviour. Tests in `lode-css`, `lode-layout` and `lodestone`; update docs and
+  the feature note.
+  Done: `alignment-baseline` and `dominant-baseline` accept `text-before-edge` (alias of
+  `text-top`) and `text-after-edge` (alias of `text-bottom`) case-insensitively, including in
+  `var()` and SVG presentation attributes, serialize canonical `text-top`/`text-bottom` computed
+  values and answer `@supports`; layout baseline behaviour is unchanged. Tests in
+  `lode-css/tests/css.rs`, `lode-css/tests/svg.rs`, `lode-layout/src/tests.rs` and
+  `lodestone/tests/baseline_aliases.rs`; README, roadmap and feature note updated.
+- [x] `@scope` nested inside style rules
+  Allow `@scope` blocks inside style rules as CSS Nesting requires: parse them with CSS Nesting's
+  parent-relative scoping semantics, flatten them under the existing nesting, scope and selector
+  caps, keep specificity, proximity and CSSOM serialization correct, and drop an invalid nested
+  prelude without affecting sibling rules. Tests in `lode-css` and `lodestone`; update docs and
+  the feature note.
+  Done: `crates/lode-css/src/parser.rs` parses `@scope` inside style rule bodies as a nested
+  scoping frame: its `<scope-start>` is relative to the nearest ancestor style rule (`&` refers
+  to that rule's elements, its implicit prefix is `& `), its block contents become scoped rules
+  and scoped declarations (`:where(:scope)`, zero specificity), and `&` in scoped rules,
+  `<scope-end>` and nested scope starts behaves as `:where(:scope)`; nesting/scope/selector caps
+  and diagnostics apply, and an invalid nested prelude drops only its block. CSSOM accepts
+  nested `@scope` in style rules with style-relative prelude validation (`scope_parts_in_style`).
+  Tests in `lode-css/tests/scope.rs`, `lodestone/tests/scope.rs` and `lode-js/tests/platform25.rs`.
+- [ ] `@container` `scroll-state(scrolled)` query
+  Implement the `scroll-state(scrolled)` condition alongside the existing stuck, snapped and
+  scrollable queries, with its physical and logical forms, boolean and `none` values, bounded
+  post-layout snapshot in `ContainerSizes` and restyle after layout and scrolling. Tests in
+  `lode-css`, `lode-layout` and `lodestone`; update docs, the security model and the feature note.
+- [ ] Namespaced `attr()` names and `<url>` type
+  Extend typed `attr()` (CSS Values 5 §8.7) with namespace prefixes in the attribute name
+  (`ns|attr`, `*|attr`, `|attr`) resolved through the selector namespace map, and the `<url>`
+  syntax component in `type(...)` with the existing URL resolution and taint rules; keep the
+  token, namespace and substitution caps and document what remains unsupported. Tests in
+  `lode-css` and `lodestone`; update docs and the feature note.
+- [ ] `text-combine-upright: all` across inline element boundaries
+  Combine contiguous combined-upright runs across inline element boundaries and handle the
+  horizontal-writing-mode cases CSS Writing Modes 4 specifies, keeping the 256-byte run cap, the
+  one-em cell and the existing shaping and line-breaking budgets. Tests in `lode-css`,
+  `lode-layout` and `lodestone`; update docs and the feature note.

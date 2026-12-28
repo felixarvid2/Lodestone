@@ -189,6 +189,7 @@ impl BoxNode {
             Some(BoxExtra::Replaced(r)) => Some(r.clone()),
             Some(BoxExtra::Decor(m)) => Some(ReplacedContent {
                 image: None,
+                gradient: None,
                 canvas_size: None,
                 control: Some(*m),
                 density: 1.0,
@@ -850,10 +851,9 @@ impl Builder<'_> {
             Some(ControlMark::Checkbox { .. } | ControlMark::Radio { .. })
         );
         let mark = mark.filter(|_| !is_check);
-        // An element whose `content` is an image is replaced by it, once it is there.
-        if let Some(image) = style.content_image()
-            && self.images.urls.contains_key(image)
-        {
+        // An element whose `content` is an image or gradient is replaced by it, once an image
+        // is there (a gradient always is).
+        if self.content_replaces(style) {
             let item = style.content.as_ref().and_then(|c| c.first());
             return BoxNode {
                 kind,
@@ -871,7 +871,8 @@ impl Builder<'_> {
         }
         if mark.is_some()
             || self.doc.element(el).is_some_and(|e| {
-                matches!(e.name.as_str(), "canvas" | "video")
+                self.video_is_replaced(e)
+                    || self.canvas_is_replaced(e)
                     || lode_dom::forms::is_image(e)
                     || self.replaced_svg(el, e)
             })
@@ -893,8 +894,14 @@ impl Builder<'_> {
                     // `image-orientation: none` shows the pixels (and the size) as stored in
                     // the file; `from-image` (initial) the upright ones.
                     image: entry.and_then(|e| e.image_for(style.image_orientation)),
+                    gradient: None,
+                    // A `<video>` keeps the intrinsic size of its `width` / `height`
+                    // attributes (default 300 x 150) whether or not a poster image is shown.
                     canvas_size: (self.doc.is_element(el, "canvas")
-                        || (self.doc.is_element(el, "video") && entry.is_none()))
+                        || self
+                            .doc
+                            .element(el)
+                            .is_some_and(|e| self.video_is_replaced(e)))
                     .then(|| self.doc.canvas_size(el)),
                     control: mark,
                     density: entry.map_or(1.0, |e| crate::replaced::sane_density(e.density)),
@@ -1051,6 +1058,7 @@ impl Builder<'_> {
             content: BoxContent::Blocks(Vec::new()),
             extra: Some(Box::new(BoxExtra::Replaced(ReplacedContent {
                 image: Some(crate::replaced::missing_image_icon()),
+                gradient: None,
                 canvas_size: None,
                 control: None,
                 density: 1.0,
@@ -1912,22 +1920,24 @@ impl Builder<'_> {
         match cs.display {
             Display::None => false,
             Display::Contents => {
-                e.namespace != lode_dom::Namespace::Html
-                    || !matches!(
-                        e.name.as_str(),
-                        "br" | "img"
-                            | "input"
-                            | "textarea"
-                            | "select"
-                            | "iframe"
-                            | "video"
-                            | "audio"
-                            | "canvas"
-                            | "meter"
-                            | "progress"
-                            | "hr"
-                            | "wbr"
-                    )
+                if e.namespace != lode_dom::Namespace::Html {
+                    return true;
+                }
+                let no_box = matches!(
+                    e.name.as_str(),
+                    "br" | "img"
+                        | "input"
+                        | "textarea"
+                        | "select"
+                        | "iframe"
+                        | "video"
+                        | "audio"
+                        | "meter"
+                        | "progress"
+                        | "hr"
+                        | "wbr"
+                ) || (e.name == "canvas" && self.styles.scripting());
+                !no_box
             }
             _ => true,
         }
@@ -2626,8 +2636,11 @@ impl Builder<'_> {
                 }
                 // A replaced element is an atomic inline.
                 Display::Inline
-                    if matches!(e.name.as_str(), "img" | "canvas" | "video")
+                    if (e.namespace == lode_dom::Namespace::Html
+                        && matches!(e.name.as_str(), "img" | "video"))
+                        || self.canvas_is_replaced(e)
                         || self.replaced_svg(c, e)
+                        || self.content_replaces(cs)
                         || (e.namespace == lode_dom::Namespace::Html
                             && matches!(
                                 e.name.as_str(),
@@ -3443,8 +3456,41 @@ impl Builder<'_> {
         out.push(Child::Inline(open_item(c, cs, alpha, first_line.as_ref())));
     }
 
-    /// The image of the `content` item `item`, or an empty box while it is not there.
+    /// Whether `e` is an HTML `<canvas>` drawn as a replaced element: only while scripting is
+    /// enabled; otherwise its children are the fallback content laid out in its place (HTML
+    /// §4.12.5).
+    fn canvas_is_replaced(&self, e: &lode_dom::ElementData) -> bool {
+        e.namespace == lode_dom::Namespace::Html && e.name == "canvas" && self.styles.scripting()
+    }
+
+    /// Whether `e` is an HTML `<video>`, always a replaced element in layout (HTML §4.8.6):
+    /// its child `<source>` / `<track>` elements and fallback content are not laid out.
+    fn video_is_replaced(&self, e: &lode_dom::ElementData) -> bool {
+        e.namespace == lode_dom::Namespace::Html && e.name == "video"
+    }
+
+    /// Whether `style`'s `content` is one image or gradient that replaces the element's box.
+    /// An image must have loaded; a gradient is always there.
+    fn content_replaces(&self, style: &SharedStyle) -> bool {
+        style.content_gradient().is_some()
+            || style
+                .content_image()
+                .is_some_and(|u| self.images.urls.contains_key(u))
+    }
+
+    /// The image or gradient of the `content` item `item`, or an empty box while an image is
+    /// not there.
     fn content_image(&self, item: &lode_css::ContentItem, style: &SharedStyle) -> Box<BoxExtra> {
+        if let lode_css::ContentItem::Gradient(gradient) = item {
+            return Box::new(BoxExtra::Replaced(ReplacedContent {
+                image: None,
+                gradient: Some(gradient.clone()),
+                canvas_size: None,
+                control: None,
+                density: 1.0,
+                svg: None,
+            }));
+        }
         let (url, density) = match item {
             lode_css::ContentItem::Image(url) => (Some(url), 1.0),
             lode_css::ContentItem::ImageSet(set) => {
@@ -3458,6 +3504,7 @@ impl Builder<'_> {
             image: image
                 .map(|i| crate::ImageEntry::from(i.clone()))
                 .and_then(|e| e.image_for(style.image_orientation)),
+            gradient: None,
             canvas_size: None,
             control: None,
             density: crate::replaced::sane_density(density),
@@ -3466,7 +3513,7 @@ impl Builder<'_> {
     }
 
     /// The image `item` in the `content` of a pseudo-element with style `ps`: an anonymous inline
-    /// image, which the size of the pseudo-element's own box does not change.
+    /// image or gradient, which the size of the pseudo-element's own box does not change.
     #[inline(never)]
     fn content_image_item(
         &self,
@@ -3540,7 +3587,7 @@ impl Builder<'_> {
             );
             let image = |i: &lode_css::ContentItem| {
                 use lode_css::ContentItem as C;
-                matches!(i, C::Image(_) | C::ImageSet(_))
+                matches!(i, C::Image(_) | C::ImageSet(_) | C::Gradient(_))
             };
             items
                 .chunk_by(|a, b| !image(a) && !image(b))

@@ -14,7 +14,7 @@ Progress page: <https://felixarvid2.github.io/Lodestone/> (backlog, tests, agent
 
 ## Status
 
-Last updated: 2026-12-26
+Last updated: 2026-12-28
 
 - Milestones: **M1 (minimal pipeline)** is functionally complete; most of **M2 (static web)** and
   **M3 (interactive static web)** is implemented; **M4 (scripted basics)** passes both
@@ -27,6 +27,9 @@ Last updated: 2026-12-26
   estimated from the pace so far ([LONG_TERM_PLAN.md](docs/LONG_TERM_PLAN.md#pace-and-timeline)).
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
+- `::target-text` (CSS Pseudo-Elements 4) styles the passages a `#:~:text=` fragment
+  names with `color`, `background-color`, `text-decoration-*` and `text-shadow`, inherited
+  along the flat tree, falling back to the default violet background and black text.
 - `<meta name="theme-color">`: the first valid meta outside `<template>` contents in the page
   document whose `content` is a CSS colour and whose optional `media` query matches the
   viewport and environment is reported through `ViewEvent::ThemeColorChanged` (also on
@@ -53,6 +56,13 @@ Last updated: 2026-12-26
   `style` scoping counters and quotes to the subtree. Size containment from `contain` or
   `container-type` does not apply to non-atomic inline, internal table/ruby, table or cell
   boxes; atomic replaced inline boxes keep it.
+- `calc-size()` in grid track breadths (`grid-template-columns`/`rows`, `grid-auto-columns`/`rows`,
+  `minmax()` and `repeat()`): a definite basis evaluates once at layout, an intrinsic basis maps
+  to its track sizing function with the calculation applied once to the base size (minimum
+  breadth) or finite growth limit (maximum breadth); `auto` and `stretch` use the grid
+  container's content box when definite, and `fit-content` caps at the available space;
+  `fit-content()` arguments do not accept `calc-size()`, and table/replaced boxes still treat
+  keyword bases as `auto` / none.
 - CSS `zoom` (CSS Viewport 1 §4) scales layout used lengths and replaced, background and
   border-image natural sizes by the effective zoom; computed values stay unscaled, script CSSOM
   reports unscaled values (`getBoundingClientRect` uses the zoomed boxes and `currentCSSZoom`
@@ -70,18 +80,46 @@ Last updated: 2026-12-26
   other properties, `:hover` / `:active` / `:focus` / `:focus-visible` / `:focus-within` after
   the pseudo-element match the input's state, `display: none` hides the button, the UA sheet
   keeps the default look and disabled colours, and `getComputedStyle` reads the style.
-- `anchor-size()` (CSS Anchor Positioning 1 §5.1) also works as a term inside `calc()`, `min()`,
-  `max()` and `clamp()` in the sizing, margin and inset properties (at most 8 terms per math
-  function): layout resolves each term against the chosen anchor box under the anchor work
-  budget, with its fallback (else `0`) when the anchor is missing.
+- Anchor functions (CSS Anchor Positioning 1 §3.1, §5.1) also work as terms inside `calc()`,
+  `min()`, `max()` and `clamp()` (at most 8 terms per math function; `anchor()` only in the
+  inset properties) and as nested fallbacks: `anchor()` and `anchor-size()` may be the
+  fallback of another anchor function, directly or inside a math function, where the property
+  permits them and up to 8 nested anchor functions deep. Layout resolves each term and nested
+  fallback against the chosen anchor box under the anchor work budget, with its own fallback
+  (else `0` in math, or the property's initial value) when the anchor is missing.
 - CSS `if()` (CSS Values 5) also substitutes in generated `content` (`::before` / `::after`):
   its `style()`, `media()` and `supports()` conditions select a content list at computed-value
   time, keeping untyped `attr()` lazy and the existing branch, nesting and token caps.
+- Gradient images in generated content (CSS Generated Content 3 §2, CSS Images 3 §3):
+  `linear-gradient()`, `radial-gradient()`, `conic-gradient()` and their `repeating-` forms are
+  `content` items of `::before` / `::after` and of elements. Each is an inline replaced box sized
+  by the replaced-element rules (the default object size, 300 x 150 CSS px, when no size is
+  given), filled in its content box and clipped by `border-radius`; `currentcolor`,
+  `light-dark()` and zoomed lengths resolve at computed-value time under the existing
+  content-item, gradient-stop and paint caps. An element whose `content` is one gradient is
+  replaced by it; gradient items in `::marker` content are not painted.
 - Block containers apply `justify-items` to normal-flow block children whose `justify-self` is
   `auto`, and resolve `justify-self`'s `left`, `right`, `self-start` and `self-end` against the
   containing block's and item's directions (CSS Box Alignment 3 §6.1). A non-`stretch` effective
   alignment makes an `auto` width shrink to fit; auto margins take precedence and overflow
   follows `safe` / `unsafe`; floats and out-of-flow boxes stay unaligned.
+- `<canvas>` is a replaced element while scripting is enabled (HTML §4.12.5): its intrinsic size
+  is the `width` / `height` attribute pair parsed as non-negative integers (default 300 x 150),
+  CSS sizing and `object-fit` / `object-position` work as for `<img>`, and it paints
+  transparently until a 2D context draws into its bitmap (pixels are scaled into its content
+  box). While scripting is disabled, its children are laid out as fallback content instead.
+- `<video>` is a replaced element (HTML §4.8.6) with intrinsic size from its `width` / `height`
+  attributes parsed as non-negative integers (default 300 x 150) and presentational hints; an
+  already decoded `poster` image is painted into the box with `object-fit` (the UA sheet uses
+  `contain`), otherwise the box paints transparently. Its `<source>` / `<track>` children and
+  fallback content are not laid out. Media playback, decoding, poster fetching and controls are
+  not supported.
+- Permission requests are answered first by `EmbedderDelegate::permission_request(origin, request)`
+  with `Allow` or `Deny` (denied by default, so `AllowAll` stays navigation-only and headless
+  permissions are denied), before a page's script sees a result; an `Allow` reaches the
+  `View::set_permission_handler` handler (or grants without one), the `WebPermission` event
+  stream stays, and `View::permission_decisions()` returns a bounded record (at most 256
+  decisions and about 1 MiB of request data).
 - Test results (2026-12-17, Linux x86_64, Rust 1.97, `cargo test --workspace` on `main` at `9eb3c29`): 6280 passed, 0 failed, 13 ignored. `cargo fmt --all --check` and
   `cargo clippy --workspace --all-targets -- -D warnings` pass; `cargo deny check bans licenses
   sources` passes in CI.
@@ -359,7 +397,8 @@ and highlighting does not change it.
   initial `auto`) align the matching `<baseline-metric>` baseline of an inline box or atomic
   inline with its parent's (`middle`/`mathematical` use the x-middle, `central` the content
   area midpoint, `hanging` the 0.6em fallback, `ideographic` text-under; the legacy SVG aliases
-  `text-before-edge`/`text-after-edge` are not supported; `vertical-align` does not reset
+  `text-before-edge`/`text-after-edge` are accepted as `text-top`/`text-bottom` and serialize
+  canonically; `vertical-align` does not reset
   `alignment-baseline`, and its `text-top`/`text-bottom`/`middle` keywords keep their CSS 2.1
   offsets while `alignment-baseline` is `baseline`; `vertical-align: baseline`, `sub`, `super`
   and lengths align to the parent's dominant baseline). Floats are placed
@@ -375,7 +414,7 @@ and highlighting does not change it.
   lines and growing a block formatting context that contains it.
   (`relative`, `sticky`, `absolute` and
   `fixed` are implemented; `fixed` stays in the viewport, in an `<iframe>` document in the frame's), no
-  replaced elements other than `<img>` and `<iframe>` (nested documents without scripts; links inside a frame navigate it by `target` (a sandboxed frame only itself and its descendants, the page with `allow-top-navigation`, a new view with `allow-popups` and `allow-popups-to-escape-sandbox`; a name reaches only frames the link's document is familiar with), the pointer's `:hover` / `:active` and a press's focus apply there, its focus takes the scroll keys, Enter and Tab across the page's and every frame's focusables, a frame's own scroll covers both axes (wheel and ArrowLeft / ArrowRight, its viewport and scroll containers; it chains horizontally to the page's containers only), and with `EngineConfig::show_scrollbars` a frame shows its own overlay scrollbars for its document's scroll and its scroll containers, no frame history, see `docs/ENGINE_ROADMAP.md`). Multi-column layout (`column-count`, `column-width`, `columns`, `column-gap`, `column-rule*`,
+  replaced elements other than `<img>`, `<iframe>`, `<video>` and `<canvas>` (while scripting is enabled) (nested documents without scripts; links inside a frame navigate it by `target` (a sandboxed frame only itself and its descendants, the page with `allow-top-navigation`, a new view with `allow-popups` and `allow-popups-to-escape-sandbox`; a name reaches only frames the link's document is familiar with), the pointer's `:hover` / `:active` and a press's focus apply there, its focus takes the scroll keys, Enter and Tab across the page's and every frame's focusables, a frame's own scroll covers both axes (wheel and ArrowLeft / ArrowRight, its viewport and scroll containers; it chains horizontally to the page's containers only), and with `EngineConfig::show_scrollbars` a frame shows its own overlay scrollbars for its document's scroll and its scroll containers, no frame history, see `docs/ENGINE_ROADMAP.md`). Multi-column layout (`column-count`, `column-width`, `columns`, `column-gap`, `column-rule*`,
   `column-fill`) cuts between blocks and lines only: `column-span: all` on block children and in-flow block or float descendants (nested spanners are promoted; flex, grid, table, replaced, out-of-flow and inner multicol boxes are boundaries), `break-before` / `break-after` / `break-inside` (with the legacy `page-break-*` aliases) (`column`, `always` and `all` force a column break, also in nested blocks; `avoid` / `avoid-column` avoid a break before, after or inside the box, moving a box that fits a column whole to the next column and still cutting one taller than a column; a forced break wins over avoid; `page`, `avoid-page` and `avoid-region` have no effect on screen), no `orphans` / `widows`, and tables, flex
   and grid containers and inner multicol containers are not cut. Grid supports explicit tracks, `repeat(auto-fill | auto-fit)`, named lines and areas, line, name and `span` placement,
   row / column and `dense` auto-placement and `justify-content` / `align-content` (`align-items: baseline` supported; an item's `aspect-ratio` sizes an auto row from its width and an intrinsic `height` keyword keeps its content block size; `grid-template-rows/columns: subgrid` takes the parent's tracks across the item's span with the parent's gap and line names, subtracts the subgrid's own edges, and its items size the parent's tracks per track on both axes (its own `grid-template-areas` name its lines); no `last baseline`; `grid-lanes` column and row lanes are laid out (see CSS above); `grid` and `grid-template` shorthands are supported). Tables support `table-layout: fixed`, percentage column
@@ -395,7 +434,7 @@ and highlighting does not change it.
   (`EngineConfig::system_fonts`, `lode-shell --system-fonts`; named `font-family` entries only, no
   `font-stretch`); the `font` shorthand accepts the system font keywords `caption`, `icon`, `menu`,
   `message-box`, `small-caption` and `status-bar` as its whole value, mapping each to fixed bundled
-  `sans-serif` longhands independent of the host; `@font-face` loads TrueType, OpenType, WOFF 1.0, WOFF2, and TrueType/OpenType collections (`.ttc`/`.otc`, also inside WOFF2; a usable member face is selected for the rule's family, weight, style and width; no `local()`; `size-adjust` and ascent/descent/line-gap overrides scale its outlines, advances and metrics, and `font-feature-settings` / `font-variation-settings` descriptors set defaults that element properties override); Liberation and Open Sans include italic and bold italic faces, other bundled italics use a synthetic oblique and bold monospace is synthesized (`font-synthesis` controls both); `font-kerning` (the `kern` feature),
+  `sans-serif` longhands independent of the host; `@font-face` loads TrueType, OpenType, WOFF 1.0, WOFF2, and TrueType/OpenType collections (`.ttc`/`.otc`, also inside WOFF2; a usable member face is selected for the rule's family, weight, style and width; no `local()`; `size-adjust` and ascent/descent/line-gap overrides scale its outlines, advances and metrics, and `font-feature-settings` / `font-variation-settings` descriptors set defaults (including per-code-point ranges for feature settings) that element properties override); Liberation and Open Sans include italic and bold italic faces, other bundled italics use a synthetic oblique and bold monospace is synthesized (`font-synthesis` controls both); `font-kerning` (the `kern` feature),
   `font-size-adjust` (an ex-height ratio, scaling the used font size; the other aspect ratios and
   `from-font` are not supported) and `math-style` / `math-depth` with `font-size: math`
   (`math-style: normal | compact`, inherited; `math-depth` inherited, initial `0`, `auto-add`

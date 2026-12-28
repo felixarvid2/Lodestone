@@ -2,7 +2,7 @@
 
 ## Status
 
-Last updated: 2026-12-21
+Last updated: 2026-12-27
 
 - [Isolated renderer](design/RENDERER_ISOLATION.md). Linux tests exercise restricted
   threads, script timers and PNG parity, cross-origin input and navigation, denied loads,
@@ -224,7 +224,9 @@ and the rescaling of `font-size: math`.
 (`auto`, `min-content`, `max-content`, `fit-content`, `min-` / `max-` forms) and `calc-size()`
 values through `interpolate-size: allow-keywords` and checks the used width and height half
 way through, that the after-change `interpolate-size` is the one used, and that
-`numeric-only` keeps the discrete jump.
+`numeric-only` keeps the discrete jump. It also checks `calc-size()` in flex-basis and grid
+tracks end to end; `crates/lode-layout/src/tests/grid_calc_size.rs` covers each keyword basis,
+`minmax()` breadth separation, `fit-content` capping, auto repeats and `grid-auto-columns`.
 `an_edit_examines_only_the_restyled_transition_elements` checks through
 `Transitions::last_scanned` that an edit on a page with 300 transition elements examines only
 what the update restyled. `a_pump_that_starts_a_transition_lays_out_once` counts layouts
@@ -303,17 +305,31 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
   offset to the scrollable overflow. `hostile_scroll_snap_properties` in
   `crates/lode-fuzz/tests/regressions.rs` feeds huge, negative and `calc()` padding and
   margins with every snap axis and stop on 300 nested scroll containers under the budget.
-- `anchor-size()` inside `calc()`, `min()`, `max()` and `clamp()` parsing is bounded: at most
-  `lode_css::MAX_CALC_ANCHORS` (8) terms per math function, each falling back on the existing
-  attribute and token budgets, and layout resolves each term as one anchor lookup under the
-  existing `MAX_ANCHOR_WORK` budget. Tests in `crates/lode-css/tests/anchor.rs`,
+- Anchor functions inside math functions and nested anchor fallbacks are bounded: at most
+  `lode_css::MAX_CALC_ANCHORS` (8) anchor terms per math function and at most
+  `lode_css::MAX_ANCHOR_DEPTH` (8) nested anchor functions per value (a deeper value is
+  invalid), each falling back on the existing attribute and token budgets; layout resolves
+  each term as one anchor lookup and nested fallbacks with a remaining-depth counter under
+  the existing `MAX_ANCHOR_WORK` budget. Tests in `crates/lode-css/tests/anchor.rs`,
   `crates/lode-layout/src/tests/anchor.rs` and `crates/lodestone/tests/anchor_position.rs`
-  cover the functions, missing anchors, self-reference cycles, scope and caps.
+  cover the functions, nested fallbacks in each permitted property, missing anchors,
+  self-reference cycles, scope and caps; `hostile_nested_anchor_fallbacks` in
+  `crates/lode-fuzz/tests/regressions.rs` feeds deep nesting, huge token lists and malformed
+  functions through parsing, style and layout.
 - `image-set()` parsing is bounded: at most 64 options, 8192-byte URLs and 256-byte `type()`
   strings, with one linear pass and one sort of at most 64 resolutions per computed value.
   `hostile_image_set_values` in `crates/lode-fuzz/tests/regressions.rs` feeds 64, 65 and 500
   candidates, huge and tiny resolutions, 5000-byte type strings, nested and unclosed calls
   through `background-image`, `content` and `list-style-image` under the budget.
+- Gradients in generated `content` use the gradient parser's caps (at most 256 stops per
+  gradient and the shared calculation limits) and the content item cap (64 items); a gradient is
+  one replaced box painted once in its content box. `crates/lode-css/tests/pseudo.rs` covers
+  parsing, computation, serialization, zoom scaling and the stop cap; `crates/lode-css/tests/zoom.rs`
+  covers zoomed stop lengths; `crates/lode-paint/src/image_tests.rs` and
+  `crates/lodestone/tests/generated_content.rs` cover layout, paint, the default object size,
+  replaced elements, restyle and malformed values; `hostile_gradient_content_values` in
+  `crates/lode-fuzz/tests/regressions.rs` feeds malformed, deep and huge gradients through
+  parsing, style, layout and paint under the budget.
 - `<meta name="theme-color">` discovery is bounded: the colour parser is capped at 1024-byte
   content, the media query list uses the media parser's query and token caps, and one walk of
   the page document runs per commit, relevant mutation batch or media-affecting change.
@@ -1735,6 +1751,36 @@ document size now marks the whole paint stale when the root box has background i
 canvas background is rebuilt. `a_transform_that_grows_the_document_paints_the_canvas_background_again`
 in `crates/lodestone/src/repaint_tests.rs` fails without the check under debug assertions, and
 the minimized seed input is in `crates/lode-fuzz/tests/regressions.rs`.
+
+**`<canvas>` replaced sizing and fallback content (2026-12-28).** `crates/lode-dom/src/canvas.rs`
+unit tests check the HTML non-negative integer parsing of the `width` / `height` attributes
+(white space, optional `+`, trailing text, missing or invalid defaults of 300 x 150, saturation
+and long hostile strings). `crates/lode-layout/src/tests/replaced.rs` checks the canvas natural
+size with a default display, CSS width/height/min/max/aspect-ratio sizing, transparent (image-less)
+replaced content, fallback children laid out without scripting (inline and block) and children
+skipped while scripting. `crates/lodestone/tests/canvas_element.rs` renders transparent canvases
+without a drawing context, a 2D bitmap scaled into its content box with `object-fit` `contain`
+and `fill`, the attribute parsing end to end through script and layout, and fallback content
+shown only without scripting.
+
+**`<video>` replaced element layout (2026-12-28).** `crates/lode-css/tests/img_hints.rs` checks the
+`width` / `height` presentational hints on `<video>`. `crates/lode-layout/src/tests/replaced.rs`
+checks the intrinsic size from the attributes (default 300 x 150, HTML non-negative integer
+parsing, hostile long values bounded), CSS width/height/min/max/aspect-ratio sizing, a decoded
+poster keeping the attribute intrinsic size, and children / fallback not laid out (inline and
+block). `crates/lodestone/tests/video_element.rs` renders transparent video boxes with fallback
+content hidden, the attribute and CSS sizing paths, a poster fitted with `object-fit: contain`
+and the default 300 x 150 size kept with a poster, an unloaded poster remaining transparent, and
+`display: contents` generating no box.
+
+**`EmbedderDelegate` permission decisions (2026-12-28).**
+`crates/lodestone/tests/permission_delegate.rs` checks `Allow` and `Deny` answers before a script
+sees a result, origin-specific answers in frames and in frames cloned with `cloneNode(true)`, the
+event stream and delegate veto with a permission handler, opaque frames refused without asking,
+the 128-request budget per document and `find_in_page`'s separate record bound (256 entries),
+`find_in_page` routed through the hook, `AllowAll` staying navigation-only (headless permissions
+denied), and `beforeunload` where a denied permission allows departure and only an allowed
+`Cancel` keeps the document.
 
 ## Commands
 

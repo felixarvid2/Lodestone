@@ -172,6 +172,7 @@ pub use stylesheets::StylesheetStats;
 pub use submit::SubmissionBlocked;
 pub use url::Url;
 pub use visible::{MAX_READ_CONTROLS, MAX_READ_TEXT, PageContent, PageControl};
+pub use windows::{MAX_PERMISSION_DECISION_BYTES, MAX_PERMISSION_DECISIONS};
 
 /// Engine-wide configuration.
 #[derive(Clone, Debug)]
@@ -307,12 +308,13 @@ impl Engine {
             fetcher,
             policy,
         } = services;
+        let delegate: Rc<dyn EmbedderDelegate> = Rc::from(delegate);
         View {
             engine_config: self.config.clone(),
             anim_now: None,
             updating: None,
             last_update: None,
-            windows: windows::WindowTree::new_tree(),
+            windows: windows::WindowTree::new_tree(Rc::clone(&delegate)),
             frame_turn: 0,
             outer_origins: None,
             outer_referrer: None,
@@ -668,16 +670,55 @@ pub enum NavigationDecision {
     Deny,
 }
 
+/// How [`EmbedderDelegate::permission_request`] answers a permission request.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PermissionDecision {
+    Allow,
+    Deny,
+}
+
+/// One permission decision the view's delegate made, kept in a bounded record (see
+/// [`View::permission_decisions`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermissionDecisionRecord {
+    /// The requesting origin, ASCII serialization (never `"null"`: opaque origins are refused
+    /// without asking).
+    pub origin: String,
+    /// What the document asked for.
+    pub request: WebRequest,
+    /// What the delegate answered.
+    pub decision: PermissionDecision,
+}
+
 /// Decisions the engine asks the embedder for. Implementations must not call
-/// back into the [`View`]. Resource and permission decisions will be added
-/// when subresource loading and permission-gated APIs exist.
+/// back into the [`View`].
 pub trait EmbedderDelegate {
     fn navigation_request(&self, _request: &NavigationRequest) -> NavigationDecision {
         NavigationDecision::Allow
     }
+
+    /// Answers a permission request ([`WebRequest`]) from a document of `origin` (its ASCII
+    /// serialization, never `"null"`) before the page's script sees a result. `Allow` lets the
+    /// request reach the permission handler installed with [`View::set_permission_handler`]
+    /// (whose detailed answer is used) or, without one, grants it; `Deny` refuses it without
+    /// using the handler's answer. A denied [`WebRequest::BeforeUnload`] means no prompt, so
+    /// the document may still leave. Every non-opaque request is answered here and recorded in
+    /// a bounded list ([`View::permission_decisions`]). Denies by default, so a delegate that
+    /// only allows navigations ([`AllowAll`]) denies every permission request.
+    ///
+    /// `document.fullscreenEnabled` and the fullscreen request need a handler installed with
+    /// [`View::set_permission_handler`]; without one they stay disabled even if this allows
+    /// [`WebRequest::Fullscreen`].
+    fn permission_request(&self, _origin: &str, _request: &WebRequest) -> PermissionDecision {
+        PermissionDecision::Deny
+    }
 }
 
 /// A delegate that allows every navigation the engine configuration permits.
+///
+/// It keeps the trait's default permission answer (deny), so headless embedders using it deny
+/// every permission request unless they wrap it in a delegate that overrides
+/// [`EmbedderDelegate::permission_request`].
 #[derive(Debug, Default)]
 pub struct AllowAll;
 
@@ -762,7 +803,8 @@ impl NavigationId {
 /// output emits `FrameInvalidated`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ViewEvent {
-    /// Synchronously presented to the permission handler, then queued for the embedder.
+    /// Answered first by the delegate's `permission_request`; with a permission handler
+    /// installed, synchronously presented to the handler and then queued for the embedder.
     WebPermission {
         origin: String,
         request: WebRequest,
@@ -2099,7 +2141,8 @@ pub struct View {
     local_storage: Rc<storage::Partition>,
     session_storage: Rc<storage::Partition>,
     fonts: Arc<FontContext>,
-    delegate: Box<dyn EmbedderDelegate>,
+    /// Shared with the window tree, which asks it for permission decisions.
+    delegate: Rc<dyn EmbedderDelegate>,
     /// The viewport as layout sees it: `scale_factor` is the effective scale (the embedder's
     /// scale factor times `zoom`), so every CSS-px computation uses it unchanged.
     viewport: ViewConfig,
@@ -3002,13 +3045,14 @@ impl View {
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(page.author.iter());
         let none = lode_css::ContainerSizes::new();
-        let full = lode_css::compute_styles_animated(
+        let full = lode_css::compute_styles_with_environment(
             &page.document,
             &sheets,
             self.viewport.style_viewport(),
             page.styles.container_sizes().unwrap_or(&none),
             &fonts::FontUnits::new(&page.fonts.ctx),
             page.transitions.overrides(),
+            &self.environment,
         );
         let Some((node, what, [kept, expected])) =
             page.styles.first_difference(&full, &page.document)

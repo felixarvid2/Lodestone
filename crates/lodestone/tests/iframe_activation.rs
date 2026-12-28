@@ -14,13 +14,23 @@ use std::{
 
 use lode_net::MockFetcher;
 use lodestone::{
-    AllowAll, Engine, EngineConfig, InputEvent, LoadMode, Modifiers, PointerButton, View,
-    ViewConfig, ViewEvent, ViewServices, WebDecision, WebRequest,
+    EmbedderDelegate, Engine, EngineConfig, InputEvent, LoadMode, Modifiers, PermissionDecision,
+    PointerButton, View, ViewConfig, ViewEvent, ViewServices, WebDecision, WebRequest,
 };
 
 const PAGE: &str = "https://a.test/page";
 const OTHER: &str = "https://b.test/frame";
 const HTML: (&str, &str) = ("Content-Type", "text/html");
+
+/// A delegate that allows navigations and permission requests; the handler installed in
+/// [`load`] still answers each request by origin.
+struct Permissions;
+
+impl EmbedderDelegate for Permissions {
+    fn permission_request(&self, _origin: &str, _request: &WebRequest) -> PermissionDecision {
+        PermissionDecision::Allow
+    }
+}
 
 fn big_stack(body: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
@@ -95,7 +105,7 @@ fn load(html: &str) -> View {
             scale_factor: 1.0,
         },
         ViewServices {
-            delegate: Box::new(AllowAll),
+            delegate: Box::new(Permissions),
             fetcher: Some(mock),
             policy: None,
         },

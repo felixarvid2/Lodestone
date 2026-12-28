@@ -163,7 +163,7 @@ console.log(JSON.stringify([cs.getPropertyValue("--w")]));
         assert_eq!(
             messages(&ev),
             [
-                "ok,ok,ok,ok,ok,ok,ok,ok,ok,ok,ok,ok,SyntaxError,SyntaxError",
+                "ok,ok,ok,ok,ok,ok,ok,ok,ok,ok,ok,ok,ok,SyntaxError",
                 r#"["","","25px"]"#,
                 "50px",
                 r#"[""]"#,
@@ -374,6 +374,214 @@ console.log([
                 "50%",
                 "SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError",
             ]
+        );
+    })
+}
+
+#[test]
+fn url_syntax_component_in_script() {
+    big_stack(|| {
+        let (mut v, ev) = load(
+            r#"<div class=b id=box></div>
+            <div id=parent style="--u: url(parent.png)"><div id=child></div></div>
+            <script>
+const t = f => { try { f(); return "ok"; } catch (e) { return e.name; } };
+const cs = el => getComputedStyle(document.getElementById(el));
+const r = [];
+r.push(t(() => CSS.registerProperty({name:"--u", syntax:"<url>", inherits:false, initialValue:"url(pic.png)"})));
+r.push(t(() => CSS.registerProperty({name:"--abs", syntax:"<url>", inherits:false, initialValue:"url('https://cdn.test/a.png')"})));
+r.push(t(() => CSS.registerProperty({name:"--list", syntax:"<url>+", inherits:false, initialValue:"url(a.png) url(b.png)"})));
+r.push(t(() => CSS.registerProperty({name:"--bad", syntax:"<url>", inherits:false, initialValue:"none"})));
+r.push(t(() => CSS.registerProperty({name:"--none", syntax:"none | <url>", inherits:false, initialValue:"none"})));
+console.log(r.join(","));
+const el = document.getElementById("box");
+const box = getComputedStyle(el);
+console.log(box.getPropertyValue("--u"), box.getPropertyValue("--abs"),
+            box.getPropertyValue("--list"), box.getPropertyValue("--none"));
+el.style.setProperty("--u", "url(../img/b.png)");
+console.log(box.getPropertyValue("--u"));
+el.style.setProperty("--u", "url('https://cdn.test/c.png')");
+console.log(box.getPropertyValue("--u"));
+el.style.setProperty("--u", "red");
+console.log(box.getPropertyValue("--u"));
+el.style.setProperty("--u", "url(a b)");
+console.log(box.getPropertyValue("--u"));
+el.style.setProperty("--u", "url(\"https://cdn.test/d.png\")");
+el.style.setProperty("--abs", "var(--u)");
+console.log(box.getPropertyValue("--abs"));
+console.log(cs("parent").getPropertyValue("--u"), cs("child").getPropertyValue("--u"));
+// A tainted attribute that produces a URL is invalid at computed-value time.
+el.setAttribute("data-u", "url(https://evil.test/x.png)");
+el.style.setProperty("--abs", "attr(data-u type(*))");
+console.log(box.getPropertyValue("--abs"));
+// Relative URLs from a style attribute stay as written without a base-aware sheet parse.
+console.log(cs("parent").getPropertyValue("--u"));
+</script>"#,
+        );
+        assert_eq!(
+            messages(&ev),
+            [
+                "ok,ok,ok,SyntaxError,ok",
+                r#"url("https://a.test/pic.png") url("https://cdn.test/a.png") url("https://a.test/a.png") url("https://a.test/b.png") none"#,
+                r#"url("../img/b.png")"#,
+                r#"url("https://cdn.test/c.png")"#,
+                r#"url("https://a.test/pic.png")"#,
+                r#"url("https://a.test/pic.png")"#,
+                r#"url("https://cdn.test/d.png")"#,
+                r#"url("parent.png") url("https://a.test/pic.png")"#,
+                r#"url("https://cdn.test/a.png")"#,
+                r#"url("parent.png")"#,
+            ]
+        );
+        let _ = v.render();
+    })
+}
+
+#[test]
+fn string_time_and_resolution_syntax_in_script() {
+    big_stack(|| {
+        let (_, ev) = load(
+            r#"<div class=b id=box></div><script>
+const t = f => { try { f(); return "ok"; } catch (e) { return e.name; } };
+const el = document.getElementById("box");
+const cs = getComputedStyle(el);
+const r = [];
+r.push(t(() => CSS.registerProperty({name:"--s", syntax:"<string>", inherits:false, initialValue:'"a b"'})));
+r.push(t(() => CSS.registerProperty({name:"--t", syntax:"<time>", inherits:false, initialValue:"500ms"})));
+r.push(t(() => CSS.registerProperty({name:"--r", syntax:"<resolution>", inherits:false, initialValue:"96dpi"})));
+r.push(t(() => CSS.registerProperty({name:"--bad-t", syntax:"<time>", inherits:false, initialValue:"1em"})));
+r.push(t(() => CSS.registerProperty({name:"--bad-r", syntax:"<resolution>", inherits:false, initialValue:"2px"})));
+console.log(r.join(","));
+console.log(cs.getPropertyValue("--s"), cs.getPropertyValue("--t"), cs.getPropertyValue("--r"));
+el.style.setProperty("--s", "'x y'");
+el.style.setProperty("--t", "calc(1s + 250ms)");
+el.style.setProperty("--r", "1x");
+console.log(cs.getPropertyValue("--s"), cs.getPropertyValue("--t"), cs.getPropertyValue("--r"));
+el.style.setProperty("--t", "2px");
+el.style.setProperty("--r", "1deg");
+console.log(cs.getPropertyValue("--t"), cs.getPropertyValue("--r"));
+</script>"#,
+        );
+        assert_eq!(
+            messages(&ev),
+            [
+                "ok,ok,ok,SyntaxError,SyntaxError",
+                "\"a b\" 0.5s 1dppx",
+                "\"x y\" 1.25s 1dppx",
+                "0.5s 1dppx",
+            ]
+        );
+    })
+}
+
+#[test]
+fn transform_syntax_components_in_script() {
+    big_stack(|| {
+        let (_, ev) = load(
+            r#"<div class=b id=box></div><script>
+const t = f => { try { f(); return "ok"; } catch (e) { return e.name; } };
+const el = document.getElementById("box");
+const cs = getComputedStyle(el);
+el.style.fontSize = "10px";
+const r = [];
+r.push(t(() => CSS.registerProperty({name:"--tl", syntax:"<transform-list>", inherits:false, initialValue:"translate(10px) rotate(45deg)"})));
+r.push(t(() => CSS.registerProperty({name:"--tf", syntax:"<transform-function>", inherits:false, initialValue:"scaleX(2)"})));
+r.push(t(() => CSS.registerProperty({name:"--none", syntax:"none | <transform-list>", inherits:false, initialValue:"none"})));
+r.push(t(() => CSS.registerProperty({name:"--bad1", syntax:"<transform-list>", inherits:false, initialValue:"none"})));
+r.push(t(() => CSS.registerProperty({name:"--bad2", syntax:"<transform-function>", inherits:false, initialValue:"translate(1em)"})));
+r.push(t(() => CSS.registerProperty({name:"--bad3", syntax:"<transform-function>", inherits:false, initialValue:"scale(2) rotate(1deg)"})));
+r.push(t(() => CSS.registerProperty({name:"--bad4", syntax:"<transform-list>", inherits:false, initialValue:"bogus(1)"})));
+console.log(r.join(","));
+console.log(cs.getPropertyValue("--tl"), "|", cs.getPropertyValue("--tf"), "|", cs.getPropertyValue("--none"));
+el.style.setProperty("--tl", "translate(1em, 2px) rotate(0.5turn)");
+el.style.setProperty("--tf", "scaleY(3)");
+console.log(cs.getPropertyValue("--tl"), "|", cs.getPropertyValue("--tf"));
+el.style.setProperty("--tl", "none");
+el.style.setProperty("--tf", "scale(2) rotate(1deg)");
+console.log(cs.getPropertyValue("--tl"), "|", cs.getPropertyValue("--tf"));
+el.style.setProperty("--tl", "translate(10px, 20px) rotate(0deg)");
+el.style.setProperty("transform", "var(--tl)");
+console.log(cs.transform);
+</script>"#,
+        );
+        assert_eq!(
+            messages(&ev),
+            [
+                "ok,ok,ok,SyntaxError,SyntaxError,SyntaxError,SyntaxError",
+                "translate(10px, 0px) rotate(45deg) | scale(2, 1) | none",
+                "translate(10px, 2px) rotate(180deg) | scale(1, 3)",
+                "translate(10px, 0px) rotate(45deg) | scale(2, 1)",
+                "matrix(1, 0, 0, 1, 10, 20)",
+            ]
+        );
+    })
+}
+
+#[test]
+fn image_syntax_component_in_script() {
+    big_stack(|| {
+        let (mut v, ev) = load(
+            r#"<div class=b id=box></div><script>
+const t = f => { try { f(); return "ok"; } catch (e) { return e.name; } };
+const el = document.getElementById("box");
+const cs = getComputedStyle(el);
+el.style.fontSize = "10px";
+const r = [];
+r.push(t(() => CSS.registerProperty({name:"--img", syntax:"<image>", inherits:false, initialValue:"linear-gradient(to right, red, blue)"})));
+r.push(t(() => CSS.registerProperty({name:"--u", syntax:"<image>", inherits:false, initialValue:"url(pic.png)"})));
+r.push(t(() => CSS.registerProperty({name:"--set", syntax:"<image>", inherits:false, initialValue:'image-set("a.png" 2x, url(b.png) 96dpi)'})));
+r.push(t(() => CSS.registerProperty({name:"--none", syntax:"none | <image>", inherits:false, initialValue:"none"})));
+r.push(t(() => CSS.registerProperty({name:"--bad1", syntax:"<image>", inherits:false, initialValue:"none"})));
+r.push(t(() => CSS.registerProperty({name:"--bad2", syntax:"<image>", inherits:false, initialValue:"linear-gradient(red 1em, blue)"})));
+r.push(t(() => CSS.registerProperty({name:"--bad3", syntax:"<image>", inherits:false, initialValue:"image(url(a.png))"})));
+r.push(t(() => CSS.registerProperty({name:"--bad4", syntax:"<image>", inherits:false, initialValue:"paint(x)"})));
+r.push(t(() => CSS.registerProperty({name:"--list", syntax:"<image>#", inherits:false, initialValue:"url(a.png),url(b.png)"})));
+console.log(r.join(","));
+console.log(cs.getPropertyValue("--img"));
+console.log(cs.getPropertyValue("--u"), cs.getPropertyValue("--set"), cs.getPropertyValue("--none"), cs.getPropertyValue("--list"));
+el.style.setProperty("--img", "radial-gradient(circle closest-side at 1em 20px, currentcolor, blue)");
+el.style.setProperty("--u", "url(../img/b.png)");
+el.style.setProperty("--set", "image-set(url(c.png) 2x, url(d.png) 1x)");
+console.log(cs.getPropertyValue("--img"));
+console.log(cs.getPropertyValue("--u"), cs.getPropertyValue("--set"));
+el.style.setProperty("--img", "none");
+el.style.setProperty("--u", "cross-fade(url(a), url(b), 50%)");
+console.log(cs.getPropertyValue("--img"), cs.getPropertyValue("--u"));
+el.setAttribute("data-u", "url(https://evil.test/x.png)");
+el.style.setProperty("--u", "attr(data-u type(*))");
+console.log(cs.getPropertyValue("--u"));
+el.setAttribute("data-g", "linear-gradient(90deg, red 50%, blue 50%)");
+el.style.setProperty("--img", "attr(data-g type(*))");
+console.log(cs.getPropertyValue("--img"));
+el.style.setProperty("background-image", "var(--img)");
+console.log(cs.backgroundImage);
+</script>"#,
+        );
+        assert_eq!(
+            messages(&ev),
+            [
+                "ok,ok,ok,ok,SyntaxError,SyntaxError,SyntaxError,SyntaxError,ok",
+                "linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255))",
+                r#"url("https://a.test/pic.png") image-set(url("https://a.test/a.png") 2x, url("https://a.test/b.png") 1x) none url("https://a.test/a.png"),url("https://a.test/b.png")"#,
+                "radial-gradient(circle closest-side at 10px 20px, currentcolor, rgb(0, 0, 255))",
+                r#"url("../img/b.png") image-set(url("c.png") 2x, url("d.png") 1x)"#,
+                r#"linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255)) url("https://a.test/pic.png")"#,
+                r#"url("https://a.test/pic.png")"#,
+                "linear-gradient(90deg, rgb(255, 0, 0) 50%, rgb(0, 0, 255) 50%)",
+                "linear-gradient(90deg, rgb(255, 0, 0) 50%, rgb(0, 0, 255) 50%)",
+            ]
+        );
+        let _ = settle(&mut v);
+        let f = v.render();
+        assert_eq!(
+            px(&f, 50, 5),
+            RED,
+            "the image gradient paints its left half"
+        );
+        assert_eq!(
+            px(&f, 150, 5),
+            BLUE,
+            "the image gradient paints its right half"
         );
     })
 }

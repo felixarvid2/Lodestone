@@ -40,7 +40,7 @@ use std::fmt::Write as _;
 
 mod grid;
 pub use grid::used as used_grid_tracks;
-mod images;
+pub(crate) mod images;
 mod shorthand;
 #[cfg(test)]
 mod specified;
@@ -59,7 +59,7 @@ fn quad([t, r, b, l]: [String; 4]) -> String {
 fn pair(a: String, b: String) -> String {
     if a == b { a } else { format!("{a} {b}") }
 }
-fn scalar(v: f32) -> String {
+pub(crate) fn scalar(v: f32) -> String {
     number(f64::from(v))
 }
 
@@ -186,11 +186,11 @@ fn significant(v: f32) -> String {
     number((v * scale).round() / scale)
 }
 
-fn px(v: f32) -> String {
+pub(crate) fn px(v: f32) -> String {
     format!("{}px", significant(v))
 }
 
-fn percent(v: f32) -> String {
+pub(crate) fn percent(v: f32) -> String {
     format!("{}%", significant(v))
 }
 
@@ -230,8 +230,8 @@ pub(crate) fn white_space_trim_text(t: WhiteSpaceTrim) -> String {
 }
 
 /// A computed [`crate::Linear`] as a sum of a percentage and px (CSS Values 4 §10.13), plus
-/// any `anchor-size()` terms from `anchors`.
-fn linear_text_with(l: crate::Linear, anchors: &[crate::AnchorSizeFunction]) -> String {
+/// any anchor terms from `anchors`.
+fn linear_text_with(l: crate::Linear, anchors: &[crate::AnchorTerm]) -> String {
     let mut out = String::new();
     let mut first = true;
     if l.percent != 0.0 {
@@ -249,7 +249,10 @@ fn linear_text_with(l: crate::Linear, anchors: &[crate::AnchorSizeFunction]) -> 
         let Some(a) = anchors.get(i) else {
             continue;
         };
-        let call = anchor_size_text(a);
+        let call = match a {
+            crate::AnchorTerm::Anchor(a) => anchor_text(a),
+            crate::AnchorTerm::AnchorSize(a) => anchor_size_text(a),
+        };
         push_term(&mut out, first, *k < 0.0, &times_text(f64::from(*k), call));
         first = false;
     }
@@ -2364,6 +2367,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             TextSpacingTrim::SpaceAll => "space-all",
             TextSpacingTrim::SpaceFirst => "space-first",
             TextSpacingTrim::TrimStart => "trim-start",
+            TextSpacingTrim::TrimBoth => "trim-both",
+            TextSpacingTrim::TrimAll => "trim-all",
+            TextSpacingTrim::Punctuation => "punctuation",
         }
         .into()
     }),
@@ -2598,7 +2604,7 @@ pub fn computed_property_text(style: &ComputedStyle, name: &str) -> Option<Strin
     computed_property_value(style, name, None)
 }
 
-fn transform_functions(functions: &[TransformFunction]) -> String {
+pub(crate) fn transform_functions(functions: &[TransformFunction]) -> String {
     let list = |name: &str, values: &[f32]| {
         let values: Vec<_> = values.iter().map(|v| scalar(*v)).collect();
         format!("{name}({})", values.join(", "))

@@ -224,6 +224,35 @@ fn values_parse_and_serialize() {
 }
 
 #[test]
+fn legacy_svg_baseline_aliases_are_presentation_attributes_and_css_aliases() {
+    let attrs = [
+        ("dominant-baseline", "text-before-edge"),
+        ("alignment-baseline", "text-after-edge"),
+    ];
+    let (st, [_, g, ..]) = page("", &attrs, &[]);
+    let s = st.get(g).unwrap();
+    assert_eq!(s.dominant_baseline, DominantBaseline::TextTop);
+    assert_eq!(s.alignment_baseline, AlignmentBaseline::TextBottom);
+    assert_eq!(
+        computed_property_value(s, "dominant-baseline", None).as_deref(),
+        Some("text-top")
+    );
+    assert_eq!(
+        computed_property_value(s, "alignment-baseline", None).as_deref(),
+        Some("text-bottom")
+    );
+    // An author rule overrides the presentation attribute.
+    let (st, [_, g, ..]) = page(
+        "g { dominant-baseline: text-after-edge; alignment-baseline: text-before-edge }",
+        &attrs,
+        &[],
+    );
+    let s = st.get(g).unwrap();
+    assert_eq!(s.dominant_baseline, DominantBaseline::TextBottom);
+    assert_eq!(s.alignment_baseline, AlignmentBaseline::TextTop);
+}
+
+#[test]
 fn a_fragment_in_a_sheet_stays_in_the_document() {
     // A fragment-only URL is the document's own, wherever the sheet is (css-values-4 §4.5.1).
     let base = url::Url::parse("https://cdn.test/css/x.css").unwrap();

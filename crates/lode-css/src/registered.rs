@@ -15,11 +15,12 @@
 //!   `@property` rule still requires `initial-value` unless the syntax is `"*"`.
 //! - Syntax strings: `"*"` (universal), or `|`-separated alternatives of `<length>`,
 //!   `<number>`, `<percentage>`, `<length-percentage>`, `<color>`, `<integer>`, `<angle>`,
-//!   `<custom-ident>` and literal keyword components (an `<ident>` that is not a CSS-wide
-//!   keyword or `default`), each optionally followed by `+` (space-separated list) or `#`
-//!   (comma-separated list). Keywords match identifiers ASCII case-insensitively and compute
-//!   to the lowercase keyword. Anything else (`<url>`, `<image>`, `<transform-function>`,
-//!   `<string>`, ...) makes the rule invalid: it is never accepted and ignored.
+//!   `<time>`, `<resolution>`, `<string>`, `<custom-ident>`, `<url>`, `<image>`,
+//!   `<transform-function>`, `<transform-list>` and literal keyword components (an `<ident>`
+//!   that is not a CSS-wide keyword or `default`), each optionally followed by `+`
+//!   (space-separated list) or `#` (comma-separated list). Keywords match identifiers ASCII
+//!   case-insensitively and compute to the lowercase keyword. Anything else (`<foo>`, ...) makes
+//!   the rule invalid: it is never accepted and ignored.
 //! - The registry of a document is built from all sheets in order (user agent first) and
 //!   skips rules in `@media` blocks that do not match; `@supports` and `@layer` are
 //!   transparent. The last rule for a name wins.
@@ -29,14 +30,33 @@
 //!   element's custom properties are computed (see `custom.rs`). A match gives the computed
 //!   value, as tokens: lengths in `px` (`em`, `rem`, viewport units and `calc()` are resolved
 //!   against the element), percentages and angles folded to a single token (`calc(10% + 20%)`
-//!   is `30%`, angle units become `deg`), integers rounded per CSS Values 4 §10.12, colours
-//!   as `#rrggbbaa` (`currentcolor` stays), a list per component. A `<length-percentage>`
+//!   is `30%`, angle units become `deg`), times in `s`, resolutions in `dppx`, strings kept
+//!   as written, integers rounded per CSS Values 4 §10.12, colours
+//!   as `#rrggbbaa` (`currentcolor` stays), URLs as a quoted `url("...")` token (the absolute
+//!   URL a stylesheet parser resolved a relative `url()` to against the sheet's base URL;
+//!   a URL with no base stays as written), a list per component. A `<transform-function>` is
+//!   one transform function parsed by the `transform` parser; `<transform-list>` is a list of
+//!   one or more functions (at most `MAX_TRANSFORM_FUNCTIONS`, 32). Functions compute the way
+//!   `transform` does (lengths resolved to px, angles to degrees, aliases to their two-axis
+//!   forms, 3D functions to `matrix3d()`, percentages kept) and are serialized as the
+//!   canonical function list; `none` is not part of either component (write `none | ...` to
+//!   accept it). An `<image>` is one of the engine's supported images: a `url()` (the same
+//!   canonical `url("...")` token as `<url>`), a gradient (`linear-`, `radial-`, `conic-` and
+//!   their `repeating-` forms, computed the way a background gradient is: lengths resolved to
+//!   px, angles to degrees, `currentcolor` kept, canonical colours, at most
+//!   `MAX_GRADIENT_STOPS` stops) or an `image-set()` (URLs as canonical `url("...")` tokens,
+//!   resolutions in `dppx` as `x`, at most `MAX_IMAGE_SET_OPTIONS` options). Image URLs are at
+//!   most `MAX_URL_LEN` bytes. `none` is not part of `<image>` (write `none | <image>` to accept
+//!   it), and unsupported image functions (`image()`, `cross-fade()`, `element()`, `paint()`,
+//!   `src()`) are invalid. A
+//!   `<length-percentage>`
 //!   `calc()` keeps its canonical calculation when it mixes px and percentages
 //!   (`calc(50% + 16px)`), with relative units resolved. A value that does not match is invalid
 //!   at computed-value time: it behaves as `unset` (inherited for `inherits: true`, the
 //!   initial value otherwise). Initial values may use math functions over absolute units only
 //!   (CSS Values 4 §10); `calc()` limits are those of `calc.rs` (`MAX_DEPTH`, `MAX_TERMS`,
-//!   `MAX_PARTS`).
+//!   `MAX_PARTS`). A `<url>` initial value may be relative: a stylesheet parser resolves it
+//!   against its base URL (for `CSS.registerProperty()`, the document base URL).
 //!
 //! # Caps (all page input is hostile)
 //!
@@ -54,7 +74,18 @@
 //!
 //! # Not supported
 //!
-//! - Syntax components other than those above, including `<transform-list>`.
+//! - Syntax components other than those above, and `<url>` modifiers
+//!   (`url("..." cross-origin)`). `<string>` is one `<string>` token; `<time>` and
+//!   `<resolution>` math functions use the existing `calc()` grammar and caps.
+//! - `<image>` accepts only the engine's supported images (`url()`, gradients and their
+//!   `repeating-` forms, `image-set()`); `image()`, `cross-fade()`, `element()`, `paint()`,
+//!   `src()`, SVG image functions and gradient options of `image-set()` are not supported and
+//!   make the value invalid. A gradient initial value must use absolute lengths or percentages
+//!   (no relative length units).
+//! - `<transform-function>` and `<transform-list>` use the engine's `transform` parser, so
+//!   their function forms and caps are those of `transform`; `none` is not a value of either
+//!   component, and initial values must use absolute length units (percentages stay
+//!   percentages in the computed value).
 //! - `ch` / `ex` in a registered property use the parent's font family.
 //! - A registered property in `em` that the element's own `font-size` depends on makes the
 //!   `font-size` invalid, as it should be, but keeps a value of its own (in the parent's `em`).
@@ -63,16 +94,18 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::calc::{CalcValue, Kind, Lin, SCalc, parse_math};
-use crate::cascade::{Resolved, resolve_calc};
+use crate::cascade::{Resolved, clamp_length, resolve_calc, resolve_lp};
+use crate::computed_value::transform_functions;
 use crate::custom::{contains_substitution, is_custom_property_name, trim_whitespace};
-use crate::parser::find_semicolon;
+use crate::parser::{find_semicolon, opens_block};
 use crate::tokenizer::{Token, tokenize};
+use crate::transform::{MAX_TRANSFORM_FUNCTIONS, SpecFn, parse_transform};
 use crate::values::{
     ColorValue, Ctx, Length, Lp, components, parse_calc_lp, parse_calc_number, parse_length,
     parse_single_color,
 };
 use crate::varmap::{Slot, VarValue};
-use crate::{Stylesheet, Viewport};
+use crate::{LengthPercentage, Stylesheet, TransformFunction, Viewport};
 
 /// Most `@property` rules kept per stylesheet.
 pub const MAX_PROPERTY_RULES: usize = 256;
@@ -139,7 +172,17 @@ pub(crate) enum Type {
     Color,
     Integer,
     Angle,
+    Time,
+    Resolution,
+    String,
     CustomIdent,
+    Url,
+    /// One of the engine's supported images (`url()`, a gradient or `image-set()`).
+    Image,
+    /// One transform function (the engine's `transform` syntax).
+    TransformFunction,
+    /// One or more transform functions (the engine's `transform` syntax).
+    TransformList,
     /// A literal keyword component, stored lowercase so matching canonicalizes the value.
     Keyword(Arc<str>),
 }
@@ -192,7 +235,14 @@ fn parse_component(part: &str) -> Result<(Type, Mult), String> {
             "color" => Type::Color,
             "integer" => Type::Integer,
             "angle" => Type::Angle,
+            "time" => Type::Time,
+            "resolution" => Type::Resolution,
+            "string" => Type::String,
             "custom-ident" => Type::CustomIdent,
+            "url" => Type::Url,
+            "image" => Type::Image,
+            "transform-function" => Type::TransformFunction,
+            "transform-list" => Type::TransformList,
             _ => return Err(format!("unsupported syntax type `<{name}>`")),
         };
         let mult = match tail {
@@ -246,7 +296,14 @@ impl Syntax {
                         Type::Color => "<color>".to_string(),
                         Type::Integer => "<integer>".to_string(),
                         Type::Angle => "<angle>".to_string(),
+                        Type::Time => "<time>".to_string(),
+                        Type::Resolution => "<resolution>".to_string(),
+                        Type::String => "<string>".to_string(),
                         Type::CustomIdent => "<custom-ident>".to_string(),
+                        Type::Url => "<url>".to_string(),
+                        Type::Image => "<image>".to_string(),
+                        Type::TransformFunction => "<transform-function>".to_string(),
+                        Type::TransformList => "<transform-list>".to_string(),
                         Type::Keyword(k) => ident_text(k),
                     };
                     match mult {
@@ -345,6 +402,55 @@ fn serialize_number(value: f64, is_int: bool) -> String {
         s.push_str(".0");
     }
     s
+}
+
+/// A `<url>` value in the canonical token form `url("<url>")` (CSS Values 4 §4.5.1).
+fn url_tokens(u: &str) -> Vec<Token> {
+    vec![
+        Token::Function("url".into()),
+        Token::String(u.to_string()),
+        Token::RParen,
+    ]
+}
+
+/// A `<url>` component: the unquoted `url(a.png)` token, or `url(` with one string and `)`.
+/// URL modifiers are not supported and make the component invalid (CSS Values 4 §4.5.1).
+fn url_value(c: &[Token]) -> Option<&str> {
+    match c {
+        [Token::Url(u)] => Some(u.as_str()),
+        [Token::Function(name), Token::String(u), Token::RParen]
+            if name.eq_ignore_ascii_case("url") =>
+        {
+            Some(u.as_str())
+        }
+        _ => None,
+    }
+}
+
+/// An `<image>` component: a `url()`, a gradient or an `image-set()`, as canonical tokens.
+/// Unsupported image functions (`image()`, `cross-fade()`, `element()`, `paint()`, `src()`)
+/// make the value invalid (CSS Values 4 §4.4).
+fn image_tokens(c: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> {
+    if let Some(u) = url_value(c) {
+        if u.len() > crate::background::MAX_URL_LEN {
+            return None;
+        }
+        return Some(url_tokens(u));
+    }
+    let Token::Function(name) = c.first()? else {
+        return None;
+    };
+    if crate::gradient::is_gradient_function(name) {
+        let (gradient, end) = crate::gradient::parse_gradient_call(c, 0)?;
+        return (end == c.len())
+            .then(|| gradient.canonical_tokens(ctx))
+            .flatten();
+    }
+    if crate::image_set::is_image_set_function(name) {
+        let set = crate::image_set::parse_image_set(c)?;
+        return Some(tokenize(&crate::computed_value::images::image_set(&set)));
+    }
+    None
 }
 
 /// Serializes tokens so that the stylesheet tokenizer reads the same tokens back.
@@ -763,11 +869,148 @@ pub(crate) fn compute(syntax: &Syntax, toks: &[Token], ctx: Option<&Ctx>) -> Opt
     };
     let comps = components(toks)?;
     for (ty, mult) in alts {
-        if let Some(v) = match_alt(ty, *mult, &comps, ctx) {
+        let value = match ty {
+            Type::TransformFunction | Type::TransformList => match_transform(ty, *mult, toks, ctx),
+            _ => match_alt(ty, *mult, &comps, ctx),
+        };
+        if let Some(v) = value {
             return Some(v);
         }
     }
     None
+}
+
+/// Matches a `<transform-function>` or `<transform-list>` component, including its `+` and
+/// `#` multipliers. A transform function (or list) is parsed by the `transform` parser and
+/// computed to canonical tokens; total functions are capped at [`MAX_TRANSFORM_FUNCTIONS`].
+fn match_transform(ty: &Type, mult: Mult, toks: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> {
+    let list = matches!(ty, Type::TransformList);
+    match mult {
+        Mult::One => transform_value(toks, ctx, list).map(|(v, _)| v),
+        // A space-separated list of `<transform-function>` or `<transform-list>` items is just
+        // a longer transform list, since whitespace separates the functions top-level anyway.
+        Mult::Space => transform_value(toks, ctx, true).map(|(v, _)| v),
+        Mult::Comma => {
+            if toks.is_empty() {
+                return None;
+            }
+            let mut out = Vec::new();
+            let mut count = 0usize;
+            let mut items = 0usize;
+            let mut start = 0usize;
+            let mut depth = 0usize;
+            for i in 0..=toks.len() {
+                let at_end = i == toks.len();
+                if !at_end {
+                    let t = &toks[i];
+                    if opens_block(t) {
+                        depth += 1;
+                    } else if matches!(t, Token::RParen | Token::RBrace | Token::RBracket) {
+                        depth = depth.saturating_sub(1);
+                    }
+                }
+                if at_end || (depth == 0 && toks[i] == Token::Comma) {
+                    let item = &toks[start..i];
+                    if item.is_empty() {
+                        return None;
+                    }
+                    let (value, n) = transform_value(item, ctx, list)?;
+                    count = count.checked_add(n)?;
+                    if count > MAX_TRANSFORM_FUNCTIONS {
+                        return None;
+                    }
+                    if items > 0 {
+                        out.push(Token::Comma);
+                    }
+                    out.extend(value);
+                    items += 1;
+                    start = i + 1;
+                }
+            }
+            (items > 0).then_some(out)
+        }
+    }
+}
+
+/// Computes one transform function or list (`list` allows more than one function, always
+/// capped at [`MAX_TRANSFORM_FUNCTIONS`]) to its canonical token form and number of functions.
+/// `none` parses as an empty list and does not match either component.
+fn transform_value(toks: &[Token], ctx: Option<&Ctx>, list: bool) -> Option<(Vec<Token>, usize)> {
+    let specs = parse_transform(toks)?;
+    if specs.is_empty() || specs.len() > MAX_TRANSFORM_FUNCTIONS || (!list && specs.len() != 1) {
+        return None;
+    }
+    let count = specs.len();
+    let mut functions = Vec::with_capacity(count);
+    for spec in &specs {
+        functions.push(resolve_transform(spec, ctx)?);
+    }
+    let text = transform_functions(&functions);
+    Some((tokenize(&text), count))
+}
+
+/// A `transform` length-percentage: resolved against the element with `ctx`; for an initial
+/// value (`ctx` is `None`) only absolute lengths and percentages are accepted.
+fn transform_lp(v: &Lp, ctx: Option<&Ctx>) -> Option<LengthPercentage> {
+    match ctx {
+        Some(ctx) => Some(resolve_lp(v, ctx)),
+        None => {
+            match v {
+                Lp::Len(Length::Px(_)) | Lp::Percent(_) => {}
+                Lp::Len(_) => return None,
+                Lp::Calc(c) if is_absolute(c) => {}
+                Lp::Calc(_) => return None,
+            }
+            let zero = Ctx::new(0.0, 0.0, Viewport::default());
+            Some(resolve_lp(v, &zero))
+        }
+    }
+}
+
+/// A `<length>` argument of `translateZ()` or `perspective()`, in px (clamped to
+/// `±MAX_LENGTH`). For an initial value only absolute units are accepted.
+fn transform_length_px(v: &Lp, ctx: Option<&Ctx>) -> Option<f32> {
+    let zero = Ctx::new(0.0, 0.0, Viewport::default());
+    let ctx = match ctx {
+        Some(ctx) => ctx,
+        None => {
+            match v {
+                Lp::Len(Length::Px(_)) => {}
+                Lp::Len(_) => return None,
+                Lp::Percent(p) if p.is_finite() => {}
+                Lp::Percent(_) => return None,
+                Lp::Calc(c) if is_absolute(c) => {}
+                Lp::Calc(_) => return None,
+            }
+            &zero
+        }
+    };
+    let px = match v {
+        Lp::Len(l) => l.resolve(ctx),
+        Lp::Percent(p) => *p,
+        Lp::Calc(c) => crate::cascade::calc_px(c, ctx, 0.0),
+    };
+    Some(clamp_length(px))
+}
+
+/// One specified transform function computed to the engine's [`TransformFunction`].
+fn resolve_transform(spec: &SpecFn, ctx: Option<&Ctx>) -> Option<TransformFunction> {
+    Some(match spec {
+        SpecFn::Matrix(m) => TransformFunction::Matrix(*m),
+        SpecFn::Translate(x, y) => {
+            TransformFunction::Translate(transform_lp(x, ctx)?, transform_lp(y, ctx)?)
+        }
+        SpecFn::Scale(x, y) => TransformFunction::Scale(*x, *y),
+        SpecFn::Rotate(a) => TransformFunction::Rotate(*a),
+        SpecFn::Skew(x, y) => TransformFunction::Skew(*x, *y),
+        SpecFn::Matrix3d(m) => TransformFunction::Matrix3d(*m),
+        SpecFn::TranslateZ(z) => TransformFunction::Matrix3d(crate::transform::translate_z_matrix(
+            transform_length_px(z, ctx)?,
+        )),
+        SpecFn::Perspective(d) => TransformFunction::Matrix3d(
+            crate::transform::perspective_matrix(transform_length_px(d, ctx)?),
+        ),
+    })
 }
 
 fn match_alt(ty: &Type, mult: Mult, comps: &[&[Token]], ctx: Option<&Ctx>) -> Option<Vec<Token>> {
@@ -898,7 +1141,7 @@ fn absolute_lin(l: &Lin) -> bool {
 
 /// Whether an expression is computationally independent (CSS Properties and Values API 1
 /// §2.1): it uses no relative unit, so it computes without an element.
-fn is_absolute(c: &SCalc) -> bool {
+pub(crate) fn is_absolute(c: &SCalc) -> bool {
     c.anchors.is_empty()
         && absolute_lin(&c.value)
         && c.lo.iter().all(absolute_lin)
@@ -1042,6 +1285,99 @@ fn angle_deg(c: &[Token], ctx: Option<&Ctx>) -> Option<f64> {
     }
 }
 
+/// A `<time>` component in seconds: a single `s`/`ms` dimension or a math function over
+/// times. NaN becomes 0 and an infinity saturates to the largest finite time.
+fn time_seconds(c: &[Token]) -> Option<f64> {
+    let secs = if let [Token::Dimension { value, unit, .. }] = c {
+        if !value.is_finite() {
+            return None;
+        }
+        match unit.to_ascii_lowercase().as_str() {
+            "s" => *value,
+            "ms" => *value / 1000.0,
+            _ => return None,
+        }
+    } else {
+        crate::fold::seconds(c)?
+    };
+    let max = f64::from(f32::MAX);
+    Some(if secs.is_nan() {
+        0.0
+    } else if secs.is_infinite() {
+        if secs > 0.0 { max } else { -max }
+    } else {
+        secs.clamp(-max, max)
+    })
+}
+
+/// The factor from `unit` to `dppx` for a resolution unit.
+fn resolution_factor(unit: &str) -> Option<f64> {
+    match unit.to_ascii_lowercase().as_str() {
+        "dppx" | "x" => Some(1.0),
+        "dpi" => Some(1.0 / 96.0),
+        "dpcm" => Some(2.54 / 96.0),
+        _ => None,
+    }
+}
+
+/// A positive finite resolution in `dppx`, saturated at the largest finite `f32`.
+fn finite_resolution(v: f64) -> Option<f64> {
+    if v.is_nan() {
+        return None;
+    }
+    let max = f64::from(f32::MAX);
+    let v = if v.is_infinite() {
+        if v > 0.0 {
+            max
+        } else {
+            return None;
+        }
+    } else {
+        v.clamp(-max, max)
+    };
+    (v > 0.0).then_some(v)
+}
+
+/// A `<resolution>` component in `dppx`: a single positive dimension or a math function over
+/// resolutions (evaluated by substituting a synthetic angle in `dppx`).
+fn resolution_dppx(c: &[Token]) -> Option<f64> {
+    if let [Token::Dimension { value, unit, .. }] = c {
+        let factor = resolution_factor(unit)?;
+        if !value.is_finite() {
+            return None;
+        }
+        return finite_resolution(*value * factor);
+    }
+    let mut any = false;
+    let mut toks = Vec::with_capacity(c.len());
+    for t in c {
+        match t {
+            Token::Dimension { value, unit, .. } => {
+                let factor = resolution_factor(unit)?;
+                let dppx = *value * factor;
+                if !value.is_finite() || !dppx.is_finite() {
+                    return None;
+                }
+                any = true;
+                toks.push(Token::Dimension {
+                    value: dppx,
+                    is_int: false,
+                    unit: "deg".into(),
+                });
+            }
+            Token::Percentage(_) => return None,
+            t => toks.push(t.clone()),
+        }
+    }
+    if !any {
+        return None;
+    }
+    match parse_math(&toks)? {
+        CalcValue::Angle(v) => finite_resolution(v),
+        _ => None,
+    }
+}
+
 /// An `<integer>` component: a single integer token or a math function rounded to the
 /// nearest integer, with ties toward +infinity (CSS Values 4 §10.12).
 fn integer_value(c: &[Token], ctx: Option<&Ctx>) -> Option<f64> {
@@ -1124,6 +1460,28 @@ fn compute_one(ty: &Type, c: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> 
                 unit: "deg".into(),
             }]
         }),
+        Type::Time => time_seconds(c).map(|secs| {
+            vec![Token::Dimension {
+                value: secs,
+                is_int: false,
+                unit: "s".into(),
+            }]
+        }),
+        Type::Resolution => resolution_dppx(c).map(|dppx| {
+            vec![Token::Dimension {
+                value: dppx,
+                is_int: false,
+                unit: "dppx".into(),
+            }]
+        }),
+        Type::String => match single? {
+            Token::String(s) => Some(vec![Token::String(s.clone())]),
+            _ => None,
+        },
+        Type::Url => url_value(c).map(url_tokens),
+        Type::Image => image_tokens(c, ctx),
+        Type::TransformFunction => transform_value(c, ctx, false).map(|(v, _)| v),
+        Type::TransformList => transform_value(c, ctx, true).map(|(v, _)| v),
         Type::CustomIdent => match single? {
             Token::Ident(i)
                 if ![
@@ -1179,10 +1537,23 @@ mod tests {
             "percentage",
             "length-percentage",
             "angle",
+            "time",
+            "resolution",
+            "string",
             "custom-ident",
+            "url",
+            "image",
+            "transform-function",
+            "transform-list",
         ] {
             assert!(syn(&format!("<{ty}>")).is_ok(), "{ty}");
         }
+        assert_eq!(syn("<image># | none").unwrap().text(), "<image># | none");
+        assert_eq!(
+            syn("<transform-function>+ | none").unwrap().text(),
+            "<transform-function>+ | none"
+        );
+        assert_eq!(syn("<transform-list>").unwrap().text(), "<transform-list>");
         let kw = |k: &str| Type::Keyword(Arc::from(k));
         assert_eq!(
             syn("auto | <length>"),
@@ -1211,12 +1582,7 @@ mod tests {
     fn unsupported_syntax_strings_are_rejected() {
         for s in [
             "",
-            "<string>",
-            "<url>",
-            "<image>",
-            "<transform-list>",
-            "<time>",
-            "<resolution>",
+            "<foo>",
             "<length",
             "* | <length>",
             "<length>++",
@@ -1354,7 +1720,7 @@ mod tests {
         assert!(
             rule(
                 "--a",
-                "syntax: '<string>'; inherits: true; initial-value: 'x'"
+                "syntax: '<transform-list>'; inherits: true; initial-value: none"
             )
             .is_none()
         );
@@ -1485,6 +1851,358 @@ mod tests {
         assert!(val("auto#", "AUTO, auto").is_some());
         assert_eq!(val("none | auto", "initial"), None);
         assert!(val("*", "anything { goes }").is_some());
+    }
+
+    #[test]
+    fn url_values_are_canonicalized() {
+        let url = |syntax: &str, v: &str| {
+            let toks: Vec<Token> = tokenize(v)
+                .into_iter()
+                .filter(|t| *t != Token::Whitespace)
+                .collect();
+            compute(
+                &syn(syntax).unwrap(),
+                &toks,
+                Some(&Ctx::new(10.0, 16.0, Viewport::default())),
+            )
+            .map(|t| crate::computed_value::tokens_text(&t))
+        };
+        assert_eq!(
+            url("<url>", "url(a.png)").as_deref(),
+            Some(r#"url("a.png")"#)
+        );
+        assert_eq!(
+            url("<url>", "url('a.png')").as_deref(),
+            Some(r#"url("a.png")"#)
+        );
+        assert_eq!(
+            url("<url>", "URL( https://x.test/a b )"),
+            None,
+            "a space in an unquoted url is a bad-url token"
+        );
+        assert_eq!(
+            url("<url>", r#"url("https://x.test/a b.png")"#).as_deref(),
+            Some(r#"url("https://x.test/a b.png")"#)
+        );
+        assert_eq!(
+            url("<url>", r#"url("a\"b.png")"#).as_deref(),
+            Some(r#"url("a\"b.png")"#),
+            "quotes are escaped when serialized"
+        );
+        assert_eq!(url("<url>", "url()").as_deref(), Some(r#"url("")"#));
+        assert_eq!(url("<url>", "url(a b)"), None, "bad url token");
+        assert_eq!(url("<url>", r#"url("a" cross-origin)"#), None, "modifiers");
+        assert_eq!(url("<url>", "red"), None);
+        assert_eq!(url("<url>", r#""a.png""#), None);
+        assert_eq!(url("<url>", "linear-gradient(red, blue)"), None);
+        assert_eq!(url("<url>", "url(a) url(b)"), None);
+        assert_eq!(
+            url("<url>+", "url(a) url(b)").as_deref(),
+            Some(r#"url("a") url("b")"#)
+        );
+        assert_eq!(
+            url("<url>#", "url(a), url(b)").as_deref(),
+            Some(r#"url("a"),url("b")"#)
+        );
+        assert_eq!(url("<url>#", "url(a) url(b)"), None);
+        assert_eq!(
+            url("none | <url>", "url(a)").as_deref(),
+            Some(r#"url("a")"#)
+        );
+        assert_eq!(url("none | <url>", "none").as_deref(), Some("none"));
+        // Relative URLs are accepted at computed-value time; a sheet's parser resolves them
+        // against its base URL before the value is matched.
+        assert_eq!(
+            url("<url>", "url(img/a.png)").as_deref(),
+            Some(r#"url("img/a.png")"#)
+        );
+        // A URL initial value may be relative.
+        for init in ["url(a.png)", "url('a.png')", r#"url("a.png")"#] {
+            let body = format!("syntax: '<url>'; inherits: true; initial-value: {init}");
+            assert!(rule("--u", &body).is_some(), "{init:?}");
+        }
+        assert!(
+            rule(
+                "--u",
+                "syntax: '<url>'; inherits: true; initial-value: none"
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn url_robustness() {
+        let long = format!("url({})", "a".repeat(20000));
+        let hostile = [
+            "url(",
+            "url(a b)",
+            "url(a\n)",
+            r#"url("\0\7f")"#,
+            r#"url("a" "b")"#,
+            "url(a) url(",
+            "url()",
+            "url(())",
+            "url(#frag)",
+            "url(data:image/png;base64,AA==)",
+            long.as_str(),
+        ];
+        for v in hostile {
+            let _ = val("<url>", v);
+            let _ = val("<url>+", v);
+            let _ = val("<url>#", v);
+            let _ = rule(
+                "--u",
+                &format!("syntax: '<url>'; inherits: true; initial-value: {v}"),
+            );
+        }
+    }
+
+    #[test]
+    fn image_values_are_canonicalized() {
+        let text = |syntax: &str, v: &str| {
+            let toks: Vec<Token> = tokenize(v)
+                .into_iter()
+                .filter(|t| *t != Token::Whitespace)
+                .collect();
+            let ctx = Ctx::new(10.0, 16.0, Viewport::default());
+            compute(&syn(syntax).unwrap(), &toks, Some(&ctx))
+                .map(|t| crate::computed_value::tokens_text(&t))
+        };
+        // A url() image is the same canonical token as a <url>.
+        assert_eq!(
+            text("<image>", "url(a.png)").as_deref(),
+            Some(r#"url("a.png")"#)
+        );
+        assert_eq!(
+            text("<image>", r#"URL('a.png')"#).as_deref(),
+            Some(r#"url("a.png")"#)
+        );
+        assert_eq!(text("<image>", "url()").as_deref(), Some(r#"url("")"#));
+        // Gradients compute like computed background gradients: direction in degrees, colours
+        // canonical, lengths resolved against the element, percentages kept.
+        assert_eq!(
+            text("<image>", "linear-gradient(red, blue)").as_deref(),
+            Some("linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))")
+        );
+        assert_eq!(
+            text("<image>", "linear-gradient(to right, red, blue)").as_deref(),
+            Some("linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255))")
+        );
+        assert_eq!(
+            text(
+                "<image>",
+                "linear-gradient(90deg, red 1em, blue 50%, green 2px)"
+            )
+            .as_deref(),
+            Some(
+                "linear-gradient(90deg, rgb(255, 0, 0) 10px, rgb(0, 0, 255) 50%, rgb(0, 128, 0) 2px)"
+            )
+        );
+        assert_eq!(
+            text(
+                "<image>",
+                "radial-gradient(circle closest-side at 1em 20px, red, blue)"
+            )
+            .as_deref(),
+            Some(
+                "radial-gradient(circle closest-side at 10px 20px, rgb(255, 0, 0), rgb(0, 0, 255))"
+            )
+        );
+        assert_eq!(
+            text(
+                "<image>",
+                "conic-gradient(from 0.5turn at center, red, blue)"
+            )
+            .as_deref(),
+            Some("conic-gradient(from 180deg, rgb(255, 0, 0), rgb(0, 0, 255))")
+        );
+        assert_eq!(
+            text(
+                "<image>",
+                "repeating-linear-gradient(in oklab, currentcolor, red)"
+            )
+            .as_deref(),
+            Some("repeating-linear-gradient(in oklab, currentcolor, rgb(255, 0, 0))")
+        );
+        // image-set(): URLs canonical, resolutions in dppx, type() kept.
+        assert_eq!(
+            text(
+                "<image>",
+                r#"image-set(url(a.png) 2x, "b.png" 96dpi, url(c.png) type("image/png"))"#
+            )
+            .as_deref(),
+            Some(
+                r#"image-set(url("a.png") 2x, url("b.png") 1x, url("c.png") 1x type("image/png"))"#
+            )
+        );
+        assert_eq!(
+            text("<image>", r#"-webkit-image-set(url(a.png) 1x)"#).as_deref(),
+            Some(r#"image-set(url("a.png") 1x)"#)
+        );
+        // Multipliers and alternatives.
+        assert_eq!(
+            text("<image>+", "url(a.png) linear-gradient(red, blue)").as_deref(),
+            Some(r#"url("a.png") linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))"#)
+        );
+        assert_eq!(
+            text("<image>#", "url(a.png), url(b.png)").as_deref(),
+            Some(r#"url("a.png"),url("b.png")"#)
+        );
+        assert_eq!(text("none | <image>", "NONE").as_deref(), Some("none"));
+        assert_eq!(
+            text("none | <image>", "url(a.png)").as_deref(),
+            Some(r#"url("a.png")"#)
+        );
+        // Unsupported or invalid image values.
+        let long = format!("url({})", "a".repeat(crate::background::MAX_URL_LEN + 1));
+        assert_eq!(text("<image>", &long), None, "image URLs are capped");
+        for bad in [
+            "none",
+            "red",
+            r#""a.png""#,
+            "10px",
+            "url(a b)",
+            r#"url("a" cross-origin)"#,
+            "image(url(a.png))",
+            "image-set(linear-gradient(red, blue) 1x)",
+            "cross-fade(url(a), url(b), 50%)",
+            "element(#a)",
+            "paint(foo)",
+            r#"src("a.png")"#,
+            "linear-gradient(red)",
+            "linear-gradient(red, blue, )",
+            "radial-gradient()",
+            "conic-gradient(red)",
+            "linear-gradient(red, blue) url(a.png)",
+            "url(a.png) url(b.png)",
+            "image-set()",
+            "image-set(url(a.png) 0x)",
+            "image-set(url(a.png) 1x 2x)",
+            "image-set(url(a.png) type(\"image/png\") type(\"image/png\"))",
+            "image-set(url(a.png) type(\"x\")) extra",
+            "linear-gradient(, red, blue)",
+        ] {
+            assert_eq!(text("<image>", bad), None, "{bad:?}");
+        }
+        // Initial values: absolute lengths and percentages are allowed; relative length units
+        // are not computationally independent.
+        let initial = |value: &str| {
+            let body = format!("syntax: '<image>'; inherits: true; initial-value: {value}");
+            rule("--i", &body).and_then(|(_, r)| {
+                r.initial
+                    .map(|v| crate::computed_value::tokens_text(&v.tokens))
+            })
+        };
+        assert_eq!(
+            initial("linear-gradient(red, blue)").as_deref(),
+            Some("linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))")
+        );
+        assert_eq!(
+            initial("linear-gradient(red 1in, blue 50%)").as_deref(),
+            Some("linear-gradient(rgb(255, 0, 0) 96px, rgb(0, 0, 255) 50%)")
+        );
+        assert_eq!(initial("url(a.png)").as_deref(), Some(r#"url("a.png")"#));
+        assert_eq!(
+            initial("image-set(url(a.png) 2x)").as_deref(),
+            Some(r#"image-set(url("a.png") 2x)"#)
+        );
+        assert_eq!(initial("linear-gradient(red 1em, blue)"), None);
+        assert_eq!(
+            initial("linear-gradient(calc(1em + 2px), blue)"),
+            None,
+            "a relative unit inside calc() is rejected"
+        );
+        assert_eq!(
+            initial("linear-gradient(red calc(50% + 10px), blue)").as_deref(),
+            Some("linear-gradient(rgb(255, 0, 0) calc(50% + 10px), rgb(0, 0, 255))")
+        );
+        assert_eq!(initial("none"), None);
+        assert_eq!(initial("image(url(a.png))"), None);
+        assert_eq!(initial("cross-fade(url(a), url(b), 50%)"), None);
+        // A rule with syntax '<image>' needs an initial-value unless it is registered by script.
+        assert!(rule("--i", "syntax: '<image>'; inherits: true").is_none());
+        assert_eq!(
+            register_property("--i", "<image>", true, Some("linear-gradient(red, blue)"))
+                .unwrap()
+                .syntax,
+            "<image>"
+        );
+        assert_eq!(
+            register_property("--i", "<image>", true, Some("none")),
+            Err(RegistrationError::InitialValue)
+        );
+        assert_eq!(
+            register_property(
+                "--i",
+                "<image>",
+                true,
+                Some("linear-gradient(red 1em, blue)")
+            ),
+            Err(RegistrationError::InitialValue)
+        );
+    }
+
+    #[test]
+    fn image_robustness() {
+        let long = format!("url({})", "a".repeat(20000));
+        let deep_grad = format!("linear-gradient(red {}px, blue)", "calc(".repeat(100));
+        let many_stops = format!(
+            "linear-gradient({})",
+            (0..300)
+                .map(|i| format!("rgb({i} 0 0)"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let many_options = format!(
+            "image-set({})",
+            (0..70)
+                .map(|i| format!("url(a{i}.png) 1x"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let deep_set = format!("image-set({})", "(".repeat(200));
+        let hostile = [
+            "url(",
+            "url(a b)",
+            "url(())",
+            r#"url("\0\7f")"#,
+            long.as_str(),
+            "image(",
+            "image()",
+            "image(url(a.png)",
+            "image-set(",
+            "image-set()",
+            "image-set(,)",
+            "image-set(url(a.png) 1x,)",
+            "image-set(url(a.png) 1e400dppx)",
+            "image-set(url(a.png) -1x)",
+            "image-set(url(a.png) 1x type())",
+            "image-set(url(a.png) 1x type(\"\\0\"))",
+            "linear-gradient(",
+            "linear-gradient()",
+            "linear-gradient(red)",
+            "linear-gradient(red,)",
+            "linear-gradient(red 1e400px, blue)",
+            "linear-gradient(1e400deg, red, blue)",
+            "radial-gradient(circle at, red, blue)",
+            "conic-gradient(from, red, blue)",
+            deep_grad.as_str(),
+            many_stops.as_str(),
+            many_options.as_str(),
+            deep_set.as_str(),
+            "-webkit-gradient(linear, left top, right bottom, from(red))",
+            "-webkit-gradient(radial, 0 0, 0, 0 0, 1e400, from(red), to(blue))",
+        ];
+        for v in hostile {
+            let _ = val("<image>", v);
+            let _ = val("<image>+", v);
+            let _ = val("<image>#", v);
+            let _ = rule(
+                "--i",
+                &format!("syntax: '<image>'; inherits: true; initial-value: {v}"),
+            );
+            let _ = register_property("--i", "<image>", true, Some(v));
+        }
     }
 
     #[test]
@@ -1694,8 +2412,287 @@ mod tests {
                 "<angle>",
                 "<integer>",
                 "<length-percentage>",
+                "<time>",
+                "<resolution>",
+                "<string>",
             ] {
                 let _ = val(syntax, v);
+                let _ = rule(
+                    "--x",
+                    &format!("syntax: '{syntax}'; inherits: true; initial-value: {v}"),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn string_time_and_resolution_values() {
+        let text = |syntax: &str, v: &str| {
+            let toks: Vec<Token> = tokenize(v)
+                .into_iter()
+                .filter(|t| *t != Token::Whitespace)
+                .collect();
+            let ctx = Ctx::new(10.0, 16.0, Viewport::default());
+            compute(&syn(syntax).unwrap(), &toks, Some(&ctx))
+                .map(|t| crate::computed_value::tokens_text(&t))
+        };
+        // `<string>` is one string token, escapes resolved, other tokens rejected.
+        assert_eq!(text("<string>", "\"hello\"").as_deref(), Some("\"hello\""));
+        assert_eq!(
+            text("<string>", "\"a b\"").as_deref(),
+            Some("\"a b\""),
+            "spaces inside a string stay"
+        );
+        assert_eq!(text("<string>", "hello"), None);
+        assert_eq!(text("<string>", "'a' 'b'"), None);
+        assert_eq!(text("<string>+", "'a' 'b'").as_deref(), Some("\"a\" \"b\""));
+        assert_eq!(
+            text("<string>", "\"unterminated").as_deref(),
+            Some("\"unterminated\""),
+            "EOF closes a string"
+        );
+        assert_eq!(
+            text("<string>", "\"a\n"),
+            None,
+            "a newline makes a bad string"
+        );
+        // `<time>` computes to seconds, from a dimension or math.
+        assert_eq!(text("<time>", "500ms").as_deref(), Some("0.5s"));
+        assert_eq!(text("<time>", "2s").as_deref(), Some("2s"));
+        assert_eq!(text("<time>", "calc(1s + 500ms)").as_deref(), Some("1.5s"));
+        assert_eq!(text("<time>", "min(1s, 800ms)").as_deref(), Some("0.8s"));
+        assert_eq!(text("<time>", "-1.5s").as_deref(), Some("-1.5s"));
+        assert_eq!(text("<time>", "1deg"), None);
+        assert_eq!(text("<time>", "1px"), None);
+        assert_eq!(text("<time>", "1"), None);
+        assert_eq!(text("<time>", "calc(1s + 1px)"), None);
+        assert_eq!(text("<time>", "calc(1s / 0)"), None);
+        // `<resolution>` computes to dppx, from a dimension or math.
+        assert_eq!(text("<resolution>", "1x").as_deref(), Some("1dppx"));
+        assert_eq!(text("<resolution>", "2dppx").as_deref(), Some("2dppx"));
+        assert_eq!(text("<resolution>", "96dpi").as_deref(), Some("1dppx"));
+        assert_eq!(
+            text("<resolution>", "75.59055118110236dpcm").as_deref(),
+            Some("2dppx")
+        );
+        assert_eq!(
+            text("<resolution>", "calc(96dpi + 1x)").as_deref(),
+            Some("2dppx")
+        );
+        assert_eq!(
+            text("<resolution>", "min(2x, 3dppx)").as_deref(),
+            Some("2dppx")
+        );
+        assert_eq!(text("<resolution>", "0x"), None);
+        assert_eq!(text("<resolution>", "-1x"), None);
+        assert_eq!(text("<resolution>", "2px"), None);
+        assert_eq!(text("<resolution>", "1deg"), None);
+        assert_eq!(text("<resolution>", "1"), None);
+        assert_eq!(text("<resolution>", "calc(1x * 1px)"), None);
+        assert_eq!(text("<resolution>", "calc(1x / 0)"), None);
+        assert_eq!(text("<resolution>", "calc(1x - 1x)"), None);
+    }
+
+    #[test]
+    fn string_time_and_resolution_initial_values() {
+        let initial = |syntax: &str, value: &str| {
+            let body = format!("syntax: '{syntax}'; inherits: true; initial-value: {value}");
+            rule("--x", &body).and_then(|(_, r)| {
+                r.initial
+                    .map(|v| crate::computed_value::tokens_text(&v.tokens))
+            })
+        };
+        assert_eq!(initial("<string>", "\"x\"").as_deref(), Some("\"x\""));
+        assert_eq!(initial("<string>", "x"), None);
+        assert_eq!(initial("<time>", "1s").as_deref(), Some("1s"));
+        assert_eq!(
+            initial("<time>", "calc(1s + 500ms)").as_deref(),
+            Some("1.5s")
+        );
+        assert_eq!(initial("<time>", "1em"), None);
+        assert_eq!(initial("<time>", "calc(1em + 1s)"), None);
+        assert_eq!(initial("<resolution>", "2x").as_deref(), Some("2dppx"));
+        assert_eq!(
+            initial("<resolution>", "calc(96dpi + 1x)").as_deref(),
+            Some("2dppx")
+        );
+        assert_eq!(initial("<resolution>", "0x"), None);
+        assert_eq!(initial("<resolution>", "2px"), None);
+    }
+
+    #[test]
+    fn transform_syntax_values() {
+        let text = |syntax: &str, v: &str| {
+            let toks: Vec<Token> = tokenize(v)
+                .into_iter()
+                .filter(|t| *t != Token::Whitespace)
+                .collect();
+            let ctx = Ctx::new(10.0, 16.0, Viewport::default());
+            compute(&syn(syntax).unwrap(), &toks, Some(&ctx))
+                .map(|t| crate::computed_value::tokens_text(&t))
+        };
+        assert_eq!(
+            text("<transform-function>", "translate(1em, 2px)").as_deref(),
+            Some("translate(10px, 2px)")
+        );
+        assert_eq!(
+            text(
+                "<transform-list>",
+                "translate(1em) rotate(0.5turn) scaleX(2)"
+            )
+            .as_deref(),
+            Some("translate(10px, 0px) rotate(180deg) scale(2, 1)")
+        );
+        assert_eq!(
+            text("<transform-list>", "scale(2) TranslateX(3px)").as_deref(),
+            Some("scale(2, 2) translate(3px, 0px)")
+        );
+        assert_eq!(text("<transform-function>", "scale(2) rotate(90deg)"), None);
+        assert_eq!(text("<transform-function>", "none"), None);
+        assert_eq!(text("<transform-list>", "none"), None);
+        assert_eq!(text("<transform-list>", "bogus(1)"), None);
+        assert_eq!(text("<transform-list>", "scale("), None);
+        assert_eq!(
+            text("none | <transform-list>", "NONE").as_deref(),
+            Some("none")
+        );
+        assert_eq!(
+            text("<transform-function>+", "scale(2) rotate(90deg)").as_deref(),
+            Some("scale(2, 2) rotate(90deg)")
+        );
+        assert_eq!(
+            text("<transform-function>#", "scale(2), rotate(90deg)").as_deref(),
+            Some("scale(2, 2),rotate(90deg)")
+        );
+        assert_eq!(
+            text(
+                "<transform-list>#",
+                "scale(2) rotate(90deg), translateX(1px)"
+            )
+            .as_deref(),
+            Some("scale(2, 2) rotate(90deg),translate(1px, 0px)")
+        );
+        assert_eq!(
+            text("<transform-function>#", "scale(2) rotate(90deg)"),
+            None
+        );
+        assert_eq!(text("<transform-function>#", "scale(2),"), None);
+        assert_eq!(text("<transform-function>#", ",scale(2)"), None);
+        assert_eq!(
+            text("<transform-function>#", "scale(2),,rotate(1deg)"),
+            None
+        );
+        let ok = "rotate(1deg) ".repeat(MAX_TRANSFORM_FUNCTIONS);
+        assert!(text("<transform-list>", &ok).is_some());
+        let too_many = "rotate(1deg) ".repeat(MAX_TRANSFORM_FUNCTIONS + 1);
+        assert_eq!(text("<transform-list>", &too_many), None);
+        assert_eq!(text("<transform-function>+", &too_many), None);
+        let many_commas = vec!["scale(2)"; MAX_TRANSFORM_FUNCTIONS + 1].join(",");
+        assert_eq!(text("<transform-function>#", &many_commas), None);
+        // 3D functions compute to matrix3d, as for the transform property.
+        assert!(
+            text("<transform-function>", "translateZ(10px)")
+                .unwrap()
+                .starts_with("matrix3d(")
+        );
+        assert!(
+            text("<transform-function>", "perspective(100px)")
+                .unwrap()
+                .starts_with("matrix3d(")
+        );
+    }
+
+    #[test]
+    fn transform_initial_values() {
+        let initial = |syntax: &str, value: &str| {
+            let body = format!("syntax: '{syntax}'; inherits: true; initial-value: {value}");
+            rule("--x", &body).and_then(|(_, r)| {
+                r.initial
+                    .map(|v| crate::computed_value::tokens_text(&v.tokens))
+            })
+        };
+        assert_eq!(
+            initial("<transform-list>", "translate(1in, 10%) rotate(0.5turn)").as_deref(),
+            Some("translate(96px, 10%) rotate(180deg)")
+        );
+        assert_eq!(
+            initial("<transform-function>", "scaleX(2)").as_deref(),
+            Some("scale(2, 1)")
+        );
+        assert_eq!(
+            initial("<transform-list>", "translate(calc(1in + 2px))").as_deref(),
+            Some("translate(98px, 0px)")
+        );
+        assert_eq!(initial("<transform-function>", "scaleX(2) scaleY(3)"), None);
+        assert_eq!(initial("<transform-list>", "none"), None);
+        assert_eq!(initial("<transform-list>", "translate(1em)"), None);
+        assert_eq!(initial("<transform-list>", "translate(1vw)"), None);
+        assert_eq!(
+            initial("<transform-list>", "translate(calc(1em + 2px))"),
+            None
+        );
+        assert_eq!(initial("<transform-function>", "translateZ(1em)"), None);
+        assert_eq!(initial("<transform-function>", "perspective(1em)"), None);
+        assert!(
+            initial("<transform-function>", "perspective(1in)")
+                .unwrap()
+                .starts_with("matrix3d(")
+        );
+        assert_eq!(initial("<transform-list>", "bogus(1)"), None);
+        assert_eq!(
+            initial("<transform-list>", "translate(1px, 2px, 3px)"),
+            None
+        );
+        // The function cap applies to initial values too.
+        let too_many = "rotate(1deg) ".repeat(MAX_TRANSFORM_FUNCTIONS + 1);
+        assert_eq!(initial("<transform-list>", &too_many), None);
+    }
+
+    #[test]
+    fn transform_robustness() {
+        let deep = format!("{}1px{}", "calc(".repeat(100), ")".repeat(100));
+        let many = "rotate(1deg) ".repeat(MAX_TRANSFORM_FUNCTIONS + 5);
+        let commas = vec!["scale(2)"; MAX_TRANSFORM_FUNCTIONS + 5].join(",");
+        let hostile = [
+            "",
+            "none",
+            "()",
+            "translate(",
+            "translate(10px",
+            "translate(10px))",
+            "translate(10px, )",
+            "translate(1px 2px)",
+            "scale(1e999)",
+            "translate(1e999px, -1e999px)",
+            "rotate(1e999deg)",
+            "translate(1px, 2px, 3px)",
+            "matrix(1, 2, 3)",
+            "foo(1)",
+            "scale(2),",
+            ",scale(2)",
+            "scale(2),,scale(3)",
+            "scale(2) none",
+            "none scale(2)",
+        ];
+        let ctx = Ctx::new(10.0, 16.0, Viewport::default());
+        for v in hostile
+            .into_iter()
+            .chain([deep.as_str(), many.as_str(), commas.as_str()])
+        {
+            let toks: Vec<Token> = tokenize(v)
+                .into_iter()
+                .filter(|t| *t != Token::Whitespace)
+                .collect();
+            for syntax in [
+                "<transform-function>",
+                "<transform-list>",
+                "<transform-function>+",
+                "<transform-function>#",
+                "<transform-list>#",
+            ] {
+                let syn = syn(syntax).unwrap();
+                let _ = compute(&syn, &toks, Some(&ctx));
+                let _ = compute(&syn, &toks, None);
                 let _ = rule(
                     "--x",
                     &format!("syntax: '{syntax}'; inherits: true; initial-value: {v}"),

@@ -2,7 +2,7 @@
 
 ## Status
 
-Last updated: 2026-12-22
+Last updated: 2026-12-27
 
 - Current state: **not safe for general web browsing**.
 - The default engine runs in the host process. The Linux shell has an opt-in
@@ -338,7 +338,10 @@ In place or being built:
     length is one boxed node (no recursion), NaN and infinite results are clamped where used.
     Division by zero is invalid. Inside `calc-size()` the `<calc-sum>` has the same 16-level and
     64-term caps, a nested `calc-size()` basis is at most 8 deep (`MAX_CALC_SIZE_DEPTH`, also
-    checked while layout resolves a basis), and resolved values are clamped to ±1e7 px.
+    checked while layout resolves a basis), and resolved values are clamped to ±1e7 px. A grid
+    track resolves a `calc-size()` breadth once (a definite basis at track setup, an intrinsic
+    basis after intrinsic sizing into the base size or finite growth limit), within the grid's
+    track and work caps.
     `stretch(<length-percentage>)` parses its argument with the same length and `calc()` caps; the
     resolved stretch-fit size is floored at zero and clamped to `MAX_COORD` (1e9 px).
   - Custom properties and `var()`:
@@ -408,15 +411,21 @@ In place or being built:
     `anchor-size()` (in a sizing, margin or inset property, directly or as a term in `calc()`,
     `min()`, `max()` or `clamp()`) and `position-area` (on a positioned box with a default
     anchor) are resolved by layout only for an absolutely or fixed positioned box; each takes
-    one optional name (at most 256 bytes) and a `<length-percentage>` fallback. A math function
-    takes at most `MAX_CALC_ANCHORS` (8) `anchor-size()` terms; each term is one lookup under
-    the same index, work and DOM budgets, so the work per value is at most 8 lookups and a
-    missing anchor or spent budget uses the term's fallback (else `0`). The anchor index of a containing block is built only when such a box is resolved,
+    one optional name (at most 256 bytes) and a fallback that is a `<length-percentage>` or a
+    nested anchor function. A math function takes at most `MAX_CALC_ANCHORS` (8) anchor
+    terms (`anchor-size()` anywhere it is valid, and `anchor()` in inset properties); each
+    term is one lookup under the same index, work and DOM budgets, so the work per value is
+    at most 8 lookups and a missing anchor or spent budget uses the term's fallback (else
+    `0`). Anchor functions nest in fallbacks at most `MAX_ANCHOR_DEPTH` (8) deep; a deeper
+    value makes the declaration invalid, and layout resolves nested fallbacks with a
+    remaining-depth counter, so recursion and the number of nested lookups are bounded (each
+    nested fallback is evaluated at most once and its lookup spends the same work budget).
+    The anchor index of a containing block is built only when such a box is resolved,
     indexes at most `MAX_ANCHOR_BOXES` (16 384) element boxes and at most `MAX_ANCHOR_ENTRIES`
     (1 024) anchors, and one layout pass spends at most `MAX_ANCHOR_WORK` (1 048 576) box and
     ancestor steps across all anchor lookups; an exhausted budget makes the lookup use its
-    fallback. Resolving an `anchor-size()` value copies the box's style once (it is not resolved
-    recursively) and shares the same index and budget; `position-area` uses the same index
+    fallback. Resolving anchor functions copies the box's style once and shares the same
+    index and budget; `position-area` uses the same index
     and lookup budget. The ancestor walks of a lookup (the DOM
     parents of the anchor and positioned element, the `anchor-scope` ancestors of both, and the
     containing-block chain) each stop after `MAX_ANCHOR_DOM` (1 024) DOM steps or
@@ -438,12 +447,17 @@ In place or being built:
     budget above.
   - `@scope`: nesting shares the 16-level cap and is also capped at 8 `@scope` levels; 64 blocks
     per stylesheet (later ones dropped with a diagnostic) and 256 tracked per style computation
-    (rules of the others never match). Per element and scope at most 8 scoping roots are
-    remembered (the farthest are forgotten), every scope-start / scope-end / rule selector test
-    spends from the `MatchBudget`, and root and limit tests also spend from a document-wide
-    budget of 65536 + 64 per node, after which no element becomes a root or limit; a selector
-    that the element's names and states rule out spends nothing (one comparison). Work per
-    element is therefore at most (tracked scopes x 8 roots) selector tests, all budgeted.
+    (rules of the others never match). `@scope` nested inside a style rule uses the same caps;
+    its `<scope-start>` `&` expansion counts against the CSS Nesting compound budget and its
+    scoped declarations count against the selectors-per-sheet cap. Per element and scope at most 8 scoping roots are
+    remembered (the farthest are forgotten); sibling combinators relative to a root carry roots
+    at the sibling's own depth to the next element sibling with the hop count increased by one
+    (saturating), sharing the same 8-root cap and never adding memory per sibling or depth.
+    Every scope-start / scope-end / rule selector test spends from the `MatchBudget`, and root
+    and limit tests also spend from a document-wide budget of 65536 + 64 per node, after which
+    no element becomes a root or limit; a selector that the element's names and states rule out
+    spends nothing (one comparison). Work per element is therefore at most (tracked scopes x 8
+    roots) selector tests, all budgeted.
     ones false. Style + layout runs at most `MAX_STYLE_LAYOUT_PASSES` = 4 times (once for a
     document without `@container` rules), so the work is at most four times that of one pass.
   - CSS Nesting: style rules nest at most 16 levels (the `@media` / `@supports` / `@layer`
@@ -735,16 +749,18 @@ In place or being built:
   finite ascent and descent.
 - `font-feature-settings`: at most 32 settings per value (`lode_css::MAX_FONT_FEATURES`; a longer
   list makes the declaration invalid, so no partial list is kept); the `@font-face` descriptor
-  shares that cap (and accepts no character ranges); the shaper takes at most 64 features per call
-  (`lode_text::MAX_SHAPE_FEATURES`, the variants and alternates add at most 31 to the 32, and
-  descriptor features are dropped first when the combined list would exceed it).
+  shares that cap and accepts the same character ranges (its ranged defaults apply per face and
+  code point, with the element's features winning per tag); the shaper takes at most 64 features
+  per call (`lode_text::MAX_SHAPE_FEATURES`, the variants and alternates add at most 31 to the 32,
+  and descriptor features are dropped first when the combined list would exceed it).
   Tags are exactly four printable ASCII characters and values saturate at `u32::MAX`; the feature
-  list is cloned per style and per shaped run, so its cost is bounded by those caps. A character
-  range is two inclusive Unicode code point endpoints in `0..=0x10FFFF`
-  (`lode_css::MAX_UNICODE_CODE_POINT`) with `start <= end`; each run checks membership of at most
-  64 features per character and shapes at most `lode_text::MAX_RANGE_RUNS` (4096) runs, the rest
-  of a hostile alternating text joining the last run's features, so shaping work is linear in the
-  text length. A bundled or
+  list is cloned per style and per shaped run (and a face's descriptor list once per face run),
+  so its cost is bounded by those caps. A character range is two inclusive Unicode code point
+  endpoints in `0..=0x10FFFF` (`lode_css::MAX_UNICODE_CODE_POINT`) with `start <= end`; each run
+  checks membership of at most 64 style features and 64 face descriptor features per character
+  and splits at range boundaries into at most `lode_text::MAX_RANGE_RUNS` (4096) runs per style
+  segment and per face run, the rest of a hostile alternating text joining the last run's
+  features, so shaping work is linear in the text length. A bundled or
   system face keeps at most 32 shaping plans (one per direction, script, language and feature list
   in use, `MAX_SHAPE_PLANS` in `lode-text`), dropping the least recently used one when full; output
   is the same either way. A plan's size depends on the font's lookups, so a web font keeps no plans:
@@ -797,8 +813,14 @@ In place or being built:
   of text; a longer run is left uncombined, so the scale factor stays finite and non-zero and
   the painted transform stays bounded. The pass is linear in the run's glyphs. `text-autospace`
   and `text-spacing-trim` make one linear pass over the shaped run's glyphs (bounded by the
-  layout text caps and the vertical `MAX_VERTICAL_TEXT` budget of 100 000 bytes), changing at
-  most one advance per character boundary; they create no caches or display items of their own.
+  layout text caps and the vertical `MAX_VERTICAL_TEXT` budget of 100 000 bytes); `trim-all`
+  trims every fullwidth punctuation glyph, and the other values change at most one advance per
+  character boundary. The line-end fit check scans each shaped segment's pieces once from the
+  end, so the work over a line stays linear in its pieces; when a line is finished,
+  `text-spacing-trim` makes one linear pass over its pieces for pairs split across inline
+  element boundaries and for line-start/line-end trimming, bounded by the line's pieces and
+  glyphs, and takes at most one glyph per piece boundary; it creates no caches or display items
+  of its own.
 - `white-space-trim`: one linear pass over the inline items and text of a block container (plus
   sorting at most one range per open element or trimmed edge), building one skip list per text
   item; the ranges are only whitespace characters, so the pass allocates at most linear memory
@@ -866,6 +888,11 @@ In place or being built:
   charged to the match budget), its content is charged to the same 4 MiB `MAX_GENERATED_BYTES`
   budget (past it the marker keeps the default `list-style-type` marker) and only the allowed
   properties are cascaded, so a marker can add no box, size or paint beyond one text run per item.
+  Gradient images in `content` are bounded by the same gradient caps as backgrounds (at most
+  `MAX_GRADIENT_STOPS` 256 per gradient, with the calculation and nesting limits) and the 64
+  content items; each gradient is one replaced box painted once in its content box as one display
+  item, `zoom` scales its stop lengths and its default 300 x 150 CSS px natural size, and
+  `::marker` ignores gradient content items, so they add no marker paint.
   `::placeholder` adds one selector match per text field and `textarea` (charged to the same
   match budget), cascades only `color`, the font properties and `opacity` in one computed style
   per such control, and the placeholder text stays one text run capped by `MAX_LABEL_CHARS` (2000).
@@ -898,10 +925,27 @@ In place or being built:
   is linear in the value; each typed value is charged one `var()`
   substitution budget unit per token, and resetting non-inheriting properties costs one lookup
   per such registration per element (at most 256). Math functions in typed values (percentages,
-  angles, integers and length-percentages) use the existing `calc()` limits (`MAX_DEPTH` 16,
+  angles, times, resolutions, integers and length-percentages) use the existing `calc()` limits (`MAX_DEPTH` 16,
   `MAX_TERMS` 64, `MAX_PARTS` 128), fold to canonical tokens or a canonical `calc()` whose
   serialization is linear in the parsed expression, and an initial value that depends on a relative
-  unit is rejected as not computationally independent.
+  unit is rejected as not computationally independent. `<time>` values are canonical seconds,
+  `<resolution>` values canonical positive `dppx`, and `<string>` is one string token; their
+  matching and serialization are linear in the token count, and time and resolution math map
+  units to a synthetic unit before parsing under the same `calc()` caps. `<url>` values accept a single URL token
+  or `url(<string>)` (no modifiers); matching and canonical `url("...")` serialization are linear
+  in the URL length, relative URLs are resolved only by the existing stylesheet parser (which has
+  its own base) or not at all, registration and computation fetch nothing, and a tainted `attr()`
+  URL is invalid at computed-value time. `<transform-function>` and `<transform-list>` reuse the
+  `transform` parser and its 32-function cap (`MAX_TRANSFORM_FUNCTIONS`): matching is linear in
+  the input token count, initial values reject relative length units, and canonical function
+  serialization is bounded by the capped function list and its `calc()` limits. `<image>` reuses
+  the existing image limits: a `url()` of at most `MAX_URL_LEN` (8192 bytes), a gradient parsed
+  by the gradient parser under `MAX_GRADIENT_STOPS` (256 stops) and the calculation caps, and an
+  `image-set()` under `MAX_IMAGE_SET_OPTIONS` (64 options), 8192-byte URLs and
+  `MAX_IMAGE_SET_TYPE_BYTES` (256 bytes); matching is linear in the token count,
+  canonical serialization is bounded by those caps, relative gradient lengths are rejected in
+  initial values, and a tainted `attr()` URL is invalid at computed-value time. Unsupported
+  image functions are invalid and fetch nothing.
   `CSS.registerProperty` (`lode-js` `dom/sheets.rs`) reads the descriptor members once in IDL order,
   caps each string conversion at 2 MiB (`QuotaExceededError`), then validates the name, syntax and
   initial value through the same parser: a name over 256 bytes (`MAX_PROPERTY_NAME_BYTES`), a
@@ -1506,8 +1550,10 @@ paragraph below); further URLs wait in a queue of
   file name cannot inject markup or cause a request. The click toggle only sets or removes one
   class on that `<img>` through the DOM mutation API. No new cap was added.
 - Paint: an image is a pattern over the content box, so its work is bounded by the box area,
-  clipped to the surface. A replaced element's size comes from its image and the style, clamped
-  to the layout coordinate bound like every other length.
+  clipped to the surface. A replaced element's size comes from its image (or for `<canvas>` and
+  `<video>`, from the `width` / `height` attributes parsed with the bounded non-negative integer
+  rules, default 300 x 150) and the style, clamped to the layout coordinate bound like every other
+  length.
 
 Planned, for the phases that need them:
 
@@ -1517,7 +1563,8 @@ Planned, for the phases that need them:
   `<iframe>` requests already carry its opaque origin: they are cross-site for cookies and
   `X-Frame-Options: SAMEORIGIN` refuses them even from its base URL's origin; its frames'
   subresources use their own real origin (see CORS above).
-- Permission decisions delegated to the embedder through `EmbedderDelegate` (phase 6)
+- Permission decisions are delegated to the embedder through `EmbedderDelegate::permission_request`
+  (phase 6): see "Editing, data transfer and host permissions".
 - Full private browsing support, including the embedder transport, HTTP cache and cookie jar.
 - Script isolation (phase 7)
 - Process isolation, evaluated in phases 6 to 8
@@ -2770,7 +2817,9 @@ settles both promises from a single cancellation of the source.
 ### Canvas 2D
 
 Canvas backing storage is limited to the image decoder's maximum side and pixel count,
-with the pixel budget shared by the document. The DOM keeps taint alongside each bitmap.
+with the pixel budget shared by the document. The `width` / `height` attributes are parsed
+with the HTML rules for non-negative integers in time linear in the attribute length, saturating
+at `u32::MAX`. The DOM keeps taint alongside each bitmap.
 The core reports the origin status of the decoded image. Unknown provenance fails closed.
 A `blob:` image is clean only when decoded from the drawing document's own store (see
 "`blob:` URLs").
@@ -2815,6 +2864,18 @@ invalid patterns are ignored. Validation shares the existing bounded control sca
 
 ### Editing, data transfer and host permissions
 
+Every non-opaque permission request is first answered by
+`EmbedderDelegate::permission_request(origin, request)` (`Allow` or `Deny`, denied by default)
+before a script sees a result: `Deny` refuses the request (for `beforeunload` it means no prompt,
+so the document may still leave; only `Cancel` from an allowed handler keeps it), while `Allow`
+uses the answer of the permission handler installed with `View::set_permission_handler`, or
+grants the request when there is none. `AllowAll` stays navigation-only and denies permissions,
+so headless views deny every request unless their delegate allows it. The `WebPermission` event
+stream stays for requests with a handler. The view records the delegate's answers in a bounded
+list (`View::permission_decisions()`): at most 256 records and about 1 MiB of origin and request
+data (`MAX_PERMISSION_DECISIONS`, `MAX_PERMISSION_DECISION_BYTES`), oldest dropped first; one
+larger request is recorded alone. Requests from opaque origins are refused without asking and
+not recorded.
 Clipboard writes, sharing and fullscreen require a host grant and an unconsumed
 primary pointer press or non-shortcut key press that activated the requesting window.
 Transient activation expires after five seconds of monotonic time. Compatibility
@@ -3018,7 +3079,9 @@ highlight declarations for up to 4,096 elements at a time. Painting has
 a two-million-step projection budget (boundary conversion, interval tests
 and ancestor style lookup), at most 16,384 spans, and at most 32 spans
 per shaped fragment. Excess spans are omitted. Only text paint properties
-are taken from these rules.
+are taken from these rules. `::target-text` passage marks look up their
+inherited highlight style along the flat tree under a two-million-step budget
+(the same limit, charged separately per marking pass).
 
 ### HTML collections and image events
 
@@ -3239,7 +3302,8 @@ import. No configuration enables foreign content, active markup, event attribute
 
 ### Accessibility, peripherals, speech and stream uploads
 
-All host requests use the document permission handler and its 128-request budget.
+All host requests pass the delegate's permission hook and, when installed, the document
+permission handler, under the existing 128-request budget.
 Announcements accept 1,024 bytes and eight messages per second. Headless announcements
 are dropped. The gamepad interfaces and polling method are exposed only in secure contexts.
 Snapshots require a host-confirmed physical button press.

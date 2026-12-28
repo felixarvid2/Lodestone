@@ -14,8 +14,13 @@ const BODY: &str = "<p>The cats sat.</p><div class=s></div><p id=el>Element</p><
 
 /// A view of 300x200 at `url`, where every path of both hosts has the page.
 fn open(url: &str, script: &str) -> View {
+    open_body(url, script, BODY)
+}
+
+/// The same with a page body of its own.
+fn open_body(url: &str, script: &str, body: &str) -> View {
     let mock = Arc::new(MockFetcher::new());
-    let page = format!("{HEAD}{script}{BODY}");
+    let page = format!("{HEAD}{script}{body}");
     for host in ["a.test", "b.test"] {
         for path in ["doc", "other"] {
             mock.respond(
@@ -83,6 +88,49 @@ fn a_link_to_a_text_shows_it_in_the_middle() {
     assert_eq!(v.url().unwrap().as_str(), "https://a.test/doc");
     v.scroll_page_to(0.0);
     assert_eq!(marked(&mut v), 0);
+}
+
+/// A pixel count of one exact colour in the rendered frame.
+fn pixels(v: &mut View, rgb: [u8; 3]) -> usize {
+    v.render()
+        .rgba
+        .chunks_exact(4)
+        .filter(|p| p[..3] == rgb)
+        .count()
+}
+
+#[test]
+fn target_text_rules_style_the_passage_and_inherit() {
+    let mut v = open(
+        "https://a.test/doc#:~:text=important%20thing",
+        "<style>body::target-text { background-color: rgb(0, 0, 255) } \
+         p::target-text { background-color: rgb(0, 128, 0); color: white; \
+         text-decoration: underline rgb(255, 0, 0) }</style>",
+    );
+    assert!(pixels(&mut v, [0, 128, 0]) > 500);
+    assert_eq!(pixels(&mut v, [0, 0, 255]), 0);
+    assert_eq!(pixels(&mut v, [0xE9, 0xD2, 0xFD]), 0);
+    assert!(pixels(&mut v, [255, 0, 0]) > 20);
+    // In a page without rules the default colours are unchanged.
+    let mut plain = open("https://a.test/doc#:~:text=important%20thing", "");
+    assert!(marked(&mut plain) > 500);
+    // A rule on the parent reaches a passage in its descendant, and the nearer rule wins.
+    let mut indirect = open(
+        "https://a.test/doc#:~:text=important%20thing",
+        "<style>body::target-text { background-color: rgb(0, 128, 0) }</style>",
+    );
+    assert!(pixels(&mut indirect, [0, 128, 0]) > 500);
+    assert_eq!(pixels(&mut indirect, [0xE9, 0xD2, 0xFD]), 0);
+}
+
+#[test]
+fn target_text_rules_reach_form_field_values() {
+    let mut v = open_body(
+        "https://a.test/doc#:~:text=important",
+        "<style>input::target-text { background-color: rgb(0, 128, 0) }</style>",
+        "<p><input value=\"important thing\"></p>",
+    );
+    assert!(pixels(&mut v, [0, 128, 0]) > 50);
 }
 
 #[test]

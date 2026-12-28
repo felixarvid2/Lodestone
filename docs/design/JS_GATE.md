@@ -1455,7 +1455,10 @@ a complete, filtered Fetch response. Incremental network transport remains unsup
 ### Canvas 2D
 
 `HTMLCanvasElement` owns a transparent 300 × 150 bitmap by default. The bitmap is painted
-as replaced content. Changing either dimension resets the bitmap, drawing state, current
+as replaced content while scripting is enabled; while it is disabled the element is not
+replaced and its children are laid out as fallback content (HTML §4.12.5). Its intrinsic size
+is the `width` / `height` attribute pair parsed as non-negative integers (default 300 × 150).
+Changing either dimension resets the bitmap, drawing state, current
 path and origin-clean flag, even when setting the same dimension. `getContext("2d")`
 supports transforms, save/restore, rectangles, paths, clipping, dashed strokes, solid CSS
 colours, linear and radial gradients and global alpha. Curved arcs are tessellated.
@@ -1550,9 +1553,16 @@ painting. View::drop_external delivers only host-supplied text and file bytes.
 It requires a target in the current page that accepts dragover. Protected items
 do not expose file contents. No cross-frame drags or OS data access are implicit.
 
-Set View::set_permission_handler before loading to handle WebPermission events synchronously.
-Check the supplied origin and WebRequest and return WebDecision. The same request appears in
-the event queue. Without a handler, permission queries return denied and clipboard promises reject.
+Permission requests are answered first by EmbedderDelegate::permission_request(origin,
+WebRequest) (Allow or Deny, denied by default) before a script sees a result. AllowAll stays
+navigation-only, so headless permissions are denied. Set View::set_permission_handler before
+loading to handle WebPermission events synchronously and return WebDecision for a detailed grant:
+an Allow from the delegate reaches the handler (or grants the request when there is none), a Deny
+refuses it before the handler's answer is used, and the same request appears in the event queue
+whenever a handler is installed. A denied beforeunload permission means no prompt, so the
+document may leave. The view records the delegate's answers in View::permission_decisions() (at
+most 256 records and about 1 MiB of request data). Without a handler or an allowing delegate,
+permission queries return denied and clipboard promises reject.
 A clipboard read needs an explicit Text or ClipboardPng reply. Writes use
 WriteClipboard or WriteClipboardPng with one preferred representation. User
 activation is single-use and expires after five seconds. In a view it is kept per window in the

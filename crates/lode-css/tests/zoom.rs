@@ -25,6 +25,50 @@ fn styles(d: &Document, css: &str) -> StyledDocument {
 }
 
 #[test]
+fn content_gradients_scale_their_lengths_with_zoom() {
+    let (mut d, _, body) = skeleton();
+    let p = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "zoom: 2; font-size: 10px")],
+    );
+    let st = styles(
+        &d,
+        "div::before{content:linear-gradient(red 1px, blue 5px)}",
+    );
+    let s = st.pseudo(p, PseudoElement::Before).unwrap();
+    let ContentItem::Gradient(g) = &s.content.as_ref().unwrap()[0] else {
+        panic!("not a gradient");
+    };
+    assert_eq!(
+        g.items[0],
+        GradientItem::Stop {
+            color: Color::rgb(255, 0, 0),
+            position: Some(GradientPosition::Px(1.0)),
+        }
+    );
+    let scaled = s.scaled_for_zoom(2.0);
+    let ContentItem::Gradient(g) = &scaled.content.as_ref().unwrap()[0] else {
+        panic!("not a gradient");
+    };
+    assert_eq!(
+        g.items[0],
+        GradientItem::Stop {
+            color: Color::rgb(255, 0, 0),
+            position: Some(GradientPosition::Px(2.0)),
+        }
+    );
+    assert_eq!(
+        g.items[1],
+        GradientItem::Stop {
+            color: Color::rgb(0, 0, 255),
+            position: Some(GradientPosition::Px(10.0)),
+        }
+    );
+}
+
+#[test]
 fn parses_normal_numbers_percentages_zero_and_reset() {
     let (mut d, _, body) = skeleton();
     let p = el(&mut d, body, "div", &[]);

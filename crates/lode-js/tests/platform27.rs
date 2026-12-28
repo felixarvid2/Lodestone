@@ -757,7 +757,9 @@ throws("InvalidModificationError",()=>CSS.registerProperty(spec));
 throws("SyntaxError",()=>CSS.registerProperty({...spec,name:"--bad",initialValue:"red"}));
 CSS.registerProperty({name:"--noinit",syntax:"<length>",inherits:false});
 throws("InvalidModificationError",()=>CSS.registerProperty({name:"--noinit",syntax:"<color>",inherits:false}));
-throws("SyntaxError",()=>CSS.registerProperty({name:"--badmissing",syntax:"<url>",inherits:false}));
+CSS.registerProperty({name:"--urlnone",syntax:"<url>",inherits:false});
+CSS.registerProperty({name:"--imginit",syntax:"<image>",inherits:false});
+throws("SyntaxError",()=>CSS.registerProperty({name:"--badmissing",syntax:"<foo>",inherits:false}));
 throws("SyntaxError",()=>sheet.insertRule('@property --bad {syntax:"<length>";inherits:true;initial-value:1em}'));"###,
     );
 }

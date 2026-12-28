@@ -34,8 +34,8 @@ pub use inline_style::{CssomBlock, InlineStyle, ValueToken, cssom_prelude};
 pub use known_sheets::{KnownSheets, ParsedSheet, SheetContext};
 pub use rule_text::{
     MAX_RULE_LIST_BYTES, MAX_RULES_PER_LIST, NestedPart, RuleNamespaces, RuleText,
-    nested_selector_text, page_parts, scope_parts, split_nested_body, split_rule_text,
-    valid_nested_selector,
+    nested_selector_text, page_parts, scope_parts, scope_parts_in_style, split_nested_body,
+    split_rule_text, valid_nested_selector,
 };
 mod attr;
 mod container;
@@ -351,7 +351,10 @@ impl LengthPercentageAuto {
     pub fn has_anchor_size(&self) -> bool {
         match self {
             LengthPercentageAuto::AnchorSize(_) => true,
-            LengthPercentageAuto::Calc(c) => c.has_anchors(),
+            LengthPercentageAuto::Calc(c) => c
+                .anchors
+                .iter()
+                .any(|t| matches!(t, AnchorTerm::AnchorSize(_))),
             _ => false,
         }
     }
@@ -360,6 +363,11 @@ impl LengthPercentageAuto {
 /// Most `anchor-size()` functions accepted in one math function in a sizing, margin or inset
 /// property (CSS Anchor Positioning 1 §5.1). A value with more is invalid.
 pub const MAX_CALC_ANCHORS: usize = 8;
+
+/// Most nested anchor functions (`anchor()` or `anchor-size()` used as another anchor
+/// function's fallback, directly or in a math function) along one value; a deeper value is
+/// invalid. Bounds parsing and layout recursion on hostile input.
+pub const MAX_ANCHOR_DEPTH: usize = 8;
 
 /// The side of an anchor box that `anchor()` measures (CSS Anchor Positioning 1 §3.1).
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -416,7 +424,8 @@ pub enum AnchorSize {
 /// (`None` when omitted: the positioned box's default anchor element from `position-anchor`),
 /// the size keyword (`None` when omitted: the physical axis of the property it is used in),
 /// and the fallback value (a `<length-percentage>`, resolved against the containing block
-/// when the anchor is not acceptable).
+/// when the anchor is not acceptable). A fallback may itself be or contain nested anchor
+/// functions.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnchorSizeFunction {
     pub name: Option<Arc<str>>,
@@ -429,6 +438,25 @@ impl AnchorSizeFunction {
     /// `base` is unknown; a non-linear `calc()` fallback is evaluated when `base` is known).
     pub fn fallback_term(fallback: Option<&LengthPercentageAuto>, base: Option<f32>) -> (f32, f32) {
         fallback_term(fallback, base)
+    }
+}
+
+/// One anchor function in a computed math expression's anchor table (CSS Anchor Positioning 1
+/// §3.1, §5.1): `anchor()` or `anchor-size()`. Layout replaces each term's coefficient with
+/// the resolved length of the function or its fallback.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AnchorTerm {
+    Anchor(AnchorFunction),
+    AnchorSize(AnchorSizeFunction),
+}
+
+impl AnchorTerm {
+    /// The function's fallback value, if given.
+    pub fn fallback(&self) -> Option<&LengthPercentageAuto> {
+        match self {
+            AnchorTerm::Anchor(a) => a.fallback.as_ref(),
+            AnchorTerm::AnchorSize(a) => a.fallback.as_ref(),
+        }
     }
 }
 
@@ -555,8 +583,10 @@ impl SizeKeywords {
     }
 }
 
-/// One `anchor-size()` fallback as `(px, percent)`: a percentage stays a percentage when
+/// One anchor-function fallback as `(px, percent)`: a percentage stays a percentage when
 /// `base` is unknown, and a non-linear `calc()` fallback is evaluated when `base` is known.
+/// A fallback that is or contains another anchor function uses that function's own fallback
+/// recursively (layout resolves the inner function against its anchor first when it can).
 fn fallback_term(f: Option<&LengthPercentageAuto>, base: Option<f32>) -> (f32, f32) {
     match f {
         Some(LengthPercentageAuto::Px(p)) => (*p, 0.0),
@@ -564,12 +594,23 @@ fn fallback_term(f: Option<&LengthPercentageAuto>, base: Option<f32>) -> (f32, f
             Some(b) => (p / 100.0 * b, 0.0),
             None => (0.0, *p),
         },
+        Some(LengthPercentageAuto::Calc(c)) if c.has_anchors() => {
+            let terms: Vec<(f32, f32)> = c
+                .anchors
+                .iter()
+                .map(|t| fallback_term(t.fallback(), base))
+                .collect();
+            let resolved = c.with_anchor_terms(&terms);
+            fallback_term(Some(&resolved), base)
+        }
         Some(LengthPercentageAuto::Calc(c)) => match base {
             Some(b) => (c.resolve(b), 0.0),
             None if c.is_linear() => (c.value.px, c.value.percent),
             None => (c.resolve(0.0), 0.0),
         },
-        _ => (0.0, 0.0),
+        Some(LengthPercentageAuto::Anchor(a)) => fallback_term(a.fallback.as_ref(), base),
+        Some(LengthPercentageAuto::AnchorSize(a)) => fallback_term(a.fallback.as_ref(), base),
+        Some(LengthPercentageAuto::Auto) | None => (0.0, 0.0),
     }
 }
 
@@ -582,7 +623,7 @@ pub struct Linear {
     pub px: f32,
     /// In percent: `50.0` is 50%.
     pub percent: f32,
-    /// Coefficients of the `anchor-size()` functions in `Calc::anchors`, by same index.
+    /// Coefficients of the anchor functions in `Calc::anchors`, by same index.
     pub anchor: [f32; MAX_CALC_ANCHORS],
 }
 
@@ -644,9 +685,9 @@ pub struct Calc {
     /// A term `k * op(args...)` added to `value` before the bounds apply: what the bounds cannot
     /// express, such as `max(1em, min(50%, 420px))`.
     pub term: Option<Box<Term>>,
-    /// The `anchor-size()` functions referenced by the coefficients in each [`Linear`]'s
-    /// `anchor` array (CSS Anchor Positioning 1 §5.1). Empty for a calc without them.
-    pub anchors: Vec<AnchorSizeFunction>,
+    /// The anchor functions referenced by the coefficients in each [`Linear`]'s `anchor`
+    /// array (CSS Anchor Positioning 1 §3.1, §5.1). Empty for a calc without them.
+    pub anchors: Vec<AnchorTerm>,
 }
 
 /// The operation of a [`Term`].
@@ -784,13 +825,13 @@ impl Calc {
             && self.anchors.is_empty()
     }
 
-    /// Whether this value has any `anchor-size()` term left for layout to resolve.
+    /// Whether this value has any anchor-function term left for layout to resolve.
     pub fn has_anchors(&self) -> bool {
         !self.anchors.is_empty()
     }
 
-    /// Replaces each `anchor-size()` term `i` with `terms[i] = (px, percent)` and returns a
-    /// value without anchors. A missing term is `0`.
+    /// Replaces each anchor term `i` with `terms[i] = (px, percent)` and returns a value
+    /// without anchors. A missing term is `0`.
     pub fn with_anchor_terms(&self, terms: &[(f32, f32)]) -> LengthPercentageAuto {
         let c = self.with_anchor_terms_calc(terms);
         if c.lo == [None, None]
@@ -842,13 +883,13 @@ impl Calc {
         }
     }
 
-    /// Replaces each `anchor-size()` term by its own fallback (or `0` without one), against
-    /// `base` for a percentage fallback when the basis is known.
+    /// Replaces each anchor term by its own fallback (or `0` without one), against `base`
+    /// for a percentage fallback when the basis is known.
     pub fn resolve_with_fallbacks(&self, base: Option<f32>) -> LengthPercentageAuto {
         let terms: Vec<(f32, f32)> = self
             .anchors
             .iter()
-            .map(|a| fallback_term(a.fallback.as_ref(), base))
+            .map(|a| fallback_term(a.fallback(), base))
             .collect();
         self.with_anchor_terms(&terms)
     }
@@ -1068,6 +1109,9 @@ pub enum TrackBreadth {
     FitContent(LengthPercentage),
     /// A length or percentage (a percentage of an indefinite size behaves as `auto`).
     Length(LengthPercentage),
+    /// A `calc-size()` breadth (CSS Box Sizing 4 §7): a keyword basis stays here and the grid
+    /// track sizing algorithm applies its calculation to the basis size.
+    CalcSize(std::sync::Arc<CalcSize>),
     /// A flexible `<flex>` factor (`fr`), finite and >= 0; only valid as a maximum.
     Fr(f32),
     MinContent,
@@ -2051,15 +2095,26 @@ pub enum TextAutospace {
 /// `text-spacing-trim` (CSS Text 4 §6.2; inherited).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum TextSpacingTrim {
-    /// Trim between adjacent fullwidth punctuation; no opening trim at line start.
+    /// Trim between adjacent fullwidth punctuation, and trim a closing punctuation at line end
+    /// when the line would otherwise not fit (`allow-end`); no opening trim at line start.
     #[default]
     Normal,
     /// Never trim fullwidth punctuation.
     SpaceAll,
-    /// Like `Normal`, but do not trim an opening punctuation at the block's first line.
+    /// Like `Normal`, but do not trim an opening punctuation at the block's first line or on a
+    /// line after a forced break.
     SpaceFirst,
     /// Like `Normal`, and trim an opening punctuation at the start of every line.
     TrimStart,
+    /// Trim adjacent fullwidth punctuation, opening punctuation at every line start and closing
+    /// punctuation at every line end.
+    TrimBoth,
+    /// Trim every fullwidth opening, closing and middle dot punctuation wherever it appears.
+    TrimAll,
+    /// Trim adjacent fullwidth punctuation only, with full-width punctuation at line ends.
+    /// Deliberate extension: CSS Text 4 defines `punctuation` on `text-autospace` rather than
+    /// `text-spacing-trim`.
+    Punctuation,
 }
 
 /// `ruby-position` (CSS Ruby 1 §3.1; inherited). `InterCharacter` is parsed and computed but
@@ -2129,7 +2184,8 @@ impl BaselineSource {
 /// `dominant-baseline` (CSS Inline Layout 3 §4.1; inherited): the baseline type used to align
 /// the box's contents (its text and inline-level child boxes). `auto` is `alphabetic` in
 /// horizontal writing modes and in vertical writing modes with `text-orientation: sideways`, and
-/// `central` in vertical writing modes otherwise.
+/// `central` in vertical writing modes otherwise. The legacy SVG 1.1 keywords `text-before-edge`
+/// and `text-after-edge` are aliases for `text-top` and `text-bottom` and serialize canonically.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum DominantBaseline {
     #[default]
@@ -2162,7 +2218,8 @@ impl DominantBaseline {
 
 /// `alignment-baseline` (CSS Inline Layout 3 §4.2.2; not inherited): the baseline of the box
 /// that is aligned with the corresponding baseline of its parent. `baseline` uses the dominant
-/// baseline choice of the parent.
+/// baseline choice of the parent. The legacy SVG 1.1 keywords `text-before-edge` and
+/// `text-after-edge` are aliases for `text-top` and `text-bottom` and serialize canonically.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum AlignmentBaseline {
     #[default]
@@ -5530,6 +5587,14 @@ impl ComputedStyle {
             _ => None,
         }
     }
+    /// A single generated gradient image (CSS Generated Content 3 §2, CSS Images 3 §3) in
+    /// `content`, if the list is one gradient item.
+    pub fn content_gradient(&self) -> Option<&Arc<Gradient>> {
+        match self.content.as_deref()? {
+            [ContentItem::Gradient(g)] => Some(g),
+            _ => None,
+        }
+    }
     /// The resolution of the generated image chosen from an `image-set()` (1 otherwise), which
     /// divides its intrinsic size.
     pub fn content_image_density(&self) -> f32 {
@@ -5937,6 +6002,9 @@ pub struct StyledDocument {
     first_line_roots: lode_dom::NodeSet,
     /// `::selection` colours by element (see [`StyledDocument::selection_style`]).
     selection: lode_dom::NodeMap<SelectionStyle>,
+    /// `::target-text` highlight styles by element
+    /// (see [`StyledDocument::target_text_style`]).
+    target_text: lode_dom::NodeMap<std::sync::Arc<HighlightStyle>>,
     highlights: lode_dom::NodeMap<HighlightStyles>,
     /// The first-line styles of `::before` / `::after` boxes (see
     /// [`StyledDocument::first_line_pseudo`]).
@@ -6017,6 +6085,10 @@ pub struct StyledDocument {
     /// takes them: neither they nor their descendants have a before-change style. At most
     /// `MAX_NOTED_RESTYLES`; past that, the descendants of the others use their stored styles.
     shown: lode_dom::NodeSet,
+    /// Whether the styles were computed with scripting enabled (the environment's
+    /// `scripting` media feature). Layout uses it for `<canvas>` fallback content
+    /// (HTML §4.12.5).
+    scripting: bool,
     lineage: lineage::Lineage,
 }
 
@@ -6043,6 +6115,7 @@ impl PseudoSet {
         }
         let mut same_selection = old.clone();
         same_selection.selection = new.selection.clone();
+        same_selection.target_text = new.target_text.clone();
         same_selection.highlights.clone_from(&new.highlights);
         let mut kind = ChangeKind::Paint;
         for (a, b) in [(&old.before, &new.before), (&old.after, &new.after)] {
@@ -6074,6 +6147,7 @@ pub(crate) struct PseudoSet {
     backdrop: Option<SharedStyle>,
     first_letter: Option<Box<FirstLetterEntry>>,
     selection: Option<SelectionStyle>,
+    target_text: Option<std::sync::Arc<HighlightStyle>>,
     highlights: Option<HighlightStyles>,
     placeholder: Option<SharedStyle>,
 }
@@ -6108,6 +6182,7 @@ impl PseudoSet {
     pub(crate) fn only_boxes(&self) -> bool {
         self.first_letter.is_none()
             && self.selection.is_none()
+            && self.target_text.is_none()
             && self.highlights.is_none()
             && self.placeholder.is_none()
     }
@@ -6212,6 +6287,10 @@ pub enum PseudoElement {
     /// The selected part of an element's text (CSS Pseudo-Elements 4 §3.2); only `color` and
     /// `background-color` apply (see [`StyledDocument::selection_style`]).
     Selection,
+    /// The passage a `#:~:text=` fragment names (CSS Pseudo-Elements 4 `::target-text`). The
+    /// highlight properties apply and are inherited down the tree (see
+    /// [`StyledDocument::target_text_style`]).
+    TargetText,
     /// The placeholder text of a text field or `textarea` (CSS Pseudo-Elements 4 §3.4). Only
     /// `color`, the font properties and `opacity` apply; it inherits from the control. Present
     /// whenever a rule matches a text field or `textarea` (see
@@ -6235,6 +6314,7 @@ impl StyledDocument {
             first_line: Default::default(),
             first_line_roots: Default::default(),
             selection: Default::default(),
+            target_text: Default::default(),
             highlights: Default::default(),
             first_line_pseudo: Default::default(),
             counter_styles: Arc::new(CounterStyles::default()),
@@ -6265,7 +6345,21 @@ impl StyledDocument {
             restyled: Vec::new(),
             restyled_all: true,
             shown: Default::default(),
+            scripting: false,
         }
+    }
+
+    /// Whether the document's styles were computed with scripting enabled (HTML's
+    /// `scripting` media feature); layout lays out a `<canvas>`'s fallback children when it
+    /// is off (HTML §4.12.5).
+    pub fn scripting(&self) -> bool {
+        self.scripting
+    }
+
+    /// Marks the document as computed with scripting enabled or disabled. The cascade sets
+    /// this from [`Environment::scripting`]; callers that build styles by hand use it.
+    pub fn set_scripting(&mut self, scripting: bool) {
+        self.scripting = scripting;
     }
     /// Whether some element was computed with a non-initial `transition-*` style (a document
     /// without any skips all transition bookkeeping).
@@ -6651,6 +6745,15 @@ impl StyledDocument {
     }
     pub(crate) fn set_selection(&mut self, id: NodeId, style: SelectionStyle) {
         self.selection.insert(id, style);
+    }
+    pub(crate) fn set_target_text(&mut self, id: NodeId, style: std::sync::Arc<HighlightStyle>) {
+        self.target_text.insert(id, style);
+    }
+    /// The style of the `::target-text` rules that match the element `id` itself (not
+    /// inherited: the highlight pseudo-element inherits from its parent's). `None` when no rule
+    /// matched.
+    pub fn target_text_style(&self, id: NodeId) -> Option<&HighlightStyle> {
+        self.target_text.get(&id).map(|s| s.as_ref())
     }
     /// The colours the `::selection` rules that match the element `id` itself declare (not
     /// inherited: the caller walks up the ancestors, as the highlight pseudo-element inherits
@@ -7271,6 +7374,7 @@ impl StyledDocument {
         self.font_units.retain(live);
         self.sampled.retain(live);
         self.selection.retain(|id, _| live(id));
+        self.target_text.retain(|id, _| live(id));
         self.highlights.retain(|id, _| live(id));
         self.first_line_pseudo.retain(|(id, _), _| live(id));
         let stale = |i: usize, g: u32| doc.id_at(i).is_none_or(|id| id.generation() != g);
@@ -7351,6 +7455,7 @@ impl StyledDocument {
             backdrop: take(&mut self.pseudo, &(i, PseudoElement::Backdrop)),
             first_letter: take(&mut self.first_letter, &i),
             selection: take(&mut self.selection, &i),
+            target_text: take(&mut self.target_text, &i),
             highlights: take(&mut self.highlights, &i),
             placeholder: take(&mut self.pseudo, &(i, PseudoElement::Placeholder)),
         }
@@ -7374,6 +7479,7 @@ impl StyledDocument {
             backdrop: self.pseudo.get(&(i, PseudoElement::Backdrop)).cloned(),
             first_letter: self.first_letter.get(&i).cloned(),
             selection: self.selection.get(&i).cloned(),
+            target_text: self.target_text.get(&i).cloned(),
             highlights: self.highlights.get(&i).cloned(),
             placeholder: self.pseudo.get(&(i, PseudoElement::Placeholder)).cloned(),
         }

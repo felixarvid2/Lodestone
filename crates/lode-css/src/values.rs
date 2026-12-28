@@ -433,37 +433,61 @@ pub(crate) fn parse_calc_lp(toks: &[Token], allow_percent: bool) -> Option<Lp> {
     }
 }
 
-/// [`parse_calc_lp`] in a sizing, margin or inset property, where `anchor-size()` terms are
-/// allowed (CSS Anchor Positioning 1 §5.1).
+/// [`parse_calc_lp`] in a sizing, margin or inset property or an anchor fallback, where
+/// anchor terms (`anchor-size()`, and `anchor()` in inset properties) are allowed
+/// (CSS Anchor Positioning 1 §3.1, §5.1). `anchor_depth` is the number of enclosing anchor
+/// functions.
 pub(crate) fn parse_calc_lp_anchored(
     toks: &[Token],
     allow_percent: bool,
+    allow_anchor: bool,
     allow_negative: bool,
+    anchor_depth: usize,
 ) -> Option<Lp> {
-    match crate::calc::parse_math_with_anchor_size(toks, allow_negative)? {
+    match crate::calc::parse_math_with_anchors(toks, allow_anchor, allow_negative, anchor_depth)? {
         CalcValue::Dim(c) if allow_percent || !c.has_percent() => Some(lp_from_calc(c)),
         _ => None,
     }
 }
 
-/// [`parse_lp`] with `anchor-size()` terms allowed inside math functions.
-pub(crate) fn parse_lp_anchored(toks: &[Token], allow_negative: bool) -> Option<Lp> {
+/// [`parse_lp`] with anchor terms allowed inside math functions.
+pub(crate) fn parse_lp_anchored(
+    toks: &[Token],
+    allow_anchor: bool,
+    allow_negative: bool,
+) -> Option<Lp> {
+    parse_lp_anchored_ctx(toks, allow_anchor, allow_negative, 0)
+}
+
+/// [`parse_lp_anchored`] at anchor-function nesting depth `anchor_depth`.
+pub(crate) fn parse_lp_anchored_ctx(
+    toks: &[Token],
+    allow_anchor: bool,
+    allow_negative: bool,
+    anchor_depth: usize,
+) -> Option<Lp> {
     if toks.len() == 1 {
         return parse_lp(toks, allow_negative);
     }
-    parse_calc_lp_anchored(toks, true, allow_negative)
+    parse_calc_lp_anchored(toks, true, allow_anchor, allow_negative, anchor_depth)
 }
 
-/// [`parse_lpa`] with `anchor-size()` terms allowed inside math functions.
-pub(crate) fn parse_lpa_anchored(toks: &[Token], allow_negative: bool) -> Option<Lpa> {
+/// [`parse_lpa`] with anchor terms allowed inside math functions.
+pub(crate) fn parse_lpa_anchored(
+    toks: &[Token],
+    allow_anchor: bool,
+    allow_negative: bool,
+) -> Option<Lpa> {
     if let [Token::Ident(i)] = toks {
         return i.eq_ignore_ascii_case("auto").then_some(Lpa::Auto);
     }
-    Some(match parse_lp_anchored(toks, allow_negative)? {
-        Lp::Len(l) => Lpa::Len(l),
-        Lp::Percent(p) => Lpa::Percent(p),
-        Lp::Calc(c) => Lpa::Calc(c),
-    })
+    Some(
+        match parse_lp_anchored(toks, allow_anchor, allow_negative)? {
+            Lp::Len(l) => Lpa::Len(l),
+            Lp::Percent(p) => Lpa::Percent(p),
+            Lp::Calc(c) => Lpa::Calc(c),
+        },
+    )
 }
 
 /// Parses a `calc()`-family call spanning all of `toks` as a number.

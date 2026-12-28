@@ -35,6 +35,8 @@ mod background_images;
 mod background_layers;
 #[path = "base_url.rs"]
 mod base_url;
+#[path = "baseline_aliases.rs"]
+mod baseline_aliases;
 #[path = "bidi.rs"]
 mod bidi;
 #[path = "blend_modes.rs"]
@@ -57,6 +59,8 @@ mod box_generation_bounds;
 mod box_shadow;
 #[path = "calc_size.rs"]
 mod calc_size;
+#[path = "canvas_element.rs"]
+mod canvas_element;
 #[path = "clip_path.rs"]
 mod clip_path;
 #[path = "color_fonts.rs"]
@@ -327,6 +331,8 @@ mod paint_order;
 mod paused_parse;
 #[path = "percentage_heights.rs"]
 mod percentage_heights;
+#[path = "permission_delegate.rs"]
+mod permission_delegate;
 #[path = "pixel_snapping.rs"]
 mod pixel_snapping;
 #[path = "pointer.rs"]
@@ -465,6 +471,8 @@ mod text_overflow;
 mod text_processing;
 #[path = "text_shadow.rs"]
 mod text_shadow;
+#[path = "text_spacing_trim.rs"]
+mod text_spacing_trim;
 #[path = "text_stroke.rs"]
 mod text_stroke;
 #[path = "text_underline_offset.rs"]
@@ -487,6 +495,8 @@ mod unseen_animations;
 mod vertical_align;
 #[path = "vertical_flow.rs"]
 mod vertical_flow;
+#[path = "video_element.rs"]
+mod video_element;
 #[path = "visibility_canvas.rs"]
 mod visibility_canvas;
 #[path = "visible.rs"]

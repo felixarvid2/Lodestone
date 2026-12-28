@@ -1002,6 +1002,68 @@ fn font_face_feature_descriptor_sets_default_features() {
 }
 
 #[test]
+fn font_face_ranged_feature_descriptor_applies_only_to_its_code_points() {
+    let render = |face: &str, style: &str, text: &str| {
+        let css = format!(
+            "@font-face{{font-family:Ranged;src:url({}){face}}}\
+             body{{margin:0;background:#fff}} p{{margin:0;font-family:Ranged;font-size:40px;{style}}}",
+            data_url(SANS)
+        );
+        let mut v = plain_view();
+        v.load_html(
+            &format!("<!DOCTYPE html><style>{css}</style><p>{text}</p>"),
+            u("https://example.test/"),
+        );
+        assert_eq!(v.font_stats().loaded, 1);
+        v.render().rgba
+    };
+    let plain = render("", "", "fi");
+    // `liga` off for `f` only: the range boundary splits "fi", so the ligature is not formed.
+    let f_only = render(";font-feature-settings:'liga' 0 102 102", "", "fi");
+    assert_ne!(f_only, plain);
+    // A range that does not cover "fi" leaves the face's default ligature alone.
+    assert_eq!(
+        render(";font-feature-settings:'liga' 0 65 90", "", "fi"),
+        plain
+    );
+    // The element's property wins per tag over the ranged descriptor default.
+    assert_eq!(
+        render(
+            ";font-feature-settings:'liga' 0 102 102",
+            "font-feature-settings:'liga' 1",
+            "fi"
+        ),
+        plain
+    );
+    assert_eq!(
+        render(
+            ";font-feature-settings:'liga' 0 102 102",
+            "font-variant-ligatures:normal",
+            "fi"
+        ),
+        f_only
+    );
+    assert_eq!(
+        render(
+            ";font-feature-settings:'liga' 0 102 102",
+            "font-variant-ligatures:common-ligatures",
+            "fi"
+        ),
+        plain
+    );
+    // Enabling a discretionary feature only inside its range changes just that text.
+    let plain_fist = render("", "", "fist");
+    assert_ne!(
+        render(";font-feature-settings:'dlig' 1 115 116", "", "fist"),
+        plain_fist
+    );
+    assert_eq!(
+        render(";font-feature-settings:'dlig' 1 65 90", "", "fist"),
+        plain_fist
+    );
+}
+
+#[test]
 fn font_face_metric_overrides_change_the_rendered_line_box() {
     let render = |overrides: &str| {
         let css = format!(

@@ -750,7 +750,7 @@ impl Counters {
                 self.note_quotes(self.quote_depth);
             }
             match item {
-                ContentItem::Image(_) | ContentItem::ImageSet(_) => {}
+                ContentItem::Image(_) | ContentItem::ImageSet(_) | ContentItem::Gradient(_) => {}
                 ContentItem::Text(t) => {
                     push_capped(&mut out, t, None);
                 }

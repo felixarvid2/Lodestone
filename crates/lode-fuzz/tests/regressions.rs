@@ -756,6 +756,43 @@ fn hostile_image_set_values() {
     }
 }
 
+/// Gradients in generated `content` (CSS Generated Content 3 §2, CSS Images 3 §3): the
+/// gradient parser's caps, huge and non-finite geometry, malformed functions and long stop
+/// lists stay bounded and panic-free through parsing, style, layout and paint.
+#[test]
+fn hostile_gradient_content_values() {
+    let many = |n: usize, stop: &str| -> String {
+        format!("linear-gradient({})", vec![stop; n].join(","))
+    };
+    let values = [
+        "linear-gradient()".to_string(),
+        "linear-gradient(red,blue,)".to_string(),
+        "linear-gradient(red)".to_string(),
+        many(256, "red"),
+        many(257, "red"),
+        many(1000, "red 50%"),
+        "radial-gradient(circle at 1e308px -1e308px,red -1e308px,blue 1e308px)".to_string(),
+        "radial-gradient(ellipse 1e308px 1e-308px,red,blue)".to_string(),
+        "conic-gradient(from 1e308deg at 1e308% 1e308%,red,blue)".to_string(),
+        "repeating-linear-gradient(red 1e-308px,blue 1e308px)".to_string(),
+        "repeating-conic-gradient(red 0deg,blue 1e-308deg)".to_string(),
+        format!(
+            "{} linear-gradient(red,blue) {}",
+            many(32, "red"),
+            many(33, "blue")
+        ),
+    ];
+    for v in values {
+        let css = format!(
+            "div{{content:{v};width:1e9px;height:1e9px}}\
+             div::before{{content:'a' {v}}}div::after{{content:radial-gradient(circle,red,blue) / 'alt'}}"
+        );
+        run_all("hostile gradient content", &page(&css, "<div>x</div>"));
+        fuzz_css(css.as_bytes());
+        fuzz_style_attr(css.as_bytes());
+    }
+}
+
 /// `::placeholder` (CSS Pseudo-Elements 4 §3.4): huge font sizes and opacity, rules on every
 /// element, malformed single-colon and chained pseudo-elements, and many controls stay
 /// bounded and panic-free.
@@ -857,4 +894,76 @@ fn relayout_transform_growing_the_document_repaints_the_canvas_background() {
         0xb8, 0x44, 0x38, 0xf1, 0x21, 0xb5, 0x6b, 0xa8, 0x44, 0x38, 0xf1, 0x21,
     ];
     fuzz_relayout(&input);
+}
+
+/// `@font-face` ranged `font-feature-settings` descriptors: huge lists, reversed or
+/// out-of-range endpoints, overflowing numbers and many range boundaries stay bounded and
+/// panic-free.
+#[test]
+fn hostile_font_face_feature_ranges() {
+    let long = "a".repeat(100_000);
+    let list = |n: usize, item: &str| (0..n).map(|_| item).collect::<Vec<_>>().join(",");
+    let cases = [
+        format!(
+            "@font-face{{font-family:F;src:url(a);font-feature-settings:{}}}p{{font-family:F;font-feature-settings:'liga' 0 65 90}}",
+            list(5000, "'f001' 0 100 200")
+        ),
+        format!(
+            "@font-face{{font-family:F;src:url(a);font-feature-settings:{}}}p{{font-family:F}}",
+            list(500, "'liga' 4294967296 1114111 0")
+        ),
+        format!(
+            "@font-face{{font-family:F;src:url(a);font-feature-settings:'liga' {long}}}p{{font-family:F}}"
+        ),
+        "@font-face{font-family:F;src:url(a);font-feature-settings:'liga' 0 0 1114111,'dlig' off 65 90}p{font-family:F;font-feature-settings:'liga' 1 0 1114111}".to_string(),
+    ];
+    for css in cases {
+        run_all(
+            "hostile font-face feature ranges",
+            &page(&css, "<p>fist fi</p>"),
+        );
+        fuzz_css(css.as_bytes());
+        fuzz_style_attr(css.as_bytes());
+    }
+}
+
+/// Nested anchor functions in fallbacks: deep nesting, huge token lists and malformed
+/// functions stay bounded and panic-free through parsing, style and layout.
+#[test]
+fn hostile_nested_anchor_fallbacks() {
+    let deep = format!(
+        "{}1px{}",
+        "anchor(--a top, ".repeat(2_000),
+        ")".repeat(2_000)
+    );
+    let deep_size = format!(
+        "{}1px{}",
+        "anchor-size(--a width, ".repeat(2_000),
+        ")".repeat(2_000)
+    );
+    let open = "anchor(--a top, ".repeat(5_000);
+    let calc_terms = format!(
+        "anchor(--a top, calc({}1px))",
+        "anchor(--a top) + ".repeat(1_000)
+    );
+    let many = format!(
+        "anchor(--a top, {})",
+        "anchor-size(--a width, 1px) ".repeat(10_000)
+    );
+    let cases = [
+        format!("p{{inset: 1px; top:{deep}}}"),
+        format!("p{{width: 1px; width: {deep_size}}}"),
+        format!("p{{top: {open}}}"),
+        format!("p{{top: {calc_terms}}}"),
+        format!("p{{top: {many}}}"),
+        "p{top:anchor(--a top, anchor(--a top, anchor-size(--b width, calc(anchor(--c left) + 1px))))}"
+            .into(),
+        "p{width:anchor-size(--a width, anchor-size(--a width, anchor(--b height)))}".into(),
+        "p{top: anchor(--a top, \u{0})}".to_string(),
+    ];
+    for css in cases {
+        run_all("hostile nested anchor fallbacks", &page(&css, "<p>x</p>"));
+        fuzz_css(css.as_bytes());
+        fuzz_style_attr(css.as_bytes());
+    }
 }
