@@ -590,7 +590,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   supply a computationally independent registered initial value.
 - `@property`: **Implemented** (Properties and Values API 1 §2, §3 and §4). `syntax` is `*` or
   `|`-separated `<length>`, `<number>`, `<percentage>`, `<length-percentage>`, `<color>`, `<integer>`,
-  `<angle>`, `<time>`, `<resolution>`, `<string>`, `<custom-ident>`, `<url>` and literal keyword components (an `<ident>` that is not a CSS-wide
+  `<angle>`, `<time>`, `<resolution>`, `<string>`, `<custom-ident>`, `<url>`, `<transform-function>`,
+  `<transform-list>` and literal keyword components (an `<ident>` that is not a CSS-wide
   keyword or `default`) with `+` and `#`; keywords match identifiers ASCII case-insensitively and
   compute to the lowercase keyword. Any other syntax string, a missing `syntax` or
   `inherits`, a missing `initial-value` (unless `*`) and a non-absolute or `var()` initial value make
@@ -619,8 +620,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `<time>` (canonical seconds), `<resolution>` (canonical dppx), `<integer>` (rounded to the
   nearest integer, ties toward +infinity) and `<length-percentage>`
   values that mix lengths and percentages (a canonical `calc()`, relative units resolved at
-  computed-value time); initial values must be computationally independent (absolute units only). Not supported:
-  other syntax components such as `<image>` and `<transform-list>`, `<url>`
+  computed-value time); initial values must be computationally independent (absolute units only).
+  `<transform-function>` is one transform function and `<transform-list>` is one or more (at
+  most 32); both use the `transform` parser and compute the same way (lengths to px against the
+  element, angles to degrees, aliases to two-axis forms, 3D functions to `matrix3d()`,
+  percentages kept), serialize as canonical function lists, reject `none` (write
+  `none | <transform-list>` to accept it), and their initial values use absolute lengths only.
+  Not supported: other syntax components such as `<image>`, `<url>`
   modifiers, and a `font-size` set with `var()` for the `em` of registered values on the same
   element. Caps: 256 rules per
   stylesheet and 256 registrations per document, 256-byte name and syntax, 1024-token and 64 KiB

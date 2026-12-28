@@ -15,12 +15,12 @@
 //!   `@property` rule still requires `initial-value` unless the syntax is `"*"`.
 //! - Syntax strings: `"*"` (universal), or `|`-separated alternatives of `<length>`,
 //!   `<number>`, `<percentage>`, `<length-percentage>`, `<color>`, `<integer>`, `<angle>`,
-//!   `<time>`, `<resolution>`, `<string>`, `<custom-ident>`, `<url>` and literal keyword
-//!   components (an `<ident>` that is not a CSS-wide keyword or `default`), each optionally
-//!   followed by `+` (space-separated list) or `#` (comma-separated list). Keywords match
-//!   identifiers ASCII case-insensitively and compute to the lowercase keyword. Anything else
-//!   (`<image>`, `<transform-function>`, ...) makes the rule invalid: it is never accepted
-//!   and ignored.
+//!   `<time>`, `<resolution>`, `<string>`, `<custom-ident>`, `<url>`, `<transform-function>`,
+//!   `<transform-list>` and literal keyword components (an `<ident>` that is not a CSS-wide
+//!   keyword or `default`), each optionally followed by `+` (space-separated list) or `#`
+//!   (comma-separated list). Keywords match identifiers ASCII case-insensitively and compute
+//!   to the lowercase keyword. Anything else (`<image>`, ...) makes the rule invalid: it is
+//!   never accepted and ignored.
 //! - The registry of a document is built from all sheets in order (user agent first) and
 //!   skips rules in `@media` blocks that do not match; `@supports` and `@layer` are
 //!   transparent. The last rule for a name wins.
@@ -34,7 +34,13 @@
 //!   as written, integers rounded per CSS Values 4 §10.12, colours
 //!   as `#rrggbbaa` (`currentcolor` stays), URLs as a quoted `url("...")` token (the absolute
 //!   URL a stylesheet parser resolved a relative `url()` to against the sheet's base URL;
-//!   a URL with no base stays as written), a list per component. A `<length-percentage>`
+//!   a URL with no base stays as written), a list per component. A `<transform-function>` is
+//!   one transform function parsed by the `transform` parser; `<transform-list>` is a list of
+//!   one or more functions (at most `MAX_TRANSFORM_FUNCTIONS`, 32). Functions compute the way
+//!   `transform` does (lengths resolved to px, angles to degrees, aliases to their two-axis
+//!   forms, 3D functions to `matrix3d()`, percentages kept) and are serialized as the
+//!   canonical function list; `none` is not part of either component (write `none | ...` to
+//!   accept it). A `<length-percentage>`
 //!   `calc()` keeps its canonical calculation when it mixes px and percentages
 //!   (`calc(50% + 16px)`), with relative units resolved. A value that does not match is invalid
 //!   at computed-value time: it behaves as `unset` (inherited for `inherits: true`, the
@@ -59,10 +65,13 @@
 //!
 //! # Not supported
 //!
-//! - Syntax components other than those above, including `<image>`, `<transform-function>`
-//!   and `<transform-list>`, and `<url>` modifiers (`url("..." cross-origin)`). `<string>`
-//!   is one `<string>` token; `<time>` and `<resolution>` math functions use the existing
-//!   `calc()` grammar and caps.
+//! - Syntax components other than those above, including `<image>`, and `<url>` modifiers
+//!   (`url("..." cross-origin)`). `<string>` is one `<string>` token; `<time>` and
+//!   `<resolution>` math functions use the existing `calc()` grammar and caps.
+//! - `<transform-function>` and `<transform-list>` use the engine's `transform` parser, so
+//!   their function forms and caps are those of `transform`; `none` is not a value of either
+//!   component, and initial values must use absolute length units (percentages stay
+//!   percentages in the computed value).
 //! - `ch` / `ex` in a registered property use the parent's font family.
 //! - A registered property in `em` that the element's own `font-size` depends on makes the
 //!   `font-size` invalid, as it should be, but keeps a value of its own (in the parent's `em`).
@@ -71,16 +80,18 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::calc::{CalcValue, Kind, Lin, SCalc, parse_math};
-use crate::cascade::{Resolved, resolve_calc};
+use crate::cascade::{Resolved, clamp_length, resolve_calc, resolve_lp};
+use crate::computed_value::transform_functions;
 use crate::custom::{contains_substitution, is_custom_property_name, trim_whitespace};
-use crate::parser::find_semicolon;
+use crate::parser::{find_semicolon, opens_block};
 use crate::tokenizer::{Token, tokenize};
+use crate::transform::{MAX_TRANSFORM_FUNCTIONS, SpecFn, parse_transform};
 use crate::values::{
     ColorValue, Ctx, Length, Lp, components, parse_calc_lp, parse_calc_number, parse_length,
     parse_single_color,
 };
 use crate::varmap::{Slot, VarValue};
-use crate::{Stylesheet, Viewport};
+use crate::{LengthPercentage, Stylesheet, TransformFunction, Viewport};
 
 /// Most `@property` rules kept per stylesheet.
 pub const MAX_PROPERTY_RULES: usize = 256;
@@ -152,6 +163,10 @@ pub(crate) enum Type {
     String,
     CustomIdent,
     Url,
+    /// One transform function (the engine's `transform` syntax).
+    TransformFunction,
+    /// One or more transform functions (the engine's `transform` syntax).
+    TransformList,
     /// A literal keyword component, stored lowercase so matching canonicalizes the value.
     Keyword(Arc<str>),
 }
@@ -209,6 +224,8 @@ fn parse_component(part: &str) -> Result<(Type, Mult), String> {
             "string" => Type::String,
             "custom-ident" => Type::CustomIdent,
             "url" => Type::Url,
+            "transform-function" => Type::TransformFunction,
+            "transform-list" => Type::TransformList,
             _ => return Err(format!("unsupported syntax type `<{name}>`")),
         };
         let mult = match tail {
@@ -267,6 +284,8 @@ impl Syntax {
                         Type::String => "<string>".to_string(),
                         Type::CustomIdent => "<custom-ident>".to_string(),
                         Type::Url => "<url>".to_string(),
+                        Type::TransformFunction => "<transform-function>".to_string(),
+                        Type::TransformList => "<transform-list>".to_string(),
                         Type::Keyword(k) => ident_text(k),
                     };
                     match mult {
@@ -806,11 +825,148 @@ pub(crate) fn compute(syntax: &Syntax, toks: &[Token], ctx: Option<&Ctx>) -> Opt
     };
     let comps = components(toks)?;
     for (ty, mult) in alts {
-        if let Some(v) = match_alt(ty, *mult, &comps, ctx) {
+        let value = match ty {
+            Type::TransformFunction | Type::TransformList => match_transform(ty, *mult, toks, ctx),
+            _ => match_alt(ty, *mult, &comps, ctx),
+        };
+        if let Some(v) = value {
             return Some(v);
         }
     }
     None
+}
+
+/// Matches a `<transform-function>` or `<transform-list>` component, including its `+` and
+/// `#` multipliers. A transform function (or list) is parsed by the `transform` parser and
+/// computed to canonical tokens; total functions are capped at [`MAX_TRANSFORM_FUNCTIONS`].
+fn match_transform(ty: &Type, mult: Mult, toks: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> {
+    let list = matches!(ty, Type::TransformList);
+    match mult {
+        Mult::One => transform_value(toks, ctx, list).map(|(v, _)| v),
+        // A space-separated list of `<transform-function>` or `<transform-list>` items is just
+        // a longer transform list, since whitespace separates the functions top-level anyway.
+        Mult::Space => transform_value(toks, ctx, true).map(|(v, _)| v),
+        Mult::Comma => {
+            if toks.is_empty() {
+                return None;
+            }
+            let mut out = Vec::new();
+            let mut count = 0usize;
+            let mut items = 0usize;
+            let mut start = 0usize;
+            let mut depth = 0usize;
+            for i in 0..=toks.len() {
+                let at_end = i == toks.len();
+                if !at_end {
+                    let t = &toks[i];
+                    if opens_block(t) {
+                        depth += 1;
+                    } else if matches!(t, Token::RParen | Token::RBrace | Token::RBracket) {
+                        depth = depth.saturating_sub(1);
+                    }
+                }
+                if at_end || (depth == 0 && toks[i] == Token::Comma) {
+                    let item = &toks[start..i];
+                    if item.is_empty() {
+                        return None;
+                    }
+                    let (value, n) = transform_value(item, ctx, list)?;
+                    count = count.checked_add(n)?;
+                    if count > MAX_TRANSFORM_FUNCTIONS {
+                        return None;
+                    }
+                    if items > 0 {
+                        out.push(Token::Comma);
+                    }
+                    out.extend(value);
+                    items += 1;
+                    start = i + 1;
+                }
+            }
+            (items > 0).then_some(out)
+        }
+    }
+}
+
+/// Computes one transform function or list (`list` allows more than one function, always
+/// capped at [`MAX_TRANSFORM_FUNCTIONS`]) to its canonical token form and number of functions.
+/// `none` parses as an empty list and does not match either component.
+fn transform_value(toks: &[Token], ctx: Option<&Ctx>, list: bool) -> Option<(Vec<Token>, usize)> {
+    let specs = parse_transform(toks)?;
+    if specs.is_empty() || specs.len() > MAX_TRANSFORM_FUNCTIONS || (!list && specs.len() != 1) {
+        return None;
+    }
+    let count = specs.len();
+    let mut functions = Vec::with_capacity(count);
+    for spec in &specs {
+        functions.push(resolve_transform(spec, ctx)?);
+    }
+    let text = transform_functions(&functions);
+    Some((tokenize(&text), count))
+}
+
+/// A `transform` length-percentage: resolved against the element with `ctx`; for an initial
+/// value (`ctx` is `None`) only absolute lengths and percentages are accepted.
+fn transform_lp(v: &Lp, ctx: Option<&Ctx>) -> Option<LengthPercentage> {
+    match ctx {
+        Some(ctx) => Some(resolve_lp(v, ctx)),
+        None => {
+            match v {
+                Lp::Len(Length::Px(_)) | Lp::Percent(_) => {}
+                Lp::Len(_) => return None,
+                Lp::Calc(c) if is_absolute(c) => {}
+                Lp::Calc(_) => return None,
+            }
+            let zero = Ctx::new(0.0, 0.0, Viewport::default());
+            Some(resolve_lp(v, &zero))
+        }
+    }
+}
+
+/// A `<length>` argument of `translateZ()` or `perspective()`, in px (clamped to
+/// `±MAX_LENGTH`). For an initial value only absolute units are accepted.
+fn transform_length_px(v: &Lp, ctx: Option<&Ctx>) -> Option<f32> {
+    let zero = Ctx::new(0.0, 0.0, Viewport::default());
+    let ctx = match ctx {
+        Some(ctx) => ctx,
+        None => {
+            match v {
+                Lp::Len(Length::Px(_)) => {}
+                Lp::Len(_) => return None,
+                Lp::Percent(p) if p.is_finite() => {}
+                Lp::Percent(_) => return None,
+                Lp::Calc(c) if is_absolute(c) => {}
+                Lp::Calc(_) => return None,
+            }
+            &zero
+        }
+    };
+    let px = match v {
+        Lp::Len(l) => l.resolve(ctx),
+        Lp::Percent(p) => *p,
+        Lp::Calc(c) => crate::cascade::calc_px(c, ctx, 0.0),
+    };
+    Some(clamp_length(px))
+}
+
+/// One specified transform function computed to the engine's [`TransformFunction`].
+fn resolve_transform(spec: &SpecFn, ctx: Option<&Ctx>) -> Option<TransformFunction> {
+    Some(match spec {
+        SpecFn::Matrix(m) => TransformFunction::Matrix(*m),
+        SpecFn::Translate(x, y) => {
+            TransformFunction::Translate(transform_lp(x, ctx)?, transform_lp(y, ctx)?)
+        }
+        SpecFn::Scale(x, y) => TransformFunction::Scale(*x, *y),
+        SpecFn::Rotate(a) => TransformFunction::Rotate(*a),
+        SpecFn::Skew(x, y) => TransformFunction::Skew(*x, *y),
+        SpecFn::Matrix3d(m) => TransformFunction::Matrix3d(*m),
+        SpecFn::TranslateZ(z) => TransformFunction::Matrix3d(crate::transform::translate_z_matrix(
+            transform_length_px(z, ctx)?,
+        )),
+        SpecFn::Perspective(d) => TransformFunction::Matrix3d(
+            crate::transform::perspective_matrix(transform_length_px(d, ctx)?),
+        ),
+    })
 }
 
 fn match_alt(ty: &Type, mult: Mult, comps: &[&[Token]], ctx: Option<&Ctx>) -> Option<Vec<Token>> {
@@ -1279,6 +1435,8 @@ fn compute_one(ty: &Type, c: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> 
             _ => None,
         },
         Type::Url => url_value(c).map(url_tokens),
+        Type::TransformFunction => transform_value(c, ctx, false).map(|(v, _)| v),
+        Type::TransformList => transform_value(c, ctx, true).map(|(v, _)| v),
         Type::CustomIdent => match single? {
             Token::Ident(i)
                 if ![
@@ -1339,9 +1497,16 @@ mod tests {
             "string",
             "custom-ident",
             "url",
+            "transform-function",
+            "transform-list",
         ] {
             assert!(syn(&format!("<{ty}>")).is_ok(), "{ty}");
         }
+        assert_eq!(
+            syn("<transform-function>+ | none").unwrap().text(),
+            "<transform-function>+ | none"
+        );
+        assert_eq!(syn("<transform-list>").unwrap().text(), "<transform-list>");
         let kw = |k: &str| Type::Keyword(Arc::from(k));
         assert_eq!(
             syn("auto | <length>"),
@@ -1371,7 +1536,6 @@ mod tests {
         for s in [
             "",
             "<image>",
-            "<transform-list>",
             "<length",
             "* | <length>",
             "<length>++",
@@ -2059,5 +2223,186 @@ mod tests {
         );
         assert_eq!(initial("<resolution>", "0x"), None);
         assert_eq!(initial("<resolution>", "2px"), None);
+    }
+
+    #[test]
+    fn transform_syntax_values() {
+        let text = |syntax: &str, v: &str| {
+            let toks: Vec<Token> = tokenize(v)
+                .into_iter()
+                .filter(|t| *t != Token::Whitespace)
+                .collect();
+            let ctx = Ctx::new(10.0, 16.0, Viewport::default());
+            compute(&syn(syntax).unwrap(), &toks, Some(&ctx))
+                .map(|t| crate::computed_value::tokens_text(&t))
+        };
+        assert_eq!(
+            text("<transform-function>", "translate(1em, 2px)").as_deref(),
+            Some("translate(10px, 2px)")
+        );
+        assert_eq!(
+            text(
+                "<transform-list>",
+                "translate(1em) rotate(0.5turn) scaleX(2)"
+            )
+            .as_deref(),
+            Some("translate(10px, 0px) rotate(180deg) scale(2, 1)")
+        );
+        assert_eq!(
+            text("<transform-list>", "scale(2) TranslateX(3px)").as_deref(),
+            Some("scale(2, 2) translate(3px, 0px)")
+        );
+        assert_eq!(text("<transform-function>", "scale(2) rotate(90deg)"), None);
+        assert_eq!(text("<transform-function>", "none"), None);
+        assert_eq!(text("<transform-list>", "none"), None);
+        assert_eq!(text("<transform-list>", "bogus(1)"), None);
+        assert_eq!(text("<transform-list>", "scale("), None);
+        assert_eq!(
+            text("none | <transform-list>", "NONE").as_deref(),
+            Some("none")
+        );
+        assert_eq!(
+            text("<transform-function>+", "scale(2) rotate(90deg)").as_deref(),
+            Some("scale(2, 2) rotate(90deg)")
+        );
+        assert_eq!(
+            text("<transform-function>#", "scale(2), rotate(90deg)").as_deref(),
+            Some("scale(2, 2),rotate(90deg)")
+        );
+        assert_eq!(
+            text(
+                "<transform-list>#",
+                "scale(2) rotate(90deg), translateX(1px)"
+            )
+            .as_deref(),
+            Some("scale(2, 2) rotate(90deg),translate(1px, 0px)")
+        );
+        assert_eq!(
+            text("<transform-function>#", "scale(2) rotate(90deg)"),
+            None
+        );
+        assert_eq!(text("<transform-function>#", "scale(2),"), None);
+        assert_eq!(text("<transform-function>#", ",scale(2)"), None);
+        assert_eq!(
+            text("<transform-function>#", "scale(2),,rotate(1deg)"),
+            None
+        );
+        let ok = "rotate(1deg) ".repeat(MAX_TRANSFORM_FUNCTIONS);
+        assert!(text("<transform-list>", &ok).is_some());
+        let too_many = "rotate(1deg) ".repeat(MAX_TRANSFORM_FUNCTIONS + 1);
+        assert_eq!(text("<transform-list>", &too_many), None);
+        assert_eq!(text("<transform-function>+", &too_many), None);
+        let many_commas = vec!["scale(2)"; MAX_TRANSFORM_FUNCTIONS + 1].join(",");
+        assert_eq!(text("<transform-function>#", &many_commas), None);
+        // 3D functions compute to matrix3d, as for the transform property.
+        assert!(
+            text("<transform-function>", "translateZ(10px)")
+                .unwrap()
+                .starts_with("matrix3d(")
+        );
+        assert!(
+            text("<transform-function>", "perspective(100px)")
+                .unwrap()
+                .starts_with("matrix3d(")
+        );
+    }
+
+    #[test]
+    fn transform_initial_values() {
+        let initial = |syntax: &str, value: &str| {
+            let body = format!("syntax: '{syntax}'; inherits: true; initial-value: {value}");
+            rule("--x", &body).and_then(|(_, r)| {
+                r.initial
+                    .map(|v| crate::computed_value::tokens_text(&v.tokens))
+            })
+        };
+        assert_eq!(
+            initial("<transform-list>", "translate(1in, 10%) rotate(0.5turn)").as_deref(),
+            Some("translate(96px, 10%) rotate(180deg)")
+        );
+        assert_eq!(
+            initial("<transform-function>", "scaleX(2)").as_deref(),
+            Some("scale(2, 1)")
+        );
+        assert_eq!(
+            initial("<transform-list>", "translate(calc(1in + 2px))").as_deref(),
+            Some("translate(98px, 0px)")
+        );
+        assert_eq!(initial("<transform-function>", "scaleX(2) scaleY(3)"), None);
+        assert_eq!(initial("<transform-list>", "none"), None);
+        assert_eq!(initial("<transform-list>", "translate(1em)"), None);
+        assert_eq!(initial("<transform-list>", "translate(1vw)"), None);
+        assert_eq!(
+            initial("<transform-list>", "translate(calc(1em + 2px))"),
+            None
+        );
+        assert_eq!(initial("<transform-function>", "translateZ(1em)"), None);
+        assert_eq!(initial("<transform-function>", "perspective(1em)"), None);
+        assert!(
+            initial("<transform-function>", "perspective(1in)")
+                .unwrap()
+                .starts_with("matrix3d(")
+        );
+        assert_eq!(initial("<transform-list>", "bogus(1)"), None);
+        assert_eq!(
+            initial("<transform-list>", "translate(1px, 2px, 3px)"),
+            None
+        );
+        // The function cap applies to initial values too.
+        let too_many = "rotate(1deg) ".repeat(MAX_TRANSFORM_FUNCTIONS + 1);
+        assert_eq!(initial("<transform-list>", &too_many), None);
+    }
+
+    #[test]
+    fn transform_robustness() {
+        let deep = format!("{}1px{}", "calc(".repeat(100), ")".repeat(100));
+        let many = "rotate(1deg) ".repeat(MAX_TRANSFORM_FUNCTIONS + 5);
+        let commas = vec!["scale(2)"; MAX_TRANSFORM_FUNCTIONS + 5].join(",");
+        let hostile = [
+            "",
+            "none",
+            "()",
+            "translate(",
+            "translate(10px",
+            "translate(10px))",
+            "translate(10px, )",
+            "translate(1px 2px)",
+            "scale(1e999)",
+            "translate(1e999px, -1e999px)",
+            "rotate(1e999deg)",
+            "translate(1px, 2px, 3px)",
+            "matrix(1, 2, 3)",
+            "foo(1)",
+            "scale(2),",
+            ",scale(2)",
+            "scale(2),,scale(3)",
+            "scale(2) none",
+            "none scale(2)",
+        ];
+        let ctx = Ctx::new(10.0, 16.0, Viewport::default());
+        for v in hostile
+            .into_iter()
+            .chain([deep.as_str(), many.as_str(), commas.as_str()])
+        {
+            let toks: Vec<Token> = tokenize(v)
+                .into_iter()
+                .filter(|t| *t != Token::Whitespace)
+                .collect();
+            for syntax in [
+                "<transform-function>",
+                "<transform-list>",
+                "<transform-function>+",
+                "<transform-function>#",
+                "<transform-list>#",
+            ] {
+                let syn = syn(syntax).unwrap();
+                let _ = compute(&syn, &toks, Some(&ctx));
+                let _ = compute(&syn, &toks, None);
+                let _ = rule(
+                    "--x",
+                    &format!("syntax: '{syntax}'; inherits: true; initial-value: {v}"),
+                );
+            }
+        }
     }
 }

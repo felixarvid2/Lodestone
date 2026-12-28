@@ -473,3 +473,46 @@ console.log(cs.getPropertyValue("--t"), cs.getPropertyValue("--r"));
         );
     })
 }
+
+#[test]
+fn transform_syntax_components_in_script() {
+    big_stack(|| {
+        let (_, ev) = load(
+            r#"<div class=b id=box></div><script>
+const t = f => { try { f(); return "ok"; } catch (e) { return e.name; } };
+const el = document.getElementById("box");
+const cs = getComputedStyle(el);
+el.style.fontSize = "10px";
+const r = [];
+r.push(t(() => CSS.registerProperty({name:"--tl", syntax:"<transform-list>", inherits:false, initialValue:"translate(10px) rotate(45deg)"})));
+r.push(t(() => CSS.registerProperty({name:"--tf", syntax:"<transform-function>", inherits:false, initialValue:"scaleX(2)"})));
+r.push(t(() => CSS.registerProperty({name:"--none", syntax:"none | <transform-list>", inherits:false, initialValue:"none"})));
+r.push(t(() => CSS.registerProperty({name:"--bad1", syntax:"<transform-list>", inherits:false, initialValue:"none"})));
+r.push(t(() => CSS.registerProperty({name:"--bad2", syntax:"<transform-function>", inherits:false, initialValue:"translate(1em)"})));
+r.push(t(() => CSS.registerProperty({name:"--bad3", syntax:"<transform-function>", inherits:false, initialValue:"scale(2) rotate(1deg)"})));
+r.push(t(() => CSS.registerProperty({name:"--bad4", syntax:"<transform-list>", inherits:false, initialValue:"bogus(1)"})));
+console.log(r.join(","));
+console.log(cs.getPropertyValue("--tl"), "|", cs.getPropertyValue("--tf"), "|", cs.getPropertyValue("--none"));
+el.style.setProperty("--tl", "translate(1em, 2px) rotate(0.5turn)");
+el.style.setProperty("--tf", "scaleY(3)");
+console.log(cs.getPropertyValue("--tl"), "|", cs.getPropertyValue("--tf"));
+el.style.setProperty("--tl", "none");
+el.style.setProperty("--tf", "scale(2) rotate(1deg)");
+console.log(cs.getPropertyValue("--tl"), "|", cs.getPropertyValue("--tf"));
+el.style.setProperty("--tl", "translate(10px, 20px) rotate(0deg)");
+el.style.setProperty("transform", "var(--tl)");
+console.log(cs.transform);
+</script>"#,
+        );
+        assert_eq!(
+            messages(&ev),
+            [
+                "ok,ok,ok,SyntaxError,SyntaxError,SyntaxError,SyntaxError",
+                "translate(10px, 0px) rotate(45deg) | scale(2, 1) | none",
+                "translate(10px, 2px) rotate(180deg) | scale(1, 3)",
+                "translate(10px, 0px) rotate(45deg) | scale(2, 1)",
+                "matrix(1, 0, 0, 1, 10, 20)",
+            ]
+        );
+    })
+}

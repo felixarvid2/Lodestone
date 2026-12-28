@@ -6391,13 +6391,20 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   resolutions, and serializes the canonical syntax; tests in `registered.rs`,
   `lode-css/tests/property_rule.rs` and `lodestone/tests/register_property.rs`; roadmap, security
   model and feature note updated.
-- [ ] `@property` syntax components `<transform-function>` and `<transform-list>`
+- [x] `@property` syntax components `<transform-function>` and `<transform-list>`
   Add the `<transform-function>` and `<transform-list>` syntax components of CSS Properties and
   Values API 1 §2.1 to `@property` and `CSS.registerProperty()`: parse transform functions and
   lists with the existing transform parser and caps, compute relative lengths against the element
   for declared values (absolute units only in initial values), serialize canonical transform
   lists, reject invalid values, and document any transform forms that remain unsupported. Tests
   in `lode-css` and `lodestone`; update docs and the feature note.
+  Done: `lode-css` `registered.rs` parses and computes `<transform-function>` and
+  `<transform-list>` (including `+`/`#` multipliers and the 32-function cap) with the `transform`
+  parser, canonical function-list serialization (aliases to two-axis forms, 3D to `matrix3d()`,
+  relative lengths resolved against the element, percentages kept, `none` not included), rejects
+  relative lengths in initial values, and documents the limits; tests in `registered.rs`,
+  `lode-css/tests/property_rule.rs` and `lodestone/tests/register_property.rs`; roadmap, security
+  model and feature note updated.
 - [ ] `@property` syntax component `<image>`
   Add the `<image>` syntax component of CSS Properties and Values API 1 §2.1 to `@property` and
   `CSS.registerProperty()`: accept the engine's supported image values (`url()`, gradients and
