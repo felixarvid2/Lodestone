@@ -827,7 +827,7 @@ In place or being built:
   carries at most 4096 marks (`lode_layout::MAX_EMPHASIS_MARKS`; later characters get none), one
   glyph run per fragment, so the work and the display list are bounded by the fragment's glyph
   count and that cap. The mark is shaped once per fragment.
-- `text-combine-upright`: one combined run is at most `MAX_COMBINED_UPRIGHT_BYTES` (256) bytes
+- `text-combine-upright`: one combined run (or, across inline elements, all pieces of one cell together) is at most `MAX_COMBINED_UPRIGHT_BYTES` (256) bytes
   of text; a longer run is left uncombined, so the scale factor stays finite and non-zero and
   the painted transform stays bounded. The pass is linear in the run's glyphs. `text-autospace`
   and `text-spacing-trim` make one linear pass over the shaped run's glyphs (bounded by the

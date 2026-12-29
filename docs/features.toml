@@ -676,7 +676,7 @@ note = "Parsed, inherited and serialized (`horizontal-tb`, `vertical-rl`, `verti
 [[category.feature]]
 name = "`text-combine-upright`"
 status = "supported"
-note = "Inherited `none | all | digits` (initial `none`), parsed and serialized. Only in vertical writing modes: `all` lays a shaped text run horizontally inside a one-em cell of the vertical line, scaled down when wider than one em, centred in the column; the glyphs are upright (unrotated). Each run is combined only when at most 256 bytes long (`MAX_COMBINED_UPRIGHT_BYTES`); inline elements with several text runs combine each run separately. `digits` combines ASCII digit runs of two up to the requested maximum (2, 3 or 4, default 2). A mixed run stays uncombined. Not supported: combining across inline element boundaries, combining in horizontal writing modes."
+note = "Inherited `none | all | digits` (initial `none`), parsed and serialized. Only in vertical writing modes: `all` lays a shaped text run horizontally inside a one-em cell of the vertical line, scaled down when wider than one em, centred in the column; the glyphs are upright (unrotated). Each run is combined only when at most 256 bytes long (`MAX_COMBINED_UPRIGHT_BYTES`); with `all`, touching runs of adjacent inline elements (only edges without box spacing, `vertical-align`) on one line and of the same font size and bidi level share one cell (256 bytes together at most), each piece painted at its offset in it. `digits` combines ASCII digit runs of two up to the requested maximum (2, 3 or 4, default 2). A mixed run stays uncombined. Not supported: a cell split by a line break between elements (one cell per line), `digits` across element boundaries, combining in horizontal writing modes."
 demo = "text"
 
 [[category.feature]]

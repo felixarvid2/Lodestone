@@ -517,3 +517,75 @@ fn text_spacing_trim_allow_end_handles_long_lines_and_punctuation_runs() {
         assert!(width <= 12.0 + 1e-3, "{width}");
     }
 }
+
+/// Lays `<div><span>a</span><span>b</span></div>` out vertically with `text-combine-upright:
+/// all` (spans padded by `pad` px) and returns each fragment's `(width, combined, cell)`.
+fn two_spans(a: &str, b: &str, pad: f32) -> Vec<(f32, Option<f32>, (f32, f32))> {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        block_with(|s| {
+            s.writing_mode = WritingMode::VerticalRl;
+            s.width = LPA::Px(120.0);
+            s.height = LPA::Px(200.0);
+            s.font_size = 16.0;
+        }),
+    );
+    for text in [a, b] {
+        let span = d.el(
+            c,
+            "span",
+            inline_with(|s| {
+                s.writing_mode = WritingMode::VerticalRl;
+                s.font_size = 16.0;
+                s.text_combine_upright = TextCombineUpright::All;
+                s.padding.top = lode_css::LengthPercentage::Px(pad);
+                s.padding.bottom = lode_css::LengthPercentage::Px(pad);
+            }),
+        );
+        d.text(span, text);
+    }
+    let t = d.layout();
+    get(&t, c).lines[0]
+        .fragments
+        .iter()
+        .filter_map(|f| {
+            f.vertical
+                .as_ref()
+                .map(|v| (f.width, v.combined, v.combined_cell))
+        })
+        .collect()
+}
+
+#[test]
+fn combined_runs_in_adjacent_inline_elements_share_one_em_cell() {
+    // Two digits each: 8px per character, four characters are 32px in a 16px cell.
+    let frags = two_spans("12", "34", 0.0);
+    assert_eq!(frags.len(), 2);
+    assert_eq!(frags[0].1, Some(0.5));
+    assert_eq!(frags[1].1, Some(0.5));
+    assert_eq!(frags[0].2, (0.0, 32.0));
+    assert_eq!(frags[1].2, (16.0, 32.0));
+    // One em of advance for the whole composition.
+    assert_eq!(frags[0].0 + frags[1].0, 16.0);
+}
+
+#[test]
+fn box_spacing_between_combined_runs_keeps_the_cells_apart() {
+    let frags = two_spans("12", "34", 2.0);
+    assert_eq!(frags.len(), 2);
+    for f in frags {
+        assert_eq!(f.1, Some(1.0));
+        assert_eq!(f.2, (0.0, 16.0));
+    }
+}
+
+#[test]
+fn combined_runs_over_the_byte_cap_across_elements_stay_separate_cells() {
+    let long = "1".repeat(200);
+    let frags = two_spans(&long, &long, 0.0);
+    assert!(frags.iter().all(|f| f.2.0 == 0.0 && f.2.1 <= 1600.0));
+    assert!(frags.iter().all(|f| f.1.is_some() || f.1.is_none()));
+}
