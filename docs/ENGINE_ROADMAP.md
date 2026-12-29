@@ -532,17 +532,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   resolve against the property's percentage basis and `size` against the basis. Flex, table and
   replaced boxes treat the keyword bases as `auto` / none (their own algorithms size them),
   with `stretch` available on both axes in block layout. `interpolate-size: numeric-only | allow-keywords` is
-  inherited, parsed, computed and serialized. Transitions (`lode_css::transition`, CSS Transitions
-  1 / CSS Box Sizing 4 §7.2, §7.3) interpolate sizing values: a `<length-percentage>` and a sizing
-  keyword (`auto`, `min-content`, `max-content`, `fit-content`, `stretch`) go
-  through `calc-size()` when the after-change style has `interpolate-size: allow-keywords`, while
+  inherited, parsed, computed and serialized. Transitions, CSS animations and Web Animations
+  keyframes (`lode_css::transition`, CSS Transitions 1 / CSS Box Sizing 4 §7.2, §7.3) interpolate
+  sizing values: a `<length-percentage>` and a sizing keyword (`auto`, `min-content`, `max-content`,
+  `fit-content`, `stretch`) go through `calc-size()` when the after-change style (transitions) or
+  the animated element's style (animations) has `interpolate-size: allow-keywords`, while
   `numeric-only` keeps them discrete (a half-way flip with `transition-behavior: allow-discrete`).
   A `calc-size()` interpolates with a `<length-percentage>` or a compatible keyword /
   `calc-size()` regardless of `interpolate-size`, and different keywords never interpolate.
   Preparation folds a nested basis into the outer calculation and substitutes a length basis as
   `any` or a de-percentified percentage basis as `100%`; the linear calculations then interpolate
-  and the result is a `calc-size()` in the non-`any` basis (or `any`). **Not supported:**
-  transitions with a bounded or `round()`-like calculation or with `fit-content()` /
+  and the result is simplified like a computed `calc-size()` (a calculation without `size` becomes
+  its length-percentage, exactly `size` becomes its basis), leaving a `calc-size()` in the
+  non-`any` basis (or `any`); extrapolated calculations keep negative values in the computed
+  value and clamp at zero in layout. **Not supported:**
+  transitions or animations with a bounded or `round()`-like calculation or with `fit-content()` /
   `stretch()` keyword values (discrete), `calc-size()` in other length properties (beyond
   width/height, `flex-basis` and grid track breadths) and as the argument of `fit-content()`.
   `flex-basis` accepts `calc-size()` (also in the `flex` shorthand): a row item resolves

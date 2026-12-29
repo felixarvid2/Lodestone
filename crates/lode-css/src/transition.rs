@@ -2755,6 +2755,54 @@ fn interpolate_scalc(
     })
 }
 
+/// A plain computed `calc-size()` calculation without `size` as a `<length-percentage>`.
+fn scalc_to_lpa(c: &crate::calc::SCalc) -> Option<LengthPercentageAuto> {
+    if c.has_size() || !c.is_plain() {
+        return None;
+    }
+    let v = c.value;
+    if !v.has_pct() {
+        return Some(LengthPercentageAuto::Px(fin(v.px as f32)));
+    }
+    if v.px == 0.0 {
+        return Some(LengthPercentageAuto::Percent(fin(v.pct as f32)));
+    }
+    Some(LengthPercentageAuto::calc(calc_of(Linear {
+        px: fin(v.px as f32),
+        percent: fin(v.pct as f32),
+        ..Linear::default()
+    })))
+}
+
+/// Simplifies an interpolated `calc-size()` as a computed `calc-size()` is simplified (see
+/// `cascade::resolve_calc_size`): a calculation without `size` becomes its value, and a
+/// calculation that is exactly `size` becomes its basis.
+fn simplify_calc_size(basis: CalcSizeBasis, calc: crate::calc::SCalc) -> AnimSize {
+    if !calc.has_size() {
+        if let Some(l) = scalc_to_lpa(&calc) {
+            return AnimSize::Length(l);
+        }
+    } else if calc.is_size_only() {
+        match basis {
+            CalcSizeBasis::Auto => return AnimSize::Auto,
+            CalcSizeBasis::MinContent => return AnimSize::Keyword(SizeKeyword::MinContent),
+            CalcSizeBasis::MaxContent => return AnimSize::Keyword(SizeKeyword::MaxContent),
+            CalcSizeBasis::FitContent => return AnimSize::Keyword(SizeKeyword::FitContent),
+            CalcSizeBasis::Stretch => return AnimSize::Keyword(SizeKeyword::Stretch),
+            CalcSizeBasis::Length(l) => {
+                return AnimSize::Length(match l {
+                    LengthPercentage::Px(x) => LengthPercentageAuto::Px(x),
+                    LengthPercentage::Percent(x) => LengthPercentageAuto::Percent(x),
+                    LengthPercentage::Calc(c) => LengthPercentageAuto::Calc(c),
+                });
+            }
+            CalcSizeBasis::CalcSize(inner) => return AnimSize::CalcSize(inner),
+            CalcSizeBasis::Any => {}
+        }
+    }
+    AnimSize::CalcSize(Arc::new(CalcSize { basis, calc }))
+}
+
 fn interpolate_size(a: &AnimSize, b: &AnimSize, p: f32, allow_keywords: bool) -> Option<AnimSize> {
     match (a, b) {
         (AnimSize::Length(x), AnimSize::Length(y)) => {
@@ -2782,10 +2830,7 @@ fn interpolate_size(a: &AnimSize, b: &AnimSize, p: f32, allow_keywords: bool) ->
                 _ => return None,
             };
             let calc = interpolate_scalc(&ac, &bc, p)?;
-            Some(AnimSize::CalcSize(Arc::new(CalcSize {
-                basis: basis.into_basis(),
-                calc,
-            })))
+            Some(simplify_calc_size(basis.into_basis(), calc))
         }
     }
 }
@@ -4678,14 +4723,11 @@ mod tests {
     #[test]
     fn calc_size_interpolates_with_lengths_and_keywords() {
         // A calc-size() with a keyword basis interpolates with a length even numeric-only.
+        // A calculation without `size` simplifies to a length, as at computed-value time.
         let cs = size_calc_size(CalcSizeBasis::MinContent, plain_px(0.0));
         let len = size_len(LengthPercentageAuto::Px(100.0));
         let v = interpolate_with(&cs, &len, 0.5, false).unwrap();
-        let AnimValue::Size(AnimSize::CalcSize(c)) = &v else {
-            panic!("{v:?}");
-        };
-        assert_eq!(c.basis, CalcSizeBasis::MinContent);
-        assert_eq!(resolved_size(&v, None, 40.0), Some(50.0));
+        assert_eq!(v, size_len(LengthPercentageAuto::Px(50.0)));
 
         // A keyword interpolates with a compatible calc-size().
         let min = AnimValue::Size(AnimSize::Auto);

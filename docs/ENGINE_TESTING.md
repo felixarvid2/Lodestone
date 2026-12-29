@@ -255,7 +255,12 @@ and the rescaling of `font-size: math`.
 (`auto`, `min-content`, `max-content`, `fit-content`, `min-` / `max-` forms) and `calc-size()`
 values through `interpolate-size: allow-keywords` and checks the used width and height half
 way through, that the after-change `interpolate-size` is the one used, and that
-`numeric-only` keeps the discrete jump. It also checks `calc-size()` in flex-basis and grid
+`numeric-only` keeps the discrete jump. With scripting it also animates `min-width` through
+Web Animations and CSS animations with `interpolate-size: allow-keywords` (including negative
+timing, extrapolation beyond 1 clamped to zero only in layout, implicit endpoints, discrete
+different keywords and `none`), compares each computed value with an element declaring the
+expected `calc-size()` text, and checks a transition's computed value at its endpoints. It
+also checks `calc-size()` in flex-basis and grid
 tracks end to end; `crates/lode-layout/src/tests/grid_calc_size.rs` covers each keyword basis,
 `minmax()` breadth separation, `fit-content` capping, auto repeats and `grid-auto-columns`.
 `an_edit_examines_only_the_restyled_transition_elements` checks through

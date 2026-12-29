@@ -1199,7 +1199,9 @@ fn resolve_animations(
         }
         Some((e, rule))
     });
+    let allow_keywords = style.interpolate_size == crate::InterpolateSize::AllowKeywords;
     for (mut spec, rule) in css.chain(web_frames.iter().map(|(e, r)| (e.clone(), r))) {
+        spec.allow_keywords = allow_keywords;
         let cost = 1 + rule
             .frames
             .iter()
