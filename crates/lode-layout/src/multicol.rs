@@ -182,6 +182,10 @@ pub(crate) fn promote_spanners(root: &mut BoxNode) {
     // visited and transformed in turn. An explicit stack keeps the walk within a fixed frame.
     let mut stack = vec![root];
     while let Some(b) = stack.pop() {
+        // There is no spanner in it (`Builder::watch`).
+        if b.whole.depth != 0 {
+            continue;
+        }
         if is_multicol_container(&b.style) {
             promote_container(b);
         }
@@ -368,6 +372,8 @@ fn split_wrapper(mut w: BoxNode, cap: &mut usize, depth: usize) -> Vec<Piece> {
         mut first_line,
         content: _,
         abs: _,
+        whole: _,
+        mark: _,
     } = w;
     let fragments = slots.iter().filter(|s| matches!(s, Slot::Frag(_))).count();
     let mut seen = 0usize;
@@ -391,6 +397,8 @@ fn split_wrapper(mut w: BoxNode, cap: &mut usize, depth: usize) -> Vec<Piece> {
                         .as_ref()
                         .map(|e| e.to_vec().into_boxed_slice()),
                     first_line: if first { first_line.take() } else { None },
+                    whole: Default::default(),
+                    mark: Default::default(),
                 }));
             }
         }

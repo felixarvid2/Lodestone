@@ -122,3 +122,62 @@ fn cssom_reads_and_edits_a_scope_rule() {
     assert!(log[2].contains("p { color: rgb(1, 2, 3)"), "{}", log[2]);
     assert!(log[2].contains(".x { color: rgb(4, 5, 6)"), "{}", log[2]);
 }
+
+#[test]
+fn nested_scope_inside_style_rule_paints_only_in_scope() {
+    let f = render(&page(
+        ".bar{height:20px;background:red} \
+         .a { @scope (.b) { .bar{background:lime} } }",
+        "<div class=a><div class=b><div class=bar></div></div>         <div class=bar></div></div>         <div class=b><div class=bar></div></div>",
+    ));
+    assert_eq!(px(&f, 10, 10), LIME, "inside the scoped root under .a");
+    assert_eq!(px(&f, 10, 30), RED, "under .a but outside .b");
+    assert_eq!(px(&f, 10, 50), RED, ".b outside .a");
+}
+
+#[test]
+fn cssom_reads_and_edits_a_scope_rule_nested_in_a_style_rule() {
+    let engine = Engine::new(EngineConfig {
+        scripting: true,
+        ..Default::default()
+    });
+    let mut view = engine.create_view(
+        ViewConfig {
+            width: 400,
+            height: 400,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    view.load_html(
+        "<!DOCTYPE html><style>.a { @scope (.b) to (.lim) { p { color: rgb(1, 2, 3) } } }</style>\
+         <div class=a><div class=b><p></p></div></div>",
+        Url::parse("https://example.test/").unwrap(),
+    );
+    assert!(view.evaluate_script(
+        "const s=document.styleSheets[0].cssRules[0];\
+         const r=s.cssRules[0];\
+         console.log(s instanceof CSSStyleRule, r instanceof CSSScopeRule, r.start, r.end,\
+           r.cssRules.length, r.cssRules[0].selectorText);\
+         r.insertRule('.x { color: rgb(4, 5, 6) }', 1);\
+         console.log(r.cssRules.length, r.cssRules[1].selectorText);\
+         console.log(r.cssText);\
+         let bad=false; try { s.insertRule('@scope () { p {} }', 1) } catch(e) { bad=e.name==='SyntaxError' }\
+         console.log(bad, s.cssRules.length);"
+    ));
+    let log: Vec<String> = view
+        .drain_events()
+        .iter()
+        .filter_map(|e| match e {
+            ViewEvent::Console { message, .. } => Some(message.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(log.len(), 4, "{log:?}");
+    assert_eq!(log[0], "true true .b .lim 1 & p");
+    assert_eq!(log[1], "2 & .x");
+    assert!(log[2].starts_with("@scope (.b) to (.lim) {"), "{}", log[2]);
+    assert!(log[2].contains("p { color: rgb(1, 2, 3)"), "{}", log[2]);
+    assert!(log[2].contains(".x { color: rgb(4, 5, 6)"), "{}", log[2]);
+    assert_eq!(log[3], "true 1");
+}

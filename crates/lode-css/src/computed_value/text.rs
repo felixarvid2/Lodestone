@@ -226,6 +226,7 @@ pub(super) fn content(s: &ComputedStyle) -> String {
             ContentItem::Text(t) => string(t),
             ContentItem::Image(u) => url(u),
             ContentItem::ImageSet(set) => super::images::image_set(set),
+            ContentItem::Gradient(g) => super::images::gradient(g),
             ContentItem::Counter { name, style } => {
                 format!("counter({}{})", ident(name), counter_style(style))
             }
@@ -253,7 +254,16 @@ pub(super) fn counters(list: &[CounterOp]) -> String {
         return "none".into();
     }
     list.iter()
-        .map(|op| format!("{} {}", ident(&op.name), op.value))
+        .map(|op| {
+            if op.reversed {
+                match op.value {
+                    Some(v) => format!("reversed({}) {v}", ident(&op.name)),
+                    None => format!("reversed({})", ident(&op.name)),
+                }
+            } else {
+                format!("{} {}", ident(&op.name), op.value.unwrap_or(0))
+            }
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }

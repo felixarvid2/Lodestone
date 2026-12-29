@@ -9,7 +9,7 @@
         getOwnPropertyDescriptor: desc, reflectApply: Reflect.apply,
         resolve: Promise.resolve.bind(Promise), reject: Promise.reject.bind(Promise),
         isView: ArrayBuffer.isView, isFinite: Number.isFinite, max: Math.max,
-        blobBytes: uncurry(Blob.prototype.bytes), BlobPrototype: Blob.prototype,
+        blobSize: uncurry(desc(Blob.prototype, "size").get), BlobPrototype: Blob.prototype,
         asyncIterator: Symbol.asyncIterator, iterator: Symbol.iterator,
         setPrototypeOf: O.setPrototypeOf, create: O.create, RangeError,
         arrayShift: uncurry(Array.prototype.shift), call: uncurry(F.call),

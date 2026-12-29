@@ -31,6 +31,22 @@
 //! keeps the replaced-box sizing above and paints nothing; an image that is still loading
 //! shows neither.
 //!
+//! A `<canvas>` (HTML §4.12.5) is a replaced box while scripting is enabled. Its natural size
+//! is the `width` / `height` attribute pair parsed as non-negative integers (HTML §2.4.4.4;
+//! default 300 x 150), with a natural ratio only when both are non-zero; CSS sizing, `min-*` /
+//! `max-*`, `aspect-ratio` and `object-fit` / `object-position` work as for `<img>`. Until a
+//! drawing context paints the bitmap the box has no image and paints transparently, while
+//! keeping its size. Its children are not laid out. While scripting is disabled, the element
+//! is not replaced and its children are the fallback content laid out in its place.
+//!
+//! A `<video>` (HTML §4.8.6) is always a replaced box. Its natural size is the `width` /
+//! `height` attribute pair parsed like a `<canvas>` (non-negative integers, default 300 x 150;
+//! these attributes are also presentational hints), with a natural ratio when both are non-zero.
+//! A `poster` image that the page has already decoded shows in the content box using
+//! `object-fit` / `object-position` (the UA sheet sets `object-fit: contain`); without one the
+//! box paints transparently. Its `<source>` / `<track>` children and fallback content are not
+//! laid out. There is no media playback, decoder, poster fetch or media controls.
+//!
 //! An out-of-flow image takes the same used width (CSS 2.2 §10.3.8: the width of an inline
 //! replaced box, so an `auto` width is the natural width) and then the over-constrained offset
 //! rules of that section: `right` is ignored in a left-to-right containing block. A form control
@@ -54,7 +70,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use lode_css::{ComputedStyle, ImageOrientation, SizeKeyword};
+use lode_css::{BoxSizing, ComputedStyle, ImageOrientation, SizeKeyword};
 use lode_image::DecodedImage;
 
 use crate::block::{content_size, horizontal_edges, size_limits};
@@ -190,9 +206,17 @@ pub(crate) fn sane_density(d: f32) -> f32 {
 /// What a replaced box shows (see [`crate::LayoutBox::replaced`]).
 #[derive(Clone, Debug)]
 pub struct ReplacedContent {
+    /// The intrinsic size of a `<canvas>`, or the attribute-derived placeholder size of a
+    /// `<video>`.
     pub canvas_size: Option<(u32, u32)>,
-    /// The image; `None` for a broken image (nothing paints).
+    /// The image; `None` for a broken image (nothing paints) or a `<video>` without a decoded
+    /// poster.
     pub image: Option<Arc<DecodedImage>>,
+    /// A gradient image shown as generated content (`content: linear-gradient(...)`, CSS
+    /// Generated Content 3 §2, CSS Images 3 §3); `None` for other replaced content. It has no
+    /// intrinsic dimensions or ratio: its natural size is the default object size (300 x 150
+    /// CSS px, [`GRADIENT_WIDTH`] x [`GRADIENT_HEIGHT`]).
+    pub gradient: Option<Arc<lode_css::Gradient>>,
     /// The mark of a form control that paints itself (see [`ControlMark`]); `None` for an image.
     pub control: Option<ControlMark>,
     /// The density of the image (see [`ImageEntry::density`]); 1 without `srcset`.
@@ -334,6 +358,11 @@ pub enum ControlMark {
 pub const FRAME_WIDTH: f32 = 300.0;
 pub const FRAME_HEIGHT: f32 = 150.0;
 
+/// The default object size of a gradient image with no intrinsic dimensions or ratio (CSS
+/// Images 3 §4.3.2, CSS 2.2 §10.3.2 and §10.6.2): 300 x 150 CSS px.
+pub const GRADIENT_WIDTH: f32 = 300.0;
+pub const GRADIENT_HEIGHT: f32 = 150.0;
+
 /// The natural size of a replaced box in CSS px, and whether it also gives a natural ratio (an
 /// image does; an `<iframe>` has a natural size but no ratio, so a lone `width` does not change
 /// its height).
@@ -347,7 +376,8 @@ pub(crate) struct Natural {
 }
 
 impl PartialEq for ReplacedContent {
-    /// Images compare by identity: they are immutable and shared.
+    /// Images compare by identity: they are immutable and shared. Gradients compare by
+    /// identity or value.
     fn eq(&self, other: &Self) -> bool {
         self.canvas_size == other.canvas_size
             && self.control == other.control
@@ -355,6 +385,11 @@ impl PartialEq for ReplacedContent {
             && self.svg == other.svg
             && match (&self.image, &other.image) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b) || (self.canvas_size.is_some() && a == b),
+                (None, None) => true,
+                _ => false,
+            }
+            && match (&self.gradient, &other.gradient) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
                 (None, None) => true,
                 _ => false,
             }
@@ -368,7 +403,8 @@ impl ReplacedContent {
     /// With a computed `object-view-box` (CSS Images 5 §5.1) a loaded image's natural size is
     /// the view box's width and height instead (resolved against the natural size), and its
     /// natural ratio is the view box's ratio (none when the view box has no area). Canvas,
-    /// frames and form controls are not affected: the property applies to content images.
+    /// frames, form controls and `<video>` (whose size and poster are independent) are not
+    /// affected: the property applies to content images.
     ///
     /// With size containment it is the `contain-intrinsic-size`, or nothing (CSS Containment 2
     /// §3.3.1), and there is no natural ratio.
@@ -403,6 +439,13 @@ impl ReplacedContent {
         };
         let scaled = |v: f32| non_negative(finite(v * z));
         let d = sane_density(self.density);
+        if let Some((w, h)) = self.canvas_size {
+            return Some(Natural {
+                size: (scaled(w as f32), scaled(h as f32)),
+                has_ratio: w > 0 && h > 0,
+                fills: false,
+            });
+        }
         // An SVG image without a viewBox rectangle on it is sized like an `<svg>`.
         let drawing = self
             .image
@@ -417,16 +460,18 @@ impl ReplacedContent {
                 fills,
             });
         }
-        if let Some((w, h)) = self.canvas_size {
-            return Some(Natural {
-                size: (scaled(w as f32), scaled(h as f32)),
-                has_ratio: w > 0 && h > 0,
-                fills: false,
-            });
-        }
         if self.control == Some(ControlMark::Frame) {
             return Some(Natural {
                 size: (scaled(FRAME_WIDTH), scaled(FRAME_HEIGHT)),
+                has_ratio: false,
+                fills: false,
+            });
+        }
+        // A gradient has no intrinsic dimensions or ratio: its natural size is the default
+        // object size (CSS Images 3 §4.3.2), scaled by `zoom` like any replaced natural size.
+        if self.gradient.is_some() {
+            return Some(Natural {
+                size: (scaled(GRADIENT_WIDTH), scaled(GRADIENT_HEIGHT)),
                 has_ratio: false,
                 fills: false,
             });
@@ -494,10 +539,18 @@ pub(crate) fn used_size_in(
     let hedges = horizontal_edges(style, pct_base);
     let vedges = crate::aspect::vertical_edges(style, pct_base);
     let k = &style.size_keywords;
-    // `stretch`: what the containing block has room for.
+    let hm = margins(style, pct_base);
+    // `stretch` / `stretch(L)`: the containing block's width (or the argument) minus the
+    // margins and box edges (CSS Box Sizing 4 §4.2).
     let stretch = |kw: &SizeKeyword| {
-        let room = cbw.filter(|_| *kw == SizeKeyword::Stretch)?;
-        Some(crate::block::stretch_width(style, room))
+        let base = match *kw {
+            SizeKeyword::Stretch => cbw?,
+            SizeKeyword::StretchLp(ref l) => {
+                content_size(&crate::block::lp_to_lpa(l), cbw, 0.0, BoxSizing::ContentBox)?
+            }
+            _ => return None,
+        };
+        Some(non_negative(finite(base - hm - hedges)))
     };
     let w_spec =
         stretch(&k.width).or_else(|| content_size(&style.width, cbw, hedges, style.box_sizing));

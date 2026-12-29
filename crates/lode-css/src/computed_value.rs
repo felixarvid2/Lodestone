@@ -40,7 +40,7 @@ use std::fmt::Write as _;
 
 mod grid;
 pub use grid::used as used_grid_tracks;
-mod images;
+pub(crate) mod images;
 mod shorthand;
 #[cfg(test)]
 mod specified;
@@ -59,7 +59,7 @@ fn quad([t, r, b, l]: [String; 4]) -> String {
 fn pair(a: String, b: String) -> String {
     if a == b { a } else { format!("{a} {b}") }
 }
-fn scalar(v: f32) -> String {
+pub(crate) fn scalar(v: f32) -> String {
     number(f64::from(v))
 }
 
@@ -186,11 +186,11 @@ fn significant(v: f32) -> String {
     number((v * scale).round() / scale)
 }
 
-fn px(v: f32) -> String {
+pub(crate) fn px(v: f32) -> String {
     format!("{}px", significant(v))
 }
 
-fn percent(v: f32) -> String {
+pub(crate) fn percent(v: f32) -> String {
     format!("{}%", significant(v))
 }
 
@@ -229,8 +229,9 @@ pub(crate) fn white_space_trim_text(t: WhiteSpaceTrim) -> String {
     }
 }
 
-/// A computed [`crate::Linear`] as a sum of a percentage and px (CSS Values 4 §10.13).
-fn linear_text(l: crate::Linear) -> String {
+/// A computed [`crate::Linear`] as a sum of a percentage and px (CSS Values 4 §10.13), plus
+/// any anchor terms from `anchors`.
+fn linear_text_with(l: crate::Linear, anchors: &[crate::AnchorTerm]) -> String {
     let mut out = String::new();
     let mut first = true;
     if l.percent != 0.0 {
@@ -239,6 +240,21 @@ fn linear_text(l: crate::Linear) -> String {
     }
     if l.px != 0.0 {
         push_term(&mut out, first, l.px < 0.0, &px(l.px.abs()));
+        first = false;
+    }
+    for (i, k) in l.anchor.iter().enumerate() {
+        if *k == 0.0 {
+            continue;
+        }
+        let Some(a) = anchors.get(i) else {
+            continue;
+        };
+        let call = match a {
+            crate::AnchorTerm::Anchor(a) => anchor_text(a),
+            crate::AnchorTerm::AnchorSize(a) => anchor_size_text(a),
+        };
+        push_term(&mut out, first, *k < 0.0, &times_text(f64::from(*k), call));
+        first = false;
     }
     if out.is_empty() { "0px".into() } else { out }
 }
@@ -306,13 +322,22 @@ fn math_text(op: crate::MathOp, args: Vec<String>) -> String {
 /// A computed `calc()` without a `calc()` around it, and whether it is one function call.
 fn calc_inner(c: &crate::Calc) -> (String, bool) {
     let v = c.value;
+    let anchors = &c.anchors[..];
     let mut terms: Vec<(f64, String)> = Vec::new();
     if let Some(n) = &c.nl {
-        let call = nl_text(n.op, &linear_text(n.a), &linear_text(n.b));
+        let call = nl_text(
+            n.op,
+            &linear_text_with(n.a, anchors),
+            &linear_text_with(n.b, anchors),
+        );
         terms.push((f64::from(n.k), call));
     }
     if let Some(h) = &c.hypot {
-        let args: Vec<String> = h.args.iter().map(|l| linear_text(*l)).collect();
+        let args: Vec<String> = h
+            .args
+            .iter()
+            .map(|l| linear_text_with(*l, anchors))
+            .collect();
         terms.push((f64::from(h.k), format!("hypot({})", args.join(", "))));
     }
     if let Some(t) = &c.term {
@@ -320,10 +345,11 @@ fn calc_inner(c: &crate::Calc) -> (String, bool) {
         terms.push((f64::from(t.k), term_text(t.op, args)));
     }
     terms.retain(|(k, _)| *k != 0.0);
-    let has_value = v.px != 0.0 || v.percent != 0.0 || terms.is_empty();
+    let has_anchor = v.anchor.iter().any(|k| *k != 0.0);
+    let has_value = v.px != 0.0 || v.percent != 0.0 || has_anchor || terms.is_empty();
     let mut call = !has_value && matches!(&terms[..], [(k, t)] if *k == 1.0 && !t.starts_with('('));
     let mut out = if has_value {
-        linear_text(v)
+        linear_text_with(v, anchors)
     } else {
         String::new()
     };
@@ -331,7 +357,10 @@ fn calc_inner(c: &crate::Calc) -> (String, bool) {
         push_term(&mut out, i == 0 && !has_value, k < 0.0, &times_text(k, t));
     }
     let bounds = |b: &[Option<crate::Linear>; 2]| -> Vec<String> {
-        b.iter().flatten().map(|l| linear_text(*l)).collect()
+        b.iter()
+            .flatten()
+            .map(|l| linear_text_with(*l, anchors))
+            .collect()
     };
     let (lo, hi) = (bounds(&c.lo), bounds(&c.hi));
     if let ([lo], [hi]) = (&lo[..], &hi[..]) {
@@ -934,6 +963,21 @@ fn list_style_type(t: &ListStyleType) -> String {
         ListStyleType::UpperRoman => "upper-roman".into(),
         ListStyleType::Named(n) => family_name(n),
         ListStyleType::Str(s) => format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")),
+        ListStyleType::Symbols(s) => {
+            let mut out = String::from("symbols(");
+            if let Some(sy) = s.system {
+                out.push_str(sy.keyword());
+                out.push(' ');
+            }
+            for (i, sym) in s.symbols.iter().enumerate() {
+                if i > 0 {
+                    out.push(' ');
+                }
+                out.push_str(&string(sym));
+            }
+            out.push(')');
+            out
+        }
     }
 }
 
@@ -1154,6 +1198,36 @@ fn svg(s: &ComputedStyle, p: Prop) -> String {
         .as_deref()
         .unwrap_or(crate::SvgOwnStyle::initial());
     crate::svg::value(p, style, own, Some(s.color)).unwrap_or_default()
+}
+
+/// Serializes a `<text-edge>` value canonically (CSS Inline Layout 3 §5.2): one keyword when
+/// one suffices (`text`, `ideographic`, `ideographic-ink`, `cap`, `ex`), else the over and
+/// under keywords (a lone `alphabetic` is not valid, so `text alphabetic` stays two words).
+fn text_edge(over: crate::TextBoxOver, under: crate::TextBoxUnder) -> String {
+    use crate::{TextBoxOver as O, TextBoxUnder as U};
+    match (over, under) {
+        (O::Text, U::Text) => "text".into(),
+        (O::Ideographic, U::Ideographic) => "ideographic".into(),
+        (O::IdeographicInk, U::IdeographicInk) => "ideographic-ink".into(),
+        (O::Cap, U::Text) => "cap".into(),
+        (O::Ex, U::Text) => "ex".into(),
+        _ => {
+            let over = match over {
+                O::Text => "text",
+                O::Cap => "cap",
+                O::Ex => "ex",
+                O::Ideographic => "ideographic",
+                O::IdeographicInk => "ideographic-ink",
+            };
+            let under = match under {
+                U::Text => "text",
+                U::Alphabetic => "alphabetic",
+                U::Ideographic => "ideographic",
+                U::IdeographicInk => "ideographic-ink",
+            };
+            format!("{over} {under}")
+        }
+    }
 }
 
 /// The serialized properties. One row per property: the name (a longhand, lower case) and the
@@ -1814,6 +1888,10 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             TextOverflowSide::String(s) => format!("{limit} {}", string(s)),
         }
     }),
+    ("line-fit-edge", |s, _| match s.line_fit_edge {
+        crate::LineFitEdge::Leading => "leading".into(),
+        crate::LineFitEdge::Edges { over, under } => text_edge(over, under),
+    }),
     ("line-height", |s, _| match s.line_height {
         LineHeight::Normal => "normal".into(),
         LineHeight::Px(v) => px(v),
@@ -2159,18 +2237,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     }),
     ("text-box-edge", |s, _| match s.text_box_edge {
         crate::TextBoxEdge::Auto => "auto".into(),
-        crate::TextBoxEdge::Edges { over, under } => {
-            let over = match over {
-                crate::TextBoxOver::Text => "text",
-                crate::TextBoxOver::Cap => "cap",
-                crate::TextBoxOver::Ex => "ex",
-            };
-            let under = match under {
-                crate::TextBoxUnder::Text => "text",
-                crate::TextBoxUnder::Alphabetic => "alphabetic",
-            };
-            format!("{over} {under}")
-        }
+        crate::TextBoxEdge::Edges { over, under } => text_edge(over, under),
     }),
     ("text-box-trim", |s, _| {
         match s.text_box_trim {
@@ -2300,6 +2367,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             TextSpacingTrim::SpaceAll => "space-all",
             TextSpacingTrim::SpaceFirst => "space-first",
             TextSpacingTrim::TrimStart => "trim-start",
+            TextSpacingTrim::TrimBoth => "trim-both",
+            TextSpacingTrim::TrimAll => "trim-all",
+            TextSpacingTrim::Punctuation => "punctuation",
         }
         .into()
     }),
@@ -2523,6 +2593,36 @@ pub fn computed_property_value(
                 None => logical(style, name, used),
             })
     })
+}
+
+/// The computed value of `name` for Typed OM: the resolved one of an element without a box, but the
+/// functions of a transform one by one.
+pub fn computed_property_text(style: &ComputedStyle, name: &str) -> Option<String> {
+    if name == "transform" && !style.transform.is_empty() {
+        return Some(transform_functions(&style.transform));
+    }
+    computed_property_value(style, name, None)
+}
+
+pub(crate) fn transform_functions(functions: &[TransformFunction]) -> String {
+    let list = |name: &str, values: &[f32]| {
+        let values: Vec<_> = values.iter().map(|v| scalar(*v)).collect();
+        format!("{name}({})", values.join(", "))
+    };
+    let parts: Vec<_> = functions
+        .iter()
+        .map(|function| match function {
+            TransformFunction::Matrix(v) => list("matrix", v),
+            TransformFunction::Matrix3d(v) => list("matrix3d", v),
+            TransformFunction::Translate(x, y) => {
+                format!("translate({}, {})", lp(x.clone()), lp(y.clone()))
+            }
+            TransformFunction::Scale(x, y) => list("scale", &[*x, *y]),
+            TransformFunction::Rotate(a) => format!("rotate({}deg)", scalar(*a)),
+            TransformFunction::Skew(x, y) => format!("skew({}deg, {}deg)", scalar(*x), scalar(*y)),
+        })
+        .collect();
+    parts.join(" ")
 }
 
 /// Whether the resolved value of `name` can be a used one, which takes a layout to know. True for
@@ -2875,6 +2975,7 @@ mod tests {
             ("justify-self", "auto"),
             ("line-break", "auto"),
             ("line-clamp", "none"),
+            ("line-fit-edge", "leading"),
             ("mask-border-mode", "alpha"),
             ("mask-border-outset", "0"),
             ("mask-border-repeat", "stretch"),
@@ -2919,7 +3020,7 @@ mod tests {
             ("shape-margin", "0px"),
             ("shape-outside", "none"),
             ("text-align-last", "auto"),
-            ("text-autospace", "normal"),
+            ("text-autospace", "no-autospace"),
             ("text-combine-upright", "none"),
             ("text-spacing-trim", "normal"),
             ("text-decoration-thickness", "auto"),

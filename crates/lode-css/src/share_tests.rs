@@ -48,6 +48,7 @@ fn dump(st: &StyledDocument, n: NodeId) -> String {
     }
     s.push_str(&format!("|line {:?}", st.first_line(n)));
     s.push_str(&format!("|sel {:?}", st.selection_style(n)));
+    s.push_str(&format!("|tt {:?}", st.target_text_style(n)));
     // The stored custom properties (`getComputedStyle(el).getPropertyValue('--x')`).
     for name in [
         "--c", "--d", "--gap", "--r0", "--r19", "--z", "--ni", "--size",

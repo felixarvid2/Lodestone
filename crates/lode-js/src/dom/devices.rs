@@ -227,7 +227,7 @@ pub(super) static SECURE: super::lazy::Binding = super::lazy::Binding {
 /// Keep only the two private installers in the input driver. A picker
 /// click need not install the secure APIs and cannot grant them access.
 pub(super) fn driver(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<JsValue> {
-    use super::lazy::{self, ENUMERABLE, HIDDEN, METHOD};
+    use super::lazy::{self, ENUMERABLE, HIDDEN, METHOD, READ_ONLY};
     use boa_engine::js_string;
     let global = ctx.global_object();
     let ops = lazy::capture(ctx, include_str!("devices_capture.js"))?;
@@ -252,17 +252,14 @@ pub(super) fn driver(ctx: &mut Context, lazy: &super::lazy::Lazy) -> JsResult<Js
         Some(ops),
     )?;
     let secure = if web::secure(ctx) {
-        let nav = global
-            .get(js_string!("navigator"), ctx)?
-            .as_object()
-            .ok_or_else(illegal)?;
+        let nav = super::prototype(ctx, "Navigator")?;
         let host = lazy::capture(ctx, include_str!("devices_host_capture.js"))?;
         lazy.defer_with(
             ctx,
             &SECURE,
             &[
                 (&global, "Notification", HIDDEN),
-                (&nav, "geolocation", HIDDEN),
+                (&nav, "geolocation", READ_ONLY),
                 (&nav, "canShare", METHOD),
                 (&nav, "share", METHOD),
                 (&nav, "vibrate", METHOD),

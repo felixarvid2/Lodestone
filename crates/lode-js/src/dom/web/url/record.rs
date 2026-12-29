@@ -4,7 +4,9 @@ use std::borrow::Cow;
 use url::{ParseError, Position, Url, quirks};
 
 mod domain;
+mod link;
 mod path;
+pub(in crate::dom) use link::hyperlink;
 
 /// Structural URL plus the two pieces the dependency cannot represent.
 /// Only the script API serializes this record. No fetch accepts a Record.

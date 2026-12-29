@@ -116,6 +116,7 @@ impl ScriptHost {
             },
         );
         let mut document = Document::new();
+        document.set_charset(self.charset);
         let begun = Instant::now();
         while let Step::Script(node, start) = parser.run(&mut document) {
             // What the parser made, before other scripts can change it.

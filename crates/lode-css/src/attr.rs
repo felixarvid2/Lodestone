@@ -9,16 +9,25 @@
 //!   any property and in custom properties, inside `calc()` and inside `var()`, `env()` and
 //!   `attr()` fallbacks. In `content` the untyped `attr(name)` of CSS Generated Content keeps
 //!   its own handling; typed forms and fallbacks use computed substitution.
-//! - `<attr-name>` is one identifier (no namespace prefix) and matches attribute names ASCII
-//!   case-insensitively.
+//! - `<attr-name>` is `[ns|]?attr`, `*|attr` or `|attr` with no whitespace inside: `ns` is a
+//!   prefix declared by the stylesheet's `@namespace` rules (resolved at parse time through
+//!   the same map as selectors), `*` matches any namespaced attribute (not one in no
+//!   namespace, so `attr(*|bar type(*))` stays missing for a plain HTML attribute), and `|` or
+//!   no prefix matches attributes in no namespace. An undeclared prefix makes the attribute
+//!   missing (the fallback applies).
+//!   Local names match ASCII case-insensitively (as in attribute selectors).
 //! - `<attr-type>` is omitted or `raw-string` (the attribute's literal value becomes a CSS
 //!   `<string>`), `number` (a `<number>` token), a `<attr-unit>` (a number with that unit, or
 //!   `%`; an unknown unit fails), or `type(<syntax>)`: `*`, a keyword identifier, or `|`
 //!   alternatives of `<length>`, `<number>`, `<integer>`, `<percentage>`, `<length-percentage>`,
-//!   `<color>`, `<angle>`, `<time>`, `<resolution>`, `<custom-ident>` and `<string>`. The
-//!   matched attribute tokens are substituted as they are, so units resolve in the property's
-//!   own context (`em`, `%`, ...). Multipliers (`+`, `#`) and other syntax components fail, as
-//!   `<url>` does by the spec's rule, and the fallback applies.
+//!   `<color>`, `<angle>`, `<time>`, `<resolution>`, `<custom-ident>`, `<string>`, `<url>` and
+//!   the engine's URL-free `<image>` forms. The matched attribute tokens are substituted as
+//!   they are, so units resolve in the property's own context (`em`, `%`, ...). Multipliers
+//!   (`+`, `#`) work on the alternatives; other syntax components fail and the fallback
+//!   applies. A `<url>`
+//!   accepts the same `url(...)` forms as `@property` (no modifiers, at most
+//!   [`crate::background::MAX_URL_LEN`] bytes) and, like any `attr()` value, is tainted: using
+//!   it as a URL makes the declaration invalid at computed-value time.
 //! - A missing attribute or a value that does not parse as the type uses the fallback (a
 //!   `<declaration-value>`, substituted with the usual rules). With no fallback the declaration
 //!   is invalid at computed-value time, except `attr(name)` with no type, which gives an empty
@@ -36,14 +45,14 @@
 //!
 //! # Not supported
 //!
-//! - Namespaced attribute names (`attr(svg|href)`): the declaration is invalid.
-//! - Direct `<url>` syntax. Images must be URL-free. Attribute substitution
-//!   still taints list items and their enclosing functions.
+//! - `<url>` modifiers (`cross-origin`), and URL-taking image functions other than the
+//!   URL-free `<image>` forms (an image alternative rejects any tainted URL).
 //! - Substitution inside attribute values (see above).
 //! - Typed `attr()` in `@property` `initial-value` (the rule is dropped).
 
 use std::sync::Arc;
 
+use crate::selector::{Namespaces, NsConstraint};
 use crate::tokenizer::Token;
 
 /// Longest attribute value (in bytes) that `attr()` reads. Longer values fail the type parse,
@@ -97,6 +106,7 @@ pub(crate) enum AttrAlt {
     Resolution,
     CustomIdent,
     String,
+    Url,
     /// A literal keyword, matched ASCII case-insensitively.
     Keyword(Arc<str>),
 }
@@ -104,6 +114,9 @@ pub(crate) enum AttrAlt {
 /// The header of an `attr()` call (see [`parse_attr_header`]).
 pub(crate) struct AttrHeader {
     pub(crate) name: Arc<str>,
+    /// The attribute's namespace. `None` when the prefix is not declared in the stylesheet:
+    /// the attribute is then treated as missing (CSS Values 5 §8.7.1's failure path).
+    pub(crate) namespace: Option<NsConstraint>,
     pub(crate) ty: AttrType,
     /// Whether a comma follows: the fallback `<declaration-value>` starts after it.
     pub(crate) has_fallback: bool,
@@ -124,11 +137,34 @@ fn is_reserved(lower: &str) -> bool {
 
 /// Parses the header of an `attr()` call at `toks[i]` (a `Function` token named `attr`):
 /// `<attr-name> <attr-type>?` followed by `,` or `)`. The fallback itself is not consumed.
-pub(crate) fn parse_attr_header(toks: &[Token], i: usize) -> Result<AttrHeader, String> {
+/// Namespace prefixes resolve through `ns` (the stylesheet's `@namespace` map).
+pub(crate) fn parse_attr_header(
+    toks: &[Token],
+    i: usize,
+    ns: &Namespaces,
+) -> Result<AttrHeader, String> {
     let mut j = i + 1;
     while toks.get(j) == Some(&Token::Whitespace) {
         j += 1;
     }
+    // `<attr-name>` has no whitespace between its components.
+    let namespace = match toks.get(j) {
+        Some(Token::Delim('|')) => {
+            j += 1;
+            Some(NsConstraint::None)
+        }
+        Some(Token::Delim('*')) if toks.get(j + 1) == Some(&Token::Delim('|')) => {
+            j += 2;
+            Some(NsConstraint::Any)
+        }
+        Some(Token::Ident(prefix)) if toks.get(j + 1) == Some(&Token::Delim('|')) => {
+            let resolved = ns.prefixed(prefix.as_str()).ok();
+            j += 2;
+            resolved
+        }
+        Some(Token::Ident(_)) => Some(NsConstraint::None),
+        _ => return Err("`attr()` needs an attribute name".into()),
+    };
     let name: Arc<str> = match toks.get(j) {
         Some(Token::Ident(n)) => Arc::from(n.as_str()),
         _ => return Err("`attr()` needs an attribute name".into()),
@@ -136,9 +172,6 @@ pub(crate) fn parse_attr_header(toks: &[Token], i: usize) -> Result<AttrHeader, 
     j += 1;
     while toks.get(j) == Some(&Token::Whitespace) {
         j += 1;
-    }
-    if toks.get(j) == Some(&Token::Delim('|')) {
-        return Err("namespaced `attr()` names are not supported".into());
     }
     let ty = match toks.get(j) {
         None | Some(Token::RParen) | Some(Token::Comma) => AttrType::Omitted,
@@ -175,18 +208,21 @@ pub(crate) fn parse_attr_header(toks: &[Token], i: usize) -> Result<AttrHeader, 
     match toks.get(j) {
         None => Ok(AttrHeader {
             name,
+            namespace,
             ty,
             has_fallback: false,
             next: toks.len(),
         }),
         Some(Token::RParen) => Ok(AttrHeader {
             name,
+            namespace,
             ty,
             has_fallback: false,
             next: j + 1,
         }),
         Some(Token::Comma) => Ok(AttrHeader {
             name,
+            namespace,
             ty,
             has_fallback: true,
             next: j + 1,
@@ -257,6 +293,7 @@ fn parse_atom(part: &[Token]) -> Option<AttrAlt> {
                 "resolution" => Some(AttrAlt::Resolution),
                 "custom-ident" => Some(AttrAlt::CustomIdent),
                 "string" => Some(AttrAlt::String),
+                "url" => Some(AttrAlt::Url),
                 _ => None,
             }
         }
@@ -536,6 +573,8 @@ fn alt_matches(alt: &AttrAlt, toks: &[Token]) -> bool {
             matches!(toks, [Token::Ident(s)] if !is_reserved(&s.to_ascii_lowercase()))
         }
         AttrAlt::String => matches!(toks, [Token::String(_)]),
+        AttrAlt::Url => crate::registered::url_value(toks)
+            .is_some_and(|u| u.len() <= crate::background::MAX_URL_LEN),
         AttrAlt::Keyword(k) => matches!(toks, [Token::Ident(s)] if s.eq_ignore_ascii_case(k)),
     }
 }
@@ -592,13 +631,24 @@ mod tests {
     use super::*;
     use crate::tokenizer::tokenize;
 
-    fn header(src: &str) -> Result<AttrHeader, String> {
+    fn header_with(src: &str, ns: &Namespaces) -> Result<AttrHeader, String> {
         let toks = tokenize(src);
         let i = toks
             .iter()
             .position(|t| matches!(t, Token::Function(n) if n.eq_ignore_ascii_case("attr")))
             .unwrap();
-        parse_attr_header(&toks, i)
+        parse_attr_header(&toks, i, ns)
+    }
+
+    fn header(src: &str) -> Result<AttrHeader, String> {
+        header_with(src, &Namespaces::default())
+    }
+
+    fn declared() -> Namespaces {
+        let mut ns = Namespaces::default();
+        ns.declare(Some("p"), "urn:p").unwrap();
+        ns.declare(Some("q"), "urn:q").unwrap();
+        ns
     }
 
     #[test]
@@ -634,16 +684,16 @@ mod tests {
         let h = header("attr(x type(*))").unwrap();
         assert_eq!(h.ty, AttrType::Syntax(AttrSyntax::Universal));
 
-        for (src, never) in [
-            ("attr(x type(<url>))", true),
-            ("attr(x type())", true),
-            ("attr(x type(<length> |))", true),
-            ("attr(x type(<bogus>))", true),
-            ("attr(x type(<length> # <color>))", true),
+        let h = header("attr(x type(<url>))").unwrap();
+        assert_eq!(h.ty, AttrType::Syntax(AttrSyntax::Alts(vec![AttrAlt::Url])));
+        for src in [
+            "attr(x type())",
+            "attr(x type(<length> |))",
+            "attr(x type(<bogus>))",
+            "attr(x type(<length> # <color>))",
         ] {
             let h = header(src).unwrap();
             assert_eq!(h.ty, AttrType::Syntax(AttrSyntax::Never), "{src}");
-            assert!(never);
         }
         // A single keyword alternative and a universal syntax are valid.
         let h = header("attr(x type(auto))").unwrap();
@@ -662,7 +712,16 @@ mod tests {
             "attr(x inherit)",
             "attr(x initial)",
             "attr(x default)",
-            "attr(svg|href type(*))",
+            "attr(|)",
+            "attr(*|)",
+            "attr(p|)",
+            "attr(p||x)",
+            "attr(p|* type(*))",
+            "attr(*|* type(*))",
+            "attr(p |x)",
+            "attr(p| x)",
+            "attr(* |x)",
+            "attr(*| x)",
             "attr(x type(<length>) y)",
             "attr(x 2)",
             "attr(x \"y\")",
@@ -673,6 +732,36 @@ mod tests {
         let h = header("attr(x px").unwrap();
         assert_eq!(h.ty, AttrType::Unit(Arc::from("px")));
         assert!(!h.has_fallback);
+    }
+
+    #[test]
+    fn header_namespaces() {
+        let ns = declared();
+        let h = header_with("attr(p|x px)", &ns).unwrap();
+        assert_eq!(&*h.name, "x");
+        assert_eq!(h.namespace, Some(NsConstraint::Uri(Arc::from("urn:p"))));
+        assert_eq!(h.ty, AttrType::Unit(Arc::from("px")));
+        let h = header_with("attr(q|x)", &ns).unwrap();
+        assert_eq!(h.namespace, Some(NsConstraint::Uri(Arc::from("urn:q"))));
+        assert_eq!(h.ty, AttrType::Omitted);
+        let h = header_with("attr(*|x px)", &ns).unwrap();
+        assert_eq!(h.namespace, Some(NsConstraint::Any));
+        assert_eq!(&*h.name, "x");
+        let h = header_with("attr(|x px)", &ns).unwrap();
+        assert_eq!(h.namespace, Some(NsConstraint::None));
+        let h = header_with("attr(x px)", &ns).unwrap();
+        assert_eq!(h.namespace, Some(NsConstraint::None));
+        // Prefixes are case-sensitive, and an undeclared prefix still parses as a header whose
+        // attribute lookup fails (so the fallback applies).
+        let h = header_with("attr(P|x)", &ns).unwrap();
+        assert_eq!(h.namespace, None);
+        let h = header_with("attr(missing|x px, 3px)", &ns).unwrap();
+        assert_eq!(h.namespace, None);
+        assert!(h.has_fallback);
+        // No whitespace is allowed inside the name, and the type still follows it.
+        let h = header_with("attr(p|x type(<length>), 1px)", &ns).unwrap();
+        assert_eq!(h.namespace, Some(NsConstraint::Uri(Arc::from("urn:p"))));
+        assert!(h.has_fallback);
     }
 
     #[test]
@@ -788,6 +877,35 @@ mod tests {
         // URL consumption remains forbidden for attribute-derived images.
         let never = AttrType::Syntax(syn("type(<image>)"));
         assert!(attr_value_tokens("url(x)", &never).is_none());
+        // `<url>` accepts the same component as `@property`: a url token or url(<string>),
+        // without modifiers and within the URL cap.
+        let url = AttrType::Syntax(syn("type(<url>)"));
+        for ok in ["url(a.png)", "url(\"a.png\")", "URL('a.png')", "url()"] {
+            assert!(attr_value_tokens(ok, &url).is_some(), "{ok}");
+        }
+        for bad in [
+            "red",
+            "\"a.png\"",
+            "url(\"a\" cross-origin)",
+            "url(a b)",
+            "url(a) url(b)",
+            "url(\"unterminated\n",
+        ] {
+            assert!(attr_value_tokens(bad, &url).is_none(), "{bad}");
+        }
+        let long = format!("url({})", "a".repeat(crate::background::MAX_URL_LEN + 1));
+        assert!(attr_value_tokens(&long, &url).is_none());
+        let at_cap = format!("url({})", "a".repeat(crate::background::MAX_URL_LEN));
+        assert!(attr_value_tokens(&at_cap, &url).is_some());
+        let url_list = AttrType::Syntax(syn("type(<url>+)"));
+        assert!(attr_value_tokens("url(a) url(b)", &url_list).is_some());
+        assert!(attr_value_tokens("url(a), url(b)", &url_list).is_none());
+        let url_comma = AttrType::Syntax(syn("type(<url>#)"));
+        assert!(attr_value_tokens("url(a), url(b)", &url_comma).is_some());
+        assert!(attr_value_tokens("url(a) url(b)", &url_comma).is_none());
+        let either = AttrType::Syntax(syn("type(<url> | <length>)"));
+        assert!(attr_value_tokens("url(a)", &either).is_some());
+        assert!(attr_value_tokens("2px", &either).is_some());
     }
 
     #[test]
@@ -848,5 +966,36 @@ mod tests {
         };
         assert!(attr_value_tokens(&("(".repeat(2000) + &")".repeat(2000)), &deep_star).is_some());
         assert!(!balanced(&tokenize("(])")));
+        // Hostile namespaced names and URL values never panic; malformed ones fail cleanly.
+        let ns = declared();
+        let long_prefix = "p".repeat(10_000);
+        for src in [
+            "attr(p|",
+            "attr(*|",
+            "attr(|",
+            "attr(p|||x)",
+            "attr(*||x)",
+            "attr(||||)",
+            "attr(p\u{0}|x)",
+            "attr(p|x type(<url>))",
+            "attr(missing|x px, 1px)",
+            format!("attr({long_prefix}|x px)").as_str(),
+            "attr(x type(<url>))",
+        ] {
+            let _ = header_with(src, &ns);
+        }
+        let url = AttrType::Syntax(parse_type_syntax(&tokenize("type(<url>)")));
+        for v in [
+            "url(",
+            "url(a b)",
+            "url(a\n)",
+            "url(\"a\" \"b\")",
+            "url(a) url(",
+            "url(())",
+            "url(\"\\0\\7f\")",
+            &format!("url(\"{}\"", "a".repeat(MAX_ATTR_VALUE_BYTES + 1)),
+        ] {
+            let _ = attr_value_tokens(v, &url);
+        }
     }
 }

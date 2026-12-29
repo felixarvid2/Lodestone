@@ -15,7 +15,8 @@
     record.Blob = Blob;
     record.blobArrayBuffer = base.uncurry(Blob.prototype.arrayBuffer);
     record.Event = Event;
-    record.closeEvent = CloseEvent.prototype;
+    record.CloseEvent = CloseEvent;
+    record.TrackEvent = TrackEvent;
     record.sendWindow=base.bind(globalThis.dispatchEvent,globalThis);
     record.track=HTMLTrackElement.prototype;
     record.media=HTMLMediaElement.prototype;
@@ -28,6 +29,16 @@
     record.HTMLLinkElementPrototype = HTMLLinkElement.prototype;
     record.DocumentPrototype = Document.prototype;
     record.ElementPrototype = Element.prototype;
+    // The interfaces with `style` (ElementCSSInlineStyle).
+    record.styled = base.setPrototypeOf([HTMLElement.prototype, SVGElement.prototype, MathMLElement.prototype], null);
+    record.HTMLElementPrototype = HTMLElement.prototype;
+    record.navigator = navigator;
+    record.NavigatorPrototype = Navigator.prototype;
+    // An attribute of `navigator`, which is the only object with that interface.
+    record.ofNavigator = (name, get) => base.accessor(name, o => {
+        if (o !== record.navigator) throw new base.TypeError("Illegal invocation");
+        return get();
+    });
     record.ShadowRootPrototype = ShadowRoot.prototype;
     record.shadowHost = base.uncurry(base.getOwnPropertyDescriptor(ShadowRoot.prototype, "host").get);
     record.ownerDocument = base.uncurry(base.getOwnPropertyDescriptor(Node.prototype, "ownerDocument").get);
@@ -40,6 +51,9 @@
     record.cut = base.uncurry(String.prototype.slice);
     record.sort = base.uncurry(Array.prototype.sort);
     record.arrayPrototype = Array.prototype;
+    // What an interface with indexes and an iterator has for these.
+    record.arrayMethods = {__proto__: null, entries: Array.prototype.entries, keys: Array.prototype.keys,
+        values: Array.prototype.values, forEach: Array.prototype.forEach};
     record.arrayShift = base.uncurry(Array.prototype.shift);
     record.isInteger = Number.isInteger;
     record.isSafeInteger = Number.isSafeInteger;
@@ -58,6 +72,7 @@
     // A private ensure function. Capturing the public class would install it.
     record.matrix = matrix;
     record.css=CSS;
+    record.escapeIdentifier=CSS.escape;
     record.arrayKeys = base.uncurry(Array.prototype.keys);
     record.arrayEntries = base.uncurry(Array.prototype.entries);
     record.computedStyle = getComputedStyle;
@@ -66,6 +81,6 @@
     record.computedItem = base.uncurry(declaration.item);
     record.computedSize = base.uncurry(base.getOwnPropertyDescriptor(declaration, "length").get);
     record.ruleStyle = ruleStyle;
-    record.styleOf = base.uncurry(base.getOwnPropertyDescriptor(Element.prototype, "style").get);
+    record.styleOf = base.uncurry(base.getOwnPropertyDescriptor(HTMLElement.prototype, "style").get);
     return base.freeze(record);
 })

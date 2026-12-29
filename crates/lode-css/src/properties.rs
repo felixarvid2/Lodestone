@@ -8,7 +8,7 @@ use crate::background::{self, SpecBgSize};
 use crate::border_image::{self, SpecOutset, SpecSlice, SpecWidth};
 use crate::calc::SCalc;
 use crate::clip_path::{SpecClipPath, SpecShapeOutside, parse_clip_path, parse_shape_outside};
-use crate::counter_style::parse_list_style_type_token;
+use crate::counter_style::{parse_list_style_type, parse_list_style_type_token};
 use crate::custom::{CustomValue, PendingValue};
 use crate::filter::{SpecFilter, parse_backdrop_filter, parse_filter};
 use crate::gradient::{SpecAxis, SpecPoint, split_commas};
@@ -117,6 +117,7 @@ pub(crate) enum Prop {
     TextWrapStyle,
     TextBoxTrim,
     TextBoxEdge,
+    LineFitEdge,
     LineClamp,
     WebkitBox,
     WebkitBoxOrient,
@@ -455,6 +456,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::TextWrapStyle,
     Prop::TextBoxTrim,
     Prop::TextBoxEdge,
+    Prop::LineFitEdge,
     Prop::LineClamp,
     Prop::WebkitBox,
     Prop::WebkitBoxOrient,
@@ -827,6 +829,7 @@ impl Prop {
                 | Prop::TextWrapMode
                 | Prop::TextWrapStyle
                 | Prop::TextBoxEdge
+                | Prop::LineFitEdge
                 | Prop::TextTransform
                 | Prop::FontPalette
                 | Prop::FontVariantCaps
@@ -1029,14 +1032,15 @@ fn parse_calc_size(toks: &[Token], depth: usize) -> Option<SpecCalcSize> {
 }
 
 /// `width`-like value: a length-percentage, `auto`, or an intrinsic size keyword.
-/// `max` makes `none` the keyword instead of `auto`. `block` is the block axis (`height`,
-/// `min-height`, `max-height`), the only one with `stretch()`. The keywords can have the
+/// `max` makes `none` the keyword instead of `auto`. The keywords can have the
 /// `-webkit-` prefix, where `stretch` is `-webkit-fill-available`.
-fn parse_size(toks: &[Token], max: bool, block: bool) -> Option<Value> {
+fn parse_size(toks: &[Token], max: bool) -> Option<Value> {
     if let [Token::Function(name), ..] = toks
         && name.eq_ignore_ascii_case("anchor-size")
     {
-        return Some(Value::AnchorSize(parse_anchor_size(toks, false)?));
+        return Some(Value::AnchorSize(parse_anchor_size_direct(
+            toks, false, false,
+        )?));
     }
     if let [Token::Function(name), ..] = toks
         && name.eq_ignore_ascii_case("calc-size")
@@ -1061,9 +1065,6 @@ fn parse_size(toks: &[Token], max: bool, block: bool) -> Option<Value> {
             return None;
         }
         let stretch = name.eq_ignore_ascii_case("stretch");
-        if stretch && !block {
-            return None;
-        }
         let inner = crate::custom::trim_whitespace(&toks[1..toks.len() - 1]);
         // `auto`, keywords and an empty argument are not a `<length-percentage>`.
         let lp = parse_lp(inner, false)?;
@@ -1080,8 +1081,40 @@ fn parse_size_lpa(toks: &[Token], max: bool) -> Option<Value> {
     Some(Value::Lpa(if max {
         parse_max(toks)?
     } else {
-        parse_lpa(toks, false)?
+        crate::values::parse_lpa_anchored(toks, false, false)?
     }))
+}
+
+/// The parsing context of an anchor function and its fallback: which anchor functions the
+/// property allows, whether fallbacks may be negative, and how many anchor functions already
+/// enclose it.
+#[derive(Copy, Clone)]
+pub(crate) struct AnchorCtx {
+    /// `anchor()` is valid (inset properties).
+    pub allow_anchor: bool,
+    /// `anchor-size()` is valid (sizing, margin and inset properties).
+    pub allow_anchor_size: bool,
+    /// Fallbacks may be negative (margins and insets).
+    pub negative: bool,
+    /// Number of enclosing anchor functions (checked against
+    /// [`MAX_ANCHOR_DEPTH`](crate::MAX_ANCHOR_DEPTH)).
+    pub depth: usize,
+}
+
+/// A specified anchor-function fallback: a `<length-percentage>` (whose `calc()` may contain
+/// anchor terms) or another anchor function.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum AnchorValue {
+    Lp(Lp),
+    Anchor(Box<AnchorSpec>),
+    AnchorSize(Box<AnchorSizeSpec>),
+}
+
+/// One anchor-function term in a specified math expression.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum AnchorTermSpec {
+    Anchor(AnchorSpec),
+    AnchorSize(AnchorSizeSpec),
 }
 
 /// A specified `anchor()` function in an inset property (CSS Anchor Positioning 1 §3.1).
@@ -1090,8 +1123,8 @@ pub(crate) struct AnchorSpec {
     /// `None` when omitted: the default anchor element (`position-anchor`).
     pub name: Option<Arc<str>>,
     pub side: crate::AnchorSide,
-    /// The fallback `<length-percentage>` if given.
-    pub fallback: Option<Lp>,
+    /// The fallback `<length-percentage>` (or nested anchor function) if given.
+    pub fallback: Option<AnchorValue>,
 }
 
 /// A specified `anchor-size()` function in a sizing, margin or inset property (CSS Anchor
@@ -1102,8 +1135,8 @@ pub(crate) struct AnchorSizeSpec {
     pub name: Option<Arc<str>>,
     /// `None` when omitted: the axis of the property the function is used in.
     pub size: Option<crate::AnchorSize>,
-    /// The fallback `<length-percentage>` if given.
-    pub fallback: Option<Lp>,
+    /// The fallback `<length-percentage>` (or nested anchor function) if given.
+    pub fallback: Option<AnchorValue>,
 }
 
 /// A specified value for one longhand.
@@ -1177,6 +1210,7 @@ pub(crate) enum Value {
     TextWrapStyle(TextWrapStyle),
     TextBoxTrim(crate::TextBoxTrim),
     TextBoxEdge(crate::TextBoxEdge),
+    LineFitEdge(crate::LineFitEdge),
     /// `line-clamp` / `-webkit-line-clamp`: `None` is `none`; the flag is set by the prefixed name.
     LineClamp(Option<u32>, bool, TextOverflowSide),
     /// `line-clamp: auto` (the standard name only).
@@ -1335,9 +1369,9 @@ pub(crate) enum Value {
     BgPosAxis(Vec<SpecAxis>),
     /// A `vertical-align` keyword; a length or percentage is a [`Value::Lp`].
     VerticalAlign(VerticalAlign),
-    /// `content`: `None` for `normal` and `none`, else the concatenated strings (at most
-    /// [`MAX_CONTENT_BYTES`]).
-    Content(Option<Arc<[crate::ContentItem]>>),
+    /// `content`: `None` for `normal` and `none`, else the parsed item list (strings at most
+    /// [`MAX_CONTENT_BYTES`]); gradients and `image-set()` are resolved by the cascade.
+    Content(Option<Arc<[crate::content::SpecContentItem]>>),
     /// `counter-reset` / `counter-increment` / `counter-set`: empty for `none`.
     CounterOps(Vec<crate::CounterOp>),
     Quotes(crate::Quotes),
@@ -1566,10 +1600,13 @@ fn parse_anchor_component(toks: &[Token]) -> Option<Result<Arc<str>, crate::Anch
 /// An `anchor()` function in an inset property: `anchor( <anchor-name>? && <anchor-side>,
 /// <length-percentage>? )` (CSS Anchor Positioning 1 §3.1, §3.2). Supports an explicit
 /// `<dashed-ident>` name or an omitted one (the default anchor from `position-anchor`),
-/// the physical and logical sides, `center`, a `<percentage>` side and a
-/// `<length-percentage>` fallback; functions in the fallback are not supported and make the
-/// declaration invalid.
-fn parse_anchor_spec(toks: &[Token]) -> Option<AnchorSpec> {
+/// the physical and logical sides, `center`, a `<percentage>` side and a fallback that is a
+/// `<length-percentage>` or nested `anchor()` / `anchor-size()` function (possibly inside a
+/// math function); nesting is bounded by [`MAX_ANCHOR_DEPTH`](crate::MAX_ANCHOR_DEPTH).
+pub(crate) fn parse_anchor_spec_with(toks: &[Token], ctx: AnchorCtx) -> Option<AnchorSpec> {
+    if ctx.depth >= crate::MAX_ANCHOR_DEPTH {
+        return None;
+    }
     let [Token::Function(name), ..] = toks else {
         return None;
     };
@@ -1601,7 +1638,13 @@ fn parse_anchor_spec(toks: &[Token]) -> Option<AnchorSpec> {
         _ => return None,
     };
     let fallback = match fallback {
-        Some(t) => Some(parse_lp(t, true)?),
+        Some(t) => Some(parse_anchor_value(
+            t,
+            AnchorCtx {
+                depth: ctx.depth + 1,
+                ..ctx
+            },
+        )?),
         None => None,
     };
     Some(AnchorSpec {
@@ -1611,20 +1654,48 @@ fn parse_anchor_spec(toks: &[Token]) -> Option<AnchorSpec> {
     })
 }
 
+/// An anchor fallback at context `ctx`: an `anchor()` or `anchor-size()` function the
+/// property allows, or a `<length-percentage>` (whose math functions may contain anchor
+/// terms).
+fn parse_anchor_value(toks: &[Token], ctx: AnchorCtx) -> Option<AnchorValue> {
+    if let [Token::Function(name), ..] = toks {
+        if name.eq_ignore_ascii_case("anchor") {
+            if !ctx.allow_anchor {
+                return None;
+            }
+            return parse_anchor_spec_with(toks, ctx).map(|a| AnchorValue::Anchor(Box::new(a)));
+        }
+        if name.eq_ignore_ascii_case("anchor-size") {
+            if !ctx.allow_anchor_size {
+                return None;
+            }
+            return parse_anchor_size_with(toks, ctx).map(|a| AnchorValue::AnchorSize(Box::new(a)));
+        }
+    }
+    crate::values::parse_lp_anchored_ctx(toks, ctx.allow_anchor, ctx.negative, ctx.depth)
+        .map(AnchorValue::Lp)
+}
+
 /// An inset property value: `auto`, a `<length-percentage>`, an `anchor()` function
 /// (CSS Anchor Positioning 1 §3.1) or an `anchor-size()` function (§5.1). `anchor()` is valid
 /// only in `top`, `right`, `bottom`, `left` and `inset`; `anchor-size()` is valid in those and
 /// in the sizing and margin properties.
 fn parse_inset(toks: &[Token], allow_negative: bool) -> Option<Value> {
+    let ctx = AnchorCtx {
+        allow_anchor: true,
+        allow_anchor_size: true,
+        negative: allow_negative,
+        depth: 0,
+    };
     if let [Token::Function(name), ..] = toks {
         if name.eq_ignore_ascii_case("anchor") {
-            return parse_anchor_spec(toks).map(Value::Anchor);
+            return parse_anchor_spec_with(toks, ctx).map(Value::Anchor);
         }
         if name.eq_ignore_ascii_case("anchor-size") {
-            return parse_anchor_size(toks, allow_negative).map(Value::AnchorSize);
+            return parse_anchor_size_with(toks, ctx).map(Value::AnchorSize);
         }
     }
-    parse_lpa(toks, allow_negative).map(Value::Lpa)
+    crate::values::parse_lpa_anchored(toks, true, allow_negative).map(Value::Lpa)
 }
 
 /// A margin property value: `auto`, a `<length-percentage>` or an `anchor-size()` function
@@ -1634,9 +1705,11 @@ fn parse_margin(toks: &[Token]) -> Option<Value> {
     if let [Token::Function(name), ..] = toks
         && name.eq_ignore_ascii_case("anchor-size")
     {
-        return Some(Value::AnchorSize(parse_anchor_size(toks, true)?));
+        return Some(Value::AnchorSize(parse_anchor_size_direct(
+            toks, false, true,
+        )?));
     }
-    parse_lpa(toks, true).map(Value::Lpa)
+    crate::values::parse_lpa_anchored(toks, false, true).map(Value::Lpa)
 }
 
 /// One component of an `anchor-size()` function's first argument: a `<dashed-ident>`
@@ -1680,13 +1753,35 @@ fn parse_anchor_size_first(
     }
 }
 
+/// A direct `anchor-size()` call in a sizing, margin or inset property, at depth 0.
+fn parse_anchor_size_direct(
+    toks: &[Token],
+    allow_anchor: bool,
+    allow_negative: bool,
+) -> Option<AnchorSizeSpec> {
+    parse_anchor_size_with(
+        toks,
+        AnchorCtx {
+            allow_anchor,
+            allow_anchor_size: true,
+            negative: allow_negative,
+            depth: 0,
+        },
+    )
+}
+
 /// An `anchor-size()` function in a sizing, margin or inset property: `anchor-size(
 /// [ <anchor-name> || <anchor-size> ]?, <length-percentage>? )` (CSS Anchor Positioning
 /// 1 §5.1). A lone `<length-percentage>` is the fallback (`anchor-size(10px)`); a lone
-/// `<dashed-ident>` is the anchor name with the size keyword omitted. Functions in the
-/// fallback (`anchor-size()` in `calc()` too) are not supported and make the declaration
-/// invalid.
-fn parse_anchor_size(toks: &[Token], allow_negative: bool) -> Option<AnchorSizeSpec> {
+/// `<dashed-ident>` is the anchor name with the size keyword omitted. The fallback may be a
+/// `<length-percentage>` or nested anchor function (possibly inside a math function);
+/// `anchor()` is allowed inside it only when the property is an inset property
+/// (`ctx.allow_anchor`), and nesting is bounded by
+/// [`MAX_ANCHOR_DEPTH`](crate::MAX_ANCHOR_DEPTH).
+pub(crate) fn parse_anchor_size_with(toks: &[Token], ctx: AnchorCtx) -> Option<AnchorSizeSpec> {
+    if ctx.depth >= crate::MAX_ANCHOR_DEPTH {
+        return None;
+    }
     let [Token::Function(name), ..] = toks else {
         return None;
     };
@@ -1710,14 +1805,18 @@ fn parse_anchor_size(toks: &[Token], allow_negative: bool) -> Option<AnchorSizeS
         return None;
     }
     let first = args[0];
+    let child = AnchorCtx {
+        depth: ctx.depth + 1,
+        ..ctx
+    };
     let fallback = match args.get(1) {
-        Some(f) => Some(parse_lp(f, allow_negative)?),
+        Some(f) => Some(parse_anchor_value(f, child)?),
         None => None,
     };
     let (name, size) = match parse_anchor_size_first(first) {
         Some(v) => v,
         None if args.len() == 1 => {
-            let f = parse_lp(first, allow_negative)?;
+            let f = parse_anchor_value(first, child)?;
             return Some(AnchorSizeSpec {
                 name: None,
                 size: None,
@@ -2154,6 +2253,9 @@ fn parse_container_type(toks: &[Token]) -> Option<crate::ContainerType> {
 pub(crate) enum SpecBreadth {
     FitContent(Lp),
     Length(Lp),
+    /// A `calc-size()` breadth (CSS Box Sizing 4 §7), resolved by the grid track sizing
+    /// algorithm.
+    CalcSize(Box<SpecCalcSize>),
     Fr(f32),
     MinContent,
     MaxContent,
@@ -2333,36 +2435,65 @@ fn trim_keyword(tok: &Token) -> Option<crate::TextBoxTrim> {
     }
 }
 
-/// `text-box-edge`: `auto | <text-edge>` with the supported keywords `text`, `cap`, `ex` and
-/// `alphabetic`. The `<text-edge>` grammar allows one keyword from the over set alone (the
-/// under edge is then `text`), or an over keyword and an under keyword; `cap` and `ex` alone
-/// are valid and imply `text` for the under edge (CSS Inline Layout 3 §6.3).
-fn parse_text_box_edge_tokens(toks: &[&Token]) -> Option<crate::TextBoxEdge> {
-    use crate::{TextBoxEdge, TextBoxOver, TextBoxUnder};
+/// The `<text-edge>` grammar of `text-box-edge` and `line-fit-edge` (CSS Inline Layout 3
+/// §5.2): an over keyword (`text`, `cap`, `ex`, `ideographic`, `ideographic-ink`), an under
+/// keyword (`text`, `alphabetic`, `ideographic`, `ideographic-ink`), or a single keyword. A
+/// single `text`, `ideographic` or `ideographic-ink` sets both edges to it; a single `cap` or
+/// `ex` implies `text` for the under edge. A lone `alphabetic` is invalid.
+fn parse_text_edge_tokens(toks: &[&Token]) -> Option<(crate::TextBoxOver, crate::TextBoxUnder)> {
+    use crate::{TextBoxOver, TextBoxUnder};
     let word = |t: &Token| kw(t);
-    let over = |w: &str| match w {
-        "text" => Some(TextBoxOver::Text),
-        "cap" => Some(TextBoxOver::Cap),
-        "ex" => Some(TextBoxOver::Ex),
-        _ => None,
-    };
-    let under = |w: &str| match w {
-        "text" => Some(TextBoxUnder::Text),
-        "alphabetic" => Some(TextBoxUnder::Alphabetic),
-        _ => None,
-    };
     match toks {
-        [t] if word(t).as_deref() == Some("auto") => Some(TextBoxEdge::Auto),
-        [t] => Some(TextBoxEdge::Edges {
-            over: over(word(t)?.as_str())?,
-            under: TextBoxUnder::Text,
-        }),
-        [o, u] => Some(TextBoxEdge::Edges {
-            over: over(word(o)?.as_str())?,
-            under: under(word(u)?.as_str())?,
-        }),
+        [t] => match word(t)?.as_str() {
+            "text" => Some((TextBoxOver::Text, TextBoxUnder::Text)),
+            "ideographic" => Some((TextBoxOver::Ideographic, TextBoxUnder::Ideographic)),
+            "ideographic-ink" => Some((TextBoxOver::IdeographicInk, TextBoxUnder::IdeographicInk)),
+            "cap" => Some((TextBoxOver::Cap, TextBoxUnder::Text)),
+            "ex" => Some((TextBoxOver::Ex, TextBoxUnder::Text)),
+            _ => None,
+        },
+        [o, u] => {
+            let over = match word(o)?.as_str() {
+                "text" => TextBoxOver::Text,
+                "cap" => TextBoxOver::Cap,
+                "ex" => TextBoxOver::Ex,
+                "ideographic" => TextBoxOver::Ideographic,
+                "ideographic-ink" => TextBoxOver::IdeographicInk,
+                _ => return None,
+            };
+            let under = match word(u)?.as_str() {
+                "text" => TextBoxUnder::Text,
+                "alphabetic" => TextBoxUnder::Alphabetic,
+                "ideographic" => TextBoxUnder::Ideographic,
+                "ideographic-ink" => TextBoxUnder::IdeographicInk,
+                _ => return None,
+            };
+            Some((over, under))
+        }
         _ => None,
     }
+}
+
+/// `text-box-edge`: `auto | <text-edge>` (CSS Inline Layout 3 §6.3).
+fn parse_text_box_edge_tokens(toks: &[&Token]) -> Option<crate::TextBoxEdge> {
+    if let [t] = toks
+        && kw(t).as_deref() == Some("auto")
+    {
+        return Some(crate::TextBoxEdge::Auto);
+    }
+    let (over, under) = parse_text_edge_tokens(toks)?;
+    Some(crate::TextBoxEdge::Edges { over, under })
+}
+
+/// `line-fit-edge`: `leading | <text-edge>` (CSS Inline Layout 3 §5.2).
+fn parse_line_fit_edge_tokens(toks: &[&Token]) -> Option<crate::LineFitEdge> {
+    if let [t] = toks
+        && kw(t).as_deref() == Some("leading")
+    {
+        return Some(crate::LineFitEdge::Leading);
+    }
+    let (over, under) = parse_text_edge_tokens(toks)?;
+    Some(crate::LineFitEdge::Edges { over, under })
 }
 
 /// A legacy `<compat-auto>` keyword of `appearance`; all of them behave like `auto`.
@@ -2624,6 +2755,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-box-trim" => vec![Prop::TextBoxTrim],
         "text-box-edge" => vec![Prop::TextBoxEdge],
         "text-box" => vec![Prop::TextBoxTrim, Prop::TextBoxEdge],
+        "line-fit-edge" => vec![Prop::LineFitEdge],
         "line-clamp" | "-webkit-line-clamp" => vec![Prop::LineClamp],
         "-webkit-box-orient" => vec![Prop::WebkitBoxOrient],
         "-webkit-box-align" => vec![Prop::WebkitBoxAlign],
@@ -3381,6 +3513,22 @@ fn parse_list_style(
             continue;
         }
         let t = &toks[i];
+        if let Token::Function(f) = t
+            && f.eq_ignore_ascii_case("symbols")
+        {
+            let (end, closed) = crate::parser::skip_block(toks, i);
+            if !closed {
+                return None;
+            }
+            if ty
+                .replace(crate::counter_style::parse_symbols_function(&toks[i..end])?)
+                .is_some()
+            {
+                return None;
+            }
+            i = end;
+            continue;
+        }
         i += 1;
         if let Some(k) = kw(t) {
             if k == "none" {
@@ -3488,13 +3636,164 @@ fn oblique_angle(tok: &Token) -> Option<f32> {
     }
 }
 
+/// The fixed longhands of a system font keyword (`caption`, `icon`, `menu`, `message-box`,
+/// `small-caption`, `status-bar`; CSS Fonts 4 §7). The specification leaves the values to the
+/// platform; this engine uses bundled `sans-serif` faces and fixed sizes so that output is
+/// independent of the host (`caption`, `menu` and `message-box` are 13px, `icon` and
+/// `status-bar` 12px and `small-caption` 10px, all upright at weight 400).
+struct SystemFont {
+    size: f32,
+    weight: u16,
+    style: FontStyle,
+    family: GenericFamily,
+}
+
+/// The system font keywords and their fixed sizes, in declaration order.
+const SYSTEM_FONTS: [(&str, f32); 6] = [
+    ("caption", 13.0),
+    ("icon", 12.0),
+    ("menu", 13.0),
+    ("message-box", 13.0),
+    ("small-caption", 10.0),
+    ("status-bar", 12.0),
+];
+
+/// The canonical spelling of the system font keyword `keyword`, matched ASCII case-insensitively.
+pub(crate) fn system_font_keyword(keyword: &str) -> Option<&'static str> {
+    SYSTEM_FONTS
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(keyword))
+        .map(|(k, _)| *k)
+}
+
+fn system_font(keyword: &str) -> Option<SystemFont> {
+    let (_, size) = SYSTEM_FONTS
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(keyword))?;
+    Some(SystemFont {
+        size: *size,
+        weight: 400,
+        style: FontStyle::Normal,
+        family: GenericFamily::SansSerif,
+    })
+}
+
+/// Sets the font subproperties that `font` resets to their initial values when a value does not
+/// give them; `stretch` is the specified `font-stretch` percentage (`None` for `normal`).
+fn reset_font_longhands(out: &mut Out, stretch: Option<f32>) {
+    spec(
+        out,
+        Prop::FontPalette,
+        Value::FontPalette(crate::FontPalette::Normal),
+    );
+    spec(
+        out,
+        Prop::FontVariantAlternates,
+        Value::FontVariantAlternates(FontVariantAlternates::default()),
+    );
+    spec(
+        out,
+        Prop::FontVariantLigatures,
+        Value::FontVariantLigatures(FontVariantLigatures::default()),
+    );
+    spec(
+        out,
+        Prop::FontVariantNumeric,
+        Value::FontVariantNumeric(FontVariantNumeric::default()),
+    );
+    spec(
+        out,
+        Prop::FontVariantEastAsian,
+        Value::FontVariantEastAsian(FontVariantEastAsian::default()),
+    );
+    spec(
+        out,
+        Prop::FontVariantPosition,
+        Value::FontVariantPosition(FontVariantPosition::Normal),
+    );
+    spec(
+        out,
+        Prop::FontVariantEmoji,
+        Value::FontVariantEmoji(FontVariantEmoji::Normal),
+    );
+    spec(
+        out,
+        Prop::FontFeatureSettings,
+        Value::FontFeatureSettings(Vec::new()),
+    );
+    spec(
+        out,
+        Prop::FontKerning,
+        Value::FontKerning(FontKerning::Auto),
+    );
+    spec(
+        out,
+        Prop::FontStretch,
+        Value::Number(stretch.unwrap_or(100.0)),
+    );
+    spec(
+        out,
+        Prop::FontOpticalSizing,
+        Value::FontOpticalSizing(FontOpticalSizing::Auto),
+    );
+    spec(
+        out,
+        Prop::FontVariationSettings,
+        Value::FontVariationSettings(Vec::new()),
+    );
+    spec(
+        out,
+        Prop::FontSizeAdjust,
+        Value::FontSizeAdjust(FontSizeAdjust::None),
+    );
+}
+
 /// `font` (CSS Fonts 4): `[ <style> || <variant> || <weight> || <stretch> ]? <size>
-/// [ / <line-height> ]? <family>`. The optional prefix items may come in any order, each at
-/// most once; `normal` stands for any of them. `small-caps` (the only `font-variant` value the
-/// shorthand accepts) sets `font-variant-caps`; `font-stretch` keywords select the preferred width. System font keywords (`caption`, `menu`, ...) are
-/// not font sizes, so they make the declaration invalid. Longhands not set explicitly reset
-/// to their initial values.
+/// [ / <line-height> ]? <family>`, or one of the system font keywords as the whole value. The
+/// optional prefix items may come in any order, each at most once; `normal` stands for any of
+/// them. `small-caps` (the only `font-variant` value the shorthand accepts) sets
+/// `font-variant-caps`; `font-stretch` keywords select the preferred width. A system font
+/// keyword (`caption`, `icon`, `menu`, `message-box`, `small-caption` or `status-bar`) maps to
+/// fixed longhands (see [`system_font`]) and cannot be mixed with other components. Longhands
+/// not set explicitly reset to their initial values.
 pub(crate) fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
+    if let [tok] = toks
+        && let Some(k) = kw(tok)
+        && let Some(system) = system_font(&k)
+    {
+        spec(out, Prop::FontStyle, Value::FontStyle(system.style));
+        spec(
+            out,
+            Prop::FontWeight,
+            Value::FontWeight(FontWeightValue::Absolute(system.weight)),
+        );
+        spec(
+            out,
+            Prop::FontSize,
+            Value::FontSize(FontSizeValue::Absolute(system.size)),
+        );
+        spec(
+            out,
+            Prop::FontVariantCaps,
+            Value::FontVariantCaps(FontVariantCaps::Normal),
+        );
+        spec(
+            out,
+            Prop::LineHeight,
+            Value::LineHeight(LineHeightValue::Normal),
+        );
+        spec(
+            out,
+            Prop::FontFamily,
+            Value::FontFamily(
+                system.family,
+                Arc::from(Vec::new()),
+                Arc::from("sans-serif"),
+            ),
+        );
+        reset_font_longhands(out, None);
+        return Some(());
+    }
     let mut style = None;
     let mut weight = None;
     let (mut variant, mut stretch) = (false, None);
@@ -3591,71 +3890,7 @@ pub(crate) fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> 
         Value::FontFamily(family, names, list),
     );
     // The shorthand resets the other font properties it covers to their initial values.
-    spec(
-        out,
-        Prop::FontPalette,
-        Value::FontPalette(crate::FontPalette::Normal),
-    );
-    spec(
-        out,
-        Prop::FontVariantAlternates,
-        Value::FontVariantAlternates(FontVariantAlternates::default()),
-    );
-    spec(
-        out,
-        Prop::FontVariantLigatures,
-        Value::FontVariantLigatures(FontVariantLigatures::default()),
-    );
-    spec(
-        out,
-        Prop::FontVariantNumeric,
-        Value::FontVariantNumeric(FontVariantNumeric::default()),
-    );
-    spec(
-        out,
-        Prop::FontVariantEastAsian,
-        Value::FontVariantEastAsian(FontVariantEastAsian::default()),
-    );
-    spec(
-        out,
-        Prop::FontVariantPosition,
-        Value::FontVariantPosition(FontVariantPosition::Normal),
-    );
-    spec(
-        out,
-        Prop::FontVariantEmoji,
-        Value::FontVariantEmoji(FontVariantEmoji::Normal),
-    );
-    spec(
-        out,
-        Prop::FontFeatureSettings,
-        Value::FontFeatureSettings(Vec::new()),
-    );
-    spec(
-        out,
-        Prop::FontKerning,
-        Value::FontKerning(FontKerning::Auto),
-    );
-    spec(
-        out,
-        Prop::FontStretch,
-        Value::Number(stretch.unwrap_or(100.0)),
-    );
-    spec(
-        out,
-        Prop::FontOpticalSizing,
-        Value::FontOpticalSizing(FontOpticalSizing::Auto),
-    );
-    spec(
-        out,
-        Prop::FontVariationSettings,
-        Value::FontVariationSettings(Vec::new()),
-    );
-    spec(
-        out,
-        Prop::FontSizeAdjust,
-        Value::FontSizeAdjust(FontSizeAdjust::None),
-    );
+    reset_font_longhands(out, stretch);
     Some(())
 }
 
@@ -3986,6 +4221,11 @@ fn parse_fr(tok: &Token) -> Option<f32> {
 
 /// One `<track-breadth>` (`flexible` allows `<flex>`) or `<inflexible-breadth>`.
 fn parse_breadth(toks: &[Token], flexible: bool) -> Option<SpecBreadth> {
+    if let [Token::Function(name), ..] = toks
+        && name.eq_ignore_ascii_case("calc-size")
+    {
+        return Some(SpecBreadth::CalcSize(Box::new(parse_calc_size(toks, 0)?)));
+    }
     if let [t] = toks {
         if let Some(k) = kw(t) {
             return Some(match k.as_str() {
@@ -4042,20 +4282,54 @@ fn parse_track_size(toks: &[Token]) -> Option<SpecTrack> {
     })
 }
 
-/// A `<fixed-size>` (CSS Grid 1 §7.2.3): one of its two breadths is a length or percentage.
+/// Whether a `calc-size()` track breadth has a definite basis, the nested bases resolved to
+/// the innermost one (at most 8 deep, as `parse_calc_size` caps it).
+fn calc_size_definite(cs: &SpecCalcSize, depth: usize) -> bool {
+    if depth > MAX_CALC_SIZE_DEPTH {
+        return false;
+    }
+    match &cs.basis {
+        SpecCalcSizeBasis::Length(_) | SpecCalcSizeBasis::Any => true,
+        SpecCalcSizeBasis::CalcSize(inner) => calc_size_definite(inner, depth + 1),
+        _ => false,
+    }
+}
+
+/// Whether a `calc-size()` track breadth takes its size from the items' content.
+fn calc_size_content(cs: &SpecCalcSize, depth: usize) -> bool {
+    if depth > MAX_CALC_SIZE_DEPTH {
+        return false;
+    }
+    match &cs.basis {
+        SpecCalcSizeBasis::Auto
+        | SpecCalcSizeBasis::MinContent
+        | SpecCalcSizeBasis::MaxContent
+        | SpecCalcSizeBasis::FitContent
+        | SpecCalcSizeBasis::Stretch => true,
+        SpecCalcSizeBasis::CalcSize(inner) => calc_size_content(inner, depth + 1),
+        _ => false,
+    }
+}
+
+/// A `<fixed-size>` (CSS Grid 1 §7.2.3): one of its two breadths is a length or percentage,
+/// or a `calc-size()` with a definite basis.
 fn is_fixed_size(t: &SpecTrack) -> bool {
-    matches!(t.min, SpecBreadth::Length(_)) || matches!(t.max, SpecBreadth::Length(_))
+    let fixed = |b: &SpecBreadth| match b {
+        SpecBreadth::Length(_) => true,
+        SpecBreadth::CalcSize(cs) => calc_size_definite(cs, 0),
+        _ => false,
+    };
+    fixed(&t.min) || fixed(&t.max)
 }
 
 /// A track of an auto repeat whose size the items' content gives (CSS Grid 3 §3.1.1): neither
 /// breadth is a length, percentage or flex, so the track has no definite size. Its size comes
 /// from its items (see `axis_template` in `lode-layout`).
 fn is_content_sized(t: &SpecTrack) -> bool {
-    let content = |b: &SpecBreadth| {
-        matches!(
-            b,
-            SpecBreadth::Auto | SpecBreadth::MinContent | SpecBreadth::MaxContent
-        )
+    let content = |b: &SpecBreadth| match b {
+        SpecBreadth::Auto | SpecBreadth::MinContent | SpecBreadth::MaxContent => true,
+        SpecBreadth::CalcSize(cs) => calc_size_content(cs, 0),
+        _ => false,
     };
     content(&t.min) && content(&t.max)
 }
@@ -4884,7 +5158,8 @@ fn parse_flex_basis(toks: &[Token]) -> Option<Value> {
     {
         return Some(Value::FlexBasis(None));
     }
-    if let Some(size @ Value::Size(_)) = parse_size(toks, false, false) {
+    // `calc-size()` (CSS Values 5 §10.5) resolves against the flex item's main size.
+    if let Some(size @ (Value::Size(_) | Value::CalcSize(_))) = parse_size(toks, false) {
         return Some(size);
     }
     Some(Value::FlexBasis(Some(parse_lpa(toks, false)?)))
@@ -4962,7 +5237,7 @@ fn parse_max(toks: &[Token]) -> Option<Lpa> {
     if let [Token::Ident(i)] = toks {
         return i.eq_ignore_ascii_case("none").then_some(Lpa::Auto);
     }
-    match parse_lpa(toks, false)? {
+    match crate::values::parse_lpa_anchored(toks, false, false)? {
         Lpa::Auto => None,
         v => Some(v),
     }
@@ -5416,16 +5691,8 @@ pub(crate) fn wide_keyword(t: &Token) -> Option<DeclValue> {
     }
 }
 
-/// Parses the value of `name`. `size_axis` overrides which axis a logical size maps to
-/// (`inline-size` / `block-size`): the physical name it maps to (`width` / `height`) does not
-/// say whether `stretch` is valid, as it depends on the logical axis. `None` uses the physical
-/// property's axis.
-pub(crate) fn parse_property(
-    name: &str,
-    toks: &[Token],
-    out: &mut Out,
-    size_axis: Option<bool>,
-) -> Result<(), String> {
+/// Parses the value of `name`.
+pub(crate) fn parse_property(name: &str, toks: &[Token], out: &mut Out) -> Result<(), String> {
     if name == "all" {
         // Cascade 5 §3.2: `all` takes only a CSS-wide keyword and sets every longhand except
         // `direction` and `unicode-bidi` (and custom properties, which are not longhands here).
@@ -5459,7 +5726,7 @@ pub(crate) fn parse_property(
     }
     let parse = |toks: &[Token]| {
         let mut tmp: Out = Vec::new();
-        parse_specified(name, toks, &mut tmp, size_axis).map(|()| tmp)
+        parse_specified(name, toks, &mut tmp).map(|()| tmp)
     };
     match parse(toks).or_else(|| crate::fold::parse_folded(toks, parse)) {
         Some(values) => {
@@ -5546,12 +5813,7 @@ fn parse_display_pair(toks: &[Token]) -> Option<Display> {
     })
 }
 
-fn parse_specified(
-    name: &str,
-    toks: &[Token],
-    out: &mut Out,
-    size_axis: Option<bool>,
-) -> Option<()> {
+fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
     let one = || if let [t] = toks { Some(t) } else { None };
     let lp_one = |allow_negative: bool| parse_lp(toks, allow_negative);
     match name {
@@ -5763,8 +6025,8 @@ fn parse_specified(
                 [a, j] => (a, j),
                 _ => return None,
             };
-            parse_specified(align, a, out, None)?;
-            parse_specified(justify, j, out, None)?;
+            parse_specified(align, a, out)?;
+            parse_specified(justify, j, out)?;
         }
         "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
             let p = longhands_of(name)?[0];
@@ -6193,19 +6455,15 @@ fn parse_specified(
             Value::FragmentLines(parse_fragment_lines(toks)?),
         ),
         "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" => {
-            let (prop, max, block) = match name {
-                "width" => (Prop::Width, false, false),
-                "height" => (Prop::Height, false, true),
-                "min-width" => (Prop::MinWidth, false, false),
-                "min-height" => (Prop::MinHeight, false, true),
-                "max-width" => (Prop::MaxWidth, true, false),
-                _ => (Prop::MaxHeight, true, true),
+            let (prop, max) = match name {
+                "width" => (Prop::Width, false),
+                "height" => (Prop::Height, false),
+                "min-width" => (Prop::MinWidth, false),
+                "min-height" => (Prop::MinHeight, false),
+                "max-width" => (Prop::MaxWidth, true),
+                _ => (Prop::MaxHeight, true),
             };
-            spec(
-                out,
-                prop,
-                parse_size(toks, max, size_axis.unwrap_or(block))?,
-            );
+            spec(out, prop, parse_size(toks, max)?);
         }
         "box-sizing" => {
             let b = match kw(one()?)?.as_str() {
@@ -6608,6 +6866,9 @@ fn parse_specified(
                 "space-all" => TextSpacingTrim::SpaceAll,
                 "space-first" => TextSpacingTrim::SpaceFirst,
                 "trim-start" => TextSpacingTrim::TrimStart,
+                "trim-both" => TextSpacingTrim::TrimBoth,
+                "trim-all" => TextSpacingTrim::TrimAll,
+                "punctuation" => TextSpacingTrim::Punctuation,
                 _ => return None,
             };
             spec(out, Prop::TextSpacingTrim, Value::TextSpacingTrim(t));
@@ -6752,6 +7013,13 @@ fn parse_specified(
             out,
             Prop::TextBoxEdge,
             Value::TextBoxEdge(parse_text_box_edge_tokens(
+                &toks.iter().collect::<Vec<_>>(),
+            )?),
+        ),
+        "line-fit-edge" => spec(
+            out,
+            Prop::LineFitEdge,
+            Value::LineFitEdge(parse_line_fit_edge_tokens(
                 &toks.iter().collect::<Vec<_>>(),
             )?),
         ),
@@ -7529,6 +7797,9 @@ fn parse_specified(
                 "mathematical" => crate::AlignmentBaseline::Mathematical,
                 "hanging" => crate::AlignmentBaseline::Hanging,
                 "text-top" => crate::AlignmentBaseline::TextTop,
+                // Legacy SVG 1.1 aliases, as in the SVG presentation attribute mapping.
+                "text-before-edge" => crate::AlignmentBaseline::TextTop,
+                "text-after-edge" => crate::AlignmentBaseline::TextBottom,
                 _ => return None,
             };
             spec(out, Prop::AlignmentBaseline, Value::AlignmentBaseline(v));
@@ -7544,12 +7815,15 @@ fn parse_specified(
                 "mathematical" => crate::DominantBaseline::Mathematical,
                 "hanging" => crate::DominantBaseline::Hanging,
                 "text-top" => crate::DominantBaseline::TextTop,
+                // Legacy SVG 1.1 aliases, as in the SVG presentation attribute mapping.
+                "text-before-edge" => crate::DominantBaseline::TextTop,
+                "text-after-edge" => crate::DominantBaseline::TextBottom,
                 _ => return None,
             };
             spec(out, Prop::DominantBaseline, Value::DominantBaseline(v));
         }
         "list-style-type" => {
-            let t = parse_list_style_type_token(one()?, true)?;
+            let t = parse_list_style_type(toks, true)?;
             spec(out, Prop::ListStyleType, Value::ListStyleType(t));
         }
         "list-style-image" => {
@@ -7770,17 +8044,17 @@ fn parse_specified(
         "counter-reset" => spec(
             out,
             Prop::CounterReset,
-            Value::CounterOps(crate::content::parse_counter_ops(toks, 0)?),
+            Value::CounterOps(crate::content::parse_counter_ops(toks, 0, true)?),
         ),
         "counter-increment" => spec(
             out,
             Prop::CounterIncrement,
-            Value::CounterOps(crate::content::parse_counter_ops(toks, 1)?),
+            Value::CounterOps(crate::content::parse_counter_ops(toks, 1, false)?),
         ),
         "counter-set" => spec(
             out,
             Prop::CounterSet,
-            Value::CounterOps(crate::content::parse_counter_ops(toks, 0)?),
+            Value::CounterOps(crate::content::parse_counter_ops(toks, 0, false)?),
         ),
         "quotes" => spec(
             out,

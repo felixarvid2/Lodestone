@@ -42,13 +42,15 @@ const DELIVER: &str = "__lodeDeliverFetch";
 const DELIVER_PROGRESS: &str = "__lodeDeliverFetchProgress";
 type Fields = Vec<(String, String)>;
 
-/// A script that a worker runs, fetched for it by its page.
+/// What a worker's page fetches for the worker itself, not for its script.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkerScript {
     /// The script of `new Worker(url)`: CSP `worker-src`.
     Main,
     /// A script of `importScripts(url)`: CSP `script-src`.
     Import,
+    /// The font of a `FontFace`: CSP `font-src`.
+    Font,
 }
 
 /// The host's checks of a request, as functions that a worker's own thread can call.
@@ -77,9 +79,9 @@ pub struct Request {
     pub use_cors_preflight: bool,
     /// Whether the host may report [`FetchProgress`] for this request (XMLHttpRequest only).
     pub progress: bool,
-    /// The worker script this request loads. The host answers only with a successful response of
-    /// a JavaScript type, whose bytes never reach page script: they are there even when the
-    /// response is opaque. No page's request carries it.
+    /// The worker script or font this request loads. The host answers only with a successful
+    /// response, a script's only of a JavaScript type. Its bytes never reach page script: they
+    /// are there even when the response is opaque. No page's request carries it.
     pub script: Option<WorkerScript>,
 }
 
@@ -202,6 +204,11 @@ pub trait FetchHost {
     fn close_socket(&self, _id: u64, _code: Option<(u16, String)>) {}
     /// End the connection as failed.
     fn fail_socket(&self, _id: u64) {}
+    /// Keep the events of the socket until this is called with `false`: who gets them has to catch
+    /// up first.
+    fn hold_socket(&self, _id: u64, _on: bool) {}
+    /// The same for an EventSource.
+    fn hold_source(&self, _id: u64, _on: bool) {}
     /// The network host owns the CORS safelist. Unknown hosts use CORS.
     fn safelisted(&self, _request: &Request) -> bool {
         false
@@ -334,7 +341,11 @@ fn fields(v: &JsValue, ctx: &mut Context) -> JsResult<Fields> {
     Ok(result)
 }
 
-fn parse(args: &[JsValue], ctx: &mut Context) -> JsResult<(Request, Option<JsObject>)> {
+fn parse(
+    args: &[JsValue],
+    ctx: &mut Context,
+    xhr_open: bool,
+) -> JsResult<(Request, Option<JsObject>)> {
     let input = args
         .first()
         .ok_or_else(|| type_error("fetch requires a URL or Request"))?;
@@ -351,8 +362,15 @@ fn parse(args: &[JsValue], ctx: &mut Context) -> JsResult<(Request, Option<JsObj
         None => {
             let raw = text(input, navigation::MAX_URL_BYTES, ctx)?;
             let s = events::shared_of(ctx)?;
-            let url =
-                navigation::request_url(&s, &raw).map_err(|_| type_error("invalid request URL"))?;
+            // XHR.open reports the parser's DOMException. Fetch and the
+            // public Request constructor report TypeError for an invalid URL.
+            let url = navigation::request_url(&s, &raw).map_err(|error| {
+                if xhr_open {
+                    error
+                } else {
+                    type_error("invalid request URL")
+                }
+            })?;
             Request {
                 url,
                 method: "GET".into(),
@@ -426,7 +444,8 @@ fn construct(new_target: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRes
     if new_target.is_undefined() {
         return Err(type_error("Request requires new"));
     }
-    let (data, signal) = parse(args, ctx)?;
+    // Only the private RawRequest constructor receives this third argument.
+    let (data, signal) = parse(args, ctx, args.get(2).is_some_and(JsValue::to_boolean))?;
     let signal = Signals::create(ctx, signal)?;
     let headers = headers(ctx, &data.headers)?;
     Ok(JsObject::from_proto_and_data(
@@ -530,7 +549,7 @@ fn header_members(b: &mut Builder<'_>) {
 }
 
 fn start(args: &[JsValue], ctx: &mut Context, beacon: bool) -> JsResult<(u64, Option<JsObject>)> {
-    let (mut request, signal) = parse(args, ctx)?;
+    let (mut request, signal) = parse(args, ctx, false)?;
     let keep = beacon || args.get(2).is_some_and(JsValue::to_boolean);
     // The internal XHR path passes its progress sink and upload listener flag after the
     // initiator flag; page script never reaches this function with its own arguments.
@@ -687,10 +706,7 @@ pub(super) fn install_signals(ctx: &mut Context) -> JsResult<()> {
     let signals = Signals::install(ctx)?;
     ctx.insert_data(signals);
     let global = ctx.global_object();
-    let nav = global
-        .get(js_string!("navigator"), ctx)?
-        .as_object()
-        .ok_or_else(illegal)?;
+    let nav = super::prototype(ctx, "Navigator")?;
     let mut surface = vec![];
     if global.get(js_string!("setTimeout"), ctx)?.is_callable() {
         for name in ["TaskController", "TaskSignal", "Scheduler", "scheduler"] {
@@ -757,6 +773,35 @@ fn encode_parts(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     Ok(JsArray::from_iter([buffer, JsString::from(content_type).into()], ctx).into())
 }
 
+/// Script-visible metadata only. An XHR override is one MIME type. A
+/// Content-Type field may contain several comma-separated values.
+fn media_type(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    use boa_engine::object::builtins::JsArray;
+    let Some(input) = args
+        .first()
+        .and_then(JsValue::as_string)
+        .filter(|s| s.len() <= MAX_HEADER_BYTES)
+    else {
+        return Ok(JsValue::null());
+    };
+    let input = input.to_std_string_lossy();
+    let ty = if args.get(1).and_then(JsValue::as_boolean) == Some(true) {
+        lode_mime::parse_mime_type(&input)
+    } else {
+        lode_mime::extract_mime_type(&input)
+    };
+    let Some(ty) = ty else {
+        return Ok(JsValue::null());
+    };
+    let fields = [
+        JsString::from(ty.to_string()).into(),
+        JsString::from(ty.essence()).into(),
+        ty.parameter("charset")
+            .map_or_else(JsValue::undefined, |s| JsString::from(s).into()),
+    ];
+    Ok(JsArray::from_iter(fields, ctx).into())
+}
+
 pub(super) static API: super::lazy::Binding = super::lazy::Binding {
     source: include_str!("fetch/api.js"),
     hooks: &[
@@ -766,6 +811,7 @@ pub(super) static API: super::lazy::Binding = super::lazy::Binding {
         upload_bytes,
         controls::snapshot,
         form_read::decode,
+        media_type,
     ],
 };
 
@@ -831,10 +877,7 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
         ctx,
     )?;
     let global = ctx.global_object();
-    let nav = global
-        .get(js_string!("navigator"), ctx)?
-        .as_object()
-        .ok_or_else(illegal)?;
+    let nav = super::prototype(ctx, "Navigator")?;
     let lazy = lazy::Lazy::of(ctx)?;
     let ensure = lazy.defer_with(
         ctx,

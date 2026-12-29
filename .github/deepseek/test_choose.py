@@ -287,5 +287,40 @@ class CompletionTest(unittest.TestCase):
         self.assertEqual(choose.completed_task("- [x] Old", "- [x] Old\n- [x] New\n- [ ] Later"), "New")
 
 
+
+class MergeBacklogTest(unittest.TestCase):
+    BASE = "# Part\n\n- [x] A\n  Done: a.\n- [ ] B\n  More on B\n  and on.\n"
+
+    def merge(self, ours, theirs, base=BASE):
+        return choose.merge_backlog(base, ours, theirs)
+
+    def test_a_tick_beside_a_task_main_added(self):
+        ours = self.BASE.replace("[ ] B", "[x] B") + "  Done: b.\n"
+        theirs = self.BASE + "- [ ] C\n  More on C.\n"
+        self.assertEqual(self.merge(ours, theirs), ours + "- [ ] C\n  More on C.\n")
+
+    def test_new_tasks_of_both_sides_are_kept(self):
+        ours = self.BASE.replace("[ ] B", "[x] B") + "- [ ] B2\n"
+        theirs = self.BASE + "- [ ] C\n"
+        self.assertEqual(self.merge(ours, theirs), ours + "- [ ] C\n")
+        # A change may add tasks without ticking the one before them.
+        self.assertEqual(self.merge(self.BASE + "- [ ] D\n", theirs), self.BASE + "- [ ] D\n- [ ] C\n")
+
+    def test_what_cannot_be_told_is_refused(self):
+        ticked = self.BASE.replace("[ ] B", "[x] B")
+        for ours, theirs in [
+            # Both changed the task, main dropped it, or both added the same one.
+            (ticked, self.BASE.replace("and on", "and so on")),
+            (ticked, "# Part\n\n- [x] A\n  Done: a.\n"),
+            (self.BASE + "- [ ] C\n  One way.\n", self.BASE + "- [ ] C\n  Another.\n"),
+            # The change removes or renames a task, or changes other text.
+            ("# Part\n\n- [x] A\n  Done: a.\n", self.BASE + "- [ ] C\n"),
+            (self.BASE.replace("[ ] B", "[x] Other"), self.BASE + "- [ ] C\n"),
+            (self.BASE.replace("# Part", "# Chapter"), self.BASE + "- [ ] C\n"),
+        ]:
+            with self.assertRaises(ValueError):
+                self.merge(ours, theirs)
+
+
 if __name__ == "__main__":
     unittest.main()

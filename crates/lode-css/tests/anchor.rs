@@ -467,7 +467,8 @@ fn anchor_function_invalid_values_are_ignored() {
         "anchor(, 10px)",
         "anchor(--a top, auto)",
         "anchor(--a top, --b)",
-        "anchor(--a top, anchor(--b left))",
+        "anchor(--a top, anchor(--b))",
+        "anchor(--a top, anchor(foo top))",
         "anchor(--a top, 10px, 5px)",
         "anchor(auto)",
         "anchor(-- top)",
@@ -1011,6 +1012,319 @@ fn anchor_size_parser_is_bounded() {
         assert_eq!(s.width, LengthPercentageAuto::Px(3.0), "{:.60}", css);
         assert_eq!(s.margin.top, LengthPercentageAuto::Px(4.0), "{:.60}", css);
         assert_eq!(s.inset.top, LengthPercentageAuto::Px(5.0), "{:.60}", css);
+    }
+}
+
+// ---------- anchor-size() inside math functions (CSS Anchor Positioning 1 §5.1) ----------
+
+fn calc_has_anchor(v: &LengthPercentageAuto) -> bool {
+    matches!(v, LengthPercentageAuto::Calc(c) if c.has_anchors())
+}
+
+#[test]
+fn anchor_size_in_calc_min_max_clamp_parses_and_serializes() {
+    let s = one("width: calc(anchor-size(--a width) + 10px); \
+         height: calc(anchor-size(--b) * 2); \
+         min-width: min(anchor-size(--c), 100px); \
+         max-width: max(50px, anchor-size(--d height)); \
+         margin-left: clamp(10px, anchor-size(--e inline), 80px); \
+         top: calc(5px + anchor-size(--f block, 25%))");
+    for v in [
+        &s.width,
+        &s.height,
+        &s.min_width,
+        &s.max_width,
+        &s.margin.left,
+        &s.inset.top,
+    ] {
+        assert!(calc_has_anchor(v), "{v:?}");
+    }
+    assert_eq!(
+        computed_property_value(&s, "width", None).as_deref(),
+        Some("calc(10px + anchor-size(--a width))")
+    );
+    assert_eq!(
+        computed_property_value(&s, "height", None).as_deref(),
+        Some("calc(2 * anchor-size(--b))")
+    );
+    assert_eq!(
+        computed_property_value(&s, "min-width", None).as_deref(),
+        Some("min(anchor-size(--c), 100px)")
+    );
+    assert_eq!(
+        computed_property_value(&s, "max-width", None).as_deref(),
+        Some("max(50px, anchor-size(--d height))")
+    );
+    assert_eq!(
+        computed_property_value(&s, "margin-left", None).as_deref(),
+        Some("clamp(10px, anchor-size(--e inline), 80px)")
+    );
+    assert_eq!(
+        computed_property_value(&s, "top", None).as_deref(),
+        Some("calc(5px + anchor-size(--f block, 25%))")
+    );
+}
+
+#[test]
+fn anchor_size_in_math_functions_works_in_every_permitted_property() {
+    let fields: [(&str, &str); 14] = [
+        ("width", "width"),
+        ("height", "height"),
+        ("min-width", "min-width"),
+        ("max-width", "max-width"),
+        ("min-height", "min-height"),
+        ("max-height", "max-height"),
+        ("margin-top", "margin-top"),
+        ("margin-right", "margin-right"),
+        ("margin-bottom", "margin-bottom"),
+        ("margin-left", "margin-left"),
+        ("top", "top"),
+        ("right", "right"),
+        ("bottom", "bottom"),
+        ("left", "left"),
+    ];
+    for (prop, _) in fields {
+        let css = format!("{prop}: min(anchor-size(--a) + 1px, 20px)");
+        let s = one(&format!("{prop}: 3px; {css}"));
+        let v = computed_property_value(&s, prop, None).unwrap();
+        assert!(v.contains("anchor-size(--a)"), "{prop}: {v}");
+    }
+    // Logical sizing, margin and inset properties accept it too.
+    let s = one(
+        "inline-size: calc(anchor-size(--a) + 1px); block-size: calc(anchor-size(--b) * 1); \
+         margin-inline-start: calc(anchor-size(--c) + 2px); \
+         inset-block-end: calc(anchor-size(--d) + 3px)",
+    );
+    assert!(matches!(s.width, LengthPercentageAuto::Calc(_)));
+    assert!(matches!(s.height, LengthPercentageAuto::Calc(_)));
+    assert!(matches!(s.margin.left, LengthPercentageAuto::Calc(_)));
+    assert!(matches!(s.inset.bottom, LengthPercentageAuto::Calc(_)));
+    // Other length properties do not accept anchor-size(), even inside calc().
+    let s = one(
+        "padding-left: calc(anchor-size(--a) + 1px); border-top-width: calc(anchor-size(--a) + 1px); \
+         border-top-left-radius: calc(anchor-size(--a) + 1px); gap: calc(anchor-size(--a) + 1px)",
+    );
+    assert_eq!(s.padding.left, LengthPercentage::Px(0.0));
+    assert_eq!(s.border_width.top, 0.0);
+    assert_eq!(
+        s.border_radius.top_left.horizontal,
+        LengthPercentage::Px(0.0)
+    );
+    // `flex-basis` does not take anchor-size() either.
+    let s = one("flex-basis: calc(anchor-size(--a) + 1px)");
+    assert_eq!(s.flex_basis, FlexBasis::Auto);
+}
+
+#[test]
+fn anchor_size_in_math_functions_invalid_values_are_ignored() {
+    let keep = "width: 3px; margin-top: 4px; top: 5px; ";
+    for bad in [
+        "calc(anchor-size(--a) +)",
+        "calc(anchor-size(--a) + 10)",
+        "calc(anchor-size(--a) 10px)",
+        "calc(anchor-size(--a, ) + 1px)",
+        "clamp(anchor-size(--a), 2px)",
+        "calc()",
+        "calc(anchor-size(--a) / 0)",
+    ] {
+        let s = one(&format!(
+            "{keep}width: {bad}; margin-top: {bad}; top: {bad}"
+        ));
+        assert_eq!(s.width, LengthPercentageAuto::Px(3.0), "{bad}");
+        assert_eq!(s.margin.top, LengthPercentageAuto::Px(4.0), "{bad}");
+        assert_eq!(s.inset.top, LengthPercentageAuto::Px(5.0), "{bad}");
+    }
+    // A negative fallback is rejected in a sizing property and allowed in a margin/inset.
+    let s = one("width: calc(anchor-size(--a, -5px) + 1px); \
+         margin-left: calc(anchor-size(--a, -5px) + 1px); \
+         top: calc(anchor-size(--a, -5px) + 1px)");
+    assert_eq!(s.width, LengthPercentageAuto::Auto);
+    assert!(matches!(s.margin.left, LengthPercentageAuto::Calc(_)));
+    assert!(matches!(s.inset.top, LengthPercentageAuto::Calc(_)));
+}
+
+#[test]
+fn anchor_size_in_math_functions_caps_are_enforced() {
+    let many = |n: usize| {
+        (0..n)
+            .map(|i| format!("anchor-size(--n{i})"))
+            .collect::<Vec<_>>()
+            .join(" + ")
+    };
+    let s = one(&format!("width: calc({})", many(MAX_CALC_ANCHORS)));
+    assert!(calc_has_anchor(&s.width));
+    let s = one(&format!(
+        "width: 3px; width: calc({})",
+        many(MAX_CALC_ANCHORS + 1)
+    ));
+    assert_eq!(s.width, LengthPercentageAuto::Px(3.0));
+    // Hostile inputs stay bounded.
+    let keep = "width: 3px; margin-top: 4px; top: 5px; ";
+    for css in [
+        format!("{keep}width: calc({}", "anchor-size(".repeat(10_000)),
+        format!("{keep}width: calc({})", "(".repeat(100_000)),
+        format!(
+            "{keep}margin-top: calc(anchor-size(--a, {}) + 1px)",
+            "(".repeat(100_000)
+        ),
+        format!(
+            "{keep}top: calc(anchor-size(--a) + {})",
+            "1px + ".repeat(10_000)
+        ),
+        format!(
+            "{keep}width: calc(anchor-size(--{}, width))",
+            "a".repeat(100_000)
+        ),
+    ] {
+        let s = one(&css);
+        assert_eq!(s.width, LengthPercentageAuto::Px(3.0), "{:.80}", css);
+        assert_eq!(s.margin.top, LengthPercentageAuto::Px(4.0), "{:.80}", css);
+        assert_eq!(s.inset.top, LengthPercentageAuto::Px(5.0), "{:.80}", css);
+    }
+}
+
+// ---------- nested anchor functions as fallbacks (CSS Anchor Positioning 1 §3.1, §5.1) ----------
+
+#[test]
+fn nested_anchor_functions_parse_and_serialize() {
+    // anchor() in an anchor() fallback.
+    let s = one("top: anchor(--a top, anchor(--b left))");
+    let (_, side, fallback) = anchor_of(&s.inset.top);
+    assert_eq!(side, AnchorSide::Top);
+    let (name, fside, inner) = anchor_of(&fallback.unwrap());
+    assert_eq!(
+        (name.as_deref(), fside, inner),
+        (Some("--b"), AnchorSide::Left, None)
+    );
+    assert_eq!(
+        computed_property_value(&s, "top", None).as_deref(),
+        Some("anchor(--a top, anchor(--b left))")
+    );
+    // anchor-size() in an anchor() fallback (insets permit anchor-size()).
+    let s = one("top: anchor(--a top, anchor-size(--b width))");
+    let fallback = anchor_of(&s.inset.top).2.unwrap();
+    let (name, size, inner) = anchor_size_of(&fallback);
+    assert_eq!(
+        (name.as_deref(), size, inner),
+        (Some("--b"), Some(AnchorSize::Width), None)
+    );
+    assert_eq!(
+        computed_property_value(&s, "top", None).as_deref(),
+        Some("anchor(--a top, anchor-size(--b width))")
+    );
+    // Nested anchor functions inside a math function in the fallback.
+    let s = one("top: anchor(--a top, calc(0.5 * anchor(--b bottom) + anchor-size(--c height)))");
+    let fallback = anchor_of(&s.inset.top).2.unwrap();
+    match fallback {
+        LengthPercentageAuto::Calc(c) => {
+            assert_eq!(c.anchors.len(), 2);
+            assert!(matches!(c.anchors[0], AnchorTerm::Anchor(_)));
+            assert!(matches!(c.anchors[1], AnchorTerm::AnchorSize(_)));
+        }
+        other => panic!("expected calc fallback, got {other:?}"),
+    }
+    let v = computed_property_value(&s, "top", None).unwrap();
+    assert!(v.contains("anchor(--b bottom)"), "{v}");
+    assert!(v.contains("anchor-size(--c height)"), "{v}");
+    // anchor-size() in an anchor-size() fallback (sizing property).
+    let s = one("width: anchor-size(--a width, anchor-size(--b height))");
+    let fallback = anchor_size_of(&s.width).2.unwrap();
+    let (name, size, inner) = anchor_size_of(&fallback);
+    assert_eq!(
+        (name.as_deref(), size, inner),
+        (Some("--b"), Some(AnchorSize::Height), None)
+    );
+    assert_eq!(
+        computed_property_value(&s, "width", None).as_deref(),
+        Some("anchor-size(--a width, anchor-size(--b height))")
+    );
+    let s = one("width: anchor-size(--a width, calc(0.5 * anchor-size(--b height)))");
+    assert!(matches!(
+        anchor_size_of(&s.width).2,
+        Some(LengthPercentageAuto::Calc(ref c)) if c.anchors.len() == 1
+    ));
+    let s = one("width: 3px; width: calc(anchor-size(--a, calc(anchor-size(--b))) + 1px)");
+    assert!(matches!(
+        &s.width,
+        LengthPercentageAuto::Calc(c) if c.anchors.len() == 1
+    ));
+    // anchor() in an anchor-size() fallback is valid in an inset property, and a direct
+    // anchor-size() nested in an inset anchor() fallback resolves in the property's axis.
+    let s = one("top: anchor-size(--a width, anchor(--b top))");
+    let fallback = anchor_size_of(&s.inset.top).2.unwrap();
+    let (name, side, _) = anchor_of(&fallback);
+    assert_eq!((name.as_deref(), side), (Some("--b"), AnchorSide::Top));
+    // anchor() as a term of a top-level math function is valid in inset properties.
+    let s = one("top: calc(anchor(--a top) + 10px)");
+    assert!(matches!(
+        s.inset.top,
+        LengthPercentageAuto::Calc(ref c) if c.anchors.len() == 1
+    ));
+}
+
+#[test]
+fn nested_anchor_functions_are_capped_and_bounded() {
+    let chain = |depth: usize, f: &dyn Fn(usize, &str) -> String| {
+        let mut v = String::from("1px");
+        for i in (0..depth).rev() {
+            v = f(i, &v);
+        }
+        v
+    };
+    let top_fn = |_: usize, inner: &str| format!("anchor(--a top, {inner})");
+    let size_fn = |_: usize, inner: &str| format!("anchor-size(--a width, {inner})");
+    // Eight nested anchor functions are accepted; a ninth is invalid.
+    let ok = chain(8, &top_fn);
+    let s = one(&format!("top: {ok}"));
+    assert!(
+        matches!(s.inset.top, LengthPercentageAuto::Anchor(_)),
+        "{ok}"
+    );
+    let too_deep = chain(9, &top_fn);
+    let s = one(&format!("top: 3px; top: {too_deep}"));
+    assert_eq!(s.inset.top, LengthPercentageAuto::Px(3.0));
+    let ok = chain(8, &size_fn);
+    let s = one(&format!("width: {ok}"));
+    assert!(matches!(s.width, LengthPercentageAuto::AnchorSize(_)));
+    let too_deep = chain(9, &size_fn);
+    let s = one(&format!("width: 3px; width: {too_deep}"));
+    assert_eq!(s.width, LengthPercentageAuto::Px(3.0));
+    // anchor() is not valid in a sizing property's math function or fallback.
+    let s = one("width: 3px; width: calc(anchor(--a top) + 10px)");
+    assert_eq!(s.width, LengthPercentageAuto::Px(3.0));
+    let s = one("width: 3px; width: anchor-size(--a width, anchor(--b top))");
+    assert_eq!(s.width, LengthPercentageAuto::Px(3.0));
+    // A negative fallback stays invalid in a sizing property at every nesting level.
+    let s = one("width: 3px; width: anchor-size(--a width, anchor-size(--b width, -5px))");
+    assert_eq!(s.width, LengthPercentageAuto::Px(3.0));
+    let s = one("width: 3px; width: calc(anchor-size(--a, calc(anchor-size(--b, -5px))) + 1px)");
+    assert_eq!(s.width, LengthPercentageAuto::Px(3.0));
+    // Hostile nesting is bounded without panicking.
+    let keep = "width: 3px; margin-top: 4px; top: 5px; ";
+    for css in [
+        format!(
+            "{keep}top: anchor(--a top, {}",
+            "anchor(--a top, ".repeat(10_000)
+        ),
+        format!(
+            "{keep}top: {}{}",
+            "anchor(--a top, ".repeat(10_000),
+            "1px".to_string() + &")".repeat(10_000)
+        ),
+        format!(
+            "{keep}width: anchor-size(--a width, {}",
+            "(".repeat(100_000)
+        ),
+        format!(
+            "{keep}top: anchor(--a top, {})",
+            "anchor-size(--a width, 1px) ".repeat(10_000)
+        ),
+        format!("{keep}top: anchor(--a top, \u{0})"),
+    ] {
+        let s = one(&css);
+        assert_eq!(s.width, LengthPercentageAuto::Px(3.0), "{:.80}", css);
+        assert_eq!(s.margin.top, LengthPercentageAuto::Px(4.0), "{:.80}", css);
+        assert_eq!(s.inset.top, LengthPercentageAuto::Px(5.0), "{:.80}", css);
     }
 }
 

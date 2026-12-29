@@ -474,3 +474,251 @@ fn adversarial_input_is_bounded() {
         other => panic!("{other:?}"),
     }
 }
+
+// ---------- namespace prefixes ----------
+
+#[test]
+fn namespaced_attribute_names() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let attrs = vec![
+        Attribute::new("data-w", "11"),
+        Attribute::adjusted(Some("xmlns"), "p", "urn:p"),
+        Attribute::adjusted(Some("xmlns"), "q", "urn:q"),
+        Attribute::adjusted(Some("p"), "data-w", "22"),
+        Attribute::adjusted(Some("q"), "data-w", "33"),
+        Attribute::adjusted(Some("xlink"), "data-w", "44"),
+        {
+            let mut a = Attribute::adjusted(Some("z"), "data-w", "55");
+            a.namespace = Some("urn:z".into());
+            a
+        },
+    ];
+    let div = d.create_element("div", attrs);
+    d.append_child(body, div).unwrap();
+    let only_ns = d.create_element(
+        "div",
+        vec![
+            Attribute::adjusted(Some("xmlns"), "p", "urn:p"),
+            Attribute::adjusted(Some("p"), "data-w", "66"),
+        ],
+    );
+    d.append_child(body, only_ns).unwrap();
+    // An XML element inherits its prefix declarations from ancestors.
+    let xml_root = d.create_element_in(
+        "div",
+        lode_dom::Namespace::Xml,
+        vec![Attribute::adjusted(Some("xmlns"), "p", "urn:p")],
+    );
+    d.append_child(body, xml_root).unwrap();
+    let xml_child = d.create_element_in(
+        "div",
+        lode_dom::Namespace::Xml,
+        vec![Attribute::adjusted(Some("p"), "data-w", "77")],
+    );
+    d.append_child(xml_root, xml_child).unwrap();
+
+    let width = |node: NodeId, css: &str| {
+        let sheet = parse_stylesheet(css, Origin::Author);
+        let sheets: Vec<&Stylesheet> = vec![&sheet];
+        match compute_styles(&d, &sheets).get(node).unwrap().width {
+            LengthPercentageAuto::Px(v) => Some(v),
+            _ => None,
+        }
+    };
+    let ns = |decl: &str, decl2: &str, value: &str| {
+        format!("@namespace {decl}; {decl2} div {{ width: {value} }}")
+    };
+    // Prefixes resolve to the URI of the stylesheet's `@namespace`, not to the spelling of the
+    // attribute's prefix, and attribute names match ASCII case-insensitively.
+    assert_eq!(
+        width(div, &ns("p \"urn:p\"", "", "attr(p|data-w px)")),
+        Some(22.0)
+    );
+    assert_eq!(
+        width(div, &ns("a \"urn:p\"", "", "attr(a|data-w px)")),
+        Some(22.0)
+    );
+    assert_eq!(
+        width(div, &ns("p \"urn:p\"", "", "attr(p|DATA-W px)")),
+        Some(22.0)
+    );
+    assert_eq!(
+        width(div, &ns("q \"urn:q\"", "", "attr(q|data-w px)")),
+        Some(33.0)
+    );
+    assert_eq!(
+        width(div, &ns("z \"urn:z\"", "", "attr(z|data-w px)")),
+        Some(55.0)
+    );
+    assert_eq!(
+        width(
+            div,
+            &ns(
+                "xl \"http://www.w3.org/1999/xlink\"",
+                "",
+                "attr(xl|data-w px)"
+            )
+        ),
+        Some(44.0)
+    );
+    assert_eq!(
+        width(xml_child, &ns("p \"urn:p\"", "", "attr(p|data-w px)")),
+        Some(77.0)
+    );
+    // The null namespace: bare and `|` forms ignore namespaced attributes; the default
+    // namespace never applies to attributes.
+    assert_eq!(
+        width(div, &ns("d \"urn:d\"", "", "attr(|data-w px)")),
+        Some(11.0)
+    );
+    assert_eq!(
+        width(div, &ns("d \"urn:d\"", "", "attr(data-w px)")),
+        Some(11.0)
+    );
+    assert_eq!(
+        width(div, &ns("d \"urn:d\"", "", "attr(d|data-w px)")),
+        None
+    );
+    // The wildcard matches any namespaced attribute, in attribute order; attributes in no
+    // namespace are left to the bare and `|` forms.
+    assert_eq!(
+        width(div, &ns("p \"urn:p\"", "", "attr(*|data-w px)")),
+        Some(22.0)
+    );
+    assert_eq!(
+        width(only_ns, &ns("p \"urn:p\"", "", "attr(*|data-w px)")),
+        Some(66.0)
+    );
+    assert_eq!(
+        width(div, &ns("p \"urn:p\"", "", "attr(*|data-w px, 7px)")),
+        Some(22.0)
+    );
+    // An undeclared prefix makes the attribute missing: the fallback applies, and without a
+    // fallback the declaration is invalid at computed-value time.
+    assert_eq!(
+        width(div, &ns("p \"urn:p\"", "", "attr(nope|data-w px, 9px)")),
+        Some(9.0)
+    );
+    assert_eq!(
+        width(div, &ns("p \"urn:p\"", "", "attr(nope|data-w px)")),
+        None
+    );
+    // Prefixes are case-sensitive.
+    assert_eq!(
+        width(div, &ns("P \"urn:p\"", "", "attr(p|data-w px, 8px)")),
+        Some(8.0)
+    );
+    assert_eq!(
+        width(div, &ns("P \"urn:p\"", "", "attr(P|data-w px)")),
+        Some(22.0)
+    );
+    // `@supports` sees the same namespace map.
+    let supported = parse_stylesheet(
+        "@namespace p \"urn:p\"; @supports (width: attr(p|data-w px)) { div { width: 3px } }",
+        Origin::Author,
+    );
+    let sheets: Vec<&Stylesheet> = vec![&supported];
+    assert_eq!(
+        compute_styles(&d, &sheets).get(div).unwrap().width,
+        LengthPercentageAuto::Px(3.0)
+    );
+}
+
+// ---------- `<url>` type ----------
+
+#[test]
+fn url_type_matches_and_keeps_the_taint_rule() {
+    // A matching URL is accepted by the type but is tainted, so using it as a URL makes the
+    // declaration invalid at computed-value time (`width: auto`), not the fallback.
+    assert_eq!(
+        styled(
+            &[("u", "url(a.png)")],
+            "width: attr(u type(<url>), 5px)",
+            ""
+        )
+        .width,
+        LengthPercentageAuto::Auto
+    );
+    assert_eq!(
+        styled(
+            &[("u", "url(\"a.png\")")],
+            "width: attr(u type(<url>), 5px)",
+            ""
+        )
+        .width,
+        LengthPercentageAuto::Auto
+    );
+    // Values that do not parse as `<url>` take the fallback.
+    assert_eq!(px(&[("u", "nope")], "width: attr(u type(<url>), 5px)"), 5.0);
+    assert_eq!(
+        px(
+            &[("u", "url(a.png cross-origin)")],
+            "width: attr(u type(<url>), 5px)"
+        ),
+        5.0
+    );
+    // Alternatives dispatch on the type: lengths are not tainted.
+    assert_eq!(
+        px(&[("u", "9px")], "width: attr(u type(<url> | <length>))"),
+        9.0
+    );
+    assert_eq!(
+        styled(
+            &[("u", "url(a.png)")],
+            "width: attr(u type(<url> | <length>))",
+            ""
+        )
+        .width,
+        LengthPercentageAuto::Auto
+    );
+    // A URL in the fallback comes from the stylesheet, so it is not tainted and stays as
+    // written (the loader resolves it against the document base).
+    assert_eq!(
+        bg_url(&styled(
+            &[],
+            "background-image: attr(u type(<url>), url(\"ok.png\"))",
+            ""
+        )),
+        Some("ok.png".to_string())
+    );
+    assert_eq!(
+        bg_url(&styled(
+            &[("u", "url(\"secret.png\")")],
+            "background-image: attr(u type(<url>), url(\"ok.png\"))",
+            ""
+        )),
+        None
+    );
+    // Taint also follows a custom property.
+    assert_eq!(
+        px(
+            &[("u", "url(a.png)")],
+            "--u: attr(u type(<url>)); width: var(--u, 7px)"
+        ),
+        7.0
+    );
+    // `<url>` list components use the same element parsing.
+    assert_eq!(
+        styled(
+            &[("u", "url(a.png)")],
+            "width: attr(u type(<url>+), 4px)",
+            ""
+        )
+        .width,
+        LengthPercentageAuto::Auto
+    );
+    assert_eq!(px(&[("u", "red")], "width: attr(u type(<url>+), 4px)"), 4.0);
+    assert_eq!(
+        styled(
+            &[("u", "url(a.png)")],
+            "width: attr(u type(<url>#), 4px)",
+            ""
+        )
+        .width,
+        LengthPercentageAuto::Auto
+    );
+    assert_eq!(px(&[("u", "red")], "width: attr(u type(<url>#), 4px)"), 4.0);
+}

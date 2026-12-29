@@ -44,6 +44,7 @@ fn layout_images<T: TextSystem>(
 mod anchor;
 mod aspect;
 mod bfc;
+mod block_alignment;
 mod block_reuse;
 mod box_reuse;
 mod contain_intrinsic;
@@ -60,10 +61,12 @@ mod font_variations;
 mod forms;
 mod generated;
 mod grid_baseline;
+mod grid_calc_size;
 mod grid_lanes;
 mod grid_part2;
 mod grid_subgrid;
 mod grid_tests;
+mod marks;
 mod multicol;
 mod replaced;
 mod rtl_layout;
@@ -2703,7 +2706,11 @@ fn content_box_ignores_padding_in_sizes() {
 
 fn calc_lp(px: f32, percent: f32) -> lode_css::Calc {
     lode_css::Calc {
-        value: lode_css::Linear { px, percent },
+        value: lode_css::Linear {
+            px,
+            percent,
+            ..Default::default()
+        },
         ..lode_css::Calc::default()
     }
 }
@@ -2750,7 +2757,11 @@ fn calc_percent_plus_px_resolves_against_containing_block() {
 fn calc_min_max_clamp_use_the_layout_basis() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();
-    let lin = |px, percent| lode_css::Linear { px, percent };
+    let lin = |px, percent| lode_css::Linear {
+        px,
+        percent,
+        ..Default::default()
+    };
     // min(100%, 500px) on an 800px basis, then on a 300px one.
     let min = lode_css::Calc {
         value: lin(0.0, 100.0),
@@ -4208,6 +4219,7 @@ fn calc_offsets_resolve_like_other_lengths() {
         value: lode_css::Linear {
             px: 10.0,
             percent: 50.0,
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -4346,6 +4358,7 @@ fn huge_and_non_finite_offsets_stay_finite() {
         value: lode_css::Linear {
             px: f32::MAX,
             percent: f32::MAX,
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -5067,12 +5080,14 @@ fn text_indent_negative_and_percentage() {
                 value: lode_css::Linear {
                     px: 10.0,
                     percent: 5.0,
+                    ..Default::default()
                 },
                 lo: [None, None],
                 nl: None,
                 hi: [None, None],
                 hypot: None,
                 term: None,
+                anchors: Vec::new(),
             });
         }),
     );
@@ -8278,6 +8293,59 @@ mod baseline_alignment {
             // The top margin edge of the empty inline-block is at baseline - shift.
             let got = l.baseline - c.y;
             assert!(approx(got, 30.0 - off), "{ab:?}: {got} {off}");
+        }
+    }
+
+    #[test]
+    fn legacy_svg_baseline_aliases_in_css_keep_the_layout_baselines() {
+        use lode_css::{Origin, compute_styles, parse_stylesheet, user_agent_stylesheet};
+        use lode_dom::Attribute;
+
+        // The 8px span's fragment offset from the 16px block's baseline, with CSS-driven
+        // styles: ascent 12.8/6.4 and descent 3.2/1.6.
+        let offset = |parent: &str, child: &str| -> f32 {
+            let mut d = Document::new();
+            let root = d.root();
+            let html = d.create_element("html", vec![]);
+            d.append_child(root, html).unwrap();
+            let body = d.create_element("body", vec![]);
+            d.append_child(html, body).unwrap();
+            let p = d.create_element("p", vec![]);
+            d.append_child(body, p).unwrap();
+            let x = d.create_text("x");
+            d.append_child(p, x).unwrap();
+            let s = d.create_element("span", vec![Attribute::new("id", "s")]);
+            d.append_child(p, s).unwrap();
+            let y = d.create_text("y");
+            d.append_child(s, y).unwrap();
+            let css = format!(
+                "html,body,p{{display:block;margin:0;font-size:16px}} \
+                 p{{{parent}}} #s{{font-size:8px;{child}}}"
+            );
+            let sheet = parse_stylesheet(&css, Origin::Author);
+            let styles = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
+            let t = layout_with(&d, &styles, &FakeText, VIEWPORT, None);
+            let pb = get(&t, p);
+            assert_eq!(pb.lines.len(), 1);
+            let l = &pb.lines[0];
+            l.fragments.last().unwrap().origin.y - l.baseline
+        };
+
+        for (parent, child, want) in [
+            ("", "alignment-baseline:text-top", -6.4),
+            ("", "alignment-baseline:text-before-edge", -6.4),
+            ("", "alignment-baseline:text-bottom", 1.6),
+            ("", "alignment-baseline:text-after-edge", 1.6),
+            ("dominant-baseline:text-top", "", -6.4),
+            ("dominant-baseline:text-before-edge", "", -6.4),
+            ("dominant-baseline:text-bottom", "", 1.6),
+            ("dominant-baseline:text-after-edge", "", 1.6),
+        ] {
+            let got = offset(parent, child);
+            assert!(
+                approx(got, want),
+                "{parent} {child}: got {got}, want {want}"
+            );
         }
     }
 
@@ -12453,7 +12521,7 @@ fn content_visibility_hidden_preserves_the_principal_box_across_formatting_conte
 
 mod text_box {
     use super::*;
-    use lode_css::{TextBoxEdge, TextBoxOver, TextBoxTrim, TextBoxUnder};
+    use lode_css::{LineFitEdge, TextBoxEdge, TextBoxOver, TextBoxTrim, TextBoxUnder};
 
     fn trim(trim: TextBoxTrim, edge: TextBoxEdge) -> ComputedStyle {
         ComputedStyle {
@@ -12467,6 +12535,40 @@ mod text_box {
         TextBoxEdge::Edges {
             over: TextBoxOver::Cap,
             under: TextBoxUnder::Alphabetic,
+        }
+    }
+
+    /// `FakeText` with distinct ideographic metrics: at 16px, em-box 10 above / 3 below the
+    /// baseline and ink 9 / 2.
+    struct IdeoText;
+
+    impl TextSystem for IdeoText {
+        fn select(&self, q: &FontQuery) -> FontId {
+            FakeText.select(q)
+        }
+        fn metrics(&self, f: FontId, size: f32) -> FontMetrics {
+            FakeText.metrics(f, size)
+        }
+        fn decoration_metrics(&self, f: FontId, size: f32) -> DecorationMetrics {
+            FakeText.decoration_metrics(f, size)
+        }
+        fn shape(&self, f: FontId, size: f32, text: &str) -> ShapedRun {
+            FakeText.shape(f, size, text)
+        }
+        fn break_opportunities(&self, text: &str) -> Vec<BreakOpportunity> {
+            FakeText.break_opportunities(text)
+        }
+        fn ideographic_metrics(
+            &self,
+            _font: FontId,
+            size: f32,
+        ) -> Option<lode_text::IdeographicMetrics> {
+            Some(lode_text::IdeographicMetrics {
+                over: 10.0 / 16.0 * size,
+                under: 3.0 / 16.0 * size,
+                ink_over: 9.0 / 16.0 * size,
+                ink_under: 2.0 / 16.0 * size,
+            })
         }
     }
 
@@ -12760,6 +12862,149 @@ mod text_box {
         );
         let tree = d.layout();
         assert!(approx(get(&tree, item).dimensions.content.height, 19.2));
+    }
+
+    #[test]
+    fn ideographic_and_ink_edges_trim_to_their_metrics() {
+        let cases = [
+            (
+                TextBoxEdge::Edges {
+                    over: TextBoxOver::Ideographic,
+                    under: TextBoxUnder::Ideographic,
+                },
+                13.0,
+                10.0,
+            ),
+            (
+                TextBoxEdge::Edges {
+                    over: TextBoxOver::IdeographicInk,
+                    under: TextBoxUnder::IdeographicInk,
+                },
+                11.0,
+                9.0,
+            ),
+            (
+                TextBoxEdge::Edges {
+                    over: TextBoxOver::Ideographic,
+                    under: TextBoxUnder::Alphabetic,
+                },
+                10.0,
+                10.0,
+            ),
+            (
+                TextBoxEdge::Edges {
+                    over: TextBoxOver::IdeographicInk,
+                    under: TextBoxUnder::Text,
+                },
+                12.2,
+                9.0,
+            ),
+            (
+                TextBoxEdge::Edges {
+                    over: TextBoxOver::Text,
+                    under: TextBoxUnder::IdeographicInk,
+                },
+                14.8,
+                12.8,
+            ),
+        ];
+        for (edge, height, baseline) in cases {
+            let mut d = Doc::new();
+            let (_, body) = d.html_body();
+            let p = paragraph(&mut d, body, trim(TextBoxTrim::TrimBoth, edge), "x");
+            let tree = layout_with(&d.doc, &d.styles, &IdeoText, VIEWPORT, None);
+            let pb = get(&tree, p);
+            assert!(
+                approx(pb.dimensions.content.height, height),
+                "{edge:?}: got {} want {height}",
+                pb.dimensions.content.height
+            );
+            assert!(approx(pb.lines[0].baseline, baseline), "{edge:?}");
+        }
+    }
+
+    #[test]
+    fn line_fit_edge_is_the_default_edge_for_auto_trimming() {
+        // With no `line-fit-edge`, auto reads as text (the existing behavior).
+        let plain = trim(TextBoxTrim::TrimBoth, TextBoxEdge::Auto);
+        // `line-fit-edge: cap alphabetic` makes auto trim to cap height and the baseline.
+        let cap = ComputedStyle {
+            line_fit_edge: LineFitEdge::Edges {
+                over: TextBoxOver::Cap,
+                under: TextBoxUnder::Alphabetic,
+            },
+            ..trim(TextBoxTrim::TrimBoth, TextBoxEdge::Auto)
+        };
+        // An explicit text-box-edge wins over line-fit-edge.
+        let explicit = ComputedStyle {
+            line_fit_edge: LineFitEdge::Edges {
+                over: TextBoxOver::Cap,
+                under: TextBoxUnder::Alphabetic,
+            },
+            ..trim(
+                TextBoxTrim::TrimBoth,
+                TextBoxEdge::Edges {
+                    over: TextBoxOver::Cap,
+                    under: TextBoxUnder::Text,
+                },
+            )
+        };
+        // `leading` reads as text for trimming.
+        let leading = ComputedStyle {
+            line_fit_edge: LineFitEdge::Leading,
+            ..trim(TextBoxTrim::TrimBoth, TextBoxEdge::Auto)
+        };
+        for (style, height, baseline) in [
+            (plain, 16.0, 12.8),
+            (cap, 11.2, 11.2),
+            (explicit, 14.4, 11.2),
+            (leading, 16.0, 12.8),
+        ] {
+            let mut d = Doc::new();
+            let (_, body) = d.html_body();
+            let p = paragraph(&mut d, body, style, "x");
+            let tree = d.layout();
+            let pb = get(&tree, p);
+            assert!(
+                approx(pb.dimensions.content.height, height),
+                "got {} want {height}",
+                pb.dimensions.content.height
+            );
+            assert!(approx(pb.lines[0].baseline, baseline));
+        }
+    }
+
+    #[test]
+    fn line_fit_edge_ideographic_trims_through_inherited_children() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let parent = d.el(
+            body,
+            "div",
+            ComputedStyle {
+                line_fit_edge: LineFitEdge::Edges {
+                    over: TextBoxOver::IdeographicInk,
+                    under: TextBoxUnder::IdeographicInk,
+                },
+                ..trim(TextBoxTrim::TrimBoth, TextBoxEdge::Auto)
+            },
+        );
+        let p = paragraph(
+            &mut d,
+            parent,
+            ComputedStyle {
+                line_fit_edge: LineFitEdge::Edges {
+                    over: TextBoxOver::IdeographicInk,
+                    under: TextBoxUnder::IdeographicInk,
+                },
+                ..block()
+            },
+            "x",
+        );
+        let tree = layout_with(&d.doc, &d.styles, &IdeoText, VIEWPORT, None);
+        let pb = get(&tree, p);
+        assert!(approx(pb.dimensions.content.height, 11.0));
+        assert!(approx(pb.lines[0].baseline, 9.0));
     }
 }
 

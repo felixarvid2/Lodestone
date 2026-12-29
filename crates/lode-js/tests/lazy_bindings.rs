@@ -112,15 +112,15 @@ fn text(c: &mut Page, src: &str) -> String {
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
     const lazy = ["BarProp","External","webkitURL","WebKitMutationObserver","Animation","KeyframeEffect","AnimationEffect","CSSAnimation","CSSTransition","AnimationTimeline","DocumentTimeline","AnimationPlaybackEvent","HTMLOptionsCollection","RadioNodeList","HTMLFormControlsCollection","Option",
-        "DOMTokenList","DOMStringMap","Image","Audio","MediaError","TimeRanges","DOMImplementation","XMLSerializer","ValidityState","CompositionEvent","SubmitEvent","ToggleEvent","CommandEvent","PromiseRejectionEvent", "Touch","TouchList","TouchEvent",
+        "DOMTokenList","DOMStringMap","Image","Audio","MediaError","TimeRanges","DOMImplementation","XMLSerializer","ValidityState","CompositionEvent","ToggleEvent","CommandEvent","PromiseRejectionEvent", "Touch","TouchList","TouchEvent",
         "DragEvent","ClipboardEvent","DataTransfer","DataTransferItem","DataTransferItemList",
         "FileList","Notification",
         "Headers","FormData","FormDataEvent","Request","Response","fetch",
         "CustomElementRegistry","customElements",
         "PerformanceObserver","PerformanceObserverEntryList","PerformanceEntry","PerformanceMark","PerformanceMeasure","PerformanceResourceTiming",
         "PerformanceNavigationTiming","PerformancePaintTiming","VisualViewport","DOMRectList","scroll","scrollTo","scrollBy","DOMMatrix","DOMMatrixReadOnly","DOMPoint","DOMPointReadOnly","DOMQuad",
-        "FontFace","FontFaceSet","FontFaceSetLoadEvent","IdleDeadline",
-        "requestIdleCallback","cancelIdleCallback","CanvasRenderingContext2D", "Gamepad", "GamepadEvent", "GamepadButton", "GamepadHapticActuator", "SpeechSynthesis", "SpeechSynthesisVoice", "SpeechSynthesisUtterance", "SpeechSynthesisEvent", "SpeechSynthesisErrorEvent", "CSSStyleValue", "CSSKeywordValue", "CSSNumericValue", "CSSUnitValue", "CSSMathValue", "CSSMathSum", "CSSMathProduct", "CSSMathNegate", "CSSMathInvert", "CSSMathMin", "CSSMathMax", "CSSMathClamp", "CSSUnparsedValue", "CSSImageValue", "CSSTransformValue", "CSSMatrixComponent", "CSSTranslate", "CSSScale", "CSSRotate", "StylePropertyMap", "StylePropertyMapReadOnly", "CSSPropertyRule", "TrustedHTML", "TrustedScript", "TrustedScriptURL", "TrustedTypePolicy", "TrustedTypePolicyFactory", "SecurityPolicyViolationEvent", "ReportingObserver", "Sanitizer", "TextMetrics", "TextTrack", "TextTrackList", "VTTCue", "TextTrackCueList", "ImageData", "CanvasGradient", "Path2D", "CanvasPattern",
+        "FontFace","FontFaceSet","FontFaceSetLoadEvent","IdleDeadline", "FragmentDirective",
+        "requestIdleCallback","cancelIdleCallback","CanvasRenderingContext2D", "Gamepad", "GamepadEvent", "GamepadButton", "GamepadHapticActuator", "SpeechSynthesis", "SpeechSynthesisVoice", "SpeechSynthesisUtterance", "SpeechSynthesisEvent", "SpeechSynthesisErrorEvent", "CSSStyleValue", "CSSKeywordValue", "CSSNumericValue", "CSSUnitValue", "CSSMathValue", "CSSMathSum", "CSSMathProduct", "CSSMathNegate", "CSSMathInvert", "CSSMathMin", "CSSMathMax", "CSSMathClamp", "CSSNumericArray", "CSSUnparsedValue", "CSSVariableReferenceValue", "CSSImageValue", "CSSTransformValue", "CSSTransformComponent", "CSSMatrixComponent", "CSSTranslate", "CSSScale", "CSSRotate", "CSSSkew", "CSSSkewX", "CSSSkewY", "CSSPerspective", "StylePropertyMap", "StylePropertyMapReadOnly", "CSSPropertyRule", "TrustedHTML", "TrustedScript", "TrustedScriptURL", "TrustedTypePolicy", "TrustedTypePolicyFactory", "SecurityPolicyViolationEvent", "ReportingObserver", "Sanitizer", "TextMetrics", "TextTrack", "TextTrackList", "VTTCue", "TextTrackCueList", "ImageData", "CanvasGradient", "Path2D", "CanvasPattern",
         "ImageBitmap", "OffscreenCanvas", "OffscreenCanvasRenderingContext2D", "CSSGroupingRule", "CSSConditionRule",
         "CSSSupportsRule", "CSSLayerBlockRule", "CSSLayerStatementRule", "CSSContainerRule",
         "CSSPageRule", "CSSMarginRule", "CSSStartingStyleRule", "CSSScopeRule", "CSSNestedDeclarations", "CSSRule", "CSSRuleList",
@@ -274,6 +274,7 @@ fn touch(c: &mut Page) {
         "typeof crypto.subtle",
         "typeof navigator.permissions",
         "typeof SVGLength",
+        "typeof FragmentDirective",
     ] {
         text(c, src);
     }
@@ -1155,9 +1156,38 @@ fn typed_factories_keep_their_names_order_and_units() {
         let before = text(&mut eager, names);
         assert_eq!(text(&mut lazy, names), before);
         let use_units = r#"Object.keys(CSS).filter(k=>!/^(highlights|supports|escape|registerProperty)$/.test(k)).map(k=>CSS[k](1).unit).join(',')"#;
-        assert_eq!(text(&mut eager, use_units), before);
-        assert_eq!(text(&mut lazy, use_units), before);
+        assert_eq!(text(&mut eager, use_units), before.to_lowercase());
+        assert_eq!(text(&mut lazy, use_units), before.to_lowercase());
         assert_eq!(text(&mut lazy, names), before);
+    });
+}
+
+#[test]
+fn text_stream_attributes_are_branded_and_keep_the_original_codec() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        page.eval(
+            r###"
+            function ok(test){if(!test)throw Error("text stream")}
+            const original=TextDecoder.prototype;
+            Object.defineProperty(original,"encoding",{get(){throw Error("public getter")}});
+            class Child extends TextDecoderStream {}
+            const d=new Child("latin1",{fatal:true,ignoreBOM:true}),e=new TextEncoderStream();
+            ok(TextDecoderStream.length===0&&d.encoding==="windows-1252"&&d.fatal&&d.ignoreBOM);
+            ok(d instanceof Child&&e.encoding==="utf-8");
+            for(const [ctor,instance,other] of [[TextDecoderStream,d,e],[TextEncoderStream,e,d]]){
+                for(const name of ["encoding","readable","writable"]){
+                    const desc=Object.getOwnPropertyDescriptor(ctor.prototype,name);
+                    ok(desc.get.name==="get "+name&&desc.enumerable&&desc.configurable);
+                    ok(!Object.hasOwn(instance,name)&&desc.get.call(instance)===instance[name]);
+                    let denied=false;
+                    try{desc.get.call(other)}catch(error){denied=error instanceof TypeError}
+                    ok(denied);
+                }
+            }
+            "###,
+        )
+        .unwrap();
     });
 }
 
@@ -1176,7 +1206,50 @@ const init={get [Symbol.iterator](){reads++;return function*(){
 }}};
 throws("TypeError",()=>new Headers(init));
 ok(reads===1&&closed,"single lookup and iterator close");
-ok(new Headers({x:"b",[Symbol.iterator]:null}).get("x")==="b","record");
+const record=Object.defineProperty({x:"b"},Symbol.iterator,{value:null});
+ok(new Headers(record).get("x")==="b","record");
+throws("TypeError",()=>new Headers({x:"b",[Symbol.iterator]:null}));
+let touched=false;
+throws("TypeError",()=>new Headers({get ["☃"](){touched=true}}));
+throws("TypeError",()=>new Headers({get [Symbol.toStringTag](){touched=true}}));
+ok(!touched,"convert keys before reading values");
+const changing={get a(){delete this.b;return "A"},b:"B"};
+ok(!new Headers(changing).has("b"),"read descriptors in order");
+const h=new Headers({x:" \r\n\t\xa0v\x01\xa0\n "});
+ok(h.get("x")==="\xa0v\x01\xa0","only strip HTTP whitespace");
+for(const bad of ["a\rb","a\nb","a\0b","☃"])throws("TypeError",()=>h.set("x",bad));
+throws("TypeError",()=>new Headers(Array(129).fill(["a","b"])));
+throws("TypeError",()=>h.set("x","a".repeat(65536)));
+"###,
+        )
+        .unwrap();
+    });
+}
+
+#[test]
+fn fetch_pair_iterators_have_independent_brands_and_read_the_live_list() {
+    on_big_stack(|| {
+        let mut page = context(false, Limits::default());
+        page.eval(
+            r###"
+function ok(value,message){if(!value)throw Error(message)}
+const proto=Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
+const headers=new Headers(),form=new FormData();
+for(const [list,name,other] of [[headers,"Headers",form],[form,"FormData",headers]]){
+    const it=list.entries(),p=Object.getPrototypeOf(it);
+    ok(list.entries===list[Symbol.iterator]&&it[Symbol.iterator]()===it,"identity");
+    ok(Object.getPrototypeOf(p)===proto&&Object.keys(p).join()==="next","prototype");
+    ok(String(it)==="[object "+name+" Iterator]","tag");
+    let failed=false;
+    try { p.next.call(other.keys()) } catch(e) { failed=e instanceof TypeError }
+    ok(failed&&it.next().done,"brand and empty list");
+    list.append("a","first");
+    const pair=it.next().value;
+    pair[1]="changed";
+    ok(list.get("a")==="first"&&it.next().done,"snapshot");
+    list.append("b","second");
+    ok(it.next().value.join()==="b,second","live list");
+}
 "###,
         )
         .unwrap();
@@ -1324,17 +1397,18 @@ fn web_crypto_is_secure_only_and_remains_on_the_original_crypto_object() {
                 Object.defineProperty(globalThis,"crypto",{get(){throw Error("replaced global")}});
                 const service=secureCrypto.subtle;
                 [service===secureCrypto.subtle,service instanceof SubtleCrypto,typeof CryptoKey,
-                    Reflect.deleteProperty(secureCrypto,"subtle"),Reflect.set(secureCrypto,"subtle",3)].join()
+                    Reflect.deleteProperty(secureCrypto,"subtle"),typeof secureCrypto.subtle,
+                    Reflect.set(secureCrypto,"subtle",3)].join()
             "#
                 ),
-                "true,true,function,false,false"
+                "true,true,function,true,object,false"
             );
         }
     })
 }
 
 #[test]
-fn permanent_host_accessors_survive_freezing_and_reject_writes_before_first_use() {
+fn host_accessors_survive_freezing_and_reject_writes_before_first_use() {
     on_big_stack(|| {
         for eager in [false, true] {
             let mut c = context(eager, Limits::default());
@@ -1346,13 +1420,14 @@ fn permanent_host_accessors_survive_freezing_and_reject_writes_before_first_use(
                 const keys=["clipboard","permissions","userActivation"];
                 let protectedCount=0;
                 for (const k of keys) {
-                    if(!Reflect.deleteProperty(nav,k) && !Reflect.set(nav,k,null))protectedCount++;
+                    if(!Object.hasOwn(nav,k) && !Reflect.set(nav,k,null))protectedCount++;
                 }
                 Object.freeze(nav);
+                Object.freeze(Navigator.prototype);
                 Object.defineProperty(globalThis,"navigator",{get(){throw Error("replaced navigator")}});
                 [protectedCount,typeof nav.clipboard.readText,typeof nav.permissions.query,
                     nav.userActivation.isActive,document.fullscreenElement===null,
-                    Reflect.deleteProperty(document,"fullscreenEnabled"),
+                    Object.hasOwn(document,"fullscreenEnabled"),
                     Reflect.set(document,"fullscreenElement",42)].join()
             "#
                 ),
@@ -2431,8 +2506,8 @@ fn the_members_of_interfaces_are_enumerable() {
                 r#"(() => {
                     const language = new Set(["AggregateError","Array","ArrayBuffer","AsyncDisposableStack",
                         "BigInt","Boolean","DataView","Date","DisposableStack","Error","EvalError",
-                        "FinalizationRegistry","Function","InternalError","Iterator","Map","Number","Object",
-                        "Promise","Proxy","RangeError","ReferenceError","RegExp","Set","SharedArrayBuffer",
+                        "FinalizationRegistry","Function","Iterator","Map","Number","Object",
+                        "Promise","Proxy","RangeError","ReferenceError","RegExp","Set",
                         "String","SuppressedError","Symbol","SyntaxError","TypeError","URIError","WeakMap",
                         "WeakRef","WeakSet"]);
                     const typed = Object.getPrototypeOf(Uint8Array), out = [];

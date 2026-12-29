@@ -634,6 +634,7 @@ pub(crate) fn hints(data: &ElementData, inner: bool, css: &mut String) {
                     | "font-size"
                     | "font-weight"
                     | "letter-spacing"
+                    | "alignment-baseline"
                     | "dominant-baseline"
                     | "font-style"
                     | "font-family"
@@ -654,12 +655,8 @@ pub(crate) fn hints(data: &ElementData, inner: bool, css: &mut String) {
             css.push(';');
             continue;
         }
-        let value = match (name, a.value.trim()) {
-            // The names SVG 1.1 has for them.
-            ("dominant-baseline", "text-before-edge") => "text-top",
-            ("dominant-baseline", "text-after-edge") => "text-bottom",
-            (_, value) => value,
-        };
+        // The legacy SVG 1.1 baseline names are parsed by the CSS properties themselves.
+        let value = a.value.trim();
         let _ = write!(css, "{name}:{value}");
         if (geometry || matches!(name, "font-size" | "letter-spacing"))
             && value.parse::<f32>().is_ok()

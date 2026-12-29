@@ -17,7 +17,7 @@
         setPrototypeOf: O.setPrototypeOf,
         keys: O.keys,
         freeze: O.freeze,
-        isFrozen: O.isFrozen, isExtensible: O.isExtensible,
+        isFrozen: O.isFrozen, isExtensible: O.isExtensible, preventExtensions: O.preventExtensions,
         hasOwn: O.hasOwn,
         reflectGet: R.get,
         reflectSet: R.set,
@@ -36,7 +36,7 @@
         isFinite: Number.isFinite,
         PI: Math.PI,
         dateProto:Date.prototype,numberProto:Number.prototype,bigintProto:BigInt.prototype,bigintValue:uncurry(BigInt.prototype.valueOf),bigintAsIntN:BigInt.asIntN,stringProto:String.prototype,numberValue:uncurry(Number.prototype.valueOf),
-        Date, dateTime:uncurry(Date.prototype.getTime),
+        Date, dateTime:uncurry(Date.prototype.getTime),dateOffset:uncurry(Date.prototype.getTimezoneOffset),
         year:uncurry(Date.prototype.getUTCFullYear),month:uncurry(Date.prototype.getUTCMonth),day:uncurry(Date.prototype.getUTCDate),
         hours:uncurry(Date.prototype.getUTCHours),minutes:uncurry(Date.prototype.getUTCMinutes),seconds:uncurry(Date.prototype.getUTCSeconds),
         fixed:uncurry(Number.prototype.toFixed),abs:Math.abs, floor:Math.floor,
@@ -65,7 +65,7 @@
         typedLength: uncurry(desc(typed, "byteLength").get),
         dataViewOffset: uncurry(desc(DataView.prototype, "byteOffset").get),
         dataViewLength: uncurry(desc(DataView.prototype, "byteLength").get),
-        typedSet: uncurry(typed.set),
+        typedSet: uncurry(typed.set), typedName: uncurry(desc(typed, Symbol.toStringTag).get),
         Map,
         mapGet: uncurry(Map.prototype.get),
         mapSet: uncurry(Map.prototype.set),
@@ -78,6 +78,42 @@
         toStringTag: Symbol.toStringTag,
         iterator: Symbol.iterator,
         asyncIterator: Symbol.asyncIterator,
+    };
+    // An accessor of an interface: `get(this)`, `set(this, value)`, with the names Web IDL gives.
+    record.accessor = function (name, get, set) {
+        const d = record.setPrototypeOf(record.getOwnPropertyDescriptor({
+            __proto__: null, get [name]() { return get(this); }, set [name](v) { set(this, v); },
+        }, name), null);
+        if (set === undefined) d.set = undefined;
+        return d;
+    };
+    // Read-only attributes that keep the values their object was made with. Defines them on
+    // `proto`. Returns a function that gives an object its values (a record without prototype), or
+    // without a second argument reads them.
+    record.fields = function (proto, names) {
+        const slots = new record.WeakMap();
+        for (let i = 0; i < names.length; i++) {
+            const name = names[i];
+            record.defineProperty(proto, name, record.accessor(name, o => {
+                const values = record.weakMapGet(slots, o);
+                if (values === undefined) throw new record.TypeError("Illegal invocation");
+                return values[name];
+            }));
+        }
+        return function (o, values) {
+            if (values === undefined) return record.weakMapGet(slots, o);
+            record.weakMapSet(slots, o, values);
+            return o;
+        };
+    };
+    // The members of a mixin, on an interface that includes it. What `proto` has already stays.
+    record.include = function (proto, mixin) {
+        const keys = record.reflectOwnKeys(mixin);
+        for (let i = 0; i < keys.length; i++) {
+            if (record.hasOwn(proto, keys[i])) continue;
+            const d = record.setPrototypeOf(record.getOwnPropertyDescriptor(mixin, keys[i]), null);
+            record.defineProperty(proto, keys[i], d);
+        }
     };
     // What structured clones need of the lazy bindings: how to install them, and their classes
     // once they are.

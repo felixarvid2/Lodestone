@@ -654,7 +654,7 @@ impl View {
             }
         }
         if let Some((path, n)) = &new {
-            for ty in ["focusin", "focus"] {
+            for ty in ["focus", "focusin"] {
                 if self.focused_position().as_ref() != Some(&(path.clone(), *n)) {
                     break;
                 }

@@ -269,6 +269,31 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("no time was left", (self.out / "checks.md").read_text())
         self.assertEqual(len((self.out / "agent-exits.txt").read_text().splitlines()), 1)
 
+    def test_the_publisher_merges_a_backlog_that_main_added_to(self):
+        self.agent("passed")
+        self.git("reset", "-q", "--hard")
+        self.git("checkout", "-q", "-b", "mainline")
+        self.write(BACKLOG, "- [ ] First\n- [x] Second\n  Done.\n- [ ] Third\n")
+        self.git("commit", "-qam", "main moved")
+        self.git("push", "-q", str(self.remote), "HEAD:refs/heads/main")
+        self.git("checkout", "-q", "--detach", self.env["BASE_SHA"])
+        self.publish(True)
+        self.assertEqual((self.repo / BACKLOG).read_text(),
+                         "- [x] First\n- [x] Second\n  Done.\n- [ ] Third\n")
+        self.assertEqual(self.git("rev-list", "--count", "--merges", "HEAD").strip(), "1")
+
+    def test_the_publisher_stops_when_main_changed_the_same_task(self):
+        self.agent("passed")
+        self.git("reset", "-q", "--hard")
+        self.git("checkout", "-q", "-b", "mainline")
+        self.write(BACKLOG, "- [ ] First (claude session)\n- [ ] Second\n")
+        self.git("commit", "-qam", "main moved")
+        self.git("push", "-q", str(self.remote), "HEAD:refs/heads/main")
+        self.git("checkout", "-q", "--detach", self.env["BASE_SHA"])
+        self.command("bash", TOOLS / "publish.sh", ok=False)
+        self.assertIn("conflicts with main", (self.root / "summary").read_text())
+        self.assertEqual(self.git("status", "--porcelain").strip(), "")
+
     def test_a_clean_main_move_is_left_to_the_publisher(self):
         start = self.env["BASE_SHA"]
         self.move_main("main\n")

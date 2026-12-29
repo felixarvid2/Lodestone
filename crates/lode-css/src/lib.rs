@@ -30,12 +30,12 @@ pub use color4::GradientInterpolation;
 mod computed_value;
 mod inline_style;
 mod rule_text;
-pub use inline_style::{CssomBlock, InlineStyle, cssom_prelude};
+pub use inline_style::{CssomBlock, InlineStyle, ValueToken, cssom_prelude};
 pub use known_sheets::{KnownSheets, ParsedSheet, SheetContext};
 pub use rule_text::{
     MAX_RULE_LIST_BYTES, MAX_RULES_PER_LIST, NestedPart, RuleNamespaces, RuleText,
-    nested_selector_text, page_parts, scope_parts, split_nested_body, split_rule_text,
-    valid_nested_selector,
+    nested_selector_text, page_parts, scope_parts, scope_parts_in_style, split_nested_body,
+    split_rule_text, valid_nested_selector,
 };
 mod attr;
 mod container;
@@ -66,6 +66,7 @@ mod individual;
 mod invalidation;
 mod known_sheets;
 mod legacy_html;
+mod lineage;
 mod logical;
 mod mask;
 mod mask_border;
@@ -124,8 +125,8 @@ pub use change::{
 pub use clip_path::{MAX_CLIP_PATH_POINTS, MAX_SHAPE_COMMANDS};
 pub use computed_value::{
     PROPERTIES as COMPUTED_PROPERTIES, UsedValues, camel_case, color as color_text,
-    computed_property_names, computed_property_value, computed_shorthand_names, has_no_box,
-    needs_layout, resolves_with_layout, used_grid_tracks,
+    computed_property_names, computed_property_text, computed_property_value,
+    computed_shorthand_names, has_no_box, needs_layout, resolves_with_layout, used_grid_tracks,
 };
 pub use content::{
     ContentItem, CounterOp, MAX_CONTENT_ITEMS, MAX_COUNTER_ENTRIES, MAX_QUOTE_BYTES,
@@ -134,8 +135,9 @@ pub use content::{
 pub use counter_style::{
     ComplexStyle as CounterComplexStyle, CounterRuleText, CounterStyleRule, CounterStyles,
     MAX_COUNTER_STYLE_RULES, MAX_COUNTER_STYLES_TOTAL, MAX_COUNTER_SYMBOLS, MAX_EXTENDS_DEPTH,
-    MAX_PAD, MAX_RANGES, MAX_REPRESENTATION_SYMBOLS, MAX_SYMBOL_BYTES, System as CounterSystem,
-    builtin_names as builtin_counter_style_names, builtin_rules as builtin_counter_style_rules,
+    MAX_PAD, MAX_RANGES, MAX_REPRESENTATION_SYMBOLS, MAX_SYMBOL_BYTES, SymbolsStyle, SymbolsSystem,
+    System as CounterSystem, builtin_names as builtin_counter_style_names,
+    builtin_rules as builtin_counter_style_rules,
 };
 pub use emphasis::{
     EmphasisShape, MAX_EMPHASIS_MARK_CHARS, TextEmphasisPosition, TextEmphasisStyle,
@@ -165,7 +167,12 @@ pub use properties::{
     Declaration, MAX_BOX_SHADOWS, MAX_CONTAINER_NAMES, MAX_CONTENT_BYTES, MAX_WILL_CHANGE_FEATURES,
 };
 pub use query::{QUERY_BUDGET_BASE, QUERY_BUDGET_PER_NODE, QueryError, SelectorList};
-pub use registered::{MAX_INITIAL_TOKENS, MAX_PROPERTY_RULES, MAX_REGISTRATIONS, MAX_SYNTAX_BYTES};
+pub use registered::{
+    MAX_INITIAL_BYTES, MAX_INITIAL_TOKENS, MAX_PROPERTY_NAME_BYTES, MAX_PROPERTY_RULES,
+    MAX_REGISTERED_SOURCE_BYTES, MAX_REGISTRATIONS, MAX_SYNTAX_BYTES, PropertyRegistrations,
+    RegisteredProperty, RegistrationError, canonical_property_name, property_registrations,
+    register_property,
+};
 pub use restyle::{
     DirtyKind, DirtyRoot, MAX_RESTYLE_ROOTS, RestyleOutcome, changes_form_state,
     form_controls_torn_out, restyle, restyle_animated, restyle_animated_with_environment,
@@ -339,7 +346,28 @@ impl LengthPercentageAuto {
     pub fn anchor_size(a: AnchorSizeFunction) -> Self {
         LengthPercentageAuto::AnchorSize(Arc::new(a))
     }
+
+    /// Whether this value contains an `anchor-size()` function, directly or inside a `calc()`.
+    pub fn has_anchor_size(&self) -> bool {
+        match self {
+            LengthPercentageAuto::AnchorSize(_) => true,
+            LengthPercentageAuto::Calc(c) => c
+                .anchors
+                .iter()
+                .any(|t| matches!(t, AnchorTerm::AnchorSize(_))),
+            _ => false,
+        }
+    }
 }
+
+/// Most `anchor-size()` functions accepted in one math function in a sizing, margin or inset
+/// property (CSS Anchor Positioning 1 §5.1). A value with more is invalid.
+pub const MAX_CALC_ANCHORS: usize = 8;
+
+/// Most nested anchor functions (`anchor()` or `anchor-size()` used as another anchor
+/// function's fallback, directly or in a math function) along one value; a deeper value is
+/// invalid. Bounds parsing and layout recursion on hostile input.
+pub const MAX_ANCHOR_DEPTH: usize = 8;
 
 /// The side of an anchor box that `anchor()` measures (CSS Anchor Positioning 1 §3.1).
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -396,12 +424,40 @@ pub enum AnchorSize {
 /// (`None` when omitted: the positioned box's default anchor element from `position-anchor`),
 /// the size keyword (`None` when omitted: the physical axis of the property it is used in),
 /// and the fallback value (a `<length-percentage>`, resolved against the containing block
-/// when the anchor is not acceptable).
+/// when the anchor is not acceptable). A fallback may itself be or contain nested anchor
+/// functions.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnchorSizeFunction {
     pub name: Option<Arc<str>>,
     pub size: Option<AnchorSize>,
     pub fallback: Option<LengthPercentageAuto>,
+}
+
+impl AnchorSizeFunction {
+    /// The fallback as `(px, percent)` against `base` (a percentage stays a percentage when
+    /// `base` is unknown; a non-linear `calc()` fallback is evaluated when `base` is known).
+    pub fn fallback_term(fallback: Option<&LengthPercentageAuto>, base: Option<f32>) -> (f32, f32) {
+        fallback_term(fallback, base)
+    }
+}
+
+/// One anchor function in a computed math expression's anchor table (CSS Anchor Positioning 1
+/// §3.1, §5.1): `anchor()` or `anchor-size()`. Layout replaces each term's coefficient with
+/// the resolved length of the function or its fallback.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AnchorTerm {
+    Anchor(AnchorFunction),
+    AnchorSize(AnchorSizeFunction),
+}
+
+impl AnchorTerm {
+    /// The function's fallback value, if given.
+    pub fn fallback(&self) -> Option<&LengthPercentageAuto> {
+        match self {
+            AnchorTerm::Anchor(a) => a.fallback.as_ref(),
+            AnchorTerm::AnchorSize(a) => a.fallback.as_ref(),
+        }
+    }
 }
 
 /// An intrinsic sizing keyword on `width`, `min-width` or `max-width` (CSS Box Sizing 3 §2.1,
@@ -527,12 +583,48 @@ impl SizeKeywords {
     }
 }
 
+/// One anchor-function fallback as `(px, percent)`: a percentage stays a percentage when
+/// `base` is unknown, and a non-linear `calc()` fallback is evaluated when `base` is known.
+/// A fallback that is or contains another anchor function uses that function's own fallback
+/// recursively (layout resolves the inner function against its anchor first when it can).
+fn fallback_term(f: Option<&LengthPercentageAuto>, base: Option<f32>) -> (f32, f32) {
+    match f {
+        Some(LengthPercentageAuto::Px(p)) => (*p, 0.0),
+        Some(LengthPercentageAuto::Percent(p)) => match base {
+            Some(b) => (p / 100.0 * b, 0.0),
+            None => (0.0, *p),
+        },
+        Some(LengthPercentageAuto::Calc(c)) if c.has_anchors() => {
+            let terms: Vec<(f32, f32)> = c
+                .anchors
+                .iter()
+                .map(|t| fallback_term(t.fallback(), base))
+                .collect();
+            let resolved = c.with_anchor_terms(&terms);
+            fallback_term(Some(&resolved), base)
+        }
+        Some(LengthPercentageAuto::Calc(c)) => match base {
+            Some(b) => (c.resolve(b), 0.0),
+            None if c.is_linear() => (c.value.px, c.value.percent),
+            None => (c.resolve(0.0), 0.0),
+        },
+        Some(LengthPercentageAuto::Anchor(a)) => fallback_term(a.fallback.as_ref(), base),
+        Some(LengthPercentageAuto::AnchorSize(a)) => fallback_term(a.fallback.as_ref(), base),
+        Some(LengthPercentageAuto::Auto) | None => (0.0, 0.0),
+    }
+}
+
 /// `px + percent% of the basis`, the computed form of a `calc()` without a function.
+/// `anchor[i]` is the coefficient of `Calc::anchors[i]`, an `anchor-size()` function that
+/// layout resolves before the value is used; [`Linear::at`] ignores those terms (they are
+/// substituted by [`Calc::with_anchor_terms`] first).
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub struct Linear {
     pub px: f32,
     /// In percent: `50.0` is 50%.
     pub percent: f32,
+    /// Coefficients of the anchor functions in `Calc::anchors`, by same index.
+    pub anchor: [f32; MAX_CALC_ANCHORS],
 }
 
 impl Linear {
@@ -544,6 +636,33 @@ impl Linear {
         } else {
             self.px + self.percent / 100.0 * base
         }
+    }
+
+    /// This linear combination with each `anchor[i]` replaced by `terms[i] = (px, percent)`.
+    fn with_anchor_terms(&self, terms: &[(f32, f32)]) -> Linear {
+        let mut out = Linear {
+            anchor: [0.0; MAX_CALC_ANCHORS],
+            ..*self
+        };
+        for (i, k) in self.anchor.iter().enumerate() {
+            if *k == 0.0 {
+                continue;
+            }
+            let (px, percent) = terms.get(i).copied().unwrap_or((0.0, 0.0));
+            out.px = clamp_f32(out.px as f64 + f64::from(*k) * f64::from(px));
+            out.percent = clamp_f32(out.percent as f64 + f64::from(*k) * f64::from(percent));
+        }
+        out
+    }
+}
+
+/// A coefficient as `f32`, finite and within ±[`cascade::MAX_LENGTH`].
+fn clamp_f32(v: f64) -> f32 {
+    let m = f64::from(cascade::MAX_LENGTH);
+    if !v.is_finite() {
+        0.0
+    } else {
+        v.clamp(-m, m) as f32
     }
 }
 
@@ -566,6 +685,9 @@ pub struct Calc {
     /// A term `k * op(args...)` added to `value` before the bounds apply: what the bounds cannot
     /// express, such as `max(1em, min(50%, 420px))`.
     pub term: Option<Box<Term>>,
+    /// The anchor functions referenced by the coefficients in each [`Linear`]'s `anchor`
+    /// array (CSS Anchor Positioning 1 §3.1, §5.1). Empty for a calc without them.
+    pub anchors: Vec<AnchorTerm>,
 }
 
 /// The operation of a [`Term`].
@@ -693,13 +815,83 @@ impl Nl {
 }
 
 impl Calc {
-    /// Only `value`: no bounds and no other terms.
+    /// Only `value`: no bounds, no other terms and no anchors.
     pub fn is_linear(&self) -> bool {
         self.lo == [None, None]
             && self.hi == [None, None]
             && self.nl.is_none()
             && self.hypot.is_none()
             && self.term.is_none()
+            && self.anchors.is_empty()
+    }
+
+    /// Whether this value has any anchor-function term left for layout to resolve.
+    pub fn has_anchors(&self) -> bool {
+        !self.anchors.is_empty()
+    }
+
+    /// Replaces each anchor term `i` with `terms[i] = (px, percent)` and returns a value
+    /// without anchors. A missing term is `0`.
+    pub fn with_anchor_terms(&self, terms: &[(f32, f32)]) -> LengthPercentageAuto {
+        let c = self.with_anchor_terms_calc(terms);
+        if c.lo == [None, None]
+            && c.hi == [None, None]
+            && c.nl.is_none()
+            && c.hypot.is_none()
+            && c.term.is_none()
+        {
+            if c.value.percent == 0.0 {
+                return LengthPercentageAuto::Px(c.value.px);
+            }
+            if c.value.px == 0.0 {
+                return LengthPercentageAuto::Percent(c.value.percent);
+            }
+        }
+        LengthPercentageAuto::calc(c)
+    }
+
+    fn with_anchor_terms_calc(&self, terms: &[(f32, f32)]) -> Calc {
+        let sub = |l: &Linear| l.with_anchor_terms(terms);
+        Calc {
+            value: sub(&self.value),
+            lo: self.lo.map(|l| l.map(|l| sub(&l))),
+            hi: self.hi.map(|l| l.map(|l| sub(&l))),
+            nl: self.nl.map(|n| Nl {
+                op: n.op,
+                k: n.k,
+                a: sub(&n.a),
+                b: sub(&n.b),
+            }),
+            hypot: self.hypot.as_ref().map(|h| {
+                Box::new(Hypot {
+                    k: h.k,
+                    args: h.args.iter().map(sub).collect(),
+                })
+            }),
+            term: self.term.as_ref().map(|t| {
+                Box::new(Term {
+                    op: t.op,
+                    k: t.k,
+                    args: t
+                        .args
+                        .iter()
+                        .map(|a| a.with_anchor_terms_calc(terms))
+                        .collect(),
+                })
+            }),
+            anchors: Vec::new(),
+        }
+    }
+
+    /// Replaces each anchor term by its own fallback (or `0` without one), against `base`
+    /// for a percentage fallback when the basis is known.
+    pub fn resolve_with_fallbacks(&self, base: Option<f32>) -> LengthPercentageAuto {
+        let terms: Vec<(f32, f32)> = self
+            .anchors
+            .iter()
+            .map(|a| fallback_term(a.fallback(), base))
+            .collect();
+        self.with_anchor_terms(&terms)
     }
 
     /// The value in px for a percentage basis of `base` px, clamped to `±1e7`; never NaN.
@@ -917,6 +1109,9 @@ pub enum TrackBreadth {
     FitContent(LengthPercentage),
     /// A length or percentage (a percentage of an indefinite size behaves as `auto`).
     Length(LengthPercentage),
+    /// A `calc-size()` breadth (CSS Box Sizing 4 §7): a keyword basis stays here and the grid
+    /// track sizing algorithm applies its calculation to the basis size.
+    CalcSize(std::sync::Arc<CalcSize>),
     /// A flexible `<flex>` factor (`fr`), finite and >= 0; only valid as a maximum.
     Fr(f32),
     MinContent,
@@ -1448,6 +1643,11 @@ pub struct ScrollState {
     /// Axes on which the container is a user-scrollable scroll container:
     /// [`ScrollState::AXIS_X`] / `AXIS_Y`.
     pub scroll_axes: u8,
+    /// Physical direction of the container's most recent relative scroll: the edge bits
+    /// `EDGE_TOP` (upwards), `EDGE_RIGHT`, `EDGE_BOTTOM` (downwards), `EDGE_LEFT`.
+    /// [`ScrollState::SCROLLED_NONE`] when it is a scroll container that has not had a relative
+    /// scroll yet, and `0` when it is not a scroll container (no `scrolled` value matches).
+    pub scrolled: u8,
 }
 
 impl ScrollState {
@@ -1461,6 +1661,8 @@ impl ScrollState {
     pub const SNAPPED_Y: u8 = 2;
     pub const SNAPPED_BLOCK: u8 = 4;
     pub const SNAPPED_INLINE: u8 = 8;
+    /// Marks a scroll container that has not had a relative scroll yet (`scrolled: none`).
+    pub const SCROLLED_NONE: u8 = 16;
 }
 
 /// The content-box sizes and scroll states of the query containers, by element, as laid out by a
@@ -1469,7 +1671,7 @@ impl ScrollState {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ContainerSizes {
     sizes: lode_dom::NodeMap<(f32, f32)>,
-    scroll: lode_dom::NodeMap<ScrollState>,
+    pub(crate) scroll: lode_dom::NodeMap<ScrollState>,
 }
 
 impl ContainerSizes {
@@ -1886,9 +2088,10 @@ pub enum TextCombineUpright {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum TextAutospace {
     /// Add 1/8 em between ideographs and non-ideographic letters or digits.
-    #[default]
     Normal,
-    /// Add no automatic spacing.
+    /// Add no automatic spacing: the initial value here and in the other engines (the
+    /// specification says `normal`).
+    #[default]
     NoAutospace,
     Alpha,
     Numeric,
@@ -1899,15 +2102,26 @@ pub enum TextAutospace {
 /// `text-spacing-trim` (CSS Text 4 §6.2; inherited).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum TextSpacingTrim {
-    /// Trim between adjacent fullwidth punctuation; no opening trim at line start.
+    /// Trim between adjacent fullwidth punctuation, and trim a closing punctuation at line end
+    /// when the line would otherwise not fit (`allow-end`); no opening trim at line start.
     #[default]
     Normal,
     /// Never trim fullwidth punctuation.
     SpaceAll,
-    /// Like `Normal`, but do not trim an opening punctuation at the block's first line.
+    /// Like `Normal`, but do not trim an opening punctuation at the block's first line or on a
+    /// line after a forced break.
     SpaceFirst,
     /// Like `Normal`, and trim an opening punctuation at the start of every line.
     TrimStart,
+    /// Trim adjacent fullwidth punctuation, opening punctuation at every line start and closing
+    /// punctuation at every line end.
+    TrimBoth,
+    /// Trim every fullwidth opening, closing and middle dot punctuation wherever it appears.
+    TrimAll,
+    /// Trim adjacent fullwidth punctuation only, with full-width punctuation at line ends.
+    /// Deliberate extension: CSS Text 4 defines `punctuation` on `text-autospace` rather than
+    /// `text-spacing-trim`.
+    Punctuation,
 }
 
 /// `ruby-position` (CSS Ruby 1 §3.1; inherited). `InterCharacter` is parsed and computed but
@@ -1977,7 +2191,8 @@ impl BaselineSource {
 /// `dominant-baseline` (CSS Inline Layout 3 §4.1; inherited): the baseline type used to align
 /// the box's contents (its text and inline-level child boxes). `auto` is `alphabetic` in
 /// horizontal writing modes and in vertical writing modes with `text-orientation: sideways`, and
-/// `central` in vertical writing modes otherwise.
+/// `central` in vertical writing modes otherwise. The legacy SVG 1.1 keywords `text-before-edge`
+/// and `text-after-edge` are aliases for `text-top` and `text-bottom` and serialize canonically.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum DominantBaseline {
     #[default]
@@ -2010,7 +2225,8 @@ impl DominantBaseline {
 
 /// `alignment-baseline` (CSS Inline Layout 3 §4.2.2; not inherited): the baseline of the box
 /// that is aligned with the corresponding baseline of its parent. `baseline` uses the dominant
-/// baseline choice of the parent.
+/// baseline choice of the parent. The legacy SVG 1.1 keywords `text-before-edge` and
+/// `text-after-edge` are aliases for `text-top` and `text-bottom` and serialize canonically.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum AlignmentBaseline {
     #[default]
@@ -2785,31 +3001,50 @@ impl TextBoxTrim {
 }
 
 /// The over-edge metric of `text-box-edge`: `text` is the font's ascent (the top of the text
-/// content area), `cap` its cap height and `ex` its x-height.
+/// content area), `cap` its cap height, `ex` its x-height, and `ideographic` /
+/// `ideographic-ink` the ideographic em-box and ink edges (CSS Inline Layout 3 §3.2).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum TextBoxOver {
     #[default]
     Text,
     Cap,
     Ex,
+    Ideographic,
+    IdeographicInk,
 }
 
 /// The under-edge metric of `text-box-edge`: `text` is the font's descent (the bottom of the
-/// text content area) and `alphabetic` the alphabetic baseline.
+/// text content area), `alphabetic` the alphabetic baseline, and `ideographic` /
+/// `ideographic-ink` the ideographic em-box and ink edges (CSS Inline Layout 3 §3.2).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum TextBoxUnder {
     #[default]
     Text,
     Alphabetic,
+    Ideographic,
+    IdeographicInk,
 }
 
 /// `text-box-edge` (CSS Inline Layout 3 §6.3): the metrics the over and under edges of a
-/// trimmed line are placed at. Inherited. `auto` uses `text` for both edges (`line-fit-edge`
-/// is not supported; its initial `leading` reads as `text`).
+/// trimmed line are placed at. Inherited. `auto` uses the `line-fit-edge` of the affected
+/// line box, interpreting `leading` as `text`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum TextBoxEdge {
     #[default]
     Auto,
+    Edges {
+        over: TextBoxOver,
+        under: TextBoxUnder,
+    },
+}
+
+/// `line-fit-edge` (CSS Inline Layout 3 §5.2): the metrics used for text-box trimming by
+/// default (`text-box-edge: auto`), and the default edge for line box sizing. Inherited;
+/// `leading` uses the line-height's leading edge, read as `text` for trimming.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum LineFitEdge {
+    #[default]
+    Leading,
     Edges {
         over: TextBoxOver,
         under: TextBoxUnder,
@@ -2967,11 +3202,12 @@ impl WhiteSpace {
     }
 }
 
-/// `list-style-type` (CSS Lists 3 §3.1): `none`, a counter style by name or a string. The
-/// named variants are the predefined styles the engine knows by name (`lower-latin` is
-/// `LowerAlpha`); any other counter style (predefined ones such as `lower-greek` and the
-/// author's `@counter-style` rules) is `Named`, resolved when the marker or `counter()` is
-/// formatted (see [`CounterStyles`]; an unknown name renders as `decimal`).
+/// `list-style-type` (CSS Lists 3 §3.1): `none`, a counter style by name, a string or an
+/// anonymous `symbols()` style (CSS Counter Styles 3 §4). The named variants are the
+/// predefined styles the engine knows by name (`lower-latin` is `LowerAlpha`); any other
+/// counter style (predefined ones such as `lower-greek` and the author's `@counter-style`
+/// rules) is `Named`, resolved when the marker or `counter()` is formatted (see
+/// [`CounterStyles`]; an unknown name renders as `decimal`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListStyleType {
     None,
@@ -2988,13 +3224,15 @@ pub enum ListStyleType {
     Named(Arc<str>),
     /// A string: the marker text as is.
     Str(Arc<str>),
+    /// An anonymous `symbols()` counter style.
+    Symbols(Arc<SymbolsStyle>),
 }
 
 impl ListStyleType {
-    /// The counter style this value names (`None` for `none` and strings).
+    /// The counter style this value names (`None` for `none`, strings and `symbols()`).
     pub fn counter_style_name(&self) -> Option<&str> {
         Some(match self {
-            ListStyleType::None | ListStyleType::Str(_) => return None,
+            ListStyleType::None | ListStyleType::Str(_) | ListStyleType::Symbols(_) => return None,
             ListStyleType::Disc => "disc",
             ListStyleType::Circle => "circle",
             ListStyleType::Square => "square",
@@ -4053,6 +4291,10 @@ impl SharedStyle {
     pub fn ptr_eq(a: &Self, b: &Self) -> bool {
         Arc::ptr_eq(&a.0, &b.0)
     }
+    /// Whether nothing else shares the allocation.
+    pub fn is_only_one(&self) -> bool {
+        Arc::strong_count(&self.0) == 1
+    }
     /// Where the style is: no other one is there while this one exists.
     pub fn address(&self) -> usize {
         Arc::as_ptr(&self.0).addr()
@@ -4334,6 +4576,8 @@ pub struct ComputedStyle {
     pub text_box_trim: TextBoxTrim,
     /// `text-box-edge` (inherited).
     pub text_box_edge: TextBoxEdge,
+    /// `line-fit-edge` (inherited).
+    pub line_fit_edge: LineFitEdge,
     /// `line-clamp` / `-webkit-line-clamp` (not inherited): `None` is `none`.
     pub line_clamp: Option<u32>,
     /// `line_clamp` was set through `-webkit-line-clamp`, which works only on a `-webkit-box`.
@@ -5055,7 +5299,7 @@ impl Default for ComputedStyle {
             writing_mode: WritingMode::HorizontalTb,
             text_orientation: TextOrientation::Mixed,
             text_combine_upright: TextCombineUpright::None,
-            text_autospace: TextAutospace::Normal,
+            text_autospace: TextAutospace::NoAutospace,
             text_spacing_trim: TextSpacingTrim::Normal,
             ruby_position: RubyPosition::Over,
             ruby_align: RubyAlign::SpaceAround,
@@ -5065,6 +5309,7 @@ impl Default for ComputedStyle {
             text_wrap_style: TextWrapStyle::Auto,
             text_box_trim: TextBoxTrim::None,
             text_box_edge: TextBoxEdge::Auto,
+            line_fit_edge: LineFitEdge::Leading,
             line_clamp: None,
             line_clamp_legacy: false,
             line_clamp_auto: false,
@@ -5346,6 +5591,14 @@ impl ComputedStyle {
         match self.content.as_deref()? {
             [ContentItem::Image(url)] => Some(url),
             [ContentItem::ImageSet(set)] => set.chosen().map(|o| &o.url),
+            _ => None,
+        }
+    }
+    /// A single generated gradient image (CSS Generated Content 3 §2, CSS Images 3 §3) in
+    /// `content`, if the list is one gradient item.
+    pub fn content_gradient(&self) -> Option<&Arc<Gradient>> {
+        match self.content.as_deref()? {
+            [ContentItem::Gradient(g)] => Some(g),
             _ => None,
         }
     }
@@ -5654,6 +5907,7 @@ impl ComputedStyle {
             text_wrap_mode: parent.text_wrap_mode,
             text_wrap_style: parent.text_wrap_style,
             text_box_edge: parent.text_box_edge,
+            line_fit_edge: parent.line_fit_edge,
             visibility: parent.visibility,
             image_rendering: parent.image_rendering,
             image_orientation: parent.image_orientation,
@@ -5755,6 +6009,9 @@ pub struct StyledDocument {
     first_line_roots: lode_dom::NodeSet,
     /// `::selection` colours by element (see [`StyledDocument::selection_style`]).
     selection: lode_dom::NodeMap<SelectionStyle>,
+    /// `::target-text` highlight styles by element
+    /// (see [`StyledDocument::target_text_style`]).
+    target_text: lode_dom::NodeMap<std::sync::Arc<HighlightStyle>>,
     highlights: lode_dom::NodeMap<HighlightStyles>,
     /// The first-line styles of `::before` / `::after` boxes (see
     /// [`StyledDocument::first_line_pseudo`]).
@@ -5796,11 +6053,18 @@ pub struct StyledDocument {
     /// The styles elements with a `transition-*` style had before they were restyled, until
     /// `Transitions::after_style` takes them.
     before_change: lode_dom::NodeMap<SharedStyle>,
+    /// The before-change values of the custom properties the new transition styles snapshot
+    /// (see `TransitionStyle::before_values`), until `Transitions::after_style` takes them.
+    before_vars: lode_dom::NodeMap<transition::BeforeValues>,
     /// The same for generated boxes with a `transition-*` style.
     pseudo_before_change: HashMap<(NodeId, PseudoElement), SharedStyle, lode_dom::NodeHashing>,
     /// In a document with query containers, what the elements that an update restyled had before
     /// it: they can be restyled again in the same update, for the sizes of its layout.
-    first_styles: lode_dom::NodeMap<(Option<SharedStyle>, PseudoSet)>,
+    first_styles: lode_dom::NodeMap<(
+        Option<SharedStyle>,
+        PseudoSet,
+        Option<transition::BeforeValues>,
+    )>,
     /// The styles of the document this one replaced (a full restyle, see
     /// [`StyledDocument::keep_before_change`]), until `Transitions::after_style` takes them: the
     /// before-change styles of the elements the cascade did not note in `before_change`.
@@ -5835,6 +6099,11 @@ pub struct StyledDocument {
     /// takes them: neither they nor their descendants have a before-change style. At most
     /// `MAX_NOTED_RESTYLES`; past that, the descendants of the others use their stored styles.
     shown: lode_dom::NodeSet,
+    /// Whether the styles were computed with scripting enabled (the environment's
+    /// `scripting` media feature). Layout uses it for `<canvas>` fallback content
+    /// (HTML §4.12.5).
+    scripting: bool,
+    lineage: lineage::Lineage,
 }
 
 impl PseudoSet {
@@ -5847,16 +6116,20 @@ impl PseudoSet {
             || old.after.is_some() != new.after.is_some()
             || old.marker.is_some() != new.marker.is_some()
             || old.details_content.is_some() != new.details_content.is_some()
+            || old.file_selector_button.is_some() != new.file_selector_button.is_some()
             || old.first_letter.is_some() != new.first_letter.is_some()
         {
             return ChangeKind::BoxTree;
         }
         // The placeholder text item holds a copy of its style: a change is laid out again.
-        if old.placeholder != new.placeholder {
+        if old.placeholder != new.placeholder
+            || old.file_selector_button != new.file_selector_button
+        {
             return ChangeKind::Layout;
         }
         let mut same_selection = old.clone();
         same_selection.selection = new.selection.clone();
+        same_selection.target_text = new.target_text.clone();
         same_selection.highlights.clone_from(&new.highlights);
         let mut kind = ChangeKind::Paint;
         for (a, b) in [(&old.before, &new.before), (&old.after, &new.after)] {
@@ -5884,9 +6157,11 @@ pub(crate) struct PseudoSet {
     after: Option<SharedStyle>,
     marker: Option<SharedStyle>,
     details_content: Option<SharedStyle>,
+    file_selector_button: Option<SharedStyle>,
     backdrop: Option<SharedStyle>,
     first_letter: Option<Box<FirstLetterEntry>>,
     selection: Option<SelectionStyle>,
+    target_text: Option<std::sync::Arc<HighlightStyle>>,
     highlights: Option<HighlightStyles>,
     placeholder: Option<SharedStyle>,
 }
@@ -5898,12 +6173,30 @@ impl PseudoSet {
             && self.backdrop.is_none()
             && self.marker.is_none()
             && self.details_content.is_none()
+            && self.file_selector_button.is_none()
             && self.only_boxes()
+    }
+    /// Whether both generate the same boxes with the same styles.
+    pub(crate) fn same_boxes(&self, other: &PseudoSet) -> bool {
+        let same = |a: &Option<SharedStyle>, b: &Option<SharedStyle>| match (a, b) {
+            (None, None) => true,
+            (Some(a), Some(b)) => SharedStyle::ptr_eq(a, b),
+            _ => false,
+        };
+        same(&self.before, &other.before)
+            && same(&self.after, &other.after)
+            && same(&self.marker, &other.marker)
+            && same(&self.details_content, &other.details_content)
+            && same(&self.file_selector_button, &other.file_selector_button)
+            && same(&self.backdrop, &other.backdrop)
+            && same(&self.placeholder, &other.placeholder)
+            && self.first_letter == other.first_letter
     }
     /// Whether there are styles of boxes only, none of a part of the text.
     pub(crate) fn only_boxes(&self) -> bool {
         self.first_letter.is_none()
             && self.selection.is_none()
+            && self.target_text.is_none()
             && self.highlights.is_none()
             && self.placeholder.is_none()
     }
@@ -5914,6 +6207,7 @@ impl PseudoSet {
             PseudoElement::After => self.after.as_ref(),
             PseudoElement::Marker => self.marker.as_ref(),
             PseudoElement::DetailsContent => self.details_content.as_ref(),
+            PseudoElement::FileSelectorButton => self.file_selector_button.as_ref(),
             PseudoElement::Backdrop => self.backdrop.as_ref(),
             PseudoElement::Placeholder => self.placeholder.as_ref(),
             _ => None,
@@ -5936,6 +6230,18 @@ pub struct HighlightStyle {
 }
 
 impl StyledDocument {
+    /// Whether any computed style (of an element or a generated box) has a
+    /// `counter-reset: reversed(<name>)` entry without a starting value, whose value is
+    /// calculated at layout time (CSS Lists 3 §4.4.2).
+    pub fn has_dynamic_reversed_reset(&self) -> bool {
+        let dynamic = |s: &SharedStyle| {
+            s.counter_reset
+                .iter()
+                .any(|op| op.reversed && op.value.is_none())
+        };
+        self.styles.iter().flatten().any(|(_, s)| dynamic(s)) || self.pseudo.values().any(dynamic)
+    }
+
     pub fn highlight_style(&self, id: NodeId, name: &str) -> Option<&HighlightStyle> {
         self.highlights
             .get(&id)?
@@ -5995,11 +6301,19 @@ pub enum PseudoElement {
     /// The selected part of an element's text (CSS Pseudo-Elements 4 §3.2); only `color` and
     /// `background-color` apply (see [`StyledDocument::selection_style`]).
     Selection,
+    /// The passage a `#:~:text=` fragment names (CSS Pseudo-Elements 4 `::target-text`). The
+    /// highlight properties apply and are inherited down the tree (see
+    /// [`StyledDocument::target_text_style`]).
+    TargetText,
     /// The placeholder text of a text field or `textarea` (CSS Pseudo-Elements 4 §3.4). Only
     /// `color`, the font properties and `opacity` apply; it inherits from the control. Present
     /// whenever a rule matches a text field or `textarea` (see
     /// [`StyledDocument::placeholder_style`]).
     Placeholder,
+    /// The button of an `<input type=file>` (CSS Pseudo-Elements 4 §3.5). It inherits from the
+    /// input and all supported properties apply; the UA sheet gives it the default button look
+    /// and layout draws it as an atomic box inside the input. Present for every HTML file input.
+    FileSelectorButton,
     /// A named custom highlight. Index assigned by the stylesheet matcher.
     Highlight(u8),
     Backdrop,
@@ -6014,6 +6328,7 @@ impl StyledDocument {
             first_line: Default::default(),
             first_line_roots: Default::default(),
             selection: Default::default(),
+            target_text: Default::default(),
             highlights: Default::default(),
             first_line_pseudo: Default::default(),
             counter_styles: Arc::new(CounterStyles::default()),
@@ -6032,18 +6347,34 @@ impl StyledDocument {
             pseudo_anim_base: Default::default(),
             has_transitions: false,
             before_change: Default::default(),
+            before_vars: Default::default(),
             first_styles: Default::default(),
             pseudo_before_change: Default::default(),
             prior: Vec::new(),
             prior_pseudo: Default::default(),
             starting: Default::default(),
             pseudo_starting: Default::default(),
+            lineage: Default::default(),
             pseudo_hidden: Default::default(),
             boxless: Default::default(),
             restyled: Vec::new(),
             restyled_all: true,
             shown: Default::default(),
+            scripting: false,
         }
+    }
+
+    /// Whether the document's styles were computed with scripting enabled (HTML's
+    /// `scripting` media feature); layout lays out a `<canvas>`'s fallback children when it
+    /// is off (HTML §4.12.5).
+    pub fn scripting(&self) -> bool {
+        self.scripting
+    }
+
+    /// Marks the document as computed with scripting enabled or disabled. The cascade sets
+    /// this from [`Environment::scripting`]; callers that build styles by hand use it.
+    pub fn set_scripting(&mut self, scripting: bool) {
+        self.scripting = scripting;
     }
     /// Whether some element was computed with a non-initial `transition-*` style (a document
     /// without any skips all transition bookkeeping).
@@ -6055,6 +6386,14 @@ impl StyledDocument {
     }
     pub(crate) fn set_before_change(&mut self, el: NodeId, style: SharedStyle) {
         self.before_change.insert(el, style);
+    }
+    /// Notes the before-change custom property values of `el`'s new transition style.
+    pub(crate) fn set_before_vars(&mut self, el: NodeId, vars: transition::BeforeValues) {
+        if vars.is_empty() {
+            self.before_vars.remove(&el);
+        } else {
+            self.before_vars.insert(el, vars);
+        }
     }
     pub(crate) fn set_pseudo_before_change(
         &mut self,
@@ -6085,17 +6424,26 @@ impl StyledDocument {
         old: Option<SharedStyle>,
         pseudos: PseudoSet,
     ) {
-        self.first_styles.entry(el).or_insert((old, pseudos));
+        let vars = self.before_vars.get(&el).cloned();
+        self.first_styles.entry(el).or_insert((old, pseudos, vars));
     }
     /// After another restyle in the same update: the before-change styles are those from before
     /// the first.
     pub(crate) fn before_first_change(&mut self) {
-        for (&el, (old, pseudos)) in &self.first_styles {
+        for (&el, (old, pseudos, vars)) in &self.first_styles {
             if let Some(before) = self.before_change.get_mut(&el) {
                 match old {
                     Some(old) => before.clone_from(old),
                     None => drop(self.before_change.remove(&el)),
                 }
+            }
+            if let Some(before) = self.before_vars.get_mut(&el) {
+                match vars {
+                    Some(vars) => before.clone_from(vars),
+                    None => drop(self.before_vars.remove(&el)),
+                }
+            } else if let Some(vars) = vars {
+                self.before_vars.insert(el, vars.clone());
             }
             for which in transition::TRANSITION_PSEUDOS {
                 if let Some(before) = self.pseudo_before_change.get_mut(&(el, which)) {
@@ -6197,6 +6545,7 @@ impl StyledDocument {
     /// style, and all of them are looked at (see [`crate::Transitions::after_style`]).
     pub fn count_as_first(&mut self) {
         self.before_change.clear();
+        self.before_vars.clear();
         self.pseudo_before_change.clear();
         self.prior.clear();
         self.prior_pseudo.clear();
@@ -6206,6 +6555,25 @@ impl StyledDocument {
         self.restyled_all = true;
     }
 
+    /// Makes every element with a motion style, a record or an animation be looked at by the
+    /// next [`crate::Transitions::after_style`], keeping the before-change and shown styles
+    /// noted so far (the styles of a page built from the partial document's styles).
+    pub fn note_all_restyled(&mut self) {
+        self.restyled.clear();
+        self.restyled_all = true;
+    }
+
+    /// Forgets what an incremental restyle noted of the styles before it, which nobody has seen: a
+    /// restyle for the container sizes of the first layout of these. They then are what a full
+    /// restyle with those sizes gives.
+    pub fn forget_changes(&mut self) {
+        self.before_change.clear();
+        self.before_vars.clear();
+        self.pseudo_before_change.clear();
+        self.first_styles.clear();
+        self.shown.clear();
+    }
+
     pub(crate) fn take_before_change(&mut self) -> transition::BeforeChange {
         self.first_styles.clear();
         transition::BeforeChange::new(
@@ -6213,6 +6581,7 @@ impl StyledDocument {
                 std::mem::take(&mut self.before_change),
                 std::mem::take(&mut self.pseudo_before_change),
             ),
+            std::mem::take(&mut self.before_vars),
             (
                 std::mem::take(&mut self.prior),
                 std::mem::take(&mut self.prior_pseudo),
@@ -6230,7 +6599,9 @@ impl StyledDocument {
     /// new ones instead of them, as [`restyle`] does: what a layout kept for a style (see
     /// [`SharedStyle::address`]) then still counts where the restyle changed nothing. `old` keeps
     /// its styles. Does nothing when a rule the layout reads beside the styles may have changed.
-    pub fn share_equal(&mut self, old: &StyledDocument) {
+    ///
+    /// Tells `doc` which elements have another style than in `old`.
+    pub fn share_equal(&mut self, old: &StyledDocument, doc: &Document) {
         let more = |d: &StyledDocument| {
             !d.first_line.is_empty()
                 || !d.first_line_roots.is_empty()
@@ -6240,22 +6611,54 @@ impl StyledDocument {
         if more(self) || more(old) || self.counter_styles != old.counter_styles {
             return;
         }
-        for (new, old) in self.styles.iter_mut().zip(&old.styles) {
-            if let (Some((g, new)), Some((h, old))) = (new, old)
-                && g == h
-                && **new == **old
-            {
-                new.clone_from(old);
+        // Those that came from `old` before have told the difference.
+        let follows =
+            !self.lineage.same_chain(&old.lineage) && self.lineage.follow(&old.lineage, doc);
+        let mut other = Vec::new();
+        let len = self.styles.len().max(old.styles.len());
+        self.styles.resize(len, None);
+        let older = old.styles.iter().map(Option::as_ref);
+        let older = older.chain(std::iter::repeat(None));
+        for (i, (new, old)) in self.styles.iter_mut().zip(older).enumerate() {
+            match (new, old) {
+                (Some((g, new)), Some((h, old))) if g == h && **new == **old => new.clone_from(old),
+                (None, None) => {}
+                _ => other.extend(doc.id_at(i)),
             }
         }
         for (key, new) in &mut self.pseudo {
-            if let Some(old) = old.pseudo.get(key)
-                && **new == **old
-            {
-                new.clone_from(old);
+            match old.pseudo.get(key) {
+                Some(old) if **new == **old => new.clone_from(old),
+                _ => other.push(key.0),
+            }
+        }
+        if follows {
+            let gone = old.pseudo.keys().filter(|k| !self.pseudo.contains_key(k));
+            other.extend(gone.map(|k| k.0));
+            other.extend(self.first_letter.keys().chain(old.first_letter.keys()));
+            for el in other {
+                self.lineage.note(el);
             }
         }
     }
+
+    /// What these styles are a state of: while it is the same, an element whose style changed is
+    /// stamped in `doc` (see [`Document::changed_since`]). `None` when nothing is known.
+    pub fn lineage(&self, doc: &Document) -> Option<u64> {
+        self.lineage.tell(doc);
+        self.lineage.chain()
+    }
+
+    /// Notes that `el` generates other boxes.
+    pub(crate) fn note_other_style(&mut self, el: NodeId) {
+        self.lineage.note(el);
+    }
+
+    /// Stamps the elements in `doc` that have another style since the last call.
+    pub(crate) fn tell_changes(&self, doc: &Document) {
+        self.lineage.tell(doc);
+    }
+
     /// Keeps the styles of `old`, the document a full restyle replaces with this one, as the
     /// before-change styles of CSS transitions: a property whose value the full restyle (a
     /// sheet change, container queries, a resize) changes then transitions from its old value,
@@ -6276,6 +6679,11 @@ impl StyledDocument {
             kept.entry(el).or_insert(style);
         }
         self.before_change = kept;
+        let mut kept_vars = std::mem::take(&mut old.before_vars);
+        for (el, vars) in self.before_vars.drain() {
+            kept_vars.entry(el).or_insert(vars);
+        }
+        self.before_vars = kept_vars;
         let mut kept = std::mem::take(&mut old.pseudo_before_change);
         for (key, style) in self.pseudo_before_change.drain() {
             kept.entry(key).or_insert(style);
@@ -6386,6 +6794,15 @@ impl StyledDocument {
     pub(crate) fn set_selection(&mut self, id: NodeId, style: SelectionStyle) {
         self.selection.insert(id, style);
     }
+    pub(crate) fn set_target_text(&mut self, id: NodeId, style: std::sync::Arc<HighlightStyle>) {
+        self.target_text.insert(id, style);
+    }
+    /// The style of the `::target-text` rules that match the element `id` itself (not
+    /// inherited: the highlight pseudo-element inherits from its parent's). `None` when no rule
+    /// matched.
+    pub fn target_text_style(&self, id: NodeId) -> Option<&HighlightStyle> {
+        self.target_text.get(&id).map(|s| s.as_ref())
+    }
     /// The colours the `::selection` rules that match the element `id` itself declare (not
     /// inherited: the caller walks up the ancestors, as the highlight pseudo-element inherits
     /// from its parent's). `None` when no rule matched.
@@ -6398,8 +6815,14 @@ impl StyledDocument {
     pub fn placeholder_style(&self, id: NodeId) -> Option<&ComputedStyle> {
         self.pseudo(id, PseudoElement::Placeholder)
     }
+    /// The style of the `::file-selector-button` button of the file input `id`
+    /// ([`PseudoElement::FileSelectorButton`]); `None` for any other element.
+    pub fn file_selector_button_style(&self, id: NodeId) -> Option<&ComputedStyle> {
+        self.pseudo(id, PseudoElement::FileSelectorButton)
+    }
     pub(crate) fn set_counter_styles(&mut self, styles: CounterStyles) {
         self.counter_styles = Arc::new(styles);
+        self.lineage.restart();
     }
     pub(crate) fn set_first_letter(
         &mut self,
@@ -6408,6 +6831,7 @@ impl StyledDocument {
         in_first_line: Option<ComputedStyle>,
         declared: Vec<Prop>,
     ) {
+        self.lineage.note(id);
         self.first_letter.insert(
             id,
             Box::new(FirstLetterEntry {
@@ -6421,6 +6845,7 @@ impl StyledDocument {
         if root {
             self.first_line_roots.insert(id);
         }
+        self.lineage.note(id);
         self.first_line.insert(id, style);
     }
     pub(crate) fn set_first_line_pseudo(
@@ -6429,6 +6854,7 @@ impl StyledDocument {
         which: PseudoElement,
         style: ComputedStyle,
     ) {
+        self.lineage.note(id);
         self.first_line_pseudo.insert((id, which), style);
     }
     /// Whether a `::first-line` rule matched the block container `id` and its first-line style
@@ -6709,6 +7135,7 @@ impl StyledDocument {
         .any(|item| matches!(item, ContentItem::Attr(n) if n.eq_ignore_ascii_case(name)))
     }
     pub fn set_pseudo(&mut self, id: NodeId, which: PseudoElement, style: ComputedStyle) {
+        self.lineage.note(id);
         self.pseudo.insert((id, which), SharedStyle::new(style));
     }
     /// Stores `style` for `which` on `id`, keeping the allocation of `prev` (the style it had
@@ -6722,7 +7149,10 @@ impl StyledDocument {
     ) {
         let style = match prev {
             Some(p) if **p == style => p.clone(),
-            _ => SharedStyle::new(style),
+            _ => {
+                self.lineage.note(id);
+                SharedStyle::new(style)
+            }
         };
         self.pseudo.insert((id, which), style);
     }
@@ -6748,6 +7178,7 @@ impl StyledDocument {
         if id.index() >= self.styles.len() {
             self.styles.resize(id.index() + 1, None);
         }
+        self.lineage.note(id);
         match self.styles[id.index()].replace((id.generation(), style)) {
             Some((g, old)) if g == id.generation() => Some(old),
             _ => None,
@@ -6922,6 +7353,7 @@ impl StyledDocument {
             }
             self.try_styles.resize(i + 1, None);
         }
+        self.lineage.note(id);
         match styles {
             Some(s) => {
                 self.try_styles[i] = Some((id.generation(), s));
@@ -6976,6 +7408,7 @@ impl StyledDocument {
         self.anim_base.retain(|id, _| live(id));
         self.pseudo_anim_base.retain(|(id, _), _| live(id));
         self.before_change.retain(|id, _| live(id));
+        self.before_vars.retain(|id, _| live(id));
         self.first_styles.clear();
         self.pseudo_before_change.retain(|(id, _), _| live(id));
         self.prior_pseudo.retain(|(id, _), _| live(id));
@@ -6990,6 +7423,7 @@ impl StyledDocument {
         self.font_units.retain(live);
         self.sampled.retain(live);
         self.selection.retain(|id, _| live(id));
+        self.target_text.retain(|id, _| live(id));
         self.highlights.retain(|id, _| live(id));
         self.first_line_pseudo.retain(|(id, _), _| live(id));
         let stale = |i: usize, g: u32| doc.id_at(i).is_none_or(|id| id.generation() != g);
@@ -7033,6 +7467,8 @@ impl StyledDocument {
 
     pub(crate) fn set_inc(&mut self, inc: cascade::IncState) {
         self.inc = Some(inc);
+        // The first styles of the document, for which every element was noted.
+        self.lineage.restart();
     }
 
     pub(crate) fn inc(&self) -> Option<&cascade::IncState> {
@@ -7064,9 +7500,11 @@ impl StyledDocument {
             after: take(&mut self.pseudo, &(i, PseudoElement::After)),
             marker: take(&mut self.pseudo, &(i, PseudoElement::Marker)),
             details_content: take(&mut self.pseudo, &(i, PseudoElement::DetailsContent)),
+            file_selector_button: take(&mut self.pseudo, &(i, PseudoElement::FileSelectorButton)),
             backdrop: take(&mut self.pseudo, &(i, PseudoElement::Backdrop)),
             first_letter: take(&mut self.first_letter, &i),
             selection: take(&mut self.selection, &i),
+            target_text: take(&mut self.target_text, &i),
             highlights: take(&mut self.highlights, &i),
             placeholder: take(&mut self.pseudo, &(i, PseudoElement::Placeholder)),
         }
@@ -7083,9 +7521,14 @@ impl StyledDocument {
                 .pseudo
                 .get(&(i, PseudoElement::DetailsContent))
                 .cloned(),
+            file_selector_button: self
+                .pseudo
+                .get(&(i, PseudoElement::FileSelectorButton))
+                .cloned(),
             backdrop: self.pseudo.get(&(i, PseudoElement::Backdrop)).cloned(),
             first_letter: self.first_letter.get(&i).cloned(),
             selection: self.selection.get(&i).cloned(),
+            target_text: self.target_text.get(&i).cloned(),
             highlights: self.highlights.get(&i).cloned(),
             placeholder: self.pseudo.get(&(i, PseudoElement::Placeholder)).cloned(),
         }
@@ -7161,6 +7604,11 @@ impl Stylesheet {
     /// Whether the two have the same (shared) content, wherever they are.
     pub(crate) fn same_content(&self, other: &Stylesheet) -> bool {
         std::sync::Arc::ptr_eq(&self.content, &other.content)
+    }
+    /// The names of the valid `@property` rules in this sheet, in source order (including rules
+    /// in `@media` blocks): what `CSS.registerProperty()` treats as already registered.
+    pub fn property_names(&self) -> impl Iterator<Item = &str> + '_ {
+        self.properties.iter().map(|p| &*p.name)
     }
 }
 

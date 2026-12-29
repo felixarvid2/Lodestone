@@ -40,6 +40,8 @@ struct Source {
     last_id: String,
     retry_ms: u64,
     backoff_ms: u64,
+    /// Its worker has no room for its events.
+    held: bool,
 }
 
 impl Source {
@@ -68,6 +70,9 @@ impl Source {
     }
 
     fn next(&mut self, now: Instant) -> Option<SourceEvent> {
+        if self.held {
+            return None;
+        }
         let item = match &self.state {
             State::Waiting(_) => return None,
             State::Closed => return Some(SourceEvent::Closed),
@@ -105,10 +110,17 @@ impl Sources {
 
     pub fn has_ready(&self) -> bool {
         self.0.iter().any(|s| match &s.state {
+            _ if s.held => false,
             State::Reading(reader) => reader.ready(),
             State::Waiting(_) => false,
             State::Closed => true,
         })
+    }
+
+    pub fn hold(&mut self, id: u64, on: bool) {
+        for source in self.0.iter_mut().filter(|s| s.id == id) {
+            source.held = on;
+        }
     }
 
     pub fn close(&mut self, id: u64) {
@@ -143,6 +155,7 @@ impl ScriptFetch {
             last_id: String::new(),
             retry_ms: DEFAULT_RETRY_MS,
             backoff_ms: 0,
+            held: false,
         };
         self.connect(doc, &mut source);
         self.sources.borrow_mut().0.push_back(source);

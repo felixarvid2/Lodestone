@@ -129,6 +129,8 @@ mod shadow;
 mod sheet_base_url;
 #[path = "sibling_functions.rs"]
 mod sibling_functions;
+#[path = "specified_values.rs"]
+mod specified_values;
 #[path = "svg.rs"]
 mod svg;
 #[path = "target.rs"]
@@ -145,6 +147,8 @@ mod text_spacing;
 mod text_stroke;
 #[path = "text_wrap.rs"]
 mod text_wrap;
+#[path = "typed_om.rs"]
+mod typed_om;
 #[path = "viewport_units.rs"]
 mod viewport_units;
 #[path = "writing_mode.rs"]

@@ -322,9 +322,9 @@ fn select_shows_the_selected_option_or_the_first() {
         }
     };
     let b = layout_control("select", &[], |_| {}, opts(None));
-    assert_eq!(line_texts(&b), ["One"]);
+    assert_eq!(all_line_texts(&b), ["One"]);
     let b = layout_control("select", &[], |_| {}, opts(Some(2)));
-    assert_eq!(line_texts(&b), ["Three"]);
+    assert_eq!(all_line_texts(&b), ["Three"]);
     assert_eq!(b.dimensions.content.width, 40.0);
     assert!(matches!(
         b.replaced.and_then(|r| r.control),
@@ -387,8 +387,8 @@ fn list_box_highlights_selected_option_rows() {
     assert_eq!(all_option_selected(&b), [true, true]);
     // A drop-down still shows only the last selected option's label, not a row.
     let b = layout_control("select", &[], |_| {}, two);
-    assert_eq!(line_texts(&b), ["Two"]);
-    assert!(!b.lines[0].fragments[0].option_selected);
+    assert_eq!(all_line_texts(&b), ["Two"]);
+    assert_eq!(all_option_selected(&b), [false]);
     // `display: none` on an option or its optgroup hides its row.
     let b = layout_control("select", &[("size", "3")], list_style, |d, n| {
         for (label, hidden) in [("One", false), ("Two", true), ("Three", false)] {
@@ -482,6 +482,99 @@ fn list_box_option_and_group_styles_shape_the_rows() {
     assert_eq!(i_origin.y - g_origin.y, 0.0);
     let f = &ib.lines[0].fragments[0];
     assert_eq!(f.color, Color::rgb(0, 255, 0));
+}
+
+#[test]
+fn list_box_optgroup_labels_are_rows_above_their_options() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, Some(400.0));
+    let mut select_style = ib();
+    select_style.white_space_collapse = lode_css::WhiteSpaceCollapse::Preserve;
+    select_style.overflow_y = Overflow::Auto;
+    select_style.height = LPA::Px(20.0);
+    let select = control(&mut d, p, "select", &[("size", "3")], select_style);
+    let mut group_style = ComputedStyle {
+        display: Display::Block,
+        ..ComputedStyle::default()
+    };
+    group_style.color = Color::rgb(200, 0, 0);
+    group_style.font_size = 14.0;
+    group_style.line_height = LineHeight::Px(10.0);
+    group_style.padding = Edges {
+        top: LP::Px(1.0),
+        right: LP::Px(2.0),
+        bottom: LP::Px(1.0),
+        left: LP::Px(2.0),
+    };
+    let group = control(
+        &mut d,
+        select,
+        "optgroup",
+        &[("label", "Group  label")],
+        group_style,
+    );
+    let mut option_style = ComputedStyle {
+        display: Display::Block,
+        ..ComputedStyle::default()
+    };
+    option_style.line_height = LineHeight::Px(10.0);
+    let o1 = control(&mut d, group, "option", &[], option_style.clone());
+    d.text(o1, "One");
+    let o2 = control(&mut d, group, "option", &[], option_style);
+    d.text(o2, "Two");
+    let t = d.layout();
+    let sb = get_any(&t, select);
+    // The group's label is a row of its own, above the group's options.
+    assert_eq!(all_line_texts(sb), ["Group label", "One", "Two"]);
+    let gb = get_any(&t, group);
+    assert_eq!(gb.children.len(), 3);
+    let label = &gb.children[0];
+    assert_eq!(label.node, None);
+    let f = &label.lines[0].fragments[0];
+    assert_eq!(f.text.as_ref(), "Group label");
+    assert!(!f.option_selected);
+    // The label row inherits the optgroup's computed text properties.
+    assert_eq!(f.color, Color::rgb(200, 0, 0));
+    assert_eq!(f.font_size, 14.0);
+    // The group's padding wraps both its label and its options once (not once per row).
+    let g_origin = crate::content_origin(gb, crate::Point::default());
+    let l_origin = crate::content_origin(label, crate::Point::default());
+    assert_eq!(l_origin.x - g_origin.x, 0.0);
+    assert_eq!(l_origin.y - g_origin.y, 0.0);
+    let ob = get_any(&t, o1);
+    let o_origin = crate::content_origin(ob, crate::Point::default());
+    assert_eq!(o_origin.y - l_origin.y, 10.0);
+    // The label and its rows are in the select's scroll extent past its 20px height.
+    let containers = crate::scroll_containers(&t);
+    let c = containers
+        .iter()
+        .find(|c| c.node == select)
+        .expect("the list box is a scroll container");
+    assert_eq!(c.port.height, 20.0);
+    assert!(c.area.height >= 32.0, "scroll extent {}", c.area.height);
+    // A hidden group shows neither its label nor its options.
+    let hidden = ComputedStyle {
+        display: Display::None,
+        ..ComputedStyle::default()
+    };
+    let g2 = control(&mut d, select, "optgroup", &[("label", "Hidden")], hidden);
+    let o3 = control(
+        &mut d,
+        g2,
+        "option",
+        &[],
+        ComputedStyle {
+            display: Display::Block,
+            ..ComputedStyle::default()
+        },
+    );
+    d.text(o3, "Three");
+    let t = d.layout();
+    assert_eq!(
+        all_line_texts(get_any(&t, select)),
+        ["Group label", "One", "Two"]
+    );
 }
 
 #[test]
@@ -601,4 +694,65 @@ fn file_input_shows_its_label_and_no_file_chosen() {
     let button = &b.lines[0].atomics[0];
     assert_eq!(line_texts(&button.layout), ["Choose File"]);
     assert!(b.replaced.is_none());
+}
+
+#[test]
+fn file_input_button_uses_its_pseudo_element_style() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, Some(400.0));
+    let n = control(
+        &mut d,
+        p,
+        "input",
+        &[("type", "file")],
+        ib_with(|s| s.width = LPA::Px(300.0)),
+    );
+    let mut b = ib();
+    b.background_color = Color::rgb(0, 0, 255);
+    b.border_width = Edges::all(3.0);
+    b.border_style = Edges::all(lode_css::BorderStyle::Solid);
+    b.border_color = Edges::all(Color::rgb(255, 0, 0));
+    b.padding = Edges::all(LP::Px(4.0));
+    b.color = Color::rgb(0, 255, 0);
+    b.font_size = 20.0;
+    d.styles
+        .set_pseudo(n, lode_css::PseudoElement::FileSelectorButton, b);
+    let t = d.layout();
+    let b = get_any(&t, n);
+    assert_eq!(line_texts(b), ["No file chosen"]);
+    let button = &b.lines[0].atomics[0].layout;
+    assert_eq!(button.style.background_color, Color::rgb(0, 0, 255));
+    assert_eq!(button.style.border_width.top, 3.0);
+    assert_eq!(button.style.border_color.top, Color::rgb(255, 0, 0));
+    assert_eq!(button.dimensions.padding.top, 4.0);
+    assert_eq!(button.dimensions.border.top, 3.0);
+    let f = &button.lines[0].fragments[0];
+    assert_eq!(line_texts(button), ["Choose File"]);
+    assert_eq!(f.color, Color::rgb(0, 255, 0));
+    assert_eq!(f.font_size, 20.0);
+    // 11 characters at half the 20px size, inside the 4px padding and 3px border.
+    assert_eq!(button.dimensions.content.width, 110.0);
+}
+
+#[test]
+fn file_input_button_display_none_hides_the_button() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, Some(400.0));
+    let n = control(
+        &mut d,
+        p,
+        "input",
+        &[("type", "file")],
+        ib_with(|s| s.width = LPA::Px(300.0)),
+    );
+    let mut b = ib();
+    b.display = Display::None;
+    d.styles
+        .set_pseudo(n, lode_css::PseudoElement::FileSelectorButton, b);
+    let t = d.layout();
+    let b = get_any(&t, n);
+    assert_eq!(line_texts(b), ["No file chosen"]);
+    assert!(b.lines[0].atomics.is_empty());
 }

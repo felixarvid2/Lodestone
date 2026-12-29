@@ -39,8 +39,12 @@ fn select_and_option_lists() {
         r#"
  m.innerHTML='<form><select name=pet><optgroup label=Pets><option id=cat>Cat</option></optgroup></select><datalist></datalist></form>';
  const f=d.forms[0],s=f.pet,l=s.options, selected=s.selectedOptions;
+ ok(s[Symbol.iterator]===Array.prototype.values&&f[Symbol.iterator]===Array.prototype.values,"iterator");
+ ok([...f][0]===s&&[...s][0]===l.cat,"indexed elements");
+ const live=s[Symbol.iterator]();
  ok(l instanceof HTMLOptionsCollection&&s[0]===l.cat&&s.namedItem("cat")===s.item(0),"option lookup");
  const o=new Option("Dog","d",true,true);s.add(o,0);
+ ok(live.next().value===o&&live.next().value===l.cat&&live.next().done,"live iteration");
  ok(o.index===0&&o.text==="Dog"&&o.label==="Dog"&&o.form===f&&o.defaultSelected,"new option");
  l.selectedIndex=1;ok(selected.length===1&&selected[0]===l.cat&&s.value==="Cat","select");
  s.multiple=true;s.size=4;l[0]=new Option("Fish");s[3]=new Option("X");
@@ -166,10 +170,10 @@ fn web37_intl_hour_cycle() {
     check(
         r###"
 for(const [hourCycle,mid,noon] of [["h11","00","00"],["h12","12","12"],["h23","00","12"],["h24","24","12"]]){
-    const f=new Intl.DateTimeFormat("en",{hour:"2-digit",hourCycle});
+    const f=new Intl.DateTimeFormat("en",{hour:"2-digit",hourCycle,timeZone:"UTC"});
     ok(f.resolvedOptions().hourCycle===hourCycle&&f.formatToParts(0)[0].value===mid&&f.formatToParts(43200000)[0].value===noon,hourCycle);
 }
-ok(new Date(0).toLocaleTimeString("en",{hourCycle:"h24",hour12:false,hour:"2-digit"})==="00","precedence");
+ok(new Date(0).toLocaleTimeString("en",{hourCycle:"h24",hour12:false,hour:"2-digit",timeZone:"UTC"})==="00","precedence");
 throws("RangeError",()=>new Intl.DateTimeFormat("en",{hourCycle:"h10"}));
 "###,
     );
@@ -278,6 +282,15 @@ let at=deep.cssRules[0];
 for(let i=1;i<16;i++)at=at.cssRules[0];
 ok(at instanceof CSSScopeRule,'16 nested scopes');
 throws('QuotaExceededError',()=>at.insertRule('@scope {}',0));
+const nsheet=new CSSStyleSheet();
+nsheet.replaceSync('.a { @scope (&.b) to (& .lim) { color: red; p { color: blue } } }');
+const nstyle=nsheet.cssRules[0], nscope=nstyle.cssRules[0];
+ok(nscope instanceof CSSScopeRule && nscope.start==='&.b' && nscope.end==='& .lim','nested in style rule');
+ok(nscope.cssRules.length===2 && nscope.cssRules[0] instanceof CSSNestedDeclarations && nscope.cssRules[1].selectorText==='& p','nested children');
+throws('SyntaxError',()=>nstyle.insertRule('@scope () {}',1));
+throws('SyntaxError',()=>nstyle.insertRule('@scope (p::before) {}',1));
+nstyle.insertRule('@scope (.c) { b {} }',1);
+ok(nstyle.cssRules.length===2 && nstyle.cssRules[1].start==='.c','insert nested scope');
 "#,
     );
 }

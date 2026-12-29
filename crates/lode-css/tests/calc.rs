@@ -744,6 +744,7 @@ fn calc_values_compare_by_value() {
         value: Linear {
             px: 10.0,
             percent: 50.0,
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -759,6 +760,7 @@ fn calc_values_compare_by_value() {
         value: Linear {
             px: 11.0,
             percent: 50.0,
+            ..Default::default()
         },
         ..Default::default()
     };

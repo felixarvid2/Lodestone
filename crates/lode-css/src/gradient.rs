@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::calc::{CalcValue, Lin, SCalc, parse_math};
 use crate::parser::skip_block;
-use crate::tokenizer::Token;
+use crate::tokenizer::{Token, tokenize};
 use crate::values::{ColorValue, Ctx, Length, finite, parse_color, parse_length};
 use crate::{
     Gradient, GradientDirection, GradientItem, GradientKind, GradientPoint, GradientPosition,
@@ -161,6 +161,173 @@ impl SpecGradient {
                 })
                 .collect(),
         }
+    }
+
+    /// Whether every length in the gradient is computationally independent (CSS Properties
+    /// and Values API 1 §2.1): absolute units or percentages only.
+    pub(crate) fn is_absolute(&self) -> bool {
+        fn axis_abs(a: &SpecAxis) -> bool {
+            a.len.is_none_or(|(l, _)| matches!(l, Length::Px(_)))
+                && a.lin.is_none_or(|l| matches!(l, Length::Px(_)))
+                && a.math
+                    .as_ref()
+                    .is_none_or(|c| crate::registered::is_absolute(c))
+        }
+        fn point_abs(p: &SpecPoint) -> bool {
+            axis_abs(&p.x) && axis_abs(&p.y)
+        }
+        fn pos_abs(p: &StopPosition) -> bool {
+            match p {
+                StopPosition::Single(SpecPos::Len(l)) => matches!(l, Length::Px(_)),
+                StopPosition::Single(SpecPos::Percent(_)) => true,
+                StopPosition::Math(a) => axis_abs(a),
+            }
+        }
+        let kind_abs = match &self.kind {
+            SpecKind::Linear(_) => true,
+            SpecKind::Radial { size, center } => {
+                let size_abs = match size {
+                    SpecSize::Extent { .. } => true,
+                    SpecSize::Circle(a) => axis_abs(a),
+                    SpecSize::Ellipse(a, b) => axis_abs(a) && axis_abs(b),
+                };
+                size_abs && point_abs(center)
+            }
+            SpecKind::Conic { center, .. } => point_abs(center),
+        };
+        kind_abs
+            && self.items.iter().all(|i| match i {
+                SpecItem::Stop { position, .. } => position.as_ref().is_none_or(pos_abs),
+                SpecItem::Hint(p) => pos_abs(p),
+            })
+    }
+
+    /// Canonical computed tokens of the gradient: lengths resolve against `ctx` (with `None`
+    /// only absolute lengths and percentages are accepted), colours serialize canonically with
+    /// `currentcolor` and deferred colours kept, and the text is the same canonical gradient
+    /// the computed-value serializer writes. `None` when a relative length has no context.
+    pub(crate) fn canonical_tokens(&self, ctx: Option<&Ctx>) -> Option<Vec<Token>> {
+        let zero = Ctx::new(0.0, 0.0, crate::Viewport::default());
+        let ctx = match ctx {
+            Some(ctx) => ctx,
+            None => {
+                if !self.is_absolute() {
+                    return None;
+                }
+                &zero
+            }
+        };
+        Some(tokenize(&self.canonical_text(ctx)))
+    }
+
+    /// The canonical computed CSS text of the gradient for `ctx`, with `currentcolor` and
+    /// deferred colours preserved as canonical tokens.
+    fn canonical_text(&self, ctx: &Ctx) -> String {
+        let pos = |p: SpecPos| match p {
+            SpecPos::Len(l) => GradientPosition::Px(finite(l.resolve(ctx))),
+            SpecPos::Percent(v) => GradientPosition::Percent(v),
+        };
+        let stop = |p: &StopPosition| match p {
+            StopPosition::Single(v) => pos(*v),
+            StopPosition::Math(a) => {
+                let (pc, px) = a.compute(ctx);
+                GradientPosition::Calc(pc, px)
+            }
+        };
+        let radius = |a: &SpecAxis| match a.compute(ctx) {
+            (0.0, px) => GradientPosition::Px(px.max(0.0)),
+            (percent, 0.0) => GradientPosition::Percent(percent),
+            (percent, px) => GradientPosition::Calc(percent, px),
+        };
+        let point = |p: &SpecPoint| {
+            let (x_percent, x_px) = p.x.compute(ctx);
+            let (y_percent, y_px) = p.y.compute(ctx);
+            GradientPoint {
+                x_percent,
+                x_px,
+                y_percent,
+                y_px,
+            }
+        };
+        let (kind_name, mut prelude) = match &self.kind {
+            SpecKind::Linear(dir) => (
+                "linear",
+                match *dir {
+                    GradientDirection::Angle(180.0) => String::new(),
+                    GradientDirection::Angle(a) => {
+                        format!("{}deg", crate::computed_value::scalar(a))
+                    }
+                    GradientDirection::Corner { right, bottom }
+                    | GradientDirection::Diagonal { right, bottom } => format!(
+                        "to {} {}",
+                        if right { "right" } else { "left" },
+                        if bottom { "bottom" } else { "top" }
+                    ),
+                },
+            ),
+            SpecKind::Radial { size, .. } => (
+                "radial",
+                crate::computed_value::images::radial(match size {
+                    SpecSize::Extent { circle, extent } => RadialSize::Extent {
+                        circle: *circle,
+                        extent: *extent,
+                    },
+                    SpecSize::Circle(r) => RadialSize::Circle(r.compute(ctx).1.max(0.0)),
+                    SpecSize::Ellipse(a, b) => RadialSize::Ellipse(radius(a), radius(b)),
+                }),
+            ),
+            SpecKind::Conic { from, .. } => (
+                "conic",
+                if *from == 0.0 {
+                    String::new()
+                } else {
+                    format!("from {}deg", crate::computed_value::scalar(*from))
+                },
+            ),
+        };
+        if let SpecKind::Conic { center, .. } | SpecKind::Radial { center, .. } = &self.kind {
+            let center = point(center);
+            if center != GradientPoint::CENTER {
+                if !prelude.is_empty() {
+                    prelude.push(' ');
+                }
+                prelude.push_str(&format!(
+                    "at {}",
+                    crate::computed_value::images::point(center)
+                ));
+            }
+        }
+        if let Some(method) = self.interpolation {
+            if !prelude.is_empty() {
+                prelude.push(' ');
+            }
+            prelude.push_str(&method.css());
+        }
+        let mut args = Vec::new();
+        if !prelude.is_empty() {
+            args.push(prelude);
+        }
+        for item in &self.items {
+            args.push(match item {
+                SpecItem::Hint(p) => crate::computed_value::images::stop(stop(p)),
+                SpecItem::Stop { color, position } => {
+                    let color_text = match color {
+                        ColorValue::Color(c) => crate::computed_value::color(*c),
+                        ColorValue::CurrentColor => "currentcolor".to_string(),
+                        ColorValue::Deferred(toks) => crate::computed_value::tokens_text(toks),
+                    };
+                    match position {
+                        Some(p) => format!(
+                            "{color_text} {}",
+                            crate::computed_value::images::stop(stop(p))
+                        ),
+                        None => color_text,
+                    }
+                }
+            });
+        }
+        let prefix = if self.repeating { "repeating-" } else { "" };
+        format!("{prefix}{kind_name}-gradient({})", args.join(", "))
     }
 }
 

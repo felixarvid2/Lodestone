@@ -1110,6 +1110,11 @@ stream and gives each branch independent bytes. Service workers remain unsupport
 `XMLHttpRequest` supports asynchronous requests with every response type (text, JSON,
 `arraybuffer`, `blob`, `document`), `responseXML` and `overrideMimeType()` through the same Fetch
 host. The text uses the charset of the final MIME type.
+`open()` rejects malformed method tokens and unparseable URLs with a `SyntaxError`
+DOMException and rejects CONNECT, TRACE and TRACK with `SecurityError`. Argument
+conversions and validation precede replacement of the current request. The optional
+username and password undergo Web IDL conversion but do not supply credentials.
+The host still enforces the same method, URL and header restrictions as Fetch.
 It dispatches `readystatechange` and `ProgressEvent` for `loadstart`, `progress`, `load`,
 `error`, `timeout`, `abort` and `loadend`. Once the final response passed its checks the
 host reports the filtered head (`HEADERS_RECEIVED`, status and headers readable) and then
@@ -1198,9 +1203,12 @@ the base host until a new authority is given. Only an initial file drive letter
 is protected from parent segments, and its vertical bar becomes a colon.
 The string API preserves ASCII domain labels beginning with `xn--` even when
 they would fail a Unicode round trip. Non-ASCII names retain IDNA validation.
-These rules also apply to URL inputs for `URLPattern`. No binding here starts a
-load. Fetch and navigation still parse and authorize the serialized input
-independently.
+These rules also apply to URL inputs for `URLPattern` and the `href` getters of
+HTML anchors and areas. Reading a link leaves the content attribute alone. In
+links, HTTP, HTTPS, FTP and file queries use the document's output encoding.
+Unencodable characters become percent-escaped numeric references. Fragments and
+the URL constructor always use UTF-8. No binding here starts a load. Fetch and
+navigation still parse and authorize the serialized input independently.
 `URLSearchParams` preserves duplicates in sequences and sorts stably by UTF-16 name.
 Record keys that coincide after USVString conversion share the first position and
 use the last value. Iterators check their receiver at creation, follow mutations
@@ -1355,8 +1363,8 @@ Script selections are not painted.
 ### Binary files
 
 `Blob` and `File` copy input bytes and return fresh output buffers. Each
-object can contain 1 MiB from up to 4096 parts. Slices count toward the
-16 MiB per-context total until collection. `FileReader` completes at a
+object can contain 16 MiB from up to 4096 parts. Slices count toward the
+64 MiB per-context total until collection. `FileReader` completes at a
 microtask checkpoint with one progress sample per successful buffered read.
 `readAsText` uses the existing TextDecoder. A UTF-8 or UTF-16 byte order mark
 wins over the explicit encoding label, then a Blob charset and finally UTF-8.
@@ -1444,14 +1452,20 @@ events run synchronously in this implementation.
 Default streams support queuing strategies, piping, transforms, tee, async
 iteration and incremental text encoding and decoding. Transforms wait for
 read demand by default. `pipeTo` accepts an abort signal and releases its
-locks on cancellation, including while awaiting the first read. `Blob.stream()` and
-`Response.body` read immutable or buffered data. Network delivery remains
+locks on cancellation, including while awaiting the first read. `Blob.stream()`
+copies up to 1 MiB per pull from immutable storage. `Blob.textStream()`
+decodes up to 64 KiB of input per pull as UTF-8 regardless of the declared
+charset. Each text stream has its own decoder. `Response.body` reads
+buffered data. Network delivery remains
 a complete, filtered Fetch response. Incremental network transport remains unsupported.
 
 ### Canvas 2D
 
 `HTMLCanvasElement` owns a transparent 300 × 150 bitmap by default. The bitmap is painted
-as replaced content. Changing either dimension resets the bitmap, drawing state, current
+as replaced content while scripting is enabled; while it is disabled the element is not
+replaced and its children are laid out as fallback content (HTML §4.12.5). Its intrinsic size
+is the `width` / `height` attribute pair parsed as non-negative integers (default 300 × 150).
+Changing either dimension resets the bitmap, drawing state, current
 path and origin-clean flag, even when setting the same dimension. `getContext("2d")`
 supports transforms, save/restore, rectangles, paths, clipping, dashed strokes, solid CSS
 colours, linear and radial gradients and global alpha. Curved arcs are tessellated.
@@ -1546,9 +1560,16 @@ painting. View::drop_external delivers only host-supplied text and file bytes.
 It requires a target in the current page that accepts dragover. Protected items
 do not expose file contents. No cross-frame drags or OS data access are implicit.
 
-Set View::set_permission_handler before loading to handle WebPermission events synchronously.
-Check the supplied origin and WebRequest and return WebDecision. The same request appears in
-the event queue. Without a handler, permission queries return denied and clipboard promises reject.
+Permission requests are answered first by EmbedderDelegate::permission_request(origin,
+WebRequest) (Allow or Deny, denied by default) before a script sees a result. AllowAll stays
+navigation-only, so headless permissions are denied. Set View::set_permission_handler before
+loading to handle WebPermission events synchronously and return WebDecision for a detailed grant:
+an Allow from the delegate reaches the handler (or grants the request when there is none), a Deny
+refuses it before the handler's answer is used, and the same request appears in the event queue
+whenever a handler is installed. A denied beforeunload permission means no prompt, so the
+document may leave. The view records the delegate's answers in View::permission_decisions() (at
+most 256 records and about 1 MiB of request data). Without a handler or an allowing delegate,
+permission queries return denied and clipboard promises reject.
 A clipboard read needs an explicit Text or ClipboardPng reply. Writes use
 WriteClipboard or WriteClipboardPng with one preferred representation. User
 activation is single-use and expires after five seconds. In a view it is kept per window in the
@@ -1626,12 +1647,17 @@ uses the existing window task pump.
 ### Compression, keys, URL patterns, XML, ARIA and Typed OM
 
 gzip, deflate and deflate-raw transform streams use flate2. The secure context gate considers
-each window ancestor. SubtleCrypto uses ring for SHA-1/256/384/512, HMAC (raw and symmetric
-JWK keys), PBKDF2, HKDF and AES-GCM. AES accepts 128- and 256-bit raw keys, 96-bit IVs, additional
-authenticated data and a 128-bit tag. Other tag lengths are rejected. Numeric key lengths
-and derived outputs use whole bytes. PBKDF2 runs synchronously under its work cap.
-The binding reads each JWK member once and checks a bounded copy of `key_ops`.
-Algorithm and usage snapshots are frozen. JWK export returns its own usage array.
+each window ancestor. SubtleCrypto has the operations and algorithms of the Web Cryptography
+Level 2 draft: SHA-1/256/384/512, HMAC, AES-CBC, AES-CTR, AES-GCM and AES-KW,
+RSASSA-PKCS1-v1_5, RSA-PSS and RSA-OAEP, ECDSA and ECDH on P-256, P-384 and P-521, Ed25519, X25519,
+HKDF and PBKDF2, with raw, SPKI, PKCS #8 and JWK keys. The algorithms of the "modern algorithms"
+proposal (ML-KEM, ML-DSA, ChaCha20-Poly1305, Argon2, `getPublicKey` and others), Ed448 and X448 are not there.
+`subtle.js` has what Web IDL and the specification say of parameters: each member of a dictionary
+is read once, in order, before the data is copied. `subtle.rs` keeps the key material and calls
+`lode-crypto` (D35), or ring for digests, HMAC, HKDF and PBKDF2. Everything runs synchronously, under
+the limits in docs/SECURITY_MODEL.md; the promises settle as if it had not.
+Algorithm and usage objects are frozen. JWK export returns its own usage array.
+A structured clone carries the native handle and what describes it (`navigation/clone.js`).
 
 URLPattern supports URL and dictionary inputs, Unicode identifier names, optional
 and repeated parts, IPv6 patterns and opaque paths. Parsing distinguishes separators

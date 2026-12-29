@@ -214,6 +214,44 @@ fn align_position(align: SnapAlign, area: Rect, region: Rect, horizontal: bool, 
     }
 }
 
+/// Brings the areas of `scrollers` up to date, and `offsets` with them, where all that changed in
+/// `layout` is how the boxes at `boxes` are painted: a transform there moves what a container
+/// scrolls to. Returns false when more than that depends on it, as with `more`.
+pub(crate) fn refresh_moved(
+    layout: &LayoutTree,
+    boxes: &[lode_layout::BoxPath],
+    scrollers: &mut NodeMap<ScrollContainer>,
+    offsets: &mut NodeMap<(f32, f32)>,
+    (snaps, author, more): (&SnapData, &[lode_css::Stylesheet], bool),
+) -> bool {
+    let transformed = |path: &&lode_layout::BoxPath| {
+        let last = path.boxes(layout).last();
+        last.is_some_and(|b| b.style.has_transform())
+    };
+    let moved: Vec<_> = boxes.iter().filter(transformed).collect();
+    if scrollers.is_empty() || moved.is_empty() {
+        return true;
+    }
+    if more || !snaps.groups.is_empty() || author.iter().any(|s| s.has_scroll_state_queries()) {
+        return false;
+    }
+    for c in lode_layout::scroll_containers_around(layout, &moved) {
+        if let Some(off) = offsets.get_mut(&c.node) {
+            *off = c.clamp(*off);
+            if *off == (0.0, 0.0) {
+                offsets.remove(&c.node);
+            }
+        }
+        scrollers.insert(c.node, c);
+    }
+    if cfg!(debug_assertions) {
+        let all = lode_layout::scroll_containers(layout).into_iter();
+        let all: NodeMap<_> = all.map(|c| (c.node, c)).collect();
+        assert!(all == *scrollers, "a container scrolls elsewhere");
+    }
+    true
+}
+
 /// Snap positions of every snap container (and of the viewport) from the unscrolled
 /// `layout` and the computed `styles`. `viewport` is the viewport's CSS size; `viewport_x`
 /// says whether the viewport scrolls horizontally (both pages and frames can).
@@ -242,8 +280,8 @@ pub(crate) fn build_snaps(
                         x: Vec::new(),
                         y: Vec::new(),
                         region: inset_region(&s.scroll_padding, w, h),
-                        max_x: finite_nonneg(layout.document_width - w),
-                        max_y: finite_nonneg(layout.document_height - h),
+                        max_x: lode_layout::scroll_range(layout.document_width, w),
+                        max_y: lode_layout::scroll_range(layout.document_height, h),
                         rtl: s.direction == Direction::Rtl,
                         vertical: s.writing_mode.is_vertical(),
                     },
@@ -1137,7 +1175,7 @@ impl Page {
     }
 
     pub(crate) fn max_scroll_x(&self) -> f32 {
-        finite_nonneg(self.layout.document_width - self.layout.viewport.width)
+        lode_layout::scroll_range(self.layout.document_width, self.layout.viewport.width)
     }
 
     /// Refresh containers, sticky state and snap positions, then clamp surviving offsets.
@@ -1156,6 +1194,9 @@ impl Page {
             }
             None => false,
         });
+        let root = self.document.document_element();
+        self.scroll_dirs
+            .retain(|n, _| Some(*n) == root || scrollers.contains_key(n));
         self.snaps = build_snaps(
             &self.styles,
             &self.document,
@@ -1172,6 +1213,7 @@ impl Page {
                 scroll_y,
                 offsets: Some(&self.offsets),
                 snaps: Some(&self.snaps),
+                dirs: Some(&self.scroll_dirs),
             };
             let current = crate::container_sizes(&self.document, &self.styles, &self.layout, view);
             if self
@@ -1195,8 +1237,8 @@ impl Page {
         if !self.transitions.has_scroll_timelines() {
             return false;
         }
-        let max_x = (self.layout.document_width - viewport.width).max(0.0);
-        let max_y = (self.layout.document_height - viewport.height).max(0.0);
+        let max_x = lode_layout::scroll_range(self.layout.document_width, viewport.width);
+        let max_y = lode_layout::scroll_range(self.layout.document_height, viewport.height);
         let mut timelines = Vec::with_capacity(self.scrollers.len() + 1);
         timelines.push(lode_css::ScrollTimelineState {
             node: None,
@@ -1324,6 +1366,21 @@ impl Page {
         Some(to)
     }
 
+    /// [`Page::set_offset`] for a relative scroll (a wheel, key or scrollbar move): records its
+    /// physical direction for `scroll-state(scrolled)` queries when the offset moved.
+    pub(crate) fn set_offset_relative(
+        &mut self,
+        node: NodeId,
+        to: (f32, f32),
+    ) -> Option<(f32, f32)> {
+        let before = self.offset(node);
+        let now = self.set_offset(node, to)?;
+        if now != before {
+            note_relative_scroll(&mut self.scroll_dirs, Some(node), before, now);
+        }
+        Some(now)
+    }
+
     /// The scroll containers among the ancestors-or-self of `node` (`strict`: ancestors only),
     /// innermost first.
     pub(crate) fn container_chain(&self, node: NodeId, strict: bool) -> Vec<NodeId> {
@@ -1401,6 +1458,24 @@ pub(crate) fn paint_spaces(tree: &LayoutTree, nodes: &NodeSet) -> NodeMap<Option
     out
 }
 
+/// Whether the box of one of `nodes` is in (or is) a box at `paths` in `tree`.
+pub(crate) fn holds_any<'a>(
+    tree: &LayoutTree,
+    paths: impl Iterator<Item = &'a lode_layout::BoxPath>,
+    nodes: &NodeMap<Option<PaintSpace>>,
+) -> bool {
+    let mut stack: Vec<_> = paths.filter_map(|p| p.boxes(tree).last()).collect();
+    while let Some(b) = stack.pop() {
+        if b.node.is_some_and(|n| nodes.contains_key(&n)) {
+            return true;
+        }
+        let atomics = b.lines.iter().flat_map(|l| &l.atomics);
+        stack.extend(atomics.map(|a| &a.layout));
+        stack.extend(b.children.iter());
+    }
+    false
+}
+
 /// Whether `node` is painted in the viewport's coordinates: it or an ancestor is a fixed box
 /// that no transformed (or otherwise containing) ancestor holds.
 pub(crate) fn pinned(doc: &lode_dom::Document, styles: &StyledDocument, node: NodeId) -> bool {
@@ -1429,6 +1504,22 @@ pub(crate) fn pinned_item(item: lode_paint::DisplayItem) -> [lode_paint::Display
 
 pub(crate) fn moves(off: f32, max: f32, delta: f32) -> bool {
     (delta > 0.0 && off < max) || (delta < 0.0 && off > 0.0)
+}
+
+/// Records the physical direction of a relative scroll from `before` to `after` under `key`
+/// for `scroll-state(scrolled)` queries. Absent when nothing moved.
+pub(crate) fn note_relative_scroll(
+    dirs: &mut NodeMap<u8>,
+    key: Option<NodeId>,
+    before: (f32, f32),
+    after: (f32, f32),
+) {
+    if let Some(key) = key {
+        let d = lode_layout::scrolled_direction(before, after);
+        if d != 0 {
+            dirs.insert(key, d);
+        }
+    }
 }
 
 /// The `overscroll-behavior-x` / `-y` of `node` (CSS Overscroll 1 §3): whether scrolling
@@ -1466,6 +1557,18 @@ impl View {
         self.invalidate_frame();
     }
 
+    /// Records the direction of a relative viewport scroll from `before` to `after` for
+    /// `scroll-state(scrolled)` queries on the root element.
+    pub(crate) fn note_viewport_scroll(&mut self, before: (f32, f32), after: (f32, f32)) {
+        if before == after {
+            return;
+        }
+        if let Some(page) = self.page.as_mut() {
+            let root = page.document.document_element();
+            note_relative_scroll(&mut page.scroll_dirs, root, before, after);
+        }
+    }
+
     /// Scrolls, per axis, the first container of `chain` (innermost first) that is user
     /// scrollable on that axis and can move in the direction of the delta. Returns the part of
     /// `(dx, dy)` nobody took (a taken axis is 0).
@@ -1500,7 +1603,7 @@ impl View {
                 }
             }
             if to != (ox, oy) {
-                page.set_offset(n, to);
+                page.set_offset_relative(n, to);
                 changed = true;
             }
             if rest_x == 0.0 && rest_y == 0.0 {
@@ -1562,7 +1665,10 @@ impl View {
         let after = (0.0, self.scroll_y);
         if before != after {
             let snapped = page.snaps.snap(None, before, after, true);
-            let max = finite_nonneg(page.layout.document_height - self.viewport.css_size().height);
+            let max = lode_layout::scroll_range(
+                page.layout.document_height,
+                self.viewport.css_size().height,
+            );
             let to = clamp_offset(snapped.1, max);
             if to != self.scroll_y {
                 self.scroll_y = to;
@@ -1580,7 +1686,8 @@ impl View {
         let Some(page) = self.page.as_ref() else {
             return y;
         };
-        let max = finite_nonneg(page.layout.document_height - self.viewport.css_size().height);
+        let max =
+            lode_layout::scroll_range(page.layout.document_height, self.viewport.css_size().height);
         let y = clamp_offset(y, max);
         clamp_offset(page.snaps.snap_nearest(None, (0.0, y)).1, max)
     }
@@ -1591,7 +1698,8 @@ impl View {
         let Some(page) = self.page.as_ref() else {
             return false;
         };
-        let max = finite_nonneg(page.layout.document_height - self.viewport.css_size().height);
+        let max =
+            lode_layout::scroll_range(page.layout.document_height, self.viewport.css_size().height);
         let after = (0.0, clamp_offset(self.scroll_y, max));
         let to = clamp_offset(page.snaps.snap_nearest(None, after).1, max);
         if to != self.scroll_y {
@@ -1642,7 +1750,7 @@ impl View {
             self.scroll_y + dy,
         );
         let dx = p.snaps.snap(None, before, after, true).0 - before.0;
-        self.scroll_viewport_by(dx, dy);
+        self.scroll_viewport_by_kind(dx, dy, true);
     }
 
     pub(crate) fn reveal_viewport_x(&mut self, rect: Rect) {
@@ -1684,14 +1792,13 @@ impl View {
             .unwrap_or_default();
         let before_y = self.scroll_y;
         let Some(&n) = chain.first() else {
-            self.scroll_viewport_step(
-                0.,
-                if end {
-                    self.document_height()
-                } else {
-                    -self.scroll_y
-                },
-            );
+            let dy = if end {
+                self.document_height()
+            } else {
+                -self.scroll_y
+            };
+            let user_y = self.page.as_ref().is_some_and(|p| p.user_scrolls().1);
+            self.scroll_viewport_by_kind(0., if user_y { dy } else { 0. }, false);
             self.snap_after_scroll(&before, before_y);
             return;
         };
@@ -1848,7 +1955,7 @@ impl View {
         let x = if x.is_finite() { x } else { before.0 };
         let y = if y.is_finite() { y } else { before.1 };
         if page
-            .set_offset(node, (x, y))
+            .set_offset_relative(node, (x, y))
             .is_some_and(|now| now != before)
         {
             self.offsets_changed();

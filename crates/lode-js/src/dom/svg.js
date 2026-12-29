@@ -1285,7 +1285,7 @@
     // ---- SVGElement ----
     text("SVGElement", "className", "class");
     member("SVGElement", "ownerSVGElement", el => ownerSvg(el));
-    operation("SVGElement", "getBBox", el => {
+    operation("SVGGraphicsElement", "getBBox", el => {
         const b = bounds(el);
         return newRect(b[0], b[1], b[2], b[3]);
     });

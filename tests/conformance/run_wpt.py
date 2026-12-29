@@ -1,7 +1,9 @@
 """Launch upstream wptrunner against the pinned checkout and local Classic endpoint."""
 import argparse
 import json
+import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 
@@ -20,7 +22,18 @@ def main():
     mode.add_argument("--record", action="store_true")
     mode.add_argument("--explore", action="store_true",
                       help="pass test selection to wptrunner without changing CI floors")
+    parser.add_argument("--server", action="store_true",
+                        help="with --explore: all WPT names and ports, TLS, cookies and WebSockets")
     args, extra = parser.parse_known_args()
+    if args.server:
+        if not args.explore:
+            parser.error("--server is for --explore")
+        try:
+            known = socket.gethostbyname("www1.web-platform.test") == "127.0.0.1"
+        except OSError:
+            known = False
+        if not known:
+            parser.error("the system does not know the WPT names (see README.md)")
     if not args.explore:
         extra.extend(["--include-file", str(wpt_baseline.SELECTION)])
     root = args.suite.resolve()
@@ -33,6 +46,19 @@ def main():
     from wptrunner import wptrunner
 
     certs = root / "tools" / "certs"
+    ports = {"http": ["auto", "auto"], "http-local": [], "http-public": [],
+             "https": ["auto", "auto"], "https-local": [], "https-public": ["auto"],
+             "h2": [], "ws": [], "wss": [],
+             "webtransport-h3": [], "websocket-h3": [],
+             "websocket-h3-https": [], "dns": []}
+    types = ["testharness", "reftest"]
+    if args.server:
+        os.environ["LODESTONE_WPT_SERVER"] = "1"
+        # The platform verifier of the page host reads the trusted roots from here.
+        os.environ["SSL_CERT_FILE"] = str(certs / "cacert.pem")
+        # Those that the runner does not start still have numbers, which test files name.
+        ports = {kind: ["auto"] * (len(numbers) or 1) for kind, numbers in ports.items()}
+        types.append("crashtest")
     sys.argv[1:] = [
         "--product", "lodestone", "--binary", str(args.binary.resolve()),
         "--webdriver-binary", str(HERE / "driver.py"),
@@ -43,17 +69,13 @@ def main():
         "--host-cert-path", str(certs / "web-platform.test.pem"),
         "--no-restart-on-unexpected", "--no-restart-on-new-group", "--no-fail-on-unexpected",
         "--log-wptreport", str(args.output.resolve()), "--log-mach", "-",
-        "--test-types", "testharness", "reftest", *extra,
+        *([] if "--test-types" in extra else ["--test-types", *types]), *extra,
     ]
     # WPT templates require HTTPS ports even on HTTP pages. Only the primary
     # HTTP port is reachable from the View. Never replace user configuration.
     config = root / "config.json"
     with config.open("x") as out:
-        json.dump({"ports": {"http": ["auto", "auto"], "http-local": [], "http-public": [],
-                            "https": ["auto", "auto"], "https-local": [], "https-public": ["auto"],
-                            "h2": [], "ws": [], "wss": [],
-                            "webtransport-h3": [], "websocket-h3": [],
-                            "websocket-h3-https": [], "dns": []}}, out)
+        json.dump({"ports": ports}, out)
     try:
         code = wptrunner.main()
     finally:

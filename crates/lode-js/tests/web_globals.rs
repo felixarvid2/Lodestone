@@ -9,6 +9,34 @@ fn check(src: &str, expected: &str) {
 }
 
 #[test]
+fn decoder_reads_the_actual_view_after_options_and_flushes_on_detach() {
+    check(
+        r#"
+        const out=[];
+        const d=new TextDecoder();
+        const bytes=new Uint8Array([0x61,0x62,0x63]);
+        const view=new DataView(bytes.buffer,1,1);
+        for(const name of ["buffer","byteLength","byteOffset"]){
+            Object.defineProperty(view,name,{get(){throw Error("own "+name)}});
+            Object.defineProperty(DataView.prototype,name,{get(){throw Error("proto "+name)}});
+        }
+        out.push(d.decode(view,{get stream(){bytes[1]=0x64;return false}}));
+        for(const kind of ["buffer","typed","view"]){
+            const buffer=new ArrayBuffer(8);
+            const v=kind==="buffer"?buffer:kind==="typed"?new Uint8Array(buffer):new DataView(buffer);
+            d.decode(new Uint8Array([0xc3]),{stream:true});
+            out.push(d.decode(v,{get stream(){buffer.transfer(0);return false}}));
+        }
+        for(const ctor of [TextEncoder,TextDecoder]){
+            out.push(Object.getOwnPropertyDescriptor(ctor.prototype,"encoding").get.name);
+        }
+        out.join("|")
+        "#,
+        "d|�|�|�|get encoding|get encoding",
+    );
+}
+
+#[test]
 fn base64_is_forgiving_about_padding_and_trailing_bits_but_not_invalid_bytes() {
     check(
         r#"
@@ -77,6 +105,40 @@ fn url_parts_and_params_are_live_in_both_directions() {
         results.join('|')
     "#,
         "https://example.org|/p|#f|b c:d|?a=b+c&a=d&z=%7E|true|https://user:pw@example.org/p?a=12&x+y=%26#f|1|1|https://a.org:8080/?new=1#hi%20you|false|true|",
+    );
+}
+
+#[test]
+fn url_accessors_and_the_default_iterator_have_web_idl_descriptors() {
+    check(
+        r#"
+        const desc = Object.getOwnPropertyDescriptor;
+        const href = desc(URL.prototype, "href");
+        const origin = desc(URL.prototype, "origin");
+        const params = URLSearchParams.prototype, it = desc(params, Symbol.iterator);
+        [href.get.name, href.get.length, href.set.name, href.set.length,
+         origin.get.name, origin.set === undefined, desc(params, "size").get.name,
+         it.value === params.entries, it.enumerable, it.writable, it.configurable].join("|")
+        "#,
+        "get href|0|set href|1|get origin|true|get size|true|false|true|true",
+    );
+}
+
+#[test]
+fn url_params_enumerate_dom_exception_constants_in_idl_order() {
+    check(
+        r#"
+        const values = new URLSearchParams(DOMException);
+        const proto = Object.keys(DOMException.prototype).filter(key => key.endsWith("_ERR"));
+        let brand;
+        try { new URLSearchParams(DOMException.prototype) } catch(e) { brand = e.name }
+        [values.size, [...values].every(([key, n], i) => key === proto[i] && n === String(i + 1)),
+         values.get("DOMSTRING_SIZE_ERR"), values.get("NO_DATA_ALLOWED_ERR"),
+         values.get("VALIDATION_ERR"), brand,
+         ["", "DOMStringSizeError", "NoDataAllowedError", "ValidationError"].every(
+             name => new DOMException("", name).code === 0)].join("|")
+        "#,
+        "25|true|2|6|16|TypeError|true",
     );
 }
 

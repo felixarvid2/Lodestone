@@ -544,3 +544,350 @@ fn intrinsic_fallback_height_in_item_and_positioned_layout() {
         }
     }
 }
+
+/// A 200px wide row flex container holding a red item (`style` on it) of two 40x10
+/// inline-blocks (min-content 40px, max-content 80px).
+fn flex_basis_width(style: &str) -> u32 {
+    let html = format!(
+        "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+         .b{{background:red;font-size:0;line-height:0}}\
+         .i{{display:inline-block;width:40px;height:10px;vertical-align:top}}</style>\
+         <div style='display:flex;width:200px'><div class=b style='{style}'>\
+         <span class=i></span><span class=i></span></div></div>"
+    );
+    let f = render(&html);
+    (0..f.width).take_while(|&x| px(&f, x, 1) == RED).count() as u32
+}
+
+#[test]
+fn flex_basis_calc_size_on_a_row_item() {
+    assert_eq!(
+        flex_basis_width("flex-basis:calc-size(min-content, size + 10px)"),
+        50
+    );
+    assert_eq!(
+        flex_basis_width("flex-basis:calc-size(max-content, size * 2)"),
+        160
+    );
+    assert_eq!(
+        flex_basis_width("flex-basis:calc-size(100px, size + 20px)"),
+        120
+    );
+    assert_eq!(
+        flex_basis_width("flex:0 0 calc-size(max-content, size - 30px)"),
+        50
+    );
+    // Invalid values are dropped: the item keeps its max-content width.
+    assert_eq!(flex_basis_width("flex-basis:calc-size(max-content)"), 80);
+}
+
+/// A 200px wide grid container whose single item holds two 40x10 inline-blocks (min-content
+/// 40px, max-content 80px); returns the item's painted red width.
+fn grid_track_width(style: &str) -> u32 {
+    let html = format!(
+        "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+         .g{{display:grid;width:200px;{style}}}\
+         .b{{background:red;font-size:0;line-height:0}}\
+         .i{{display:inline-block;width:40px;height:10px;vertical-align:top}}</style>\
+         <div class=g><div class=b><span class=i></span><span class=i></span></div></div>"
+    );
+    let f = render(&html);
+    (0..f.width).take_while(|&x| px(&f, x, 1) == RED).count() as u32
+}
+
+#[test]
+fn grid_tracks_resolve_calc_size() {
+    // A bounded basis stays a calc-size() for layout and applies its calculation once.
+    assert_eq!(
+        grid_track_width("grid-template-columns:calc-size(100px, max(size, 10px) + 5px)"),
+        105
+    );
+    assert_eq!(
+        grid_track_width("grid-template-columns:calc-size(min(10%, 20px), size + 5px)"),
+        25
+    );
+    // Intrinsic keyword bases use the item's content: 40px min-content, 80px max-content.
+    assert_eq!(
+        grid_track_width("grid-template-columns:calc-size(min-content, size + 10px)"),
+        50
+    );
+    assert_eq!(
+        grid_track_width("grid-template-columns:calc-size(max-content, size * 2)"),
+        160
+    );
+    assert_eq!(
+        grid_track_width("grid-template-columns:calc-size(min-content, size + 10%)"),
+        60
+    );
+    assert_eq!(
+        grid_track_width(
+            "grid-template-columns:calc-size(calc-size(min-content, size + 10px), size * 2)"
+        ),
+        100
+    );
+    // `auto` and `stretch` take the grid container's content box.
+    assert_eq!(
+        grid_track_width("grid-template-columns:calc-size(auto, size / 2)"),
+        100
+    );
+    assert_eq!(
+        grid_track_width("grid-template-columns:calc-size(stretch, size / 2)"),
+        100
+    );
+}
+
+#[test]
+fn grid_minmax_applies_calc_size_to_its_own_breadth() {
+    // Minimum breadth 40 + 10 = 50, fixed maximum 60: the track is 60, not 70.
+    assert_eq!(
+        grid_track_width("grid-template-columns:minmax(calc-size(min-content, size + 10px), 60px)"),
+        60
+    );
+    // Maximum breadth 80 + 10 = 90 with a fixed minimum of 20.
+    assert_eq!(
+        grid_track_width("grid-template-columns:minmax(20px, calc-size(max-content, size + 10px))"),
+        90
+    );
+    // A size-only keyword basis maps to the matching track size.
+    assert_eq!(
+        grid_track_width("grid-template-columns:calc-size(min-content, size)"),
+        40
+    );
+    // `fit-content` is clamped to the available space.
+    assert_eq!(
+        grid_track_width("grid-template-columns:calc-size(fit-content, size)"),
+        80
+    );
+}
+
+// ---------- animations and computed interpolation ----------
+
+fn script_view(html: &str) -> View {
+    let engine = Engine::new(EngineConfig {
+        scripting: true,
+        ..Default::default()
+    });
+    let mut view = engine.create_view(
+        ViewConfig {
+            width: 400,
+            height: 400,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    view.load_html(html, Url::parse("https://example.test/").unwrap());
+    view.drain_events();
+    view
+}
+
+fn big_stack(body: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(body)
+        .expect("spawn the script thread")
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+const ANIMATION_PAGE: &str = "<!DOCTYPE html><style>\
+    :root { interpolate-size: allow-keywords }\
+    body { margin: 0 }\
+    .wrap { width: 200px }\
+    .target { width: 50px; min-width: 10px; height: 10px }\
+    .target::before { display: block; content: ''; width: 100px; height: 50px }\
+    </style><div class=wrap><div id=a class=target></div></div><div id=e></div>";
+
+#[test]
+fn animations_interpolate_sizing_keywords_through_calc_size() {
+    big_stack(|| {
+        let mut v = script_view(ANIMATION_PAGE);
+        let script = r#"(function(){
+            const a=document.getElementById('a'), e=document.getElementById('e');
+            const out=[];
+            const value=(el,p)=>getComputedStyle(el).getPropertyValue(p);
+            function cmp(prop, js, from, to, at, expected){
+                a.style[js]=''; e.style[js]='';
+                const b=(8*at-1)/6;
+                const easing = at===0 ? 'steps(1, end)' : at===1 ? 'steps(1, start)'
+                    : at===0.5 ? 'linear' : 'cubic-bezier(0, '+b+', 1, '+b+')';
+                const x=a.animate([{[js]:from},{[js]:to}],
+                    {duration:1000, fill:'both', easing:easing});
+                x.pause(); x.currentTime=500;
+                const got=value(a, prop);
+                e.style[js]=expected;
+                const want=value(e, prop);
+                x.cancel();
+                if(got!==want) out.push(prop+'@'+at+': '+got+' != '+want);
+            }
+            const mw='min-width', mj='minWidth';
+            for (const [at, exp] of [
+                [-0.3,'calc-size(auto, -6px + size * 1.3)'],
+                [0,'calc-size(auto, 0px + size * 1)'],
+                [0.3,'calc-size(auto, 6px + size * 0.7)'],
+                [0.6,'calc-size(auto, 12px + size * 0.4)'],
+                [1,'calc-size(auto, 20px + size * 0)'],
+                [1.5,'calc-size(auto, 30px + size * -0.5)']]) {
+                cmp(mw, mj, 'auto', '20px', at, exp);
+                cmp(mw, mj, 'initial', '20px', at, exp);
+                cmp(mw, mj, 'unset', '20px', at, exp);
+            }
+            for (const [at, exp] of [
+                [-0.3,'calc-size(stretch, 0px + size * -0.3)'],
+                [0,'calc-size(stretch, 0px + size * 0)'],
+                [0.3,'calc-size(stretch, 0px + size * 0.3)'],
+                [0.6,'calc-size(stretch, 0px + size * 0.6)'],
+                [1,'calc-size(stretch, 0px + size * 1)'],
+                [1.5,'calc-size(stretch, 0px + size * 1.5)']]) {
+                cmp(mw, mj, '0px', 'stretch', at, exp);
+            }
+            for (const [at, exp] of [
+                [-0.3,'calc-size(fit-content, -3px + size * 1.3)'],
+                [0,'calc-size(fit-content, 0px + size * 1)'],
+                [0.3,'calc-size(fit-content, 3px + size * 0.7)'],
+                [0.6,'calc-size(fit-content, 6px + size * 0.4)'],
+                [1,'calc-size(fit-content, 10px + size * 0)'],
+                [1.5,'calc-size(fit-content, 15px + size * -0.5)']]) {
+                cmp(mw, mj, 'fit-content', '10px', at, exp);
+            }
+            for (const [at, exp] of [
+                [-0.3,'calc-size(max-content, 13px + size * -0.3)'],
+                [0,'calc-size(max-content, 10px + size * 0)'],
+                [0.3,'calc-size(max-content, 7px + size * 0.3)'],
+                [0.6,'calc-size(max-content, 4px + size * 0.6)'],
+                [1,'calc-size(max-content, 0px + size * 1)'],
+                [1.5,'calc-size(max-content, -5px + size * 1.5)']]) {
+                cmp(mw, mj, '10px', 'max-content', at, exp);
+            }
+            // Different keywords are discrete: they flip at the midpoint.
+            cmp(mw, mj, 'min-content', 'fit-content', 0.3, 'min-content');
+            cmp(mw, mj, 'min-content', 'fit-content', 0.6, 'fit-content');
+            cmp(mw, mj, 'auto', 'max-content', 0.3, 'auto');
+            cmp(mw, mj, 'auto', 'max-content', 0.6, 'max-content');
+            // `none` (max-width initial) is not a size keyword and stays discrete.
+            cmp('max-width', 'maxWidth', 'none', '20px', 0.3, 'none');
+            cmp('max-width', 'maxWidth', 'none', '20px', 0.6, '20px');
+            // A keyword and a length, and keywords with the same basis, interpolate.
+            cmp('max-width', 'maxWidth', 'fit-content', '50px', 0.5,
+                'calc-size(fit-content, 25px + size * 0.5)');
+            // Used `width` resolves through the calculation and clamps at zero in layout.
+            a.style.minWidth='0px'; e.style.minWidth='0px';
+            e.style.maxWidth='';
+            for (const [at, exp] of [
+                [-0.3, '245px'], [0, '200px'], [0.3, '155px'],
+                [0.6, '110px'], [1, '50px'], [1.5, '0px']]) {
+                a.style.width=''; e.style.width='';
+                const b=(8*at-1)/6;
+                const easing = at===0 ? 'steps(1, end)' : at===1 ? 'steps(1, start)'
+                    : at===0.5 ? 'linear' : 'cubic-bezier(0, '+b+', 1, '+b+')';
+                const x=a.animate([{width:'auto'},{width:'50px'}],
+                    {duration:1000, fill:'both', easing:easing});
+                x.pause(); x.currentTime=500;
+                e.style.width=exp;
+                const got=value(a,'width'), want=value(e,'width');
+                x.cancel();
+                if(got!==want) out.push('width@'+at+': '+got+' != '+want);
+            }
+            a.style.minWidth=''; e.style.minWidth='';
+            // Without allow-keywords, a keyword and a length stay discrete.
+            a.parentElement.style.setProperty('interpolate-size','numeric-only');
+            cmp(mw, mj, 'auto', '20px', 0.3, 'auto');
+            cmp(mw, mj, 'auto', '20px', 0.6, '20px');
+            // One end being a calc-size() still interpolates.
+            cmp(mw, mj, 'calc-size(auto, size * 2)', '20px', 0.5, 'calc-size(auto, 10px + size * 1)');
+            return out.join('; ');
+        })()"#;
+        assert_eq!(
+            v.evaluate_script_string(script).as_deref(),
+            Some(""),
+            "computed styles differ from the expected declared values"
+        );
+    });
+}
+
+#[test]
+fn css_animations_interpolate_sizing_keywords_with_allow_keywords() {
+    big_stack(|| {
+        // The negative delay puts the 100 s animation at its half-way point at t0.
+        let mut v = script_view(
+            "<!DOCTYPE html><style>\
+             :root { interpolate-size: allow-keywords }\
+             body { margin: 0 }\
+             .wrap { width: 200px }\
+             .target { width: 50px; height: 10px }\
+             .target::before { display: block; content: ''; width: 100px; height: 50px }\
+             @keyframes grow { from { width: auto } to { width: 50px } }\
+             @keyframes grow-fast { from { width: auto } to { width: 50px } }\
+             @keyframes minmid { from { min-width: auto } to { min-width: 20px } }\
+             @keyframes minfrom { from { min-width: auto } }\
+             #a { animation: grow 100s linear -50s both }\
+             #b { width: 50px; animation: grow-fast 100s cubic-bezier(0, 1.833333333333, 1, 1.833333333333) -50s both }\
+             #c { min-width: auto; animation: minmid 100s linear -50s both }\
+             #d { min-width: 10px; animation: minfrom 100s linear -50s both }\
+             #e { min-width: 10px }\
+             </style><div class=wrap><div id=a class=target></div>\
+             <div id=b class=target></div><div id=c></div><div id=d></div></div><div id=e></div>",
+        );
+        let t = Instant::now();
+        v.pump(t);
+        let script = r#"(function(){
+            const value=(id,p)=>getComputedStyle(document.getElementById(id)).getPropertyValue(p);
+            const e=document.getElementById('e');
+            const out=[];
+            const w=value('a','width'), wf=value('b','width');
+            if(w!=='125px') out.push('animation width '+w+' != 125px');
+            // Extrapolated to 1.5: (1 - 1.5) * 200px + 1.5 * 50px = -25px, clamped by layout.
+            if(wf!=='0px') out.push('extrapolated width '+wf+' != 0px');
+            e.style.minWidth='calc-size(auto, 10px + size * 0.5)';
+            const got=value('c','min-width'), want=getComputedStyle(e).getPropertyValue('min-width');
+            if(got!==want) out.push('min-width '+got+' != '+want);
+            // An implicit endpoint uses the underlying 10px value.
+            e.style.minWidth='calc-size(auto, 5px + size * 0.5)';
+            const got2=value('d','min-width'), want2=getComputedStyle(e).getPropertyValue('min-width');
+            if(got2!==want2) out.push('implicit min-width '+got2+' != '+want2);
+            return out.join('; ');
+        })()"#;
+        assert_eq!(v.evaluate_script_string(script).as_deref(), Some(""));
+    });
+}
+
+#[test]
+fn transitions_to_a_keyword_serialize_like_declared_calc_size_values() {
+    big_stack(|| {
+        let mut v = script_view(
+            "<!DOCTYPE html><style>\
+             :root { interpolate-size: allow-keywords }\
+             body { margin: 0 }\
+             #a { width: 50px; min-width: auto; height: 10px;\
+                  transition: min-width 1s linear }\
+             </style><div id=a></div><div id=e></div>",
+        );
+        let t0 = Instant::now();
+        v.pump(t0);
+        let check = |v: &mut View, expected: &str, what: &str| {
+            let script = format!(
+                "(function(){{const e=document.getElementById('e');\
+                 e.style.minWidth='{expected}';\
+                 const got=getComputedStyle(document.getElementById('a')).minWidth;\
+                 const want=getComputedStyle(e).minWidth;\
+                 return got===want?'':got+' != '+want;}})()"
+            );
+            assert_eq!(
+                v.evaluate_script_string(&script).as_deref(),
+                Some(""),
+                "{what}: expected {expected}"
+            );
+        };
+        check(&mut v, "auto", "start");
+        set_style(
+            &mut v,
+            "a",
+            "width:50px;min-width:20px;height:10px;transition:min-width 1s linear",
+        );
+        v.pump(t0);
+        check(&mut v, "calc-size(auto, 0px + size * 1)", "after change");
+        v.pump(t0 + ms(500));
+        check(&mut v, "calc-size(auto, 10px + size * 0.5)", "half way");
+        v.pump(t0 + ms(1000));
+        check(&mut v, "calc-size(auto, 20px + size * 0)", "end");
+    });
+}

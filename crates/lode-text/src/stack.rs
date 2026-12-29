@@ -67,6 +67,13 @@ pub(crate) struct Request {
     settings: Vec<([u8; 4], u32)>,
 }
 
+impl Request {
+    /// Whether a regular face is to be emboldened for the text of this stack.
+    pub(crate) fn wants_synthetic_bold(&self) -> bool {
+        self.style.synthesize_bold && self.style.weight >= 600
+    }
+}
+
 /// The key of a registry entry: a stack on its first available face, or an instance of a face at
 /// normalized coordinates, emboldened or not.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -85,7 +92,7 @@ fn within(v: f32, range: Option<(f32, f32)>) -> f32 {
 }
 
 /// Whether the file says that it is a bold one.
-fn is_bold_file(face: &Face) -> bool {
+pub(crate) fn is_bold_file(face: &Face) -> bool {
     use skrifa::raw::TableProvider;
     let os2 = face.font.tables().os2();
     os2.is_ok_and(|t| t.us_weight_class() >= 600)

@@ -74,7 +74,8 @@
             return P.reflectApply(bitmap,undefined,a);
         };
         let r;
-        if(o instanceof ImageData)r=call("pixels",o.data,o.width,o.height);
+        const raw=images(o);
+        if(raw)r=call("pixels",raw.data,raw.width,raw.height);
         else if(o instanceof BlobCtor)r=call("blob",await blobBuffer(o),o.type,null);
         else r=call("image",source(o),null,null);
         return new ImageBitmap(key,r);
@@ -143,12 +144,12 @@
                 data=a;
             }else {width=a>>>0;height=b>>>0}
             dimensions(width,height);
-            def(this,"colorSpace",{__proto__:null,value:"srgb"});
-            def(this,"pixelFormat",{__proto__:null,value:"rgba-unorm8"});
-            def(this,"width",{__proto__:null,value:width});def(this,"height",{__proto__:null,value:height});
-            def(this,"data",{__proto__:null,value:data??new Clamped(width*height*4)});
+            images(this,{__proto__:null,colorSpace:"srgb",pixelFormat:"rgba-unorm8",width,height,
+                data:data??new Clamped(width*height*4)});
         }
     }
+    const images=P.fields(ImageData.prototype,["colorSpace","pixelFormat","width","height","data"]);
+    function image(o){const r=images(o);if(!r)throw new T("Expected ImageData");return r}
     function defaults(){
         return {__proto__:null,fillStyle:"#000000",strokeStyle:"#000000",lineWidth:1,lineCap:"butt",lineJoin:"miter",
             miterLimit:10,lineDashOffset:0,dash:fresh(),globalAlpha:1,globalCompositeOperation:"source-over",
@@ -253,10 +254,12 @@
     class TextMetrics{
         constructor(k,r){
             if(k!==key)throw new T("Illegal constructor");
-            const keys=P.keys(r);
-            for(let i=0;i<keys.length;i++)def(this,keys[i],{__proto__:null,value:r[keys[i]],enumerable:true});
+            metrics(this,r);
         }
     }
+    const metrics=P.fields(TextMetrics.prototype,["width","actualBoundingBoxLeft","actualBoundingBoxRight",
+        "actualBoundingBoxAscent","actualBoundingBoxDescent","fontBoundingBoxAscent","fontBoundingBoxDescent",
+        "emHeightAscent","emHeightDescent","hangingBaseline","alphabeticBaseline","ideographicBaseline"]);
     function gradientArgs(input,n){
         if(input.length<n)throw new T("Missing gradient coordinate");
         const values=fresh();
@@ -274,7 +277,7 @@
             const s=state(this),args=gradientArgs(arguments,3);
             return new CanvasGradient(key,args,s.d.matrix);
         }
-        constructor(k,el){if(k!==key)throw new T("Illegal constructor");set(states,this,{__proto__:null,el})}
+        constructor(){const k=arguments[0],el=arguments[1];if(k!==key)throw new T("Illegal constructor");set(states,this,{__proto__:null,el})}
         get canvas(){return state(this).el}
         save(){const s=state(this);if(s.stack.length>=64)quota();push(s.stack,{__proto__:null,...s.d})}
         restore(){const s=state(this),n=s.stack.length;if(n){s.d=s.stack[n-1];s.stack.length=n-1}}
@@ -424,8 +427,8 @@
         createImageData(w,h){
             state(this);
             if(arguments.length<2){
-                if(!(w instanceof ImageData))throw new T("Expected ImageData");
-                return new ImageData(w.width,w.height);
+                const o=image(w);
+                return new ImageData(o.width,o.height);
             }
             return new ImageData(P.abs(w|0),P.abs(h|0));
         }
@@ -436,7 +439,7 @@
             return new ImageData(pixels(state(this).el,x,y,w,h),w,h);
         }
         putImageData(data,x,y){
-            if(!(data instanceof ImageData))throw new T("Expected ImageData");
+            data=image(data);
             if(arguments.length<3||arguments.length>3&&arguments.length<7)throw new T("Invalid putImageData arguments");
             const el=state(this).el;
             x|=0;y|=0;
@@ -491,9 +494,11 @@
             state(this).d[name]=value;
         }});
     }
-    class OffscreenCanvasRenderingContext2D extends CanvasRenderingContext2D{
+    class OffscreenCanvasRenderingContext2D{
+        constructor(){const k=arguments[0],el=arguments[1];if(k!==key)throw new T("Illegal constructor");set(states,this,{__proto__:null,el})}
         get canvas(){return get(owners,state(this).el)}
     }
+    P.include(OffscreenCanvasRenderingContext2D.prototype,CanvasRenderingContext2D.prototype);
     function surface(o){const el=get(backing,o);if(!el)throw new T("Illegal invocation");return el}
     function resize(el,k,n){
         const w=k==="width"?n:meta(el)[0],h=k==="height"?n:meta(el)[1];
@@ -565,6 +570,7 @@
     for(let i=0;i<drawing.length;i++)
         def(Path2D.prototype,drawing[i],{__proto__:null,value:CanvasRenderingContext2D.prototype[drawing[i]],writable:true,configurable:true});
     P.clones.ImageData=ImageData;
+    P.clones.imageOf=images;
     const ctors=[OffscreenCanvas,OffscreenCanvasRenderingContext2D,CanvasRenderingContext2D,ImageData,CanvasGradient,Path2D,CanvasPattern,ImageBitmap,createImageBitmap,TextMetrics];
     const names=["OffscreenCanvas","OffscreenCanvasRenderingContext2D","CanvasRenderingContext2D","ImageData","CanvasGradient","Path2D","CanvasPattern","ImageBitmap","createImageBitmap","TextMetrics"];
     for(let i=0;i<ctors.length;i++)

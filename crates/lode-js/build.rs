@@ -29,7 +29,7 @@ fn compile_all() {
         (
             "custom.js",
             format!(
-                "(function(...hooks){{const validation=({})(...hooks);return ({})(validation)}})",
+                "(function(accepted,parts,tokens,longhands,computed){{const validation=({})(accepted,parts,tokens,longhands,computed);return ({})(validation)}})",
                 dom("validation.js"),
                 dom("custom_core.js")
             ),
@@ -37,9 +37,9 @@ fn compile_all() {
         (
             "streams.js",
             format!(
-                "(function (record, share, C, open, step, move, watch) {{ const S = ({})\
-                 (record, share, C, move, watch);\n({})\
-                 (C, share, S.TransformStream, S.enqueue, open, step);\nreturn S; }})",
+                "(function (record, share, C, open, step, move, watch, blob) {{ const S = ({})\
+                 (record, share, C, move, watch, blob);\n({})\
+                 (C, share, S.TransformStream, S.sides, S.enqueue, open, step);\nreturn S; }})",
                 dom("web/streams.js"),
                 dom("web/compression.js")
             ),
@@ -47,7 +47,7 @@ fn compile_all() {
         (
             "typed.js",
             format!(
-                "(function(P,share,valid,parts){{\n{}(P,share,valid,parts,{},{})}})",
+                "(function(P,share,accepted,parts,tokens,longhands,computed){{\nreturn ({})(P,share,accepted,parts,tokens,longhands,computed,{},{})}})",
                 dom("typed.js"),
                 dom("typed_numeric.js"),
                 dom("typed_extras.js")

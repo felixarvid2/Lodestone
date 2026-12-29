@@ -113,7 +113,7 @@ use lode_css::{
 
 use crate::block::{
     BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Flow, PendingAbs, apply_relative,
-    clamp_size, content_size, horizontal_edges, resolve_lp, size_limits,
+    clamp_size, content_size, horizontal_edges, resolve_lp, resolve_margin, size_limits,
 };
 use crate::box_gen::{BoxContent, BoxExtra, BoxNode};
 use crate::intrinsic::Intrinsic;
@@ -1114,20 +1114,39 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let own = self.style_of(b);
         let style = &*own;
         let edges = horizontal_edges(style, cbw);
+        let margins = resolve_margin(&style.margin.left, cbw).unwrap_or(0.0)
+            + resolve_margin(&style.margin.right, cbw).unwrap_or(0.0);
         let room = crate::block::stretch_width(style, cbw);
+        let k = &style.size_keywords;
         let c = self.table_intrinsic(b);
-        let width = match content_size(&style.width, Some(cbw), edges, style.box_sizing) {
-            Some(w) => w.max(c.min),
-            None if style.size_keywords.width == SizeKeyword::Stretch => room.max(c.min),
-            None => c.min.max(room).min(c.max),
+        let width = match k.width {
+            SizeKeyword::Stretch => room.max(c.min),
+            SizeKeyword::StretchLp(ref l) => {
+                crate::block::stretch_lp_width(l, Some(cbw), edges, margins)
+                    .unwrap_or(room)
+                    .max(c.min)
+            }
+            _ => match content_size(&style.width, Some(cbw), edges, style.box_sizing) {
+                Some(w) => w.max(c.min),
+                None => c.min.max(room).min(c.max),
+            },
         };
-        let limits = size_limits(
+        let mut limits = size_limits(
             style,
             style.min_width.clone(),
             style.max_width.clone(),
             Some(cbw),
             edges,
         );
+        let stretch_limit = |kw: &SizeKeyword, fallback: f32| match *kw {
+            SizeKeyword::Stretch => room,
+            SizeKeyword::StretchLp(ref l) => {
+                crate::block::stretch_lp_width(l, Some(cbw), edges, margins).unwrap_or(fallback)
+            }
+            _ => fallback,
+        };
+        limits.0 = stretch_limit(&k.min_width, limits.0);
+        limits.1 = stretch_limit(&k.max_width, limits.1);
         finite(clamp_size(width, limits).max(c.min))
     }
 
@@ -1282,6 +1301,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: area.width,
             height: None,
             rtl: false,
+            justify_items: lode_css::AlignItems::Stretch,
             trim_start: false,
             trim_end: false,
         };
@@ -1407,6 +1427,7 @@ fn cell_cb((x, width): (f32, f32)) -> ContainingBlock {
         width,
         height: None,
         rtl: false,
+        justify_items: lode_css::AlignItems::Stretch,
         trim_start: false,
         trim_end: false,
     }
@@ -1734,6 +1755,7 @@ fn table_assemble<'b, T: TextSystem>(
         width: grid_w,
         height: None,
         rtl: false,
+        justify_items: lode_css::AlignItems::Stretch,
         trim_start: false,
         trim_end: false,
     };

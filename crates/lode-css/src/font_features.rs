@@ -258,15 +258,6 @@ fn feature_range_endpoint(tok: &Token) -> Option<u32> {
 /// `<feature-tag-value> = <string> [<integer [0,∞]> | on | off]? [<start> <end>]?`, where
 /// `<start>` and `<end>` are inclusive Unicode code point endpoints (`start <= end`).
 pub(crate) fn parse_feature_settings(toks: &[Token]) -> Option<Vec<FontFeatureSetting>> {
-    parse_feature_settings_allowing_ranges(toks, true)
-}
-
-/// As [`parse_feature_settings`], but when `ranges` is false an entry with a range makes the
-/// value invalid (the `@font-face` descriptor does not apply ranges yet).
-pub(crate) fn parse_feature_settings_allowing_ranges(
-    toks: &[Token],
-    ranges: bool,
-) -> Option<Vec<FontFeatureSetting>> {
     if let [Token::Ident(k)] = toks
         && k.eq_ignore_ascii_case("normal")
     {
@@ -296,7 +287,7 @@ pub(crate) fn parse_feature_settings_allowing_ranges(
             _ => return None,
         };
         if let Some((start, end)) = range
-            && (!ranges || start > end)
+            && start > end
         {
             return None;
         }

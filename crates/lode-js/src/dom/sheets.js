@@ -10,7 +10,7 @@
 // arrays, the adoptedStyleSheets target, a rule's inner style declaration)
 // reach only built-ins from `P`: state records and internal arrays have no
 // prototype, and no method is called on them (see JS_BINDINGS.md).
-installFeatures=>(function (P, share, split, adopt, linkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText,importFields,scopeParts,styleStamp,changeStyle,joinTexts,linkRules,cssomText,mediaList,counterFields,pageStyle,featureFields,splitNestedBody,nestedSelector) {
+installFeatures=>(function (P, share, split, adopt, linkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText,importFields,scopeParts,styleStamp,changeStyle,joinTexts,linkRules,cssomText,mediaList,counterFields,pageStyle,featureFields,splitNestedBody,nestedSelector,registerPropertyHook,styleMap) {
     "use strict";
     const sheetsByObject=new P.WeakMap(),rulesByObject=new P.WeakMap();
     const mediaByObject=new P.WeakMap(),ruleLists=new P.WeakMap(),sheetLists=new P.WeakMap();
@@ -133,7 +133,7 @@ installFeatures=>(function (P, share, split, adopt, linkText, pageParts,property
         if(r===null)throw new Exception("QuotaExceededError","Stylesheet limit exceeded");
         return r;
     }
-    const nestedAt={__proto__:null,media:1,supports:1,container:1,layer:1,"starting-style":1};
+    const nestedAt={__proto__:null,media:1,supports:1,container:1,layer:1,"starting-style":1,scope:1};
     function buildNestedRule(kind,head,body,s,parent,depth,strict,ns){
         if(kind===""){
             if(body===null){if(strict)fail("SyntaxError");return array();}
@@ -523,6 +523,7 @@ installFeatures=>(function (P, share, split, adopt, linkText, pageParts,property
         }
         get style(){return declaration(this,CSSStyleRule);}
         set style(value){declaration(this,CSSStyleRule).cssText=value;}
+        get styleMap(){return styleMap(this,declaration(this,CSSStyleRule));}
     }
     const features=installFeatures(P,CSSRule,state,edit,featureFields,cap,fail);
     const CSSFontFeatureValuesRule=features.CSSFontFeatureValuesRule;
@@ -768,9 +769,14 @@ installFeatures=>(function (P, share, split, adopt, linkText, pageParts,property
                 if(!info.descriptors){if(strict)fail("SyntaxError");continue}
             }
             if(Class===CSSScopeRule){
-                let nested=false;
-                for(let p=parent;p!==null;p=state(p).parent)if(state(p).kind===CSSScopeRule){nested=true;break;}
-                info.scope=body===null?null:scopeParts(P.trim(P.cut(head,6)),nested,out.ns);
+                let nested=false, styleNested=false;
+                for(let p=parent;p!==null;p=state(p).parent){
+                    const k=state(p).kind;
+                    if(k===CSSStyleRule){styleNested=true;break;}
+                    if(k===CSSScopeRule){nested=true;break;}
+                }
+                const kind=nested?1:(styleNested?2:0);
+                info.scope=body===null?null:scopeParts(P.trim(P.cut(head,6)),kind,out.ns);
                 if(!info.scope){if(strict)fail("SyntaxError");continue}
             }
             const rule=make(Class,info);
@@ -878,6 +884,7 @@ installFeatures=>(function (P, share, split, adopt, linkText, pageParts,property
         constructor(t){if(t!==token)throw new Invalid("Illegal constructor");}
         get ownerNode(){const s=sheetState(this);return s.stamp===null||current(s)?s.owner:null;}
         get type(){sheetState(this);return "text/css";}
+        get parentStyleSheet(){sheetState(this);return null;}
         get href(){const s=sheetState(this);if(!s.external)return s.moduleURL??null;
             const raw=s.owner.getAttribute("href")??"";
             try{return new URL(raw,document.URL).href;}catch{return raw;}}
@@ -912,6 +919,14 @@ installFeatures=>(function (P, share, split, adopt, linkText, pageParts,property
         get rules(){const s=sheetState(this);refresh(s);return s.list;}
         insertRule(rule,index=0){return insert(sheetState(this),null,rule,index);}
         deleteRule(index){remove(sheetState(this),null,index);}
+        get ownerRule(){sheetState(this);return null;}
+        // CSSOM §6.1.2.2: what Internet Explorer had.
+        addRule(selector="undefined",block="undefined",index=undefined){
+            const s=sheetState(this),text=str(selector)+" { "+str(block)+" }";
+            insert(s,null,text,index===undefined?refresh(s).length:index);
+            return -1;
+        }
+        removeRule(index=0){remove(sheetState(this),null,index);}
         replaceSync(source){replaceRules(this,arguments);}
         async replace(source){replaceRules(this,arguments);return this;}
     }
@@ -919,13 +934,27 @@ installFeatures=>(function (P, share, split, adopt, linkText, pageParts,property
                     CSSRule,CSSRuleList,StyleSheetList,StyleSheet,CSSStyleSheet,CSSStyleRule,CSSMediaRule,
                     CSSImportRule,CSSNamespaceRule,CSSCounterStyleRule,CSSFontFeatureValuesRule,CSSFontFaceRule,CSSKeyframesRule,CSSKeyframeRule,MediaList];
     for(let i=0;i<exposed.length;i++)expose(exposed[i].name,exposed[i]);
+    // Web IDL CSSOMString conversion: Symbols are a TypeError, not "Symbol(...)".
+    function cssString(v,label){
+        if(typeof v==="symbol")throw new Invalid("Failed to convert property descriptor "+label+" to a string");
+        return cap(str(v));
+    }
+    // CSS Properties and Values API 1 §4: the members are read and converted in IDL order,
+    // `name` and `inherits` are required, and the validation itself is the stylesheet parser's.
     share(P.css,"registerProperty",{__proto__:null,configurable:true,writable:true,value:function registerProperty(definition){
-        const {name,syntax="*",inherits,initialValue}=definition;
-        if(name===undefined||inherits===undefined)throw new P.TypeError("Required property descriptor");
-        const n=str(name),s=str(syntax),v=initialValue===undefined?null:str(initialValue);
-        if(!P.regexpExec(/^--[-_a-zA-Z0-9\u0080-\uffff]+$/,n)||P.regexpExec(/["\\;{}]/,s)||v!==null&&P.regexpExec(/[;{}\\]/,v))fail("SyntaxError");
-        const body='syntax:"'+s+'";inherits:'+!!inherits+';'+(v===null?"":"initial-value:"+v+";");
-        if(!property(n,body,true))fail("SyntaxError");
+        if(definition===null||definition===undefined)
+            throw new Invalid("Failed to execute 'registerProperty' on 'CSS': a property descriptor is required");
+        const name=definition.name;
+        if(name===undefined)throw new Invalid("'name' is a required member of the property descriptor");
+        const n=cssString(name,"name");
+        const syntax=definition.syntax;
+        const s=syntax===undefined?"*":cssString(syntax,"syntax");
+        const inherits=definition.inherits;
+        if(inherits===undefined)throw new Invalid("'inherits' is a required member of the property descriptor");
+        const b=!!inherits;
+        const initialValue=definition.initialValue;
+        const v=initialValue===undefined?undefined:cssString(initialValue,"initialValue");
+        registerPropertyHook(n,s,b,v);
     }});
     const kinds=["STYLE_RULE",1,"IMPORT_RULE",3,"MEDIA_RULE",4,"FONT_FACE_RULE",5,"KEYFRAMES_RULE",7,"KEYFRAME_RULE",8,"PAGE_RULE",6,"NAMESPACE_RULE",10,"SUPPORTS_RULE",12,"MARGIN_RULE",9,"COUNTER_STYLE_RULE",11,"FONT_FEATURE_VALUES_RULE",14];
     for(let i=0;i<kinds.length;i+=2){

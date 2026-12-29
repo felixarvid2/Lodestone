@@ -103,7 +103,8 @@ fn scroll(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
             Some("instant") => Some(false),
             _ => None,
         };
-        host.scroll_to(doc, node, [coord(1), coord(2)], behavior)
+        let relative = args.get(4).and_then(JsValue::as_boolean).unwrap_or(false);
+        host.scroll_to(doc, node, [coord(1), coord(2)], behavior, relative)
     })?;
     Ok(JsValue::undefined())
 }
@@ -185,6 +186,7 @@ pub(super) static VIEW: lazy::Binding = lazy::Binding {
 pub(super) fn install(ctx: &mut Context, lazy: &Lazy, element: &JsObject) -> JsResult<JsObject> {
     ctx.insert_data(Delivery::default());
     let global = ctx.global_object();
+    let html = super::prototype(ctx, "HTMLElement")?;
     let captured = lazy::capture(ctx, include_str!("geometry_capture.js"))?;
     let method = lazy::METHOD | lazy::ENUMERABLE;
     let read = lazy::READ_ONLY | lazy::ENUMERABLE;
@@ -202,11 +204,11 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, element: &JsObject) -> JsR
             (element, "scrollTop", lazy::ENUMERABLE),
             (element, "scrollWidth", read),
             (element, "scrollHeight", read),
-            (element, "offsetLeft", read),
-            (element, "offsetTop", read),
-            (element, "offsetWidth", read),
-            (element, "offsetHeight", read),
-            (element, "offsetParent", read),
+            (&html, "offsetLeft", read),
+            (&html, "offsetTop", read),
+            (&html, "offsetWidth", read),
+            (&html, "offsetHeight", read),
+            (&html, "offsetParent", read),
             (element, "currentCSSZoom", read),
             (element, "checkVisibility", method),
             (&global, "scrollX", lazy::REPLACEABLE),

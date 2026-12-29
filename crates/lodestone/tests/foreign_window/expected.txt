@@ -1,0 +1,72 @@
+addEventListener2 SecurityError
+document SecurityError
+foo SecurityError
+name SecurityError
+location object
+closed false
+length 5
+frames top
+self top
+top top
+opener null
+parent top
+window top
+postMessage function
+focus function
+blur function
+close function
+then undefined
+0 object
+1 self
+5 SecurityError
+one object
+two self
+addEventListener object
+p SecurityError
+innerWidth SecurityError
+toString SecurityError
+constructor SecurityError
+Symbol(Symbol.toStringTag) undefined
+Symbol(Symbol.toPrimitive) SecurityError
+same true,true,true,false,5
+tag 1
+in SecurityError
+in2 true
+in3 true,true
+in4 SecurityError
+write SecurityError
+write2 SecurityError
+write3 SecurityError
+keys 0,1,2,3,4,Symbol(Symbol.hasInstance),Symbol(Symbol.isConcatSpreadable),Symbol(Symbol.toStringTag),blur,close,closed,focus,frames,length,location,opener,parent,postMessage,self,then,top,window
+enum 0,1,2,3,4
+proto null
+nullproto true
+ext true
+desc postMessage {"value":"f","writable":false,"enumerable":false,"configurable":true}
+desc closed {"get":"f","set":"u","enumerable":false,"configurable":true}
+desc location {"get":"f","set":"f","enumerable":false,"configurable":true}
+desc top {"get":"f","set":"u","enumerable":false,"configurable":true}
+desc then {"value":"u","writable":false,"enumerable":false,"configurable":true}
+desc 0 true,false,true,true
+desc foo SecurityError
+define SecurityError
+delete SecurityError
+text SecurityError
+json SecurityError
+clone DataCloneError
+location.href SecurityError
+location.host SecurityError
+location.replace function
+location.assign SecurityError
+location.reload SecurityError
+location.toString SecurityError
+location.then undefined
+location.foo SecurityError
+location.Symbol(Symbol.toStringTag) undefined
+l.write SecurityError
+l.keys Symbol(Symbol.hasInstance),Symbol(Symbol.isConcatSpreadable),Symbol(Symbol.toStringTag),href,replace,then
+l.desc href {"get":"u","set":"f","enumerable":false,"configurable":true}
+l.desc replace {"value":"f","writable":false,"enumerable":false,"configurable":true}
+l.text SecurityError
+l.proto null
+promise true

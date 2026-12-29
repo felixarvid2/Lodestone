@@ -4,6 +4,7 @@
 //! A worker's context has the bindings of a page over an empty document, less what only windows
 //! have (`workers/scope.js`). What it needs from outside its thread, its page does for it: see
 //! `docs/design/DEDICATED_WORKERS.md`.
+mod fonts;
 mod graph;
 mod pipe;
 mod realm;
@@ -18,7 +19,7 @@ use boa_engine::{Context, JsObject, JsResult, JsString, JsValue, object::builtin
 pub use pipe::Budget;
 use pipe::{Item, Moved, Out, Packet, Pipe, Slot};
 use realm::Use;
-pub(super) use realm::{Realm, fetched, progress};
+pub(super) use realm::{Realm, fetched, progress, socket_event, source_event};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
@@ -75,6 +76,10 @@ struct Owner {
     delivery: RefCell<Option<Delivery>>,
     /// The page's requests that are for a worker.
     requests: RefCell<HashMap<u64, (u32, Use)>>,
+    /// The page's WebSockets that are for a worker, with the number of each there.
+    sockets: RefCell<HashMap<u64, (u32, u64)>>,
+    /// Their events, and those of EventSources, that a worker had no room for.
+    waiting: RefCell<VecDeque<(u32, realm::Held, realm::Event)>>,
     /// The page's ports that a worker holds, with the key of each there.
     ports: RefCell<HashMap<u64, (u32, u64)>>,
 }
@@ -110,6 +115,12 @@ impl Owner {
 
     /// Ends the requests and closes the ports of a worker that is gone.
     fn retire(&self, id: u32, ctx: &Context) {
+        self.waiting.borrow_mut().retain(|(worker, from, _)| {
+            if *worker == id {
+                realm::hold(ctx, *from, false)
+            }
+            *worker != id
+        });
         let requests: Vec<_> = self
             .requests
             .borrow_mut()
@@ -118,6 +129,14 @@ impl Owner {
         if let Some(host) = fetch::host_of(ctx) {
             for (request, _) in requests {
                 host.abort(request)
+            }
+            let sockets: Vec<_> = self
+                .sockets
+                .borrow_mut()
+                .extract_if(|_, (worker, _)| *worker == id)
+                .collect();
+            for (socket, _) in sockets {
+                host.close_socket(socket, Some((1001, String::new())))
             }
         }
         let ports: Vec<_> = self
@@ -267,7 +286,11 @@ fn request(s: &Shared, ctx: &Context, id: u32, mut request: fetch::Request, purp
     let Ok(owner) = owner(ctx) else { return };
     let started = (|| {
         let host = fetch::host_of(ctx)?;
-        host.normalize(&mut request).ok()?;
+        // Only a font of ours can be at a `data:` URL, and there is nothing to normalize in one.
+        let font = request.script == Some(fetch::WorkerScript::Font);
+        if !(font && request.url.scheme() == "data") {
+            host.normalize(&mut request).ok()?;
+        }
         let source = navigation::document_url(s)?;
         host.start(&*s.doc().ok()?, &source, request).ok()
     })();
@@ -280,6 +303,7 @@ fn request(s: &Shared, ctx: &Context, id: u32, mut request: fetch::Request, purp
         return;
     };
     match purpose {
+        Use::Source(_) => {}
         Use::Fetch(id) => route.pipe.push(Item::Fetched(fetch::Completion {
             id,
             result: Err(fetch::Failure::Network),
@@ -304,6 +328,7 @@ fn script(url: Url, script: fetch::WorkerScript) -> fetch::Request {
         mode: match script {
             fetch::WorkerScript::Main => "same-origin",
             fetch::WorkerScript::Import => "no-cors",
+            fetch::WorkerScript::Font => "cors",
         }
         .into(),
         credentials: "same-origin".into(),
@@ -359,8 +384,15 @@ fn take(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         Delivery::Out(_, Out::ClosePort(_)) | Delivery::Out(_, Out::Abort(_)) => {
             unreachable!("handled in `poll_workers`")
         }
-        Delivery::Out(id, Out::Fetch(number, mut wanted)) => {
-            wanted.script = None;
+        Delivery::Out(id, Out::Source(number, url, with_credentials)) => {
+            realm::source(&s, ctx, id, number, url, with_credentials);
+            return Ok(JsValue::undefined());
+        }
+        Delivery::Out(id, Out::Socket(number, op, _charge)) => {
+            realm::socket(&s, ctx, id, number, op);
+            return Ok(JsValue::undefined());
+        }
+        Delivery::Out(id, Out::Fetch(number, wanted)) => {
             request(&s, ctx, id, wanted, Use::Fetch(number));
             return Ok(JsValue::undefined());
         }
@@ -454,6 +486,16 @@ pub struct Source {
     pub guards: fetch::Guards,
 }
 
+/// The databases of the page `page`, for a worker of its origin.
+fn databases(source: &Source, page: Option<&Shared>) -> Option<Arc<super::storage::DatabaseArea>> {
+    // The script of a `data:` URL has an origin of its own.
+    if source.url.scheme() == "data" {
+        return None;
+    }
+    let storage = page?.storage.borrow();
+    storage.as_ref()?.databases().ok()
+}
+
 /// Result of polling a document's worker routes once.
 #[derive(Debug)]
 pub enum Step {
@@ -489,6 +531,8 @@ impl crate::JsCtx<'_> {
                 routes: RefCell::default(),
                 delivery: RefCell::default(),
                 requests: RefCell::default(),
+                sockets: RefCell::default(),
+                waiting: RefCell::default(),
                 ports: RefCell::default(),
             }));
             let global = ctx.global_object();
@@ -530,7 +574,7 @@ impl crate::JsCtx<'_> {
         }
         routes
             .iter()
-            .any(|r| r.start.is_none() && r.pipe.pending())
+            .any(|r| r.start.is_none() && r.pipe.pending() || !o.waiting.borrow().is_empty())
             .then_some(Duration::from_millis(5))
     }
 
@@ -540,6 +584,7 @@ impl crate::JsCtx<'_> {
         let Ok(o) = owner(&self.ctx) else {
             return Step::Idle;
         };
+        o.pass_waiting(&self.ctx);
         let count = o.routes.borrow().len();
         for _ in 0..count {
             let Some(mut r) = o.routes.borrow_mut().pop_front() else {
@@ -573,6 +618,8 @@ impl crate::JsCtx<'_> {
                         secure: web::secure(&self.ctx),
                         agent: super::platform::user_agent(&self.ctx),
                         online: super::platform::online(&self.ctx),
+                        databases: databases(&source, self.dom.as_deref()),
+                        fonts: super::fonts::context(&self.ctx),
                     };
                     runtime::launch(pipe, slot, source, setup);
                 } else {
@@ -601,7 +648,9 @@ impl crate::JsCtx<'_> {
                     let mut requests = o.requests.borrow_mut();
                     let found = requests
                         .iter()
-                        .find(|(_, (w, u))| *w == id && matches!(u, Use::Fetch(n) if *n == number))
+                        .find(|(_, (w, u))| {
+                            *w == id && matches!(u, Use::Fetch(n) | Use::Source(n) if *n == number)
+                        })
                         .map(|(&request, _)| request);
                     if let Some(request) = found {
                         requests.remove(&request);

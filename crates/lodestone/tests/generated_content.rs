@@ -204,3 +204,253 @@ fn attribute_and_fallback_paint_like_their_literal_values() {
         assert_eq!(frame(value).rgba, literal.rgba, "{value}");
     }
 }
+
+#[test]
+fn if_in_generated_content_renders_the_selected_branch() {
+    // `style()` on the element's custom property selects the text, and the chosen text paints
+    // like the same literal content.
+    let selected = |variant: &str| {
+        render(
+            &page(
+                &format!(
+                    "p{{margin:0;font-size:32px;--variant:{variant}}}p::before{{color:#f00;\
+                     content:if(style(--variant: one): 'M'; style(--variant: two): 'N'; else: 'W')}}"
+                ),
+                "<p></p>",
+            ),
+            200,
+            80,
+        )
+    };
+    let literal = |text: &str| {
+        render(
+            &page(
+                &format!("p{{margin:0;font-size:32px}}p::before{{color:#f00;content:'{text}'}}"),
+                "<p></p>",
+            ),
+            200,
+            80,
+        )
+    };
+    assert!(ink(&selected("one"), 0, 0, 200, 80) > 100);
+    assert_eq!(selected("one").rgba, literal("M").rgba);
+    assert_eq!(selected("two").rgba, literal("N").rgba);
+    assert_eq!(selected("other").rgba, literal("W").rgba);
+    assert_ne!(
+        selected("one").rgba,
+        selected("two").rgba,
+        "different branches paint different glyphs"
+    );
+}
+
+#[test]
+fn if_in_generated_content_follows_the_viewport_and_supports() {
+    let got = |width: u32, branch: &str| {
+        render(
+            &page(
+                &format!(
+                    "p{{margin:0;font-size:32px}}p::before{{color:#f00;content:\
+                     if(media(width < 100px): 'N'; supports(selector(::before)): '{branch}'; else: 'W')}}"
+                ),
+                "<p></p>",
+            ),
+            width,
+            80,
+        )
+    };
+    let literal = |width: u32, text: &str| {
+        render(
+            &page(
+                &format!("p{{margin:0;font-size:32px}}p::before{{color:#f00;content:'{text}'}}"),
+                "<p></p>",
+            ),
+            width,
+            80,
+        )
+    };
+    assert_eq!(got(60, "X").rgba, literal(60, "N").rgba);
+    assert_eq!(got(200, "X").rgba, literal(200, "X").rgba);
+}
+
+#[test]
+fn if_content_attr_branch_reads_the_attribute() {
+    let got = render(
+        &page(
+            "p{margin:0;font-size:32px}p::before{color:#f00;\
+             content:if(supports(display: grid): attr(title); else: 'W')}",
+            "<p title=M></p>",
+        ),
+        200,
+        80,
+    );
+    let literal = render(
+        &page(
+            "p{margin:0;font-size:32px}p::before{color:#f00;content:'M'}",
+            "<p></p>",
+        ),
+        200,
+        80,
+    );
+    assert_eq!(got.rgba, literal.rgba);
+}
+
+/// Bounding box of the non-white pixels: `(x, y, width, height)`.
+fn bbox(f: &Frame) -> (u32, u32, u32, u32) {
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+    for y in 0..f.height {
+        for x in 0..f.width {
+            if px(f, x, y) != WHITE {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+        }
+    }
+    assert!(x1 >= x0 && y1 >= y0, "no ink");
+    (x0, y0, x1 - x0 + 1, y1 - y0 + 1)
+}
+
+#[test]
+fn a_gradient_in_generated_content_uses_the_default_object_size() {
+    let f = render(
+        &page(
+            "p{margin:0}p::before{content:linear-gradient(to right,red,blue)}",
+            "<p></p>",
+        ),
+        420,
+        220,
+    );
+    let (x, y, w, h) = bbox(&f);
+    assert_eq!((w, h), (300, 150));
+    let left = px(&f, x + 1, y + h / 2);
+    let right = px(&f, x + w - 2, y + h / 2);
+    assert!(left[0] > 245 && left[2] < 10, "{left:?}");
+    assert!(right[2] > 245 && right[0] < 10, "{right:?}");
+}
+
+#[test]
+fn an_element_with_a_gradient_as_content_is_replaced_with_its_given_size() {
+    let f = render(
+        &page(
+            "#a{content:linear-gradient(to right,red,blue);width:60px;height:30px;margin:10px}",
+            "<div id=a><span>text</span></div>",
+        ),
+        100,
+        60,
+    );
+    assert_eq!(bbox(&f), (10, 10, 60, 30));
+    let left = px(&f, 11, 25);
+    let right = px(&f, 68, 25);
+    assert!(left[0] > 245 && left[2] < 10, "{left:?}");
+    assert!(right[2] > 245 && right[0] < 10, "{right:?}");
+    assert_eq!(px(&f, 5, 5), WHITE);
+}
+
+#[test]
+fn an_inline_element_with_a_gradient_as_content_is_replaced() {
+    let f = render(
+        &page(
+            "p{margin:0;font-size:0}span{content:linear-gradient(to right,red,blue);\
+             width:40px;height:20px}",
+            "<p><span></span></p>",
+        ),
+        60,
+        30,
+    );
+    assert_eq!(bbox(&f), (0, 0, 40, 20));
+    let left = px(&f, 1, 10);
+    let right = px(&f, 38, 10);
+    assert!(left[0] > 235 && left[2] < 25, "{left:?}");
+    assert!(right[2] > 235 && right[0] < 25, "{right:?}");
+}
+
+#[test]
+fn radial_and_conic_gradients_paint_as_generated_content() {
+    let f = render(
+        &page(
+            "#r{content:radial-gradient(circle,red,blue);width:60px;height:60px}",
+            "<div id=r></div>",
+        ),
+        80,
+        80,
+    );
+    let center = px(&f, 30, 30);
+    let corner = px(&f, 1, 1);
+    assert!(center[0] > 200 && center[2] < 55, "{center:?}");
+    assert!(corner[2] > 200 && corner[0] < 55, "{corner:?}");
+    let f = render(
+        &page(
+            "#c{content:conic-gradient(red 0deg,blue 180deg);width:60px;height:60px}",
+            "<div id=c></div>",
+        ),
+        80,
+        80,
+    );
+    let top = px(&f, 30, 3);
+    let bottom = px(&f, 30, 56);
+    assert!(top[0] > 200 && top[2] < 55, "{top:?}");
+    assert!(bottom[2] > 200 && bottom[0] < 55, "{bottom:?}");
+}
+
+#[test]
+fn generated_content_gradients_resolve_currentcolor() {
+    let f = render(
+        &page(
+            "#a{color:#ff0000;content:linear-gradient(to right,currentcolor,currentcolor);\
+             width:20px;height:10px}",
+            "<div id=a></div>",
+        ),
+        40,
+        20,
+    );
+    assert_eq!(px(&f, 10, 5), RED);
+}
+
+#[test]
+fn a_replaced_gradient_updates_when_its_style_changes() {
+    let engine = Engine::new(EngineConfig::default());
+    let mut view = engine.create_view(
+        ViewConfig {
+            width: 60,
+            height: 40,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    view.load_html(
+        &page(
+            "#a{content:linear-gradient(to right,red,blue);width:40px;height:20px}\
+             #a.b{content:linear-gradient(to right,blue,red)}",
+            "<div id=a></div>",
+        ),
+        Url::parse("https://example.test/").unwrap(),
+    );
+    let before = view.render();
+    assert!(px(&before, 2, 10)[0] > 230, "{:?}", px(&before, 2, 10));
+    view.mutate(|d| {
+        let a = d.element_by_id("a").unwrap();
+        d.set_attribute(a, "class", "b");
+    });
+    let after = view.render();
+    assert!(px(&after, 2, 10)[2] > 230, "{:?}", px(&after, 2, 10));
+    assert!(px(&after, 37, 10)[0] > 230, "{:?}", px(&after, 37, 10));
+}
+
+#[test]
+fn hostile_gradient_content_values_do_not_panic() {
+    for value in [
+        "linear-gradient(",
+        "linear-gradient(red, blue",
+        "linear-gradient(red)",
+        "linear-gradient(red, blue, )",
+        "radial-gradient(circle at 1e999px 1e999px, red, blue)",
+        "conic-gradient(from 1e999deg, red, blue)",
+        "repeating-linear-gradient(red 1e38px, blue -1e38px)",
+        "linear-gradient(calc(1e99 * 1e99), blue)",
+        "conic-gradient(red 0, blue 0)",
+    ] {
+        let html = page(&format!("p::before{{content:{value}}}"), "<p></p>");
+        let _ = render(&html, 60, 40);
+    }
+}

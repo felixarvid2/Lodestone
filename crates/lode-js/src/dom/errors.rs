@@ -18,42 +18,49 @@ use boa_engine::{
 };
 use boa_gc::{Finalize, Trace};
 
-/// `(name, legacy code, constant name)`, the DOM Standard's table. `code` is 0 for every other
-/// name.
-const TABLE: &[(&str, u16, &str)] = &[
-    ("IndexSizeError", 1, "INDEX_SIZE_ERR"),
-    ("HierarchyRequestError", 3, "HIERARCHY_REQUEST_ERR"),
-    ("WrongDocumentError", 4, "WRONG_DOCUMENT_ERR"),
-    ("InvalidCharacterError", 5, "INVALID_CHARACTER_ERR"),
+/// Web IDL declaration order is observable when converting the constructor
+/// to a record. Retired constants have a code but no matching exception name.
+const TABLE: &[(Option<&str>, u16, &str)] = &[
+    (Some("IndexSizeError"), 1, "INDEX_SIZE_ERR"),
+    (None, 2, "DOMSTRING_SIZE_ERR"),
+    (Some("HierarchyRequestError"), 3, "HIERARCHY_REQUEST_ERR"),
+    (Some("WrongDocumentError"), 4, "WRONG_DOCUMENT_ERR"),
+    (Some("InvalidCharacterError"), 5, "INVALID_CHARACTER_ERR"),
+    (None, 6, "NO_DATA_ALLOWED_ERR"),
     (
-        "NoModificationAllowedError",
+        Some("NoModificationAllowedError"),
         7,
         "NO_MODIFICATION_ALLOWED_ERR",
     ),
-    ("NotFoundError", 8, "NOT_FOUND_ERR"),
-    ("NotSupportedError", 9, "NOT_SUPPORTED_ERR"),
-    ("InUseAttributeError", 10, "INUSE_ATTRIBUTE_ERR"),
-    ("InvalidStateError", 11, "INVALID_STATE_ERR"),
-    ("SyntaxError", 12, "SYNTAX_ERR"),
-    ("InvalidModificationError", 13, "INVALID_MODIFICATION_ERR"),
-    ("NamespaceError", 14, "NAMESPACE_ERR"),
-    ("InvalidAccessError", 15, "INVALID_ACCESS_ERR"),
-    ("TypeMismatchError", 17, "TYPE_MISMATCH_ERR"),
-    ("SecurityError", 18, "SECURITY_ERR"),
-    ("NetworkError", 19, "NETWORK_ERR"),
-    ("AbortError", 20, "ABORT_ERR"),
-    ("URLMismatchError", 21, "URL_MISMATCH_ERR"),
-    ("QuotaExceededError", 22, "QUOTA_EXCEEDED_ERR"),
-    ("TimeoutError", 23, "TIMEOUT_ERR"),
-    ("InvalidNodeTypeError", 24, "INVALID_NODE_TYPE_ERR"),
-    ("DataCloneError", 25, "DATA_CLONE_ERR"),
+    (Some("NotFoundError"), 8, "NOT_FOUND_ERR"),
+    (Some("NotSupportedError"), 9, "NOT_SUPPORTED_ERR"),
+    (Some("InUseAttributeError"), 10, "INUSE_ATTRIBUTE_ERR"),
+    (Some("InvalidStateError"), 11, "INVALID_STATE_ERR"),
+    (Some("SyntaxError"), 12, "SYNTAX_ERR"),
+    (
+        Some("InvalidModificationError"),
+        13,
+        "INVALID_MODIFICATION_ERR",
+    ),
+    (Some("NamespaceError"), 14, "NAMESPACE_ERR"),
+    (Some("InvalidAccessError"), 15, "INVALID_ACCESS_ERR"),
+    (None, 16, "VALIDATION_ERR"),
+    (Some("TypeMismatchError"), 17, "TYPE_MISMATCH_ERR"),
+    (Some("SecurityError"), 18, "SECURITY_ERR"),
+    (Some("NetworkError"), 19, "NETWORK_ERR"),
+    (Some("AbortError"), 20, "ABORT_ERR"),
+    (Some("URLMismatchError"), 21, "URL_MISMATCH_ERR"),
+    (Some("QuotaExceededError"), 22, "QUOTA_EXCEEDED_ERR"),
+    (Some("TimeoutError"), 23, "TIMEOUT_ERR"),
+    (Some("InvalidNodeTypeError"), 24, "INVALID_NODE_TYPE_ERR"),
+    (Some("DataCloneError"), 25, "DATA_CLONE_ERR"),
 ];
 
 /// The legacy code of `name`, 0 when it has none.
 fn code_of(name: &str) -> u16 {
     TABLE
         .iter()
-        .find(|(n, _, _)| *n == name)
+        .find(|(n, _, _)| *n == Some(name))
         .map_or(0, |(_, c, _)| *c)
 }
 
@@ -157,13 +164,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<JsObject> {
     ] {
         super::getter(&mut b, name, f);
     }
-    // These legacy constants have no corresponding exception name.
-    let retired = [
-        (2, "DOMSTRING_SIZE_ERR"),
-        (6, "NO_DATA_ALLOWED_ERR"),
-        (16, "VALIDATION_ERR"),
-    ];
-    for (code, constant) in TABLE.iter().map(|&(_, c, k)| (c, k)).chain(retired) {
+    for &(_, code, constant) in TABLE {
         let v = JsValue::from(i32::from(code));
         let attr = Attribute::ENUMERABLE; // read-only, permanent
         b.static_property(JsString::from(constant), v.clone(), attr);

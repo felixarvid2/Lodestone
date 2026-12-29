@@ -14,7 +14,7 @@ Progress page: <https://felixarvid2.github.io/Lodestone/> (backlog, tests, agent
 
 ## Status
 
-Last updated: 2026-12-24
+Last updated: 2026-12-28
 
 - Milestones: **M1 (minimal pipeline)** is functionally complete; most of **M2 (static web)** and
   **M3 (interactive static web)** is implemented; **M4 (scripted basics)** passes both
@@ -27,6 +27,14 @@ Last updated: 2026-12-24
   estimated from the pace so far ([LONG_TERM_PLAN.md](docs/LONG_TERM_PLAN.md#pace-and-timeline)).
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
+- `::target-text` (CSS Pseudo-Elements 4) styles the passages a `#:~:text=` fragment
+  names with `color`, `background-color`, `text-decoration-*` and `text-shadow`, inherited
+  along the flat tree, falling back to the default violet background and black text.
+- `<meta name="theme-color">`: the first valid meta outside `<template>` contents in the page
+  document whose `content` is a CSS colour and whose optional `media` query matches the
+  viewport and environment is reported through `ViewEvent::ThemeColorChanged` (also on
+  mutations and media changes) and read with `View::theme_color()`; frame documents are not
+  read and nothing is fetched.
 - CSS Namespaces 3 `@namespace` resolves namespace prefixes and the default namespace in
   type and universal selectors (`ns|E`, `*|E`, `|E`, `ns|*`, `*|*`, `|*`) and attribute
   selectors (`ns|a`, `*|a`, `|a`, with the default namespace never applying to attributes)
@@ -34,11 +42,32 @@ Last updated: 2026-12-24
   queries, `@scope`, `:has()` and `:nth-child(of S)`; default namespace does not apply to the
   subject compound of `:not()`/`:is()`/`:where()`, and attribute namespaces resolve from
   `xmlns` declarations under the matcher budget.
+- Registered custom property animations (CSS Properties and Values API 1 §2.4): list syntaxes
+  (`+`, `#`) interpolate item by item when both lists have the same length, colours interpolate
+  premultiplied in sRGB, transform functions and lists interpolate function-wise or through
+  matrices, and `<image>`, `<url>`, `<custom-ident>` and keyword values are discrete; Web
+  Animations `composite: add/accumulate` and `iterationComposite: accumulate` apply to typed
+  values, and animated values resolve through `var()` and inheritance in the same style flush.
+  Computed registered colours serialize as `rgb()`/`rgba()` and comma lists with `, `.
+  Registered and unregistered custom properties can transition (`transition: --x`, `all`):
+  registered syntaxes interpolate by type, unregistered and `*` properties are discrete and
+  start only with `transition-behavior: allow-discrete`; `<transform-function>` and
+  `<transform-list>` do not interpolate across types. Custom property transition events and
+  Web Animations controls follow the same rules as longhands.
+- Typed `attr()` (CSS Values 5 §8.7) takes namespaced attribute names (`ns|attr`, `*|attr`,
+  `|attr`) resolved through the stylesheet's `@namespace` map (`*|` matches namespaced
+  attributes only), with an undeclared prefix making the attribute missing, and a `<url>`
+  syntax component (`type(<url>)`, `type(<url>+)`,
+  `type(<url>#)`) accepting a url token or `url(<string>)` without modifiers under the URL
+  length cap; as for every `attr()` value, the result stays tainted, so using it as or in a
+  `<url>` is invalid at computed-value time.
 - List boxes (`<select multiple>` or `size > 1`) style `option` and `optgroup` rows with the
-  author's CSS (background, colour, font, padding and the other box properties), paint a
-  disabled option greyed (`option:disabled`, overridable by author rules) and a hovered row with
-  a hover highlight that leaves the selection unchanged; click and keyboard selection are
-  unchanged.
+  author's CSS (background, colour, font, padding and the other box properties), show each
+  shown `optgroup`'s `label` as a non-selectable row above its options (inheriting the group's
+  text properties and greyed when the group is disabled, `optgroup:disabled`), paint a disabled
+  option greyed (`option:disabled`, overridable by author rules) and a hovered row with a hover
+  highlight that leaves the selection unchanged; click and keyboard selection skip group label
+  rows, and clicking a label changes no selection.
 - The CSS `contain` property (CSS Containment 2): `none | strict | content | [ size ||
   inline-size || layout || style || paint ]`, with `layout` and `paint` establishing a
   formatting context, stacking context and positioned containing block, `paint` clipping to
@@ -46,6 +75,18 @@ Last updated: 2026-12-24
   `style` scoping counters and quotes to the subtree. Size containment from `contain` or
   `container-type` does not apply to non-atomic inline, internal table/ruby, table or cell
   boxes; atomic replaced inline boxes keep it.
+- `calc-size()` in grid track breadths (`grid-template-columns`/`rows`, `grid-auto-columns`/`rows`,
+  `minmax()` and `repeat()`): a definite basis evaluates once at layout, an intrinsic basis maps
+  to its track sizing function with the calculation applied once to the base size (minimum
+  breadth) or finite growth limit (maximum breadth); `auto` and `stretch` use the grid
+  container's content box when definite, and `fit-content` caps at the available space;
+  `fit-content()` arguments do not accept `calc-size()`, and table/replaced boxes still treat
+  keyword bases as `auto` / none.
+- CSS animations and Web Animations keyframes honor `interpolate-size: allow-keywords` for
+  sizing properties (`width`, `height` and their `min-` / `max-` forms): a sizing keyword and a
+  length interpolate through `calc-size()`, an existing `calc-size()` interpolates regardless,
+  different keywords stay discrete, and extrapolated values clamp at zero in layout while the
+  computed value keeps its calculation.
 - CSS `zoom` (CSS Viewport 1 §4) scales layout used lengths and replaced, background and
   border-image natural sizes by the effective zoom; computed values stay unscaled, script CSSOM
   reports unscaled values (`getBoundingClientRect` uses the zoomed boxes and `currentCSSZoom`
@@ -58,6 +99,51 @@ Last updated: 2026-12-24
   entry uses the image's laid-out width from the most recent layout (its last width when not
   rendered, otherwise the rest of the list or `100vw`), and the source is chosen again when a
   re-layout changes that width, in a bounded number of layout passes.
+- `<input type=file>` draws its button with `::file-selector-button` (CSS Pseudo-Elements 4
+  §3.5): author rules style its box, font, colour, background, border, padding, radius and
+  other properties, `:hover` / `:active` / `:focus` / `:focus-visible` / `:focus-within` after
+  the pseudo-element match the input's state, `display: none` hides the button, the UA sheet
+  keeps the default look and disabled colours, and `getComputedStyle` reads the style.
+- Anchor functions (CSS Anchor Positioning 1 §3.1, §5.1) also work as terms inside `calc()`,
+  `min()`, `max()` and `clamp()` (at most 8 terms per math function; `anchor()` only in the
+  inset properties) and as nested fallbacks: `anchor()` and `anchor-size()` may be the
+  fallback of another anchor function, directly or inside a math function, where the property
+  permits them and up to 8 nested anchor functions deep. Layout resolves each term and nested
+  fallback against the chosen anchor box under the anchor work budget, with its own fallback
+  (else `0` in math, or the property's initial value) when the anchor is missing.
+- CSS `if()` (CSS Values 5) also substitutes in generated `content` (`::before` / `::after`):
+  its `style()`, `media()` and `supports()` conditions select a content list at computed-value
+  time, keeping untyped `attr()` lazy and the existing branch, nesting and token caps.
+- Gradient images in generated content (CSS Generated Content 3 §2, CSS Images 3 §3):
+  `linear-gradient()`, `radial-gradient()`, `conic-gradient()` and their `repeating-` forms are
+  `content` items of `::before` / `::after` and of elements. Each is an inline replaced box sized
+  by the replaced-element rules (the default object size, 300 x 150 CSS px, when no size is
+  given), filled in its content box and clipped by `border-radius`; `currentcolor`,
+  `light-dark()` and zoomed lengths resolve at computed-value time under the existing
+  content-item, gradient-stop and paint caps. An element whose `content` is one gradient is
+  replaced by it; gradient items in `::marker` content are not painted.
+- Block containers apply `justify-items` to normal-flow block children whose `justify-self` is
+  `auto`, and resolve `justify-self`'s `left`, `right`, `self-start` and `self-end` against the
+  containing block's and item's directions (CSS Box Alignment 3 §6.1). A non-`stretch` effective
+  alignment makes an `auto` width shrink to fit; auto margins take precedence and overflow
+  follows `safe` / `unsafe`; floats and out-of-flow boxes stay unaligned.
+- `<canvas>` is a replaced element while scripting is enabled (HTML §4.12.5): its intrinsic size
+  is the `width` / `height` attribute pair parsed as non-negative integers (default 300 x 150),
+  CSS sizing and `object-fit` / `object-position` work as for `<img>`, and it paints
+  transparently until a 2D context draws into its bitmap (pixels are scaled into its content
+  box). While scripting is disabled, its children are laid out as fallback content instead.
+- `<video>` is a replaced element (HTML §4.8.6) with intrinsic size from its `width` / `height`
+  attributes parsed as non-negative integers (default 300 x 150) and presentational hints; an
+  already decoded `poster` image is painted into the box with `object-fit` (the UA sheet uses
+  `contain`), otherwise the box paints transparently. Its `<source>` / `<track>` children and
+  fallback content are not laid out. Media playback, decoding, poster fetching and controls are
+  not supported.
+- Permission requests are answered first by `EmbedderDelegate::permission_request(origin, request)`
+  with `Allow` or `Deny` (denied by default, so `AllowAll` stays navigation-only and headless
+  permissions are denied), before a page's script sees a result; an `Allow` reaches the
+  `View::set_permission_handler` handler (or grants without one), the `WebPermission` event
+  stream stays, and `View::permission_decisions()` returns a bounded record (at most 256
+  decisions and about 1 MiB of request data).
 - Test results (2026-12-17, Linux x86_64, Rust 1.97, `cargo test --workspace` on `main` at `9eb3c29`): 6280 passed, 0 failed, 13 ignored. `cargo fmt --all --check` and
   `cargo clippy --workspace --all-targets -- -D warnings` pass; `cargo deny check bans licenses
   sources` passes in CI.
@@ -77,7 +163,8 @@ Last updated: 2026-12-24
 | `lode-image` | Bounded image decoding (BMP, PNG, JPEG, GIF, WebP, AVIF) to premultiplied RGBA8 | **Implemented** (31 tests) |
 | `lode-net` | URL policy, origins, fetch types, limits, `data:` and `file:` loading, opt-in cookie jar (no transport of its own) | **Implemented** (minimal scope; 250 tests) |
 | `lode-js` | Bounded script context on our own engine, [JavaScript-lodestone](https://github.com/felixarvid2/JavaScript-lodestone) (D21): limits, benchmarks; phase 7 groundwork (event loop, DOM wrappers, core DOM bindings: interfaces, lookup, selectors, tree mutation, `DOMException`, D17). Wired into `lodestone` behind the opt-in `EngineConfig::scripting` (off by default, D16): classic scripts | **Partial** (648 tests; inline and external scripts, core DOM, timers, events, navigation, storage, Fetch and CSSOM basics) (see [docs/design/JS_GATE.md](docs/design/JS_GATE.md)) |
-| `lode-wasm` | WebAssembly interpreter in safe Rust, `wasmparser` as validator (D31) |
+| `lode-wasm` | WebAssembly interpreter in safe Rust, `wasmparser` as validator (D32) |
+| `lode-crypto` | The algorithms and key formats of Web Crypto over RustCrypto, dalek and ring (D35) |
 | `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 427 tests) |
 | `lode-gpu` | wgpu compositor: CPU-rastered tiles composited on the GPU on a thread of its own, scrolling without painting, tiles kept across display lists (D13, steps 1–3) | **Partial** (91 tests; used by `lode-shell --window --gpu`) |
 | `lodestone` | Public embedding API | **Implemented** (minimal scope; 2393 tests) |
@@ -207,7 +294,8 @@ and highlighting does not change it.
   Module scripts (`type=module`, static and literal dynamic `import`, import maps) load the
   whole graph first with module CORS, CSP and the strict MIME check.
   `<iframe>` documents run scripts in a context of their own, with the frame's origin and
-  `sandbox`; windows talk through `postMessage` only (`parent`, `top`, `contentWindow` are stubs).
+  `sandbox`. Documents of one origin use each other's objects; windows of different origins talk
+  through `postMessage`.
   The two M4 task-list pages exercise form input, delegated events and history through the public API.
   Scripts can observe layout changes and scroll containers. The viewport scrolls vertically.
   Not supported: scripts in XHTML documents, `mouseover`-style events,
@@ -230,8 +318,13 @@ and highlighting does not change it.
   `:required` and the other form pseudo-classes match. Controls take focus (click, Tab) and can be
   edited: typing, Backspace / Delete, arrows, Home / End, undo and redo (Ctrl / Meta + Z,
   Ctrl / Meta + Y or Shift + Z), a caret placed by click, selection inside
-  fields (Shift + keys, Shift + click, drag, double click, Ctrl + A / C / X), long values scrolling, `maxlength`, `readonly`, a
-  textarea's Enter; a click or Space toggles a checkbox and checks a radio (its group unchecks);
+  fields (Shift + keys, Shift + click, drag in page and frame documents, double click, Ctrl + A / C / X),
+  long values scrolling, a drag outside the content box auto-scrolling the field toward the pointer at
+  most 16 CSS px per frame, ArrowUp / ArrowDown in a textarea moving along its laid-out visual lines
+  (soft wraps, empty lines and preserved newlines, keeping the preferred column, in page and frame
+  documents),
+  `maxlength`, `readonly`, a textarea's Enter; a click or Space toggles a checkbox and checks a
+  radio (its group unchecks);
   the arrow keys change a select's option (no pop-up). A list box (`<select multiple>` or `size`
   above 1) is N rows high (4 by default with `multiple`, `size` overrides it), shows each option
   on its own row (white space preserved, clipped to its rows) with author styles on the option
@@ -243,7 +336,8 @@ and highlighting does not change it.
   Space) or Enter in a field sends the form with `GET` (query replaced) or `POST`
   (`application/x-www-form-urlencoded`, `text/plain` or `multipart/form-data` with the files chosen
   through the host picker, 16 MiB at most) through the view's `Fetcher`, with
-  `formaction` / `formmethod` / `formenctype`, the `form` attribute, redirects as in Fetch (a POST
+  `formaction` / `formmethod` / `formenctype`, the `form` attribute, a text field or textarea
+  `dirname` entry (`ltr` or `rtl` from its computed `direction`), redirects as in Fetch (a POST
   followed by 301, 302 or 303 becomes a GET), reset buttons, and `<label>` clicks that toggle or focus
   the labelled control; reload and back / forward never re-submit. Constraint validation
   (`required`, `pattern`, `novalidate` / `formnovalidate`, `:valid` / `:invalid`) blocks a
@@ -255,7 +349,7 @@ and highlighting does not change it.
   clipboard API (copy is an event, paste is `InputEvent::Text`), bidi-aware caret movement in
   fields, the select pop-up, built-in `date` / `time` /
   colour / file pickers (`date` and `time` are drawn as text, `color` as a swatch and `file` as a
-  disabled-looking button; with scripting, a click on a file input and `showPicker()` ask the
+  button styled by `::file-selector-button` with the text after it; with scripting, a click on a file input and `showPicker()` ask the
   host through `WebRequest::Picker`, and without a host nothing happens), vertical sliders and tick marks, `<datalist>`, `<dialog>`'s `showModal`, top layer and
   `::backdrop`. `<progress>` and `<meter>` are drawn as bars, `input type=range` as a slider (mouse and
   keys) and `<dialog open>` as a centred box. `accent-color` (inherited, `auto` or a colour) recolours the accent parts of checkboxes, radio
@@ -272,8 +366,8 @@ and highlighting does not change it.
   icon and its alternative text. The JPEG EXIF orientation is applied (`image-orientation: from-image`, the
   initial value); `image-orientation: none` shows the pixels and the intrinsic size as stored in
   the file (so a 90° or 270° orientation gives the transposed natural size).
-  `<base href>` is honoured for links, images and sheets, and `url()` in a sheet is relative to the sheet. `srcset`, `sizes` and `<picture>` choose the source (re-chosen on resize and zoom). `image-set()` (and `-webkit-image-set()`) in `background-image`, `content` and `list-style-image` picks the candidate for the device pixel ratio (and a supported `type()`), scales the intrinsic size by its resolution and is re-chosen when the pixel ratio changes. Not supported: animated GIFs
-  (first frame only), `border-image` and `mask` URL sources.
+  `<base href>` is honoured for links, images and sheets, and `url()` in a sheet is relative to the sheet. `srcset`, `sizes` and `<picture>` choose the source (re-chosen on resize and zoom). `image-set()` (and `-webkit-image-set()`) in `background-image`, `content`, `list-style-image`, `mask-image`, `border-image-source` and `mask-border-source` picks the candidate for the device pixel ratio (and a supported `type()`), scales the intrinsic size by its resolution and is re-chosen when the pixel ratio changes. Not supported: animated GIFs
+  (first frame only).
   Bounded SVG images work in `<img>`, CSS backgrounds, list markers, generated content and
   canvas. See [the image subset](crates/lode-svg/README.md). Inline fragments lack backgrounds.
 - HTML: SVG and MathML foreign content is parsed (namespaces, name adjustments, breakout tags,
@@ -291,10 +385,10 @@ and highlighting does not change it.
   strings, matched against the element's content language (the nearest `lang` or `xml:lang`
   attribute) with the RFC 4647 extended filtering algorithm. `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, `:link` and `:any-link` are supported. Not supported: other pseudo-classes and pseudo-elements (only `::before` and
   `::after` with `content` made of strings, counters, `attr()`, quotes and a single `url()` / `image-set()`, `::marker`,
-  `::first-letter` and `::first-line` are supported).
+  `::first-letter`, `::first-line`, `::placeholder`, `::details-content` and `::file-selector-button`
+  (the last accepting user action pseudo-classes after it) are supported).
   `@import layer()`,
-  `url()` border images and `url()` in `mask-image` (only gradient `border-image` and `mask-image` sources exist; `background-image: url()` is supported),
-  `env()` and `attr()` outside `content` are not supported. `display: grid-lanes | inline-grid-lanes`,
+  `env()` and `attr()` work outside `content` (other substitution functions are not supported). `display: grid-lanes | inline-grid-lanes`,
   `grid-lanes-direction` and `fit-tolerance` parse and compute; column and row lanes are laid out (placement in the
   lowest lane run within the `fit-tolerance`, `dense` packing into a skipped space with `grid-auto-flow`,
   stacking, `track-reverse`, `fill-reverse`, `align-content`, `justify-items` / `justify-self` in the
@@ -313,9 +407,10 @@ and highlighting does not change it.
   item's percentage height, `justify-content` and stacking-axis `stretch` and `last baseline`
   there, and lane sizing from the final placement, are not supported; a `grid-lanes` row subgrid (`grid-template-rows: subgrid`) takes the parent's rows as
   its lanes, at the parent's gap and merged line names, its items contributing per track and its
-  auto inline size stretched over its lane run). `stretch` and `stretch()` size the
-  block axis (`height`, `min-height`, `max-height`, also through `block-size`) but not the inline
-  axis (`width: stretch` and `width: stretch()` are invalid). `@media` has `update` (fast),
+  auto inline size stretched over its lane run). `stretch` and `stretch()` size both axes
+  (`width`, `min-width`, `max-width` and the logical inline forms, and `height`, `min-height`,
+  `max-height` and the logical block forms); in a vertical writing mode a box with a size keyword
+  is laid out horizontally. `@media` has `update` (fast),
   `display-mode` (browser), `prefers-reduced-transparency` (no-preference) and `scripting`
   (`enabled` or `none` from the document's scripting flag, including each frame's sandbox;
   `initial-only` never matches). See the roadmap for the full list.
@@ -326,7 +421,8 @@ and highlighting does not change it.
   initial `auto`) align the matching `<baseline-metric>` baseline of an inline box or atomic
   inline with its parent's (`middle`/`mathematical` use the x-middle, `central` the content
   area midpoint, `hanging` the 0.6em fallback, `ideographic` text-under; the legacy SVG aliases
-  `text-before-edge`/`text-after-edge` are not supported; `vertical-align` does not reset
+  `text-before-edge`/`text-after-edge` are accepted as `text-top`/`text-bottom` and serialize
+  canonically; `vertical-align` does not reset
   `alignment-baseline`, and its `text-top`/`text-bottom`/`middle` keywords keep their CSS 2.1
   offsets while `alignment-baseline` is `baseline`; `vertical-align: baseline`, `sub`, `super`
   and lengths align to the parent's dominant baseline). Floats are placed
@@ -342,7 +438,7 @@ and highlighting does not change it.
   lines and growing a block formatting context that contains it.
   (`relative`, `sticky`, `absolute` and
   `fixed` are implemented; `fixed` stays in the viewport, in an `<iframe>` document in the frame's), no
-  replaced elements other than `<img>` and `<iframe>` (nested documents without scripts; links inside a frame navigate it by `target` (a sandboxed frame only itself and its descendants, the page with `allow-top-navigation`, a new view with `allow-popups` and `allow-popups-to-escape-sandbox`; a name reaches only frames the link's document is familiar with), the pointer's `:hover` / `:active` and a press's focus apply there, its focus takes the scroll keys, Enter and Tab across the page's and every frame's focusables, a frame's own scroll covers both axes (wheel and ArrowLeft / ArrowRight, its viewport and scroll containers; it chains horizontally to the page's containers only), and with `EngineConfig::show_scrollbars` a frame shows its own overlay scrollbars for its document's scroll and its scroll containers, no frame history, see `docs/ENGINE_ROADMAP.md`). Multi-column layout (`column-count`, `column-width`, `columns`, `column-gap`, `column-rule*`,
+  replaced elements other than `<img>`, `<iframe>`, `<video>` and `<canvas>` (while scripting is enabled) (nested documents without scripts; links inside a frame navigate it by `target` (a sandboxed frame only itself and its descendants, the page with `allow-top-navigation`, a new view with `allow-popups` and `allow-popups-to-escape-sandbox`; a name reaches only frames the link's document is familiar with), the pointer's `:hover` / `:active` and a press's focus apply there, its focus takes the scroll keys, Enter and Tab across the page's and every frame's focusables, a frame's own scroll covers both axes (wheel and ArrowLeft / ArrowRight, its viewport and scroll containers; it chains horizontally to the page's containers only), and with `EngineConfig::show_scrollbars` a frame shows its own overlay scrollbars for its document's scroll and its scroll containers, no frame history, see `docs/ENGINE_ROADMAP.md`). Multi-column layout (`column-count`, `column-width`, `columns`, `column-gap`, `column-rule*`,
   `column-fill`) cuts between blocks and lines only: `column-span: all` on block children and in-flow block or float descendants (nested spanners are promoted; flex, grid, table, replaced, out-of-flow and inner multicol boxes are boundaries), `break-before` / `break-after` / `break-inside` (with the legacy `page-break-*` aliases) (`column`, `always` and `all` force a column break, also in nested blocks; `avoid` / `avoid-column` avoid a break before, after or inside the box, moving a box that fits a column whole to the next column and still cutting one taller than a column; a forced break wins over avoid; `page`, `avoid-page` and `avoid-region` have no effect on screen), no `orphans` / `widows`, and tables, flex
   and grid containers and inner multicol containers are not cut. Grid supports explicit tracks, `repeat(auto-fill | auto-fit)`, named lines and areas, line, name and `span` placement,
   row / column and `dense` auto-placement and `justify-content` / `align-content` (`align-items: baseline` supported; an item's `aspect-ratio` sizes an auto row from its width and an intrinsic `height` keyword keeps its content block size; `grid-template-rows/columns: subgrid` takes the parent's tracks across the item's span with the parent's gap and line names, subtracts the subgrid's own edges, and its items size the parent's tracks per track on both axes (its own `grid-template-areas` name its lines); no `last baseline`; `grid-lanes` column and row lanes are laid out (see CSS above); `grid` and `grid-template` shorthands are supported). Tables support `table-layout: fixed`, percentage column
@@ -360,7 +456,9 @@ and highlighting does not change it.
 - Fonts: the bundled Liberation Sans and Serif (the generic `sans-serif` and `serif`), DejaVu
   faces (`monospace` and fallback), Open Sans and a fixed Noto Sans for `system-ui` (regular and bold), plus opt-in system fonts
   (`EngineConfig::system_fonts`, `lode-shell --system-fonts`; named `font-family` entries only, no
-  `font-stretch`); `@font-face` loads TrueType, OpenType, WOFF 1.0 and WOFF2 faces (no collections, no `local()`; `size-adjust` and ascent/descent/line-gap overrides scale its outlines, advances and metrics, and `font-feature-settings` / `font-variation-settings` descriptors set defaults that element properties override); Liberation and Open Sans include italic and bold italic faces, other bundled italics use a synthetic oblique and bold monospace is synthesized (`font-synthesis` controls both); `font-kerning` (the `kern` feature),
+  `font-stretch`); the `font` shorthand accepts the system font keywords `caption`, `icon`, `menu`,
+  `message-box`, `small-caption` and `status-bar` as its whole value, mapping each to fixed bundled
+  `sans-serif` longhands independent of the host; `@font-face` loads TrueType, OpenType, WOFF 1.0, WOFF2, and TrueType/OpenType collections (`.ttc`/`.otc`, also inside WOFF2; a usable member face is selected for the rule's family, weight, style and width; no `local()`; `size-adjust` and ascent/descent/line-gap overrides scale its outlines, advances and metrics, and `font-feature-settings` / `font-variation-settings` descriptors set defaults (including per-code-point ranges for feature settings) that element properties override); Liberation and Open Sans include italic and bold italic faces, other bundled italics use a synthetic oblique and bold monospace is synthesized (`font-synthesis` controls both); `font-kerning` (the `kern` feature),
   `font-size-adjust` (an ex-height ratio, scaling the used font size; the other aspect ratios and
   `from-font` are not supported) and `math-style` / `math-depth` with `font-size: math`
   (`math-style: normal | compact`, inherited; `math-depth` inherited, initial `0`, `auto-add`
@@ -369,8 +467,9 @@ and highlighting does not change it.
   `math-style: compact` on `math` and the script-depth rules on script and fraction children;
   MathML layout, `math-shift`, `math-auto` and the OpenType MATH table constants are not
   supported). Bidirectional text (`direction`, `unicode-bidi`, `dir`, `<bdo>`, `<bdi>`, UAX #9 reordering) works in block, inline, flex, grid and table layout (`text-overflow` with `clip`, `ellipsis`, `<string>` and two values included). `writing-mode: vertical-rl | vertical-lr` lays out block-level boxes with block-level children or inline content in vertical columns, lays out a horizontal box inside a vertical one in its own axes (nested orthogonal boxes up to 8 deep), supports inline-blocks and floats on vertical lines, and paints text rotated 90° clockwise or upright per character (`text-orientation`), with a small Unicode Vertical_Orientation table; logical properties resolve their axes through the writing mode and direction; `text-decoration` lines (with styles, thickness and `text-decoration-skip-ink`), `text-emphasis`, shadows, overflow markers, bidi and ellipsis follow the columns; tables, flex, grid, multicol, list items, `::first-line`, `initial-letter` and relative inline positioning in vertical modes are not supported.
-- Floats accept `shape-outside` (`inset()` with round, `circle()`, `ellipse()`, `polygon()`
-  with nonzero or evenodd fill and at most 1024 points, a reference box
+- Floats accept `shape-outside` (`inset()` with round, `rect()`, `xywh()`, `circle()`, `ellipse()`,
+  `polygon()` with nonzero or evenodd fill and at most 1024 points, `shape()` and `path()` (SVG
+  path data; flattened within a 1024-point budget across contours), a reference box
   `margin-box | border-box | padding-box | content-box`, and an image: `url()` or a
   linear/radial/conic gradient), `shape-margin` (a non-negative length-percentage of the
   containing block's width) and `shape-image-threshold` (a number, percentage or `calc()`
@@ -384,7 +483,7 @@ and highlighting does not change it.
 - Rendering: CPU only. GPU rendering (wgpu) is **Planned**. `dashed`, `dotted` and `double` borders
   and `outline` are painted (also on rounded corners; `groove`/`ridge`/`inset`/`outset` borders
   are painted solid; `outline-style: auto` draws a two-pixel focus ring in the UA focus colour
-  `#1A73E8` following `border-radius`, whatever its width and colour). Rounded corners, opacity, `filter`, `backdrop-filter` (blur, drop-shadow and the colour functions; no `url()`), `clip-path` basic shapes, gradient `mask-image` masks, 2D transforms and projective 3D transforms (`perspective()`, the `perspective` and `perspective-origin` properties, `transform-style: preserve-3d` without depth sorting, `backface-visibility`), text decorations (with `text-decoration-style`, `-thickness` and `-skip-ink`) and `overflow: hidden` clipping (to the
+  `#1A73E8` following `border-radius`, whatever its width and colour). Rounded corners, opacity, `filter`, `backdrop-filter` (blur, drop-shadow and the colour functions; no `url()`), `clip-path` basic shapes, `mask-image` masks (gradients and loaded `url()` images), 2D transforms and projective 3D transforms (`perspective()`, the `perspective` and `perspective-origin` properties, `transform-style: preserve-3d` without depth sorting, `backface-visibility`), text decorations (with `text-decoration-style`, `-thickness` and `-skip-ink`) and `overflow: hidden` clipping (to the
   padding box, with rounded corners) and `box-shadow` (outer and inset, blur capped at 100 px) and `text-shadow` are implemented; gradient backgrounds are supported, images are not, and `background-blend-mode` blends each background image layer with the background colour and the layers below it (never with the content behind the element). The straight
   edges of backgrounds, borders (inner edges too), decoration lines and background painting areas
   snap to device pixels, and a computed `border-width` and `outline-width` snap as a line width

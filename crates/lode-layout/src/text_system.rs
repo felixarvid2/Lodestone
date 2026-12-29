@@ -7,13 +7,18 @@ use lode_css::{
 };
 use lode_text::{
     BreakOpportunity, DecorationMetrics, EmojiVariant, Family, FontContext, FontId, FontMetrics,
-    FontQuery, ShapedRun,
+    FontQuery, IdeographicMetrics, ShapedRun,
 };
 
 pub(crate) trait TextSystem {
     /// Whether the primary face advertises this GSUB feature.
     fn has_substitution(&self, _font: FontId, _tag: [u8; 4]) -> bool {
         false
+    }
+
+    /// Whether the face has half-width forms of its fullwidth punctuation (test text systems do).
+    fn has_spacing_halves(&self, _font: FontId, _vertical: bool) -> bool {
+        true
     }
 
     fn select(&self, query: &FontQuery) -> FontId;
@@ -82,6 +87,12 @@ pub(crate) trait TextSystem {
     /// to 0.7 em.
     fn cap_height(&self, font: FontId, size_px: f32) -> Option<f32> {
         let _ = (font, size_px);
+        None
+    }
+    /// The ideographic em-box and ink edges of `font` at `size_px` (CSS Inline Layout 3 §3.2),
+    /// for `text-box-edge` and `line-fit-edge`. The default is `None` (test text systems have
+    /// no font table), and layout uses the ascent and descent as the em-box fallback.
+    fn ideographic_metrics(&self, _font: FontId, _size_px: f32) -> Option<IdeographicMetrics> {
         None
     }
     fn ideographic_advance(&self, _font: FontId, size: f32, _vertical: bool) -> f32 {
@@ -167,6 +178,14 @@ impl TextSystem for FontContext {
     fn has_substitution(&self, font: FontId, tag: [u8; 4]) -> bool {
         FontContext::has_substitution(self, font, tag)
     }
+    fn has_spacing_halves(&self, font: FontId, vertical: bool) -> bool {
+        let tags = if vertical {
+            [*b"vhal", *b"vchw"]
+        } else {
+            [*b"halt", *b"chws"]
+        };
+        tags.into_iter().any(|t| self.has_positioning(font, t))
+    }
 
     fn select(&self, query: &FontQuery) -> FontId {
         FontContext::select(self, query)
@@ -225,6 +244,9 @@ impl TextSystem for FontContext {
     }
     fn cap_height(&self, font: FontId, size_px: f32) -> Option<f32> {
         Some(FontContext::cap_height(self, font, size_px))
+    }
+    fn ideographic_metrics(&self, font: FontId, size_px: f32) -> Option<IdeographicMetrics> {
+        Some(FontContext::ideographic_metrics(self, font, size_px))
     }
     fn ideographic_advance(&self, font: FontId, size: f32, vertical: bool) -> f32 {
         FontContext::ideographic_advance(self, font, size, vertical)
