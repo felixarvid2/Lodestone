@@ -254,7 +254,7 @@
                 ops+=v==="auto"?"-":str(code(v));
             }
             send(node,s.id,++s.revision,s.css,s.slot,time,s.rate,s.paused||s.timeline===null,false,
-                 t.delay,duration(t),t.iterations,t.iterationStart,t.direction,t.fill,t.easing,e.keys.blocks,t.endDelay,!!e.edited,s.transition,code(e.composite),ops,e.iteration==="accumulate",s.pseudo??"");
+                 t.delay,duration(t),t.iterations,t.iterationStart,t.direction,t.fill,t.easing,e.keys.blocks,t.endDelay,!!e.edited,s.transition,code(e.composite),ops,e.iteration==="accumulate",s.pseudo??"",s.timeline===null);
             s.last=node;
         }
         remember(s);
@@ -280,10 +280,14 @@
         ready(s);
         if(s.done)return;
         s.done=true;
-        // A non-filling effect can be replayed from its JS handle without
-        // retaining its target in the document or the active frame list.
+        // A non-filling author effect can be replayed from its JS handle without
+        // retaining its target in the document. A CSS transition's command stays
+        // until the native transition has seen its end and queued its events; the
+        // next frame clears it when the native row is gone.
         const fill=params(s).fill;
-        if((s.css===null||s.transition)&&fill!=="both"&&fill!==(s.rate<0?"backwards":"forwards")){
+        if(s.transition){
+            if(s.last){s.cleanup=true;remember(s);wake();}
+        }else if(s.css===null&&fill!=="both"&&fill!==(s.rate<0?"backwards":"forwards")){
             if(s.last)send(s.last,s.id);
             s.last=null;drop(s);
         }
@@ -294,7 +298,19 @@
     function tick(){
         pending=false;
         for(let i=live.length-1;i>=0;i--){
-            const s=live[i];if(!s||s.scroll||s.paused||!s.rate||!s.timeline)continue;
+            const s=live[i];if(!s||s.scroll)continue;
+            if(s.cleanup){
+                if(!s.last){s.cleanup=false;drop(s);continue;}
+                // The native transition dropped its row once it saw the end.
+                const rows=list(s.last,true);let found=false;
+                for(let k=0;k<rows.length;k+=ROW)
+                    if(rows[k]===s.last&&rows[k+1]===s.css&&rows[k+2]===s.slot){found=true;break;}
+                if(found){wake();continue;}
+                if(s.last)send(s.last,s.id);
+                s.last=null;s.cleanup=false;drop(s);
+                continue;
+            }
+            if(s.paused||!s.rate||!s.timeline)continue;
             if(finished(s))complete(s);else wake();
         }
     }

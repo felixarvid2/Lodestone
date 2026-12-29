@@ -56,6 +56,7 @@ fn send(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             rate: num(6)?,
             paused: a[7].to_boolean(),
             cancelled: a[8].to_boolean(),
+            timeline_null: a.get(24).is_some_and(JsValue::to_boolean),
             delay: num(9)? / 1000.,
             duration: num(10)? / 1000.,
             iterations: num(11)?,

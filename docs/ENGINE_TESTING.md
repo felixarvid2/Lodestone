@@ -220,6 +220,14 @@ transition there and returns its value (a negative delay included) from the same
 `generated_boxes_and_shown_elements_at_a_script_flush` check the same during parsing, that
 the transitions, CSS animations and events of the partial document continue in the built page,
 that inserted or reinserted elements start none without `@starting-style`, and generated boxes.
+`flush_started_transition_events_come_before_a_flush_cancel`,
+`flush_cancel_events_report_the_active_time`,
+`paused_and_finished_flush_transitions_fire_their_events`,
+`cancelling_a_flush_transition_clears_its_timeline_or_hides_it` and
+`transition_all_and_repeated_lists_fire_one_event_per_longhand` check the events of
+flush-started transitions: run/start before a same-change cancel, the active time for negative
+delays and removal, `display: none` or a cleared timeline, the paused-seek and `finish()` phase
+events, and one event per longhand for `all` and repeated lists.
 `crates/lodestone/tests/transitions.rs` renders frames at chosen
 times and checks pixels (the colour half way through a 1 s transition, a reversed transition,
 delays and `steps()`, opacity and width), the wakeup of one frame, and with scripting the order

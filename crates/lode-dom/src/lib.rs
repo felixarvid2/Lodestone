@@ -578,6 +578,8 @@ pub struct WebAnimation {
     pub rate: f64,
     pub paused: bool,
     pub cancelled: bool,
+    /// Readback: the animation's timeline is null (a CSS transition's timeline cleared).
+    pub timeline_null: bool,
     pub delay: f64,
     pub duration: f64,
     pub iterations: f64,
