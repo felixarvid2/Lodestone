@@ -121,6 +121,8 @@ mod matrix3d;
 mod playback;
 use crate::animation::variables::Samples;
 pub(crate) type VariableSamples = (Samples, Samples);
+/// The before-change values of the custom properties a style change transitions.
+pub(crate) type BeforeValues = Vec<(Arc<str>, crate::custom::CustomValue)>;
 pub use keyframes::{LayerMotion, Unseen};
 use std::sync::Arc;
 use std::time::Instant;
@@ -3303,6 +3305,31 @@ impl<P, V> Run<P, V> {
             0.0
         }
     }
+
+    /// The active time at `now` (local time minus the delay): before the active interval when
+    /// negative. Unlike [`Run::elapsed`] it also gives the held value of a paused transition
+    /// when no frame time is known yet.
+    fn active_at(&self, now: Option<Instant>) -> f32 {
+        match &self.control {
+            Some(c) => now.map_or(c.hold, |n| c.local(n)) - self.delay,
+            None => match self.start {
+                Some(s) => match now {
+                    Some(n) => n.saturating_duration_since(s).as_secs_f32() - self.delay,
+                    None => -self.delay,
+                },
+                None => -self.delay,
+            },
+        }
+    }
+    /// The elapsed time a `transitionrun` / `transitionstart` event reports when the transition
+    /// is created (CSS Transitions 1 §6, Web Animations 1 §5.5): the active time clamped to the
+    /// active interval, so a negative delay starts part way in.
+    fn at_start(&self) -> f32 {
+        (-self.delay).max(0.0).min(self.duration)
+    }
+    fn cancel_elapsed(&self, now: Option<Instant>) -> f32 {
+        self.active_at(now).clamp(0.0, self.duration)
+    }
 }
 impl Run {
     fn value(&self, now: Option<Instant>) -> AnimValue {
@@ -3446,30 +3473,6 @@ impl<P, V> Run<P, V> {
         }
         true
     }
-    /// The active time at `now` (local time minus the delay): before the active interval when
-    /// negative. Unlike [`Run::elapsed`] it also gives the held value of a paused transition
-    /// when no frame time is known yet.
-    fn active_at(&self, now: Option<Instant>) -> f32 {
-        match &self.control {
-            Some(c) => now.map_or(c.hold, |n| c.local(n)) - self.delay,
-            None => match self.start {
-                Some(s) => match now {
-                    Some(n) => n.saturating_duration_since(s).as_secs_f32() - self.delay,
-                    None => -self.delay,
-                },
-                None => -self.delay,
-            },
-        }
-    }
-    /// The elapsed time a `transitionrun` / `transitionstart` event reports when the transition
-    /// is created (CSS Transitions 1 §6, Web Animations 1 §5.5): the active time clamped to the
-    /// active interval, so a negative delay starts part way in.
-    fn at_start(&self) -> f32 {
-        (-self.delay).max(0.0).min(self.duration)
-    }
-    fn cancel_elapsed(&self, now: Option<Instant>) -> f32 {
-        self.active_at(now).clamp(0.0, self.duration)
-    }
 }
 
 /// The before-change styles of one rendering update (see [`Transitions::after_style`]): the
@@ -3477,6 +3480,9 @@ impl<P, V> Run<P, V> {
 pub(crate) struct BeforeChange {
     noted: lode_dom::NodeMap<crate::SharedStyle>,
     noted_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
+    /// The before-change custom property values of the transitions the cascade newly lists (see
+    /// `TransitionStyle::before_values`), by element.
+    noted_vars: lode_dom::NodeMap<BeforeValues>,
     prior: Vec<Option<(u32, crate::SharedStyle)>>,
     prior_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
     starting: lode_dom::NodeMap<crate::SharedStyle>,
@@ -3502,6 +3508,7 @@ type PriorStyles = (
 impl BeforeChange {
     pub(crate) fn new(
         (noted, noted_pseudo): NotedStyles,
+        noted_vars: lode_dom::NodeMap<BeforeValues>,
         (prior, prior_pseudo): PriorStyles,
         (starting, starting_pseudo): NotedStyles,
         hidden_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
@@ -3510,6 +3517,7 @@ impl BeforeChange {
         BeforeChange {
             noted,
             noted_pseudo,
+            noted_vars,
             prior,
             prior_pseudo,
             starting,
@@ -3517,6 +3525,11 @@ impl BeforeChange {
             hidden_pseudo,
             shown,
         }
+    }
+
+    /// The before-change values of the custom properties `el`'s new transition style snapshots.
+    fn vars(&self, el: NodeId) -> Option<&BeforeValues> {
+        self.noted_vars.get(&el)
     }
 
     /// The style of the generated box `t` when the cascade computed it with `display: none`
@@ -4032,6 +4045,7 @@ impl Transitions {
         // before-change style: the element was not rendered.
         let stored = previous.get(key);
         let mut prev = stored.filter(|s| !back && s.display != Display::None);
+        let had_before = prev.is_some();
         // CSS Transitions 2 §3.3: "If an element does not have a before-change style for a
         // given style change event, the starting style is used instead of the before-change
         // style to compare with the after-change style to start transitions". Without a record
@@ -4050,6 +4064,7 @@ impl Transitions {
         {
             prev = previous.starting(key);
         }
+        let before_vars = had_before.then(|| previous.vars(el)).flatten();
         let allow_keywords = style.interpolate_size == InterpolateSize::AllowKeywords;
         let rec = self.records.entry(key).or_default();
         let mut new_after = Vec::with_capacity(tracked.len());
@@ -4157,9 +4172,11 @@ impl Transitions {
             key,
             ts,
             prev,
+            before_vars,
             (now, at),
             &mut self.running,
             &mut self.events,
+            starts,
         );
         if which.is_none() && rec.count() != 0 && !doc.web_animations(el).is_empty() {
             let size = rec.count();

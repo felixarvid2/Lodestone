@@ -6417,6 +6417,30 @@ pub(crate) fn run_animated(
     run_with_budget(doc, sheets, vp, containers, fonts, true, anim, env, before).0
 }
 
+/// Notes the before-change values of the custom properties `style`'s transition snapshot lists,
+/// read from `el`'s stored custom property map (the cascade computes `style` before replacing
+/// them). A style change that newly declares a custom property transition has no snapshot in its
+/// before-change style.
+fn capture_before_vars(
+    out: &mut StyledDocument,
+    registry: &Registry,
+    hasher: &RandomState,
+    el: lode_dom::NodeId,
+    style: &ComputedStyle,
+) {
+    let Some(t) = style.transition.as_deref() else {
+        return;
+    };
+    if !t.has_variables() {
+        return;
+    }
+    let Some(old) = out.vars_of(el).cloned() else {
+        return;
+    };
+    let values = t.before_values(&old, registry, hasher);
+    out.set_before_vars(el, values);
+}
+
 /// The animations origin of a generated box that can transition (`::before`, `::after`,
 /// `::marker`; see `transition.rs`), as `Pass::visit` applies it to its element: the animated
 /// values of its running transitions replace their properties' values in `ps`, and the
@@ -7400,6 +7424,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             self.out.note_restyled(el);
             self.out.note_transitions();
             self.out.set_before_change(el, prev.clone());
+            capture_before_vars(self.out, &self.registry, &self.hasher, el, &style);
         }
         let hidden = style.display == crate::Display::None;
         let same = *prev == *style;
@@ -7630,6 +7655,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 let hidden = style.display == Display::None;
                 let mut moves = style.has_motion();
                 if moves {
+                    capture_before_vars(out, registry, hasher, el, &style);
                     out.set_before_change(el, style);
                 }
                 for which in [PseudoElement::Before, PseudoElement::After] {
@@ -8123,6 +8149,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 let prev = prev.clone();
                 out.set_before_change(el, prev);
             }
+            capture_before_vars(out, registry, hasher, el, &style);
         }
         if animated.is_none() && parent_anim.is_none() {
             out.clear_anim_base(el);
@@ -9287,6 +9314,33 @@ fn run_with_budget(
     let scope_tests = pass.scope_tests();
     let (var_budget, capped, rem, generated_bytes, hasher) = pass.finish();
     let ok = !capped && !has_first_line && crate::scope::incremental(sheets);
+    // A full restyle: the before-change custom property values come from the document this
+    // restyle replaces (the stored maps keep the hash key they were computed with).
+    if out.has_transitions()
+        && let Some(old) = before
+        && let Some(old_inc) = old.inc()
+    {
+        let old_hasher = old_inc.hasher.clone();
+        let mut updates = Vec::new();
+        for n in doc.descendants(doc.root()) {
+            let Some(t) = out.shared(n).and_then(|s| s.transition.as_deref()) else {
+                continue;
+            };
+            if !t.has_variables() {
+                continue;
+            }
+            let Some(vars) = old.vars_of(n) else {
+                continue;
+            };
+            let values = t.before_values(vars, &registry, &old_hasher);
+            if !values.is_empty() {
+                updates.push((n, values));
+            }
+        }
+        for (n, values) in updates {
+            out.set_before_vars(n, values);
+        }
+    }
     out.set_inc(IncState {
         registry,
         hasher,

@@ -6053,11 +6053,18 @@ pub struct StyledDocument {
     /// The styles elements with a `transition-*` style had before they were restyled, until
     /// `Transitions::after_style` takes them.
     before_change: lode_dom::NodeMap<SharedStyle>,
+    /// The before-change values of the custom properties the new transition styles snapshot
+    /// (see `TransitionStyle::before_values`), until `Transitions::after_style` takes them.
+    before_vars: lode_dom::NodeMap<transition::BeforeValues>,
     /// The same for generated boxes with a `transition-*` style.
     pseudo_before_change: HashMap<(NodeId, PseudoElement), SharedStyle, lode_dom::NodeHashing>,
     /// In a document with query containers, what the elements that an update restyled had before
     /// it: they can be restyled again in the same update, for the sizes of its layout.
-    first_styles: lode_dom::NodeMap<(Option<SharedStyle>, PseudoSet)>,
+    first_styles: lode_dom::NodeMap<(
+        Option<SharedStyle>,
+        PseudoSet,
+        Option<transition::BeforeValues>,
+    )>,
     /// The styles of the document this one replaced (a full restyle, see
     /// [`StyledDocument::keep_before_change`]), until `Transitions::after_style` takes them: the
     /// before-change styles of the elements the cascade did not note in `before_change`.
@@ -6340,6 +6347,7 @@ impl StyledDocument {
             pseudo_anim_base: Default::default(),
             has_transitions: false,
             before_change: Default::default(),
+            before_vars: Default::default(),
             first_styles: Default::default(),
             pseudo_before_change: Default::default(),
             prior: Vec::new(),
@@ -6379,6 +6387,14 @@ impl StyledDocument {
     pub(crate) fn set_before_change(&mut self, el: NodeId, style: SharedStyle) {
         self.before_change.insert(el, style);
     }
+    /// Notes the before-change custom property values of `el`'s new transition style.
+    pub(crate) fn set_before_vars(&mut self, el: NodeId, vars: transition::BeforeValues) {
+        if vars.is_empty() {
+            self.before_vars.remove(&el);
+        } else {
+            self.before_vars.insert(el, vars);
+        }
+    }
     pub(crate) fn set_pseudo_before_change(
         &mut self,
         el: NodeId,
@@ -6408,17 +6424,26 @@ impl StyledDocument {
         old: Option<SharedStyle>,
         pseudos: PseudoSet,
     ) {
-        self.first_styles.entry(el).or_insert((old, pseudos));
+        let vars = self.before_vars.get(&el).cloned();
+        self.first_styles.entry(el).or_insert((old, pseudos, vars));
     }
     /// After another restyle in the same update: the before-change styles are those from before
     /// the first.
     pub(crate) fn before_first_change(&mut self) {
-        for (&el, (old, pseudos)) in &self.first_styles {
+        for (&el, (old, pseudos, vars)) in &self.first_styles {
             if let Some(before) = self.before_change.get_mut(&el) {
                 match old {
                     Some(old) => before.clone_from(old),
                     None => drop(self.before_change.remove(&el)),
                 }
+            }
+            if let Some(before) = self.before_vars.get_mut(&el) {
+                match vars {
+                    Some(vars) => before.clone_from(vars),
+                    None => drop(self.before_vars.remove(&el)),
+                }
+            } else if let Some(vars) = vars {
+                self.before_vars.insert(el, vars.clone());
             }
             for which in transition::TRANSITION_PSEUDOS {
                 if let Some(before) = self.pseudo_before_change.get_mut(&(el, which)) {
@@ -6520,6 +6545,7 @@ impl StyledDocument {
     /// style, and all of them are looked at (see [`crate::Transitions::after_style`]).
     pub fn count_as_first(&mut self) {
         self.before_change.clear();
+        self.before_vars.clear();
         self.pseudo_before_change.clear();
         self.prior.clear();
         self.prior_pseudo.clear();
@@ -6542,6 +6568,7 @@ impl StyledDocument {
     /// restyle with those sizes gives.
     pub fn forget_changes(&mut self) {
         self.before_change.clear();
+        self.before_vars.clear();
         self.pseudo_before_change.clear();
         self.first_styles.clear();
         self.shown.clear();
@@ -6554,6 +6581,7 @@ impl StyledDocument {
                 std::mem::take(&mut self.before_change),
                 std::mem::take(&mut self.pseudo_before_change),
             ),
+            std::mem::take(&mut self.before_vars),
             (
                 std::mem::take(&mut self.prior),
                 std::mem::take(&mut self.prior_pseudo),
@@ -6651,6 +6679,11 @@ impl StyledDocument {
             kept.entry(el).or_insert(style);
         }
         self.before_change = kept;
+        let mut kept_vars = std::mem::take(&mut old.before_vars);
+        for (el, vars) in self.before_vars.drain() {
+            kept_vars.entry(el).or_insert(vars);
+        }
+        self.before_vars = kept_vars;
         let mut kept = std::mem::take(&mut old.pseudo_before_change);
         for (key, style) in self.pseudo_before_change.drain() {
             kept.entry(key).or_insert(style);
@@ -7375,6 +7408,7 @@ impl StyledDocument {
         self.anim_base.retain(|id, _| live(id));
         self.pseudo_anim_base.retain(|(id, _), _| live(id));
         self.before_change.retain(|id, _| live(id));
+        self.before_vars.retain(|id, _| live(id));
         self.first_styles.clear();
         self.pseudo_before_change.retain(|(id, _), _| live(id));
         self.prior_pseudo.retain(|(id, _), _| live(id));

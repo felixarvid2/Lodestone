@@ -801,6 +801,28 @@ mod tests {
     }
 
     #[test]
+    fn transform_function_and_list_do_not_interpolate_across() {
+        assert_eq!(
+            interp(
+                "<transform-function> | <transform-list>",
+                "translateX(100px)",
+                "translateX(200px) rotate(45deg)",
+                0.5
+            ),
+            None
+        );
+        assert_eq!(
+            interp(
+                "<transform-function> | <transform-list>",
+                "translateX(100px)",
+                "translateX(200px) rotate(45deg)",
+                0.25
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn neutral_values_keep_the_list_shape() {
         let s = parse_syntax("<transform-list>").unwrap();
         let k = Kind::Typed(Arc::new(s.clone()));

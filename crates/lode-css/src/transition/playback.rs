@@ -146,13 +146,24 @@ impl Rec {
                 return true;
             };
             changed = true;
-            if c.cancelled {
-                r.cancel(key, now, events);
+            if c.cancelled || c.timeline_null {
+                events.push(TransitionEvent {
+                    node: key.0,
+                    pseudo: key.1,
+                    kind: TransitionEventKind::Cancel,
+                    property: "",
+                    custom_property: Some(r.prop.0.clone()),
+                    animation_name: None,
+                    elapsed: r.cancel_elapsed(now),
+                });
                 return false;
             }
+            let old_e = r.active_at(now);
             r.apply(c, now);
+            let new_e = r.active_at(now);
+            let keep = r.control_events((key.0, key.1), old_e, new_e, events);
             r.current = r.sample(now);
-            true
+            keep
         });
         changed
     }

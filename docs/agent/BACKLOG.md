@@ -6623,7 +6623,7 @@ counts other failing pages that match the same area, not all of which need have 
   tokens per endpoint, 32 transform functions. Tests in `lode-css` (`animation::variables`),
   `property_rule` expectations updated for canonical serialization, and
   `register_property::registered_property_animations_interpolate_lists_colours_and_compose`.
-- [ ] Transitions of registered and unregistered custom properties (after: anim-sync-tr)
+- [x] Transitions of registered and unregistered custom properties (after: anim-sync-tr)
   `transition: --x 1s` and `transition: all 1s` start a `CSSTransition` whose `transitionProperty`
   is `--x` when a registered property changes; an unregistered one transitions discretely and only
   with `transition-behavior: allow-discrete` (CSS Transitions 2 §2). `<transform-function>` to
@@ -6633,6 +6633,16 @@ counts other failing pages that match the same area, not all of which need have 
   pass), `css/css-properties-values-api/animation/custom-property-transition-number.html` (0 of 2
   cases pass), `css/css-transitions/custom-property-and-allow-discrete.html` (0 of 2 cases pass) and
   15 more in the sample.
+  Done: custom property transition snapshots now include named and `all` custom properties
+  (registered or not, at most 32 per style) and read the before-change value from the previous
+  custom property map when the transition is newly declared; registered properties interpolate by
+  syntax, unregistered and `*` properties transition discretely only with `allow-discrete`, and
+  `<transform-function>` against `<transform-list>` stays discrete. Custom transitions queue run,
+  start, end and cancel events at creation and on Web Animations controls like longhands. Tests:
+  `registered_custom_property_transitions_use_named_and_all_lists`,
+  `unregistered_custom_properties_transition_discretely_with_allow_discrete`,
+  `a_custom_property_transition_overrides_important_and_its_var_uses_follow` and
+  `animation::variables::tests::transform_function_and_list_do_not_interpolate_across`.
 - [ ] `interpolate-size` and `calc-size()` interpolation (after: anim-sync)
   CSS Values 5 §12.3 and CSS Sizing 4: `height: auto` to a length interpolates as `calc-size(auto,
   …)` only with `interpolate-size: allow-keywords` or when one end is a `calc-size()`; two keywords

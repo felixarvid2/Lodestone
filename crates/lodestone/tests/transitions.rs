@@ -3128,3 +3128,161 @@ fn cancelling_a_flush_transition_clears_its_timeline_or_hides_it() {
         );
     });
 }
+
+#[test]
+fn registered_custom_property_transitions_use_named_and_all_lists() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>body{margin:0}
+            @property --Size { syntax:'<length>'; initial-value:20px; inherits:true }
+            #a{width:var(--Size);height:10px;background:red}
+            #b{height:10px;background:red}
+            </style><div id=a></div><div id=b></div><script>
+            setTimeout(function () {
+              var a = document.getElementById('a'), b = document.getElementById('b');
+              a.addEventListener('transitionrun', function (e) { console.log('run/' + e.propertyName); });
+              console.log('a0/' + getComputedStyle(a).getPropertyValue('--Size').trim()
+                + '/' + a.getAnimations().length);
+              a.style.transition = '--Size 1s -500ms linear';
+              a.style.setProperty('--Size', '120px');
+              var an = a.getAnimations();
+              console.log('a1/' + an.length + '/' + (an[0] instanceof CSSTransition)
+                + '/' + an[0].transitionProperty
+                + '/' + getComputedStyle(a).getPropertyValue('--Size').trim()
+                + '/' + getComputedStyle(a).width);
+              an[0].pause();
+              console.log('a2/' + getComputedStyle(a).getPropertyValue('--Size').trim());
+              getComputedStyle(b).getPropertyValue('--Size');
+              b.style.transition = 'all 1s -500ms linear';
+              b.style.setProperty('--Size', '120px');
+              var bn = b.getAnimations();
+              console.log('b1/' + bn.length + '/' + bn[0].transitionProperty
+                + '/' + getComputedStyle(b).getPropertyValue('--Size').trim());
+            }, 0);
+            </script>"#,
+            true,
+        );
+        let t = Instant::now();
+        let mut log = Vec::new();
+        for i in 0..3u64 {
+            v.pump(t + ms(i * 16));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(
+            log,
+            [
+                "a0/20px/0",
+                "a1/1/true/--Size/70px/70px",
+                "a2/70px",
+                "b1/1/--Size/70px",
+                "run/--Size",
+            ]
+        );
+    });
+}
+
+#[test]
+fn unregistered_custom_properties_transition_discretely_with_allow_discrete() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>body{margin:0}
+            #u{height:10px;transition:--foo 1s linear;--foo:bar}
+            #d{height:10px;transition:--foo 10s step-end;transition-behavior:allow-discrete;--foo:bar}
+            #e{height:10px;--foo:bar}
+            #all{height:10px;transition:all 1s allow-discrete;--only:one}
+            </style><div id=u></div><div id=d></div><div id=e></div><div id=all></div><script>
+            setTimeout(function () {
+              var u = document.getElementById('u'), d = document.getElementById('d');
+              console.log('u0/' + getComputedStyle(u).getPropertyValue('--foo').trim());
+              u.style.setProperty('--foo', 'baz');
+              console.log('u1/' + u.getAnimations().length + '/'
+                + getComputedStyle(u).getPropertyValue('--foo').trim());
+              console.log('d0/' + getComputedStyle(d).getPropertyValue('--foo').trim());
+              d.style.setProperty('--foo', 'baz');
+              var dn = d.getAnimations();
+              console.log('d1/' + dn.length + '/' + dn[0].transitionProperty);
+              var kf = dn[0].effect.getKeyframes();
+              console.log('k/' + kf.length + '/' + kf[0]['--foo'].trim() + '/'
+                + kf[1]['--foo'].trim());
+              console.log('d2/' + getComputedStyle(d).getPropertyValue('--foo').trim());
+              dn[0].finish();
+              console.log('f/' + getComputedStyle(d).getPropertyValue('--foo').trim()
+                + '/' + d.getAnimations().length);
+              var e = document.getElementById('e');
+              getComputedStyle(e).getPropertyValue('--foo');
+              e.style.transition = '--foo 10s allow-discrete';
+              e.style.setProperty('--foo', 'baz');
+              var en = e.getAnimations();
+              console.log('e/' + en.length + '/' + en[0].transitionProperty + '/'
+                + getComputedStyle(e).getPropertyValue('--foo').trim());
+              var all = document.getElementById('all');
+              getComputedStyle(all).getPropertyValue('--only');
+              all.style.setProperty('--only', 'two');
+              var al = all.getAnimations();
+              console.log('all/' + al.length + '/' + al[0].transitionProperty + '/'
+                + getComputedStyle(all).getPropertyValue('--only').trim());
+            }, 0);
+            </script>"#,
+            true,
+        );
+        let t = Instant::now();
+        let mut log = Vec::new();
+        for i in 0..3u64 {
+            v.pump(t + ms(i * 16));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(
+            log,
+            [
+                "u0/bar",
+                "u1/0/baz",
+                "d0/bar",
+                "d1/1/--foo",
+                "k/2/bar/baz",
+                "d2/bar",
+                "f/baz/0",
+                "e/1/--foo/bar",
+                "all/1/--only/one",
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_custom_property_transition_overrides_important_and_its_var_uses_follow() {
+    let mut v = load(
+        r#"<style>body{margin:0}
+        @property --w { syntax:'<length>'; inherits:true; initial-value:10px }
+        #p{width:var(--w);height:20px;background:red;transition:--w 1s linear;--w:10px}
+        #p.hot{--w:100px!important}
+        #c{width:var(--w);height:10px;background:blue}
+        </style><div id=p><div id=c></div></div>"#,
+        false,
+    );
+    let t = Instant::now();
+    v.pump(t);
+    v.mutate(|d| {
+        let el = d.element_by_id("p").unwrap();
+        assert!(d.set_attribute(el, "class", "hot"));
+    });
+    v.pump(t);
+    v.pump(t + ms(500));
+    let f = v.render();
+    // Half way from 10px to 100px: both the element that transitions --w and its child that
+    // uses var(--w) are 55px wide; the !important declaration does not jump over the transition.
+    assert!(near(px(&f, 50, 15), [255, 0, 0, 255]));
+    assert!(!near(px(&f, 60, 15), [255, 0, 0, 255]));
+    assert!(near(px(&f, 50, 5), [0, 0, 255, 255]));
+    assert!(!near(px(&f, 60, 5), [0, 0, 255, 255]));
+    v.pump(t + ms(1000));
+    let f = v.render();
+    assert!(
+        near(px(&f, 95, 15), [255, 0, 0, 255]),
+        "{:?} {:?} {:?} {:?}",
+        px(&f, 50, 15),
+        px(&f, 90, 15),
+        px(&f, 95, 15),
+        px(&f, 95, 5)
+    );
+    assert!(near(px(&f, 95, 5), [0, 0, 255, 255]));
+}

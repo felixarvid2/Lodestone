@@ -155,8 +155,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   or through matrices, and `<image>`, `<url>`, `<custom-ident>` and keyword values are
   discrete. `composite: add`/`accumulate` and `iterationComposite: accumulate` apply to typed
   registered values (256 tokens per endpoint, 32 transform functions). Unregistered custom
-  properties switch discretely in keyframes. The sampled variables feed substitution and
-  inheritance before layout in the same style flush.
+  properties switch discretely in keyframes. Custom property transitions snapshot at most 32
+  named, registered or `all` properties per style (reading before-change values from the previous
+  custom property map when a transition is newly declared): registered properties interpolate by
+  type, while unregistered and universal-syntax properties are discrete and start only with
+  `transition-behavior: allow-discrete`; `<transform-function>` against `<transform-list>` does
+  not interpolate. The sampled variables feed substitution and inheritance before layout in the
+  same style flush.
 - Web Animations (M5). Element.animate, document.timeline, DocumentTimeline, Animation,
   KeyframeEffect, playback events and getAnimations on documents and elements share the
   style and frame machinery. Scripts can seek, pause, reverse, edit keyframes, commit

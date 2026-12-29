@@ -49,6 +49,11 @@ Last updated: 2026-12-28
   Animations `composite: add/accumulate` and `iterationComposite: accumulate` apply to typed
   values, and animated values resolve through `var()` and inheritance in the same style flush.
   Computed registered colours serialize as `rgb()`/`rgba()` and comma lists with `, `.
+  Registered and unregistered custom properties can transition (`transition: --x`, `all`):
+  registered syntaxes interpolate by type, unregistered and `*` properties are discrete and
+  start only with `transition-behavior: allow-discrete`; `<transform-function>` and
+  `<transform-list>` do not interpolate across types. Custom property transition events and
+  Web Animations controls follow the same rules as longhands.
 - Typed `attr()` (CSS Values 5 §8.7) takes namespaced attribute names (`ns|attr`, `*|attr`,
   `|attr`) resolved through the stylesheet's `@namespace` map (`*|` matches namespaced
   attributes only), with an undeclared prefix making the attribute missing, and a `<url>`
