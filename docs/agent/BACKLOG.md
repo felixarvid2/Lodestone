@@ -6598,7 +6598,7 @@ counts other failing pages that match the same area, not all of which need have 
   `paused_and_finished_flush_transitions_fire_their_events`,
   `cancelling_a_flush_transition_clears_its_timeline_or_hides_it`,
   `transition_all_and_repeated_lists_fire_one_event_per_longhand`).
-- [ ] Registered custom properties: interpolate list and colour syntaxes (after: anim-sync)
+- [x] Registered custom properties: interpolate list and colour syntaxes (after: anim-sync)
   `@property` with `<length>`, `<angle>#`, `<color>+`, `<length-percentage>#` or `<number>#` must
   interpolate item by item when both lists have the same length (CSS Properties and Values API 1
   §2.4), with `iterationComposite` and `composite: 'add'`. A property that uses `var(--x)` follows
@@ -6612,6 +6612,17 @@ counts other failing pages that match the same area, not all of which need have 
   cases pass),
   `css/css-properties-values-api/animation/custom-property-animation-resolution-space-list.html` and
   16 more in the sample.
+  Done: canonical registered values now parse by syntax and interpolate item by item for matching
+  list shapes (`+`/`#`) and recursively for numbers, angles, times, resolutions, lengths,
+  length-percentages and colours (sRGB premultiplied), with `<transform-function>` and
+  `<transform-list>` function-wise or matrix interpolation and discrete `<image>`, `<url>`,
+  `<custom-ident>` and keyword values. Keyframe sampling applies `composite: add/accumulate`
+  and `iterationComposite: accumulate` to registered custom properties (implicit endpoints use
+  neutral values), and sampled values feed `var()` and inheritance in the same style flush.
+  Computed registered colours serialize as `rgb()`/`rgba()` and comma lists as `, `. Caps: 256
+  tokens per endpoint, 32 transform functions. Tests in `lode-css` (`animation::variables`),
+  `property_rule` expectations updated for canonical serialization, and
+  `register_property::registered_property_animations_interpolate_lists_colours_and_compose`.
 - [ ] Transitions of registered and unregistered custom properties (after: anim-sync-tr)
   `transition: --x 1s` and `transition: all 1s` start a `CSSTransition` whose `transitionProperty`
   is `--x` when a registered property changes; an unregistered one transitions discretely and only

@@ -1,7 +1,7 @@
 //! CSS Animations 1, using the same clock, event queue and style overlay as transitions.
 use super::*;
 use crate::animation::variables;
-use crate::animation::{Effect, Progress, ScrollDriven};
+use crate::animation::{Composite, Effect, Progress, ScrollDriven};
 
 const MAX_EFFECTS: usize = 4096;
 #[derive(Default, Debug)]
@@ -312,16 +312,54 @@ impl Playing {
             &e.timing
         };
         for track in e.variables.iter() {
-            let old = vars.iter_mut().find(|(k, _)| *k == track.prop.0);
-            let (a, b, p, _) = segment(
+            let kind = &track.prop.1;
+            let old_index = vars.iter().position(|(k, _)| *k == track.prop.0);
+            let base = old_index
+                .and_then(|i| vars.get(i).map(|(_, v)| v.clone()))
+                .or_else(|| track.base.as_deref().cloned())
+                .or_else(|| track.points.first().map(|p| p.1.clone()))
+                .unwrap_or(crate::custom::CustomValue::Initial);
+            let (a, b, p, i) = segment(track, None, progress, before, fallback);
+            let last = track.points.len().saturating_sub(1);
+            let a_final = variable_endpoint(
+                kind,
+                e,
                 track,
-                old.as_ref().map(|(_, v)| v),
-                progress,
-                before,
-                fallback,
+                i - 1,
+                &base,
+                a,
+                i - 1 == 0 && track.implicit_start,
+                b,
             );
-            let v = variables::sample(track.prop.1, a, b, p);
-            if let Some((_, value)) = old {
+            let b_final = variable_endpoint(
+                kind,
+                e,
+                track,
+                i,
+                &base,
+                b,
+                i == last && track.implicit_end,
+                a,
+            );
+            let mut v = if p <= 0. {
+                a_final
+            } else if p >= 1. {
+                b_final
+            } else {
+                variables::interpolate(kind, &a_final, &b_final, p).unwrap_or_else(|| {
+                    if p < 0.5 {
+                        a_final.clone()
+                    } else {
+                        b_final.clone()
+                    }
+                })
+            };
+            if let Some(prev) = variable_previous(e, track, kind, iteration)
+                && let Some(acc) = variables::combine(kind, Composite::Accumulate, &prev, &v)
+            {
+                v = acc;
+            }
+            if let Some((_, value)) = old_index.and_then(|i| vars.get_mut(i)) {
                 *value = v;
             } else {
                 vars.push((track.prop.0.clone(), v));
@@ -664,6 +702,86 @@ fn segment<'a, P, V>(
     };
 
     (a, b, p, i)
+}
+
+/// The composite operation of the custom-property keyframe at index `i`.
+fn variable_op(e: &Effect, track: &variables::VariableTrack, i: usize) -> Composite {
+    let offset = track.points.get(i).map_or(0., |p| p.0);
+    e.composition
+        .iter()
+        .rev()
+        .find(|(o, _)| *o == offset)
+        .map_or(e.composite, |(_, op)| *op)
+}
+
+/// One endpoint of a custom-property keyframe segment after composition with the underlying
+/// value. An implicit endpoint of a replace animation is the underlying value; of an additive
+/// or accumulating one it is the neutral value combined with the underlying value.
+#[allow(clippy::too_many_arguments)]
+fn variable_endpoint(
+    kind: &variables::Kind,
+    e: &Effect,
+    track: &variables::VariableTrack,
+    index: usize,
+    base: &crate::custom::CustomValue,
+    raw: &crate::custom::CustomValue,
+    implicit: bool,
+    other: &crate::custom::CustomValue,
+) -> crate::custom::CustomValue {
+    let op = if implicit {
+        let other_index = if index == 0 {
+            1.min(track.points.len().saturating_sub(1))
+        } else {
+            track.points.len().saturating_sub(2)
+        };
+        variable_op(e, track, other_index)
+    } else {
+        variable_op(e, track, index)
+    };
+    if implicit {
+        if op == Composite::Replace {
+            return base.clone();
+        }
+        if let Some(neutral) = variables::neutral(kind, other)
+            && let Some(v) = variables::combine(kind, op, base, &neutral)
+        {
+            return v;
+        }
+        return base.clone();
+    }
+    if op == Composite::Replace {
+        return raw.clone();
+    }
+    variables::combine(kind, op, base, raw).unwrap_or_else(|| raw.clone())
+}
+
+/// The final keyframe of the completed iterations accumulated for `iterationComposite:
+/// accumulate`, as the standard track composition does.
+fn variable_previous(
+    e: &Effect,
+    track: &variables::VariableTrack,
+    kind: &variables::Kind,
+    iteration: f64,
+) -> Option<crate::custom::CustomValue> {
+    if !e.control.as_ref()?.iteration_accumulate || iteration < 1. || track.implicit_end {
+        return None;
+    }
+    let mut count = iteration as u32;
+    let mut add = track.points.last()?.1.clone();
+    let mut sum = None;
+    while count != 0 {
+        if count & 1 != 0 {
+            sum = Some(match sum {
+                Some(v) => variables::combine(kind, Composite::Accumulate, &v, &add)?,
+                None => add.clone(),
+            });
+        }
+        count >>= 1;
+        if count != 0 {
+            add = variables::combine(kind, Composite::Accumulate, &add, &add)?;
+        }
+    }
+    sum
 }
 
 impl Transitions {

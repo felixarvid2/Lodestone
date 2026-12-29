@@ -149,9 +149,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   right to left. The clock comes from `View::pump`, including for iframe documents and
   `::before`, `::after` and `::marker`. Script can edit `CSSKeyframesRule` and
   `CSSKeyframeRule`, read the sampled style and listen for the four `AnimationEvent` types.
-  Registered custom properties animate by computed type in transitions and keyframes.
-  Unregistered custom properties switch discretely in keyframes. The sampled variables
-  feed substitution and inheritance before layout.
+  Registered custom properties animate by computed type in transitions and keyframes: list
+  syntaxes (`+`, `#`) interpolate item by item when both lists have the same length, colours
+  interpolate premultiplied in sRGB, transform functions and lists interpolate function-wise
+  or through matrices, and `<image>`, `<url>`, `<custom-ident>` and keyword values are
+  discrete. `composite: add`/`accumulate` and `iterationComposite: accumulate` apply to typed
+  registered values (256 tokens per endpoint, 32 transform functions). Unregistered custom
+  properties switch discretely in keyframes. The sampled variables feed substitution and
+  inheritance before layout in the same style flush.
 - Web Animations (M5). Element.animate, document.timeline, DocumentTimeline, Animation,
   KeyframeEffect, playback events and getAnimations on documents and elements share the
   style and frame machinery. Scripts can seek, pause, reverse, edit keyframes, commit
@@ -618,7 +623,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   inside `@media`. Unset properties take the initial value (found by `var()`, else the
   guaranteed-invalid value), `inherits: false`
   resets children to it, declared values are computed (lengths in px, times in s, resolutions
-  in dppx, strings as written, colours resolved, URLs as
+  in dppx, strings as written, colours resolved and serialized as `rgb()`/`rgba()`, URLs as
   canonical quoted `url("...")` tokens, absolute when the sheet parser resolved them against the
   sheet or document base; a relative URL from a style attribute or CSSOM stays as written, as for
   other URL properties) before they are inherited, and a value that does not match is invalid at

@@ -114,7 +114,7 @@
 //! properties hold at most [`MAX_TRANSITION_LIST`] items (a longer one is invalid).
 
 use std::collections::{HashMap, HashSet};
-mod composition;
+pub(crate) mod composition;
 mod custom_properties;
 mod keyframes;
 mod matrix3d;

@@ -562,7 +562,7 @@ console.log(cs.backgroundImage);
             [
                 "ok,ok,ok,ok,SyntaxError,SyntaxError,SyntaxError,SyntaxError,ok",
                 "linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255))",
-                r#"url("https://a.test/pic.png") image-set(url("https://a.test/a.png") 2x, url("https://a.test/b.png") 1x) none url("https://a.test/a.png"),url("https://a.test/b.png")"#,
+                r#"url("https://a.test/pic.png") image-set(url("https://a.test/a.png") 2x, url("https://a.test/b.png") 1x) none url("https://a.test/a.png"), url("https://a.test/b.png")"#,
                 "radial-gradient(circle closest-side at 10px 20px, currentcolor, rgb(0, 0, 255))",
                 r#"url("../img/b.png") image-set(url("c.png") 2x, url("d.png") 1x)"#,
                 r#"linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255)) url("https://a.test/pic.png")"#,
@@ -584,4 +584,69 @@ console.log(cs.backgroundImage);
             "the image gradient paints its right half"
         );
     })
+}
+
+#[test]
+fn registered_property_animations_interpolate_lists_colours_and_compose() {
+    big_stack(|| {
+        let (mut v, ev) = load(
+            r#"<div id="target"></div>
+            <div id="container"><div id="child" style="margin-left: var(--my-length)"></div></div>
+            <script>
+const target = document.getElementById("target");
+const out = [];
+function anim(syntax, initial, keyframes, opts, expected) {
+  const name = "--p" + out.length;
+  CSS.registerProperty({name, syntax, inherits: false, initialValue: initial});
+  const kf = {};
+  kf[name] = keyframes;
+  const a = target.animate(kf, {
+    composite: (opts && opts.composite) || "replace",
+    iterationComposite: (opts && opts.iterationComposite) || "replace",
+    iterations: 3,
+    duration: 1000
+  });
+  a.pause();
+  a.currentTime = 2500;
+  const got = getComputedStyle(target).getPropertyValue(name);
+  out.push(got === expected ? "ok" : (got + " != " + expected));
+  a.cancel();
+}
+anim("<angle>#", "0deg", ["100deg, 150deg", "200deg, 250deg"], null, "150deg, 200deg");
+anim("<angle>#", "50deg, 100deg", ["150deg, 200deg", "250deg, 300deg"], {composite: "add"}, "250deg, 350deg");
+anim("<angle>#", "0deg, 0deg", ["0deg, 50deg", "100deg, 100deg"], {iterationComposite: "accumulate"}, "250deg, 275deg");
+anim("<angle>#", "10deg, 20deg", "30deg", null, "30deg");
+anim("<color>#", "black", ["rgb(100, 100, 100), rgb(150, 150, 150)", "rgb(200, 200, 200), rgb(250, 250, 250)"], null, "rgb(150, 150, 150), rgb(200, 200, 200)");
+anim("<color>#", "rgb(100, 100, 100), rgb(150, 150, 150)", ["rgb(25, 25, 25), rgb(50, 50, 50)", "rgb(75, 75, 75), rgb(100, 100, 100)"], {composite: "add"}, "rgb(150, 150, 150), rgb(225, 225, 225)");
+anim("<color>#", "black", ["rgb(0, 0, 0), rgb(0, 0, 0)", "rgb(50, 50, 50), rgb(100, 100, 100)"], {iterationComposite: "accumulate"}, "rgb(125, 125, 125), rgb(250, 250, 250)");
+anim("<length>+", "50px 100px", ["150px 200px", "250px 300px"], {composite: "add"}, "250px 350px");
+anim("<resolution>+", "50dppx 100dppx", ["150dppx 200dppx", "250dppx 300dppx"], {composite: "add"}, "250dppx 350dppx");
+anim("<length-percentage>#", "50px, 100%", ["150%, 200px", "250%, 300px"], {composite: "add"}, "calc(200% + 50px), calc(100% + 250px)");
+anim("<length-percentage>#", "0px, 0px", ["0px, 50%", "100%, 100px"], {iterationComposite: "accumulate"}, "250%, calc(25% + 250px)");
+anim("<length-percentage>#", "10px, 20%", "30px", null, "30px");
+anim("<color>", "rgb(100, 100, 100)", "rgb(150, 150, 150)", {composite: "add"}, "rgb(175, 175, 175)");
+anim("<image>", 'url("https://a.test/from")', 'url("https://a.test/to")', null, 'url("https://a.test/to")');
+anim("<url>", 'url("https://a.test/from")', 'url("https://a.test/to")', null, 'url("https://a.test/to")');
+anim("<transform-list>", "translateX(100px) scale(2)", ["translateX(200px) scale(3)", "translateX(300px) scale(4)"], {composite: "add"}, "translate(100px, 0px) scale(2, 2) translate(250px, 0px) scale(3.5, 3.5)");
+anim("<transform-list>", "translateX(100px) scale(2)", ["translateX(0px) scale(3)", "translateX(100px) scale(4)"], {iterationComposite: "accumulate"}, "translate(250px, 0px) scale(9.5, 9.5)");
+
+CSS.registerProperty({name: "--my-length", syntax: "<length>", inherits: true, initialValue: "0px"});
+const container = document.getElementById("container");
+const inherited = container.animate({"--my-length": "100px"}, {duration: 1000});
+inherited.pause();
+inherited.currentTime = 250;
+out.push(getComputedStyle(document.getElementById("child")).marginLeft);
+console.log(out.join("|"));
+</script>"#,
+        );
+        let mut log = messages(&ev);
+        if log.is_empty() {
+            v.pump(Instant::now() + ms(20));
+            log = messages(&v.drain_events());
+        }
+        assert_eq!(
+            log,
+            ["ok|ok|ok|ok|ok|ok|ok|ok|ok|ok|ok|ok|ok|ok|ok|ok|ok|25px"]
+        );
+    });
 }

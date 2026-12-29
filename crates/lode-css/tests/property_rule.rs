@@ -437,7 +437,10 @@ fn keyword_list_syntax_components() {
         compute_styles(&d, &[&s]).custom_property(p, "--x")
     };
     assert_eq!(value("foo+", "foo", "FOO foo").as_deref(), Some("foo foo"));
-    assert_eq!(value("foo#", "foo", "FOO, foo").as_deref(), Some("foo,foo"));
+    assert_eq!(
+        value("foo#", "foo", "FOO, foo").as_deref(),
+        Some("foo, foo")
+    );
     assert_eq!(
         value("foo+", "foo", "foo, foo").as_deref(),
         Some("foo"),
@@ -447,7 +450,7 @@ fn keyword_list_syntax_components() {
     // A keyword can be one alternative among typed ones, with a list multiplier.
     assert_eq!(
         value("none | <length>#", "none", "1px, 2em").as_deref(),
-        Some("1px,32px")
+        Some("1px, 32px")
     );
     assert_eq!(
         value("none | <length>#", "none", "none").as_deref(),
@@ -531,7 +534,7 @@ fn string_time_and_resolution_syntax_components() {
         ("<time>", "500ms", "0.5s"),
         ("<resolution>", "96dpi", "1dppx"),
         ("<time>+", "1s 500ms", "1s 0.5s"),
-        ("<resolution>#", "1x, 2x", "1dppx,2dppx"),
+        ("<resolution>#", "1x, 2x", "1dppx, 2dppx"),
     ] {
         let r = register_property("--a", syntax, true, Some(initial)).unwrap();
         assert_eq!(r.syntax, syntax);
@@ -1259,7 +1262,7 @@ fn url_syntax_component() {
     let css = format!("{comma} p {{ --u: url(b.png), url(c.png); width: 1px }}");
     assert_eq!(
         computed_url(&d, p, &css, b, "--u").as_deref(),
-        Some(r#"url("https://x.test/css/b.png"),url("https://x.test/css/c.png")"#)
+        Some(r#"url("https://x.test/css/b.png"), url("https://x.test/css/c.png")"#)
     );
     // A comma list with the wrong separator is invalid.
     let css = format!("{comma} p {{ --u: url(b.png) url(c.png); width: 1px }}");
@@ -1382,7 +1385,7 @@ fn transform_syntax_components() {
     let css = format!("{hash} p {{ --h: scale(2), rotate(90deg) }}");
     assert_eq!(
         run(&css, "--h").as_deref(),
-        Some("scale(2, 2),rotate(90deg)")
+        Some("scale(2, 2), rotate(90deg)")
     );
     // Invalid rules: relative initial lengths, `none`, multiple functions in a single
     // function component, malformed functions.
@@ -1537,7 +1540,7 @@ fn image_syntax_component() {
     let css = format!("{hash} p {{ --h: url(b.png), linear-gradient(red, blue) }}");
     assert_eq!(
         computed_url(&d, p, &css, None, "--h").as_deref(),
-        Some(r#"url("b.png"),linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))"#)
+        Some(r#"url("b.png"), linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))"#)
     );
     // A value that does not match falls back to the initial value.
     let css = format!("{rule} p {{ --i: none }}");
