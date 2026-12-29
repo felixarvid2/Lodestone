@@ -112,7 +112,7 @@ fn text(c: &mut Page, src: &str) -> String {
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
     const lazy = ["BarProp","External","webkitURL","WebKitMutationObserver","Animation","KeyframeEffect","AnimationEffect","CSSAnimation","CSSTransition","AnimationTimeline","DocumentTimeline","AnimationPlaybackEvent","HTMLOptionsCollection","RadioNodeList","HTMLFormControlsCollection","Option",
-        "DOMTokenList","DOMStringMap","Image","Audio","MediaError","TimeRanges","DOMImplementation","XMLSerializer","ValidityState","CompositionEvent","ToggleEvent","CommandEvent","PromiseRejectionEvent", "Touch","TouchList","TouchEvent",
+        "DOMTokenList","DOMStringMap","Image","Audio","MediaError","TimeRanges","DOMImplementation","XMLSerializer","ValidityState","CompositionEvent","TextEvent","ToggleEvent","CommandEvent","PromiseRejectionEvent", "Touch","TouchList","TouchEvent",
         "DragEvent","ClipboardEvent","DataTransfer","DataTransferItem","DataTransferItemList",
         "FileList","Notification",
         "Headers","FormData","FormDataEvent","Request","Response","fetch",

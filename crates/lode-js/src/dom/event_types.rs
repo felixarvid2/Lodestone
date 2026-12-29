@@ -1234,7 +1234,8 @@ pub(super) fn create_event(
         | "textevent"
         | "touchevent" => {
             let class = match name.as_str() {
-                "compositionevent" | "textevent" => "CompositionEvent",
+                "compositionevent" => "CompositionEvent",
+                "textevent" => "TextEvent",
                 "dragevent" => "DragEvent",
                 "hashchangeevent" => "HashChangeEvent",
                 "messageevent" => "MessageEvent",
