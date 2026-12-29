@@ -377,8 +377,8 @@
                 let v=values[t.name];
                 if(c.kind==="search"&&v[0]==="?")v=slice(v,1);
                 // The hostname state stops at the first URL delimiter.
-                if(c.kind==="hostname"&&v&&index("/?#\\",v[0])>=0)v="";
-                v=canonical(c.kind,v);
+                if(c.kind==="hostname"&&v&&index("/?#",v[0])>=0)v="";
+                v=canonical(c.kind==="protocol"?"generated-protocol":c.kind,v);
                 if(c.kind==="pathname"&&index(v,"/")>=0||c.kind==="hostname"&&index(v,".")>=0)bad();
                 out+=t.pre+v+t.post;
             }

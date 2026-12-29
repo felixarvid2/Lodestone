@@ -314,7 +314,8 @@ fn urlpattern_generate_substitutes_only_unmodified_named_segments() {
         for(const id of ["a/b","a\\b"])throws("TypeError",()=>u.generate("pathname",{id,tag:"x"}));
         for(const path of ["/*","/:v?","/:v+","/:v*","/:v(abc)","/{a}?","/(x)"])
             throws("TypeError",()=>p(path).generate("pathname",{v:"abc",0:"x"}));
-        for(const [k,v,want] of [["protocol","HTTPS","https"],["port","009","9"],["username","a@","a%40"],
+        for(const [k,v,want] of [["protocol","HTTPS","https"],["protocol","q\nz","qz"],
+                ["protocol","https://x","https"],["protocol","data:text/plain,x","data"],["port","009","9"],["username","a@","a%40"],
                 ["password","a/b","a%2Fb"],["search","??a#","?a%23"],["hash","##x","##x"]])
             ok(new URLPattern({[k]:":x"}).generate(k,{x:v})===want,"component "+k);
         throws("TypeError",()=>new URLPattern({protocol:":x"}).generate("protocol",{x:"https:"}));
