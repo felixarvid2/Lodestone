@@ -228,3 +228,150 @@ fn an_edited_clone_cannot_redirect_past_its_documents_policy() {
         assert_eq!(header(sent, "x-name"), Some("value"));
     });
 }
+
+#[test]
+fn request_init_options_are_converted_once_and_survive_clone_and_transfer() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        let result = run(
+            &mut v,
+            r#"
+          const reads=[],options={
+            get cache(){reads.push("cache");return {toString(){reads.push("text");return "no-cache"}}},
+            get priority(){reads.push("priority");return "auto"},
+            get redirect(){reads.push("redirect");return "error"},
+            get window(){reads.push("window");return null},
+            method:"POST",body:"independent"
+          };
+          const r=new Request("/",options),copy=r.clone();
+          const moved=new Request(copy,{cache:"reload",redirect:"manual"});
+          const flags=["isReloadNavigation","isHistoryNavigation"];
+          const branded=flags.every(k=>{
+            try{Object.getOwnPropertyDescriptor(Request.prototype,k).get.call({})}
+            catch(e){return e instanceof TypeError}
+            return false;
+          });
+          console.log(reads.join(","),r.cache,r.redirect,copy.cache,copy.redirect,copy.bodyUsed,
+            moved.cache,moved.redirect,moved.bodyUsed,branded,
+            flags.every(k=>r[k]===false&&copy[k]===false&&moved[k]===false));
+        "#,
+        );
+        assert_eq!(
+            result,
+            [
+                "cache,text,priority,redirect,window no-cache error no-cache error true reload manual false true true"
+            ]
+        );
+        assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
+fn invalid_options_do_not_consume_a_request_or_reach_the_fetcher() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        let result = run(
+            &mut v,
+            r#"
+          (async()=>{
+            const r=new Request("/",{method:"POST",body:"ok"});
+            const body=r.body;
+            const cases=[{window:0},{window:self},{cache:"constructor"},{cache:"only-if-cached"},
+              {cache:"only-if-cached",mode:"no-cors"},{priority:"HIGH"},{priority:Symbol()},
+              {priority:null},{redirect:"__proto__"},{redirect:"manual "},{cache:"toString"}];
+            let failed=0;
+            for(const init of cases){
+              try{new Request(r,init)}catch(e){if(e instanceof TypeError)failed++}
+              try{await fetch(r,init)}catch(e){if(e instanceof TypeError)failed++}
+            }
+            const marker={};
+            let unchanged=false;
+            try{new Request(r,{get priority(){throw marker}})}catch(e){unchanged=e===marker}
+            console.log(failed,unchanged,r.bodyUsed,r.body===body,body.locked,await r.text());
+          })().catch(e=>console.log("unexpected",e.message));
+        "#,
+        );
+        assert_eq!(result, ["22 true false true false ok"]);
+        assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
+fn unsupported_fetch_policies_never_fall_back_to_following_or_sending() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        let result = run(
+            &mut v,
+            r#"
+          (async()=>{
+            const only=new Request("/cached",{mode:"same-origin",cache:"only-if-cached"});
+            const rejects=[];
+            try{new Request(only,{mode:"cors"})}catch(e){rejects.push(e.name)}
+            for(const r of [only,new Request("/",{redirect:"manual"})]){
+              try{await fetch(r.clone())}catch(e){rejects.push(e.name)}
+            }
+            console.log(only.cache,only.redirect,rejects.join(","));
+          })().catch(e=>console.log("unexpected",e.message));
+        "#,
+        );
+        assert_eq!(
+            result,
+            ["only-if-cached follow TypeError,TypeError,TypeError"]
+        );
+        assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
+fn redirect_error_loads_the_first_response_but_never_contacts_the_next_hop() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond("https://a.test/ok", 200, &[], b"first");
+        mock.respond("https://a.test/jump", 307, &[("Location", API)], b"never");
+        mock.respond(API, 200, &[ORIGIN], b"never");
+        let out = run(
+            &mut v,
+            r#"
+          (async()=>{
+            const first=await fetch("/ok",{redirect:"error"});
+            const post=new Request("/jump",{redirect:"error",method:"POST",body:"private"});
+            const copy=post.clone();
+            Object.defineProperty(copy,"redirect",{value:"follow"});
+            let error;
+            try{await fetch(copy)}catch(e){error=e.name}
+            console.log(await first.text(),first.redirected,error,await post.text());
+          })().catch(e=>console.log("unexpected",e.message));
+        "#,
+        );
+        assert_eq!(out, ["first false TypeError private"]);
+        let calls = mock.calls();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[2].url.as_str(), "https://a.test/jump");
+        assert_eq!(calls[2].body.as_deref(), Some(&b"private"[..]));
+    });
+}
+
+#[test]
+fn redirect_override_changes_only_that_fetch_and_never_relaxes_cors() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond("https://a.test/jump", 302, &[("Location", "/ok")], b"");
+        mock.respond("https://a.test/ok", 200, &[], b"allowed");
+        mock.respond(API, 200, &[], b"secret");
+        let out = run(
+            &mut v,
+            r#"
+          (async()=>{
+            const r=new Request("/jump",{redirect:"error"});
+            const response=await fetch(r,{redirect:"follow"});
+            const failures=[];
+            try{await fetch(r)}catch(e){failures.push(e.name)}
+            try{await fetch("https://b.test/api",{redirect:"error"})}catch(e){failures.push(e.name)}
+            console.log(r.redirect,await response.text(),response.redirected,failures.join(","));
+          })().catch(e=>console.log("unexpected",e.message));
+        "#,
+        );
+        assert_eq!(out, ["error allowed true TypeError,TypeError"]);
+        assert_eq!(mock.calls().len(), 5);
+    });
+}

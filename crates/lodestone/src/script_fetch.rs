@@ -133,6 +133,7 @@ impl ScriptFetch {
                     fetcher: fetcher.clone(),
                     policy: net.policy.clone(),
                     top_level: net.top_level.clone(),
+                    redirect_error: false,
                     script: None,
                 }),
             header_policy,
@@ -448,6 +449,7 @@ impl ScriptFetch {
     ) -> Result<(network::Client, lode_net::FetchRequest, Arc<Csp>), Failure> {
         let mut client = self.client.clone().ok_or(Failure::Network)?;
         client.script = request.script;
+        client.redirect_error = request.redirect_error;
         if oversized(&request) || !speaks_at(&client.origin, source) {
             return Err(Failure::Network);
         }
@@ -863,6 +865,7 @@ mod tests {
             credentials: "same-origin".into(),
             referrer_policy: String::new(),
             use_cors_preflight: false,
+            redirect_error: false,
             progress: false,
             script: None,
         }

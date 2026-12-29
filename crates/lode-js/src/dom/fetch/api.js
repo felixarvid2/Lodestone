@@ -460,10 +460,23 @@
         s.body=null;
         if(s.controller)streamApi().finishConsumed(s.controller);
     }
+    // Validate the dictionary even on local objects, before any body is
+    // transferred. Keep the enum tables separate from Object.prototype.
+    const cacheModes={__proto__:null,default:true,"no-store":true,reload:true,
+        "no-cache":true,"force-cache":true,"only-if-cached":true};
+    const priorities={__proto__:null,high:true,low:true,auto:true};
+    const redirects={__proto__:null,follow:true,error:true,manual:true};
+    function option(value,choices,fallback){
+        if(value===undefined)return fallback;
+        const key=domString(value);
+        if(choices[key]!==true)throw new Type("Invalid request option");
+        return key;
+    }
     function makeRequest(target,input,init,clone,purpose="local") {
         const previous=get(requests,input);
         if (init == null) init={__proto__:null};
         if (typeof init !== "object") throw new Type("Invalid request options");
+        const cache=option(init.cache,cacheModes,previous?.cache??"default");
         const fields=init.headers;
         const h=fields===undefined && previous ? copied(get(headerData,previous.headers).list,"none") : new Headers(fields);
         const item=init.body;
@@ -474,6 +487,9 @@
         const duplexValue=init.duplex;
         const duplex=duplexValue===undefined?undefined:domString(duplexValue);
         if(duplex!==undefined&&duplex!=="half")throw new Type("Invalid duplex");
+        option(init.priority,priorities);
+        const redirect=option(init.redirect,redirects,previous?.redirect??"follow");
+        if(init.window!=null)throw new Type("Invalid request window");
         const supplied=item!=null&&typeof item==="object"&&streamApi().readable(item);
         let stream=supplied?item:item==null&&previous?.streaming?previous.stream:null;
         if(stream&&(keepalive||supplied&&duplex!=="half"||locked(stream)||streamApi().disturbed(stream)))throw new Type("Invalid request stream");
@@ -481,6 +497,13 @@
         const options={__proto__:null,method:init.method,mode:init.mode,credentials:init.credentials,
             referrerPolicy:init.referrerPolicy,signal:init.signal,headers:get(headerData,h).list,body};
         const raw=new RawRequest(previous ? previous.raw : input,options,purpose);
+        if(cache==="only-if-cached"&&raw.mode!=="same-origin")
+            throw new Type("Only-if-cached requires same-origin mode");
+        // The fetch host cannot perform a cache-only lookup or expose a
+        // manual redirect. Do not silently contact a server or follow a
+        // redirect that the caller has ruled out.
+        if(purpose==="send"&&(cache==="only-if-cached"||redirect==="manual"))
+            throw new Type("Unsupported fetch policy");
         // Option getters and conversions can consume or lock the source.
         if(inherit&&(get(requests,input)!==previous||unavailable(previous)))throw new Type("Body already used");
         if(supplied&&(locked(stream)||streamApi().disturbed(stream)))throw new Type("Invalid request stream");
@@ -496,10 +519,11 @@
             set(requests,input,{__proto__:null,...previous,used:true,transferred:true,
                 body:null,controller:null,stream:null,streaming:false});
             previous.raw=raw;previous.headers=headers;previous.keepalive=keepalive;
+            previous.cache=cache;previous.redirect=redirect;
             set(requests,target,previous);
             return;
         }
-        set(requests,target,{__proto__:null,raw,headers,body,stream,streaming:!!stream,used:false,keepalive});
+        set(requests,target,{__proto__:null,raw,headers,cache,redirect,body,stream,streaming:!!stream,used:false,keepalive});
     }
     class Request {
         constructor(input,init = undefined) {
@@ -512,8 +536,10 @@
         get credentials(){return required(requests,this).raw.credentials}
         get headers(){return required(requests,this).headers}
         get signal(){return required(requests,this).raw.signal}
-        get cache(){required(requests,this);return "default"}
-        get redirect(){required(requests,this);return "follow"}
+        get cache(){return required(requests,this).cache}
+        get redirect(){return required(requests,this).redirect}
+        get isReloadNavigation(){required(requests,this);return false}
+        get isHistoryNavigation(){required(requests,this);return false}
         get destination(){required(requests,this);return ""}
         get referrer(){required(requests,this);return "about:client"}
         get referrerPolicy(){return required(requests,this).raw.referrerPolicy}
@@ -756,7 +782,8 @@
         // XHR passes a private record: its progress sink and its upload listener flag.
         const hooks=arguments[2]===xhrToken?arguments[3]:null;
         const notify=hooks?(kind,loaded,head)=>hooks.notify(kind,loaded,head===undefined?undefined:wrap(head,true)):undefined;
-        const result=await owned(start(raw,undefined,state.keepalive,!!hooks,notify,!!hooks&&hooks.preflight));
+        const result=await owned(start(raw,undefined,state.keepalive,!!hooks,notify,!!hooks&&hooks.preflight,
+            state.redirect==="error"));
         const status=result.status;
         const empty=raw.method==="HEAD" || status===0 || status===204 || status===205 || status===304;
         const response=wrap(result,empty);

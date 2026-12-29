@@ -149,6 +149,7 @@ pub(super) struct Client {
     pub top_level: Option<Url>,
     /// What the request loads for a worker (see [`Request::script`]).
     pub script: Option<WorkerScript>,
+    pub redirect_error: bool,
 }
 
 impl Client {
@@ -263,7 +264,12 @@ impl Client {
         }
         let mut policy = PolicyContext::new(Initiator::Document(source));
         policy.referrer_source = Some(source);
-        let limits = FetchLimits::new(MAX_RESPONSE_BYTES, cancel.clone());
+        let mut limits = FetchLimits::new(MAX_RESPONSE_BYTES, cancel.clone());
+        // Keep the first response on the normal fetch path. The redirect
+        // driver checks CORS and enforces this limit before another hop.
+        if self.redirect_error {
+            limits.max_redirects = 0;
+        }
         let transport = Preflight {
             fetcher: &*self.fetcher,
             deadline: Instant::now() + limits.timeout,
