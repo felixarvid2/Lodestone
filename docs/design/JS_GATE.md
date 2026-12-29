@@ -1078,6 +1078,14 @@ with the additional method restriction for no-cors. It rejects credentials in UR
 invalid options, invalid ByteString headers and bodies on GET or HEAD.
 The host filters reserved headers both at construction and on later edits.
 
+Script requests have both navigation flags set to false. RequestInit validates
+`window` (null or absent), `priority`, `cache` and `redirect` before taking a body.
+Clones and derived requests retain the cache and redirect values. Only
+`same-origin` requests can specify `only-if-cached`. The current host cannot serve
+cache-only requests or implement manual or error redirects, so those three
+settings reject with TypeError before dispatch. Other cache values and priority
+hints do not change the host's caching or scheduling.
+
 Sending still requires GET, HEAD, POST, PUT, PATCH or DELETE and transport-safe
 ASCII headers. Fetch validates before moving or reading a request stream, and the
 host checks the final request before it queues anything. The same applies to a

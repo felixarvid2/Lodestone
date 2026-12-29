@@ -2768,6 +2768,11 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   Fetch checks send eligibility before taking a stream, then validates the final bytes
   and headers at dispatch. Tests in `lodestone/tests/script_fetch/local_request.rs`
   cover clones, header edits, credentials, CSP, CORS preflights and redirects.
+- [ ] (claude session) Support script Request cache modes and redirect modes at the host.
+  Add a cache-only path that never sends on a miss, honor other cache modes, and
+  handle manual and error redirects before contacting the next hop. Preserve the
+  existing policy, CORS, credentials and response exposure checks. Until supported,
+  the binding rejects cache-only and non-follow sends before taking a body.
 - [ ] (claude session) Decide whether XHR can expose partial responseText in LOADING.
   `/xhr/response-body-errors.any.html` can observe a progress event before the
   transport rejects malformed chunking. The security model currently permits
