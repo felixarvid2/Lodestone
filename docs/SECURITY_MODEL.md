@@ -2988,6 +2988,8 @@ cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers
   generated with at most 4096 bits, which takes a few tenths of a second.
   Private key operations use constant-time arithmetic (D35).
 - URLPattern allows 4096 UTF-16 units across pattern components after canonicalization.
+  Generation accepts at most 8192 UTF-16 units across the enumerable group names
+  and values combined and produces at most 8192 units in the generated component.
   Individual URL inputs, generated expressions and match components have a limit of
   8192 units. Each expression allows 32 captures, nesting 24 and a 64 KiB compiled
   size limit in regex-lite. Local named groups are validated and converted to

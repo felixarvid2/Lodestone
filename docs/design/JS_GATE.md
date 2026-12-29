@@ -1660,6 +1660,14 @@ boundaries. Only fixed text goes through URL component encoding, including IDNA 
 numeric ports and special-scheme path normalization. Protocol expressions that can
 match a special scheme use the special pathname grammar.
 
+The experimental `URLPattern.compareComponent` compares the parts of a single
+component by kind, modifier, prefix, value and suffix. Capture names do not affect
+the order. `pattern.generate` uses that same parsed representation. It substitutes
+named segments, canonicalizes their values using the component's URL rules, and
+rejects delimiters in a hostname or a special pathname segment. Missing values,
+modifiers, anonymous captures, custom expressions and full wildcards throw a
+`TypeError`. Neither operation executes a pattern or initiates a request.
+
 Matching uses bounded regex-lite expressions. Non-capturing groups and nested
 named captures are local to the expression. Only the enclosing URLPattern group
 appears in the result. Finite positive ASCII sets support intersection and
