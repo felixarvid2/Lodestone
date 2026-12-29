@@ -66,6 +66,47 @@ fn live_boundary_points_and_text_operations() {
 }
 
 #[test]
+fn range_attribute_endpoints_are_zero_length_even_when_the_value_changes() {
+    check(
+        r###"
+    a.setAttribute("data-x","nonempty");
+    const attr=a.getAttributeNode("data-x"), r=d.createRange();
+    throws("WrongDocumentError",()=>r.comparePoint(attr,1));
+    throws("InvalidNodeTypeError",()=>new StaticRange({startContainer:attr,startOffset:0,endContainer:attr,endOffset:0}));
+    r.setEnd(attr,0);
+    const copy=r.cloneRange();
+    attr.value="changed";a.removeAttribute("data-x");
+    ok(r.collapsed&&r.commonAncestorContainer===attr&&copy.startContainer===attr,"identity");
+    ok(!r.intersectsNode(a)&&r.intersectsNode(attr)&&r.comparePoint(attr,0)===0,"compare");
+    throws("IndexSizeError",()=>r.setStart(attr,1));
+    throws("HierarchyRequestError",()=>r.insertNode(b));
+    ok(b.parentNode===m&&String(r)===""&&!r.cloneContents().firstChild,"empty");
+    r.selectNodeContents(a);ok(String(r)==="one"&&copy.startContainer===attr,"back in tree");
+    r.selectNodeContents(attr);
+    throws("WrongDocumentError",()=>r.compareBoundaryPoints(0,d.createRange()));
+    "###,
+    );
+}
+
+#[test]
+fn range_rect_lists_use_private_factories_after_page_overrides() {
+    check(
+        r###"
+    const r=d.createRange();
+    ok(typeof Object.getOwnPropertyDescriptor(window,"DOMRectList").get==="function","still lazy");
+    const list=r.getClientRects(), List=DOMRectList;
+    ok(!Array.isArray(list)&&list instanceof List&&list.length===0,"empty list");
+    ok(list.item(-1)===null&&list.item(0)===null&&Array.from(list).length===0,"access");
+    throws("TypeError",()=>new List());
+    throws("TypeError",()=>List.prototype.item.call({},0));
+    throws("TypeError",()=>list.item());
+    window.DOMRectList=function(){throw Error("page constructor")};
+    ok(r.getClientRects() instanceof List,"private factory");
+    "###,
+    );
+}
+
+#[test]
 fn partial_fragments_and_selection() {
     check(
         r###"
