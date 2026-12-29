@@ -8,6 +8,14 @@ use super::{
 };
 use std::rc::Rc;
 
+/// A point in time.
+#[derive(Clone, Copy)]
+pub struct Moment {
+    pub ms: i64,
+    /// How far from UTC the clock is in seconds, when it is not for the table of zones to say.
+    pub offset: Option<i64>,
+}
+
 /// A moment on the clock of a zone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Clock {
@@ -478,22 +486,27 @@ impl Format {
             .collect()
     }
 
-    fn local(&self, ms: i64) -> Clock {
-        let offset = time_zones::offset(&self.zone, ms.div_euclid(1000)).map_or(0, |o| o.0);
-        Clock::new(ms + offset * 1000)
+    fn offset(&self, at: Moment) -> i64 {
+        at.offset.unwrap_or_else(|| {
+            time_zones::offset(&self.zone, at.ms.div_euclid(1000)).map_or(0, |o| o.0)
+        })
     }
 
-    pub fn parts(&self, ms: i64) -> Parts {
-        self.write(&self.tokens, ms)
+    fn local(&self, at: Moment) -> Clock {
+        Clock::new(at.ms + self.offset(at) * 1000)
     }
 
-    fn write(&self, tokens: &[Token], ms: i64) -> Parts {
-        let t = self.local(ms);
+    pub fn parts(&self, at: Moment) -> Parts {
+        self.write(&self.tokens, at)
+    }
+
+    fn write(&self, tokens: &[Token], at: Moment) -> Parts {
+        let t = self.local(at);
         let mut out = Parts::new();
         for token in tokens {
             let (kind, text) = match token {
                 Token::Text(s) => ("literal", s.clone()),
-                Token::Field(c, n) => self.field(*c, *n, &t, ms),
+                Token::Field(c, n) => self.field(*c, *n, &t, at),
             };
             match out.last_mut() {
                 Some((last, value)) if *last == "literal" && kind == "literal" => {
@@ -506,7 +519,7 @@ impl Format {
         out
     }
 
-    fn field(&self, c: char, n: usize, t: &Clock, ms: i64) -> (&'static str, String) {
+    fn field(&self, c: char, n: usize, t: &Clock, at: Moment) -> (&'static str, String) {
         let l = &self.locale;
         let name = |family: &str, i: usize| -> String {
             let w = match n {
@@ -551,7 +564,7 @@ impl Format {
                 let value = digits[..n.min(3)].parse().unwrap_or(0);
                 ("fractionalSecond", self.number(value, n.min(3)))
             }
-            _ => ("timeZoneName", self.zone_name(c, n, ms.div_euclid(1000))),
+            _ => ("timeZoneName", self.zone_name(c, n, at)),
         }
     }
 
@@ -587,9 +600,9 @@ impl Format {
         )
     }
 
-    fn zone_name(&self, c: char, n: usize, seconds: i64) -> String {
+    fn zone_name(&self, c: char, n: usize, at: Moment) -> String {
         let l = &self.locale;
-        let offset = time_zones::offset(&self.zone, seconds).map_or(0, |o| o.0);
+        let offset = self.offset(at);
         let long = n >= 4;
         let w = if long { 'l' } else { 's' };
         if c != 'O' {
@@ -603,7 +616,7 @@ impl Format {
             }
             let kind = match c {
                 'v' => 'g',
-                _ if time_zones::daylight(&self.zone, seconds) => 'd',
+                _ if time_zones::daylight(&self.zone, at.ms.div_euclid(1000)) => 'd',
                 _ => 's',
             };
             let meta = self
@@ -648,7 +661,7 @@ impl Format {
     }
 
     /// `a` to `b`, saying what they share once.
-    pub fn range(&self, a: i64, b: i64) -> Vec<(&'static str, String, &'static str)> {
+    pub fn range(&self, a: Moment, b: Moment) -> Vec<(&'static str, String, &'static str)> {
         let tag = |parts: Parts, source: &'static str| {
             parts.into_iter().map(move |(k, v)| (k, v, source))
         };
@@ -682,9 +695,9 @@ impl Format {
         } else {
             None
         };
-        let whole = |ms: i64| match &widened {
-            Some(tokens) => self.write(tokens, ms),
-            None => self.write(&self.tokens, ms),
+        let whole = |at: Moment| match &widened {
+            Some(tokens) => self.write(tokens, at),
+            None => self.write(&self.tokens, at),
         };
         let half = |t: &Clock| t.hour >= 12;
         let differing = [

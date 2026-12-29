@@ -197,6 +197,7 @@ pub(crate) fn keyframes(
     body: &[Token],
     media: Option<usize>,
     layer: Option<usize>,
+    ns: &crate::selector::Namespaces,
     diags: &mut Vec<String>,
 ) -> Option<Keyframes> {
     use crate::custom::trim_whitespace as trim;
@@ -229,7 +230,7 @@ pub(crate) fn keyframes(
         if frames.len() + offsets.len() > MAX_OFFSETS {
             return None;
         }
-        let mut d = crate::parser::parse_declarations(block, diags);
+        let mut d = crate::parser::parse_declarations_with(block, diags, ns);
         d.retain(|d| !d.important && !d.quirk);
         let d: Arc<[_]> = d.into();
         frames.extend(offsets.into_iter().map(|p| ((p / 100.) as f32, d.clone())));
@@ -276,7 +277,30 @@ pub(crate) struct Effect {
     pub composition: Arc<[(f32, Composite)]>,
     /// Set when a scroll or view timeline, not the clock, drives the effect.
     pub scroll: Option<Arc<ScrollDriven>>,
+    /// Whether the element's `interpolate-size` is `allow-keywords` (CSS Box Sizing 4 §7.3):
+    /// keyframe interpolation between a sizing keyword and a `<length-percentage>` then goes
+    /// through `calc-size()`.
+    pub allow_keywords: bool,
 }
+/// The CSS name of a generated box (`"::before"` and so on), empty for the element itself.
+pub(crate) fn pseudo_name(which: Option<crate::PseudoElement>) -> &'static str {
+    match which {
+        None => "",
+        Some(crate::PseudoElement::Before) => "::before",
+        Some(crate::PseudoElement::After) => "::after",
+        Some(crate::PseudoElement::Marker) => "::marker",
+        Some(crate::PseudoElement::DetailsContent) => "::details-content",
+        Some(crate::PseudoElement::FirstLetter) => "::first-letter",
+        Some(crate::PseudoElement::FirstLine) => "::first-line",
+        Some(crate::PseudoElement::Selection) => "::selection",
+        Some(crate::PseudoElement::TargetText) => "::target-text",
+        Some(crate::PseudoElement::Placeholder) => "::placeholder",
+        Some(crate::PseudoElement::FileSelectorButton) => "::file-selector-button",
+        Some(crate::PseudoElement::Highlight(_)) => "::highlight",
+        Some(crate::PseudoElement::Backdrop) => "::backdrop",
+    }
+}
+
 /// Where the progress of one scroll-driven animation comes from.
 #[derive(Debug, PartialEq)]
 pub(crate) struct ScrollDriven {
@@ -375,6 +399,7 @@ impl AnimationStyle {
                 paused: keyword(7) == "paused",
                 tracks: Arc::default(),
                 variables: Arc::default(),
+                allow_keywords: false,
             })
         })
     }
@@ -505,6 +530,7 @@ pub(crate) fn web_effect(a: &lode_dom::WebAnimation) -> (Effect, Keyframes) {
         composition: Arc::default(),
         tracks: Arc::default(),
         variables: Arc::default(),
+        allow_keywords: false,
     };
     effect.apply_control(a);
     let mut frames = Vec::new();

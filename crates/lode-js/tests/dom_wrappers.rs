@@ -249,9 +249,10 @@ fn set_attribute_validates_and_is_capped() {
     let f = fixture();
     let mut c = ctx_with(&f);
     c.eval("var a = document.getElementById('a');").unwrap();
-    for bad in [
-        "''", "'a b'", "'a=b'", "'a>'", "'1x'", "'-x'", "'a/b'", "'a\"'",
-    ] {
+    // The DOM forbids only what would end a name in markup.
+    c.eval("for (const n of ['1x', '-x', 'a\"', '@k', '(e)', '<a']) a.setAttribute(n, ''), a.removeAttribute(n)")
+        .unwrap();
+    for bad in ["''", "'a b'", "'a=b'", "'a>'", "'a/b'", "'a\\u0000'"] {
         let r = c.eval(&format!("a.setAttribute({bad}, 'v')"));
         assert!(
             matches!(&r, Err(JsError::Thrown(m)) if m.contains("InvalidCharacterError")),

@@ -104,13 +104,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, p: &Protos) -> JsResult<()
     )?;
 
     super::inline_style::install_typed(ctx, lazy, p)?;
-    let nav = g
-        .get(boa_engine::js_string!("Navigator"), ctx)?
-        .as_object()
-        .ok_or_else(illegal)?
-        .get(boa_engine::js_string!("prototype"), ctx)?
-        .as_object()
-        .ok_or_else(illegal)?;
+    let nav = super::prototype(ctx, "Navigator")?;
     ctx.insert_data(super::peripherals::State::default());
     let secure = super::web::secure(ctx);
     let mut surface = Vec::new();

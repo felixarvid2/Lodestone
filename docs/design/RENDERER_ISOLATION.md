@@ -54,8 +54,10 @@ It considers at most 4096 entries down to six levels. The directories and
 files must be root-owned and public, with no group or other write bits.
 The broker skips links, non-regular files and private directories. It takes
 only TTF, OTF, TTC or OTC files with a matching font signature. It prioritizes
-common named faces and regular faces with wide script coverage. It reads
-at most 32 MiB in total, including rejected reads, and sends up to 64 files.
+the usual families in all their faces, then emoji, one font with Chinese,
+Japanese and Korean, other common scripts and files with wide coverage, going
+by file names alone, and then the smallest regular faces. It reads
+at most 48 MiB in total, including rejected reads, and sends up to 64 files.
 The snapshot is fixed for the lifetime of the window, across tabs, reloads
 and delegated renderers. Fonts installed by individual users are excluded.
 

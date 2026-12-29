@@ -555,8 +555,8 @@ fn console_events_come_in_order_with_their_levels() {
                 (ConsoleLevel::Log, "a 1 true".to_string()),
                 (ConsoleLevel::Info, "b".to_string()),
                 (ConsoleLevel::Warn, "c null".to_string()),
-                (ConsoleLevel::Error, "d undefined 1,2".to_string()),
-                (ConsoleLevel::Debug, "e [object Object]".to_string()),
+                (ConsoleLevel::Error, "d undefined [1, 2]".to_string()),
+                (ConsoleLevel::Debug, "e {}".to_string()),
                 (ConsoleLevel::Log, String::new()),
             ]
         );

@@ -1221,8 +1221,9 @@ impl Tokenizer {
             St::PiData => match self.next() {
                 Some('?') => self.state = St::PiQuestionable,
                 Some('>') => self.emit_pi(),
+                Some('\0') => self.pi_data.push('\u{fffd}'),
                 Some(c) => {
-                    let run = run_to(self.rest(), *b"?>");
+                    let run = run_to(self.rest(), *b"?>\0");
                     let range = self.take_run(c, run);
                     self.pi_data.push_str(&self.input.text()[range]);
                 }
@@ -2034,6 +2035,13 @@ mod tests {
 
     #[test]
     fn processing_instructions() {
+        assert_eq!(
+            toks("<?t \0x='a\0b' long=\"1234567890\0\" ?\0?>"),
+            vec![pi(
+                "t",
+                "\u{fffd}x='a\u{fffd}b' long=\"1234567890\u{fffd}\" ?\u{fffd}"
+            )]
+        );
         assert_eq!(toks("<?COMMENT?>"), vec![pi("COMMENT", "")]);
         assert_eq!(toks("<?COM--MENT?>"), vec![pi("COM--MENT", "")]);
         assert_eq!(toks("<?target data?>"), vec![pi("target", "data")]);

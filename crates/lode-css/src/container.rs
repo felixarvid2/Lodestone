@@ -283,7 +283,7 @@ impl<'a> CqState<'a> {
                 let scroll_ok = if !q.has_scroll {
                     true
                 } else {
-                    c.ty.is_scroll_state() && q.scroll_axes_ok(c.wm, c.scroll.scroll_axes)
+                    c.ty.is_scroll_state() && q.scroll_axes_ok(c.wm, &c.scroll)
                 };
                 if c.ty.is_normal() {
                     q.style_only

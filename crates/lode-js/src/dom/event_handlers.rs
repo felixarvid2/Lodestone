@@ -31,10 +31,14 @@
 //! [`BODY_EVENTS`] to `window`, as HTML says. Setting or removing a content attribute with `setAttribute`
 //! or `removeAttribute` replaces or clears the handler ([`attribute_changed`]).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
-use boa_engine::object::{FunctionObjectBuilder, builtins::JsWeakMap};
+use boa_engine::object::{
+    FunctionObjectBuilder,
+    builtins::{JsFunction, JsWeakMap},
+};
 use boa_engine::property::{Attribute, PropertyDescriptor};
 use boa_engine::{Context, JsObject, JsResult, JsString, JsValue, NativeFunction, js_string};
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
@@ -227,6 +231,11 @@ pub const HANDLER_EVENTS: &[&str] = &[
     "storage",
     "languagechange",
     "messageerror",
+    // The attributes are in lower case: see [`names`].
+    "webkitAnimationEnd",
+    "webkitAnimationIteration",
+    "webkitAnimationStart",
+    "webkitTransitionEnd",
 ];
 
 /// The handler attributes of `<body>` that belong to `window`.
@@ -801,26 +810,69 @@ fn hidden(ctx: &Context, ty: &str) -> bool {
     ty.starts_with("touch") && !super::platform::exposes_touch(ctx)
 }
 
-/// The `on*` accessors of `HTMLElement.prototype` and `Document.prototype`.
+/// The events of [`HANDLER_EVENTS`] whose attributes `Element` and `Document` have, and not
+/// `GlobalEventHandlers` (Fullscreen API §4).
+const FULLSCREEN: &[&str] = &["fullscreenchange", "fullscreenerror"];
+
+/// The `on*` accessors of the mixin `GlobalEventHandlers`.
 pub(super) fn handler_members(b: &mut Builder<'_>) {
-    members(b, HANDLER_EVENTS);
+    members(b, HANDLER_EVENTS, |ty| !FULLSCREEN.contains(&ty));
 }
 
-/// The `on*` accessors for `events` on an interface prototype.
-pub(super) fn members(b: &mut Builder<'_>, events: &'static [&'static str]) {
-    let realm = b.context().realm().clone();
+/// Those of `Element.prototype` and `Document.prototype` for the fullscreen events.
+pub(super) fn fullscreen_members(b: &mut Builder<'_>) {
+    members(b, FULLSCREEN, |_| true);
+}
+
+/// The names of the handler attribute for an event and of its `get` and `set` functions. Several
+/// interfaces have the same ones.
+type Names = [JsString; 3];
+#[derive(Default)]
+struct HandlerNames(RefCell<HashMap<&'static str, Names>>);
+
+fn names(ctx: &mut Context, ty: &'static str) -> Names {
+    if ctx.get_data::<HandlerNames>().is_none() {
+        ctx.insert_data(HandlerNames::default());
+    }
+    let make = || {
+        let name = ty.to_ascii_lowercase();
+        ["on", "get on", "set on"].map(|p| JsString::from([p, &name].concat()))
+    };
+    match ctx.get_data::<HandlerNames>() {
+        Some(names) => names.0.borrow_mut().entry(ty).or_insert_with(make).clone(),
+        None => make(),
+    }
+}
+
+/// The name of the handler attribute for `ty` and its accessor functions.
+fn attribute(ctx: &mut Context, ty: &'static str) -> (JsString, JsFunction, JsFunction) {
+    let [name, get_name, set_name] = names(ctx, ty);
+    let get = NativeFunction::from_copy_closure(move |this, _, ctx| handler_get(ty, this, ctx));
+    let set =
+        NativeFunction::from_copy_closure(move |this, args, ctx| handler_set(ty, this, args, ctx));
+    let make = |f, name, length| {
+        FunctionObjectBuilder::new(ctx.realm(), f)
+            .name(name)
+            .length(length)
+            .build()
+    };
+    let (get, set) = (make(get, get_name, 0), make(set, set_name, 1));
+    (name, get, set)
+}
+
+/// The `on*` accessors for those of `events` that `with` takes, on an interface prototype.
+pub(super) fn members(
+    b: &mut Builder<'_>,
+    events: &'static [&'static str],
+    with: fn(&str) -> bool,
+) {
     for ty in events.iter().copied() {
-        if hidden(b.context(), ty) {
+        if hidden(b.context(), ty) || !with(ty) {
             continue;
         }
-        let get = NativeFunction::from_copy_closure(move |this, _, ctx| handler_get(ty, this, ctx))
-            .to_js_function(&realm);
-        let set = NativeFunction::from_copy_closure(move |this, args, ctx| {
-            handler_set(ty, this, args, ctx)
-        })
-        .to_js_function(&realm);
+        let (name, get, set) = attribute(b.context(), ty);
         b.accessor(
-            JsString::from(format!("on{ty}")),
+            name,
             Some(get),
             Some(set),
             Attribute::CONFIGURABLE | Attribute::ENUMERABLE,
@@ -830,19 +882,13 @@ pub(super) fn members(b: &mut Builder<'_>, events: &'static [&'static str]) {
 
 /// The `on*` accessors of `window` (own properties of the global object).
 pub(super) fn install_window(ctx: &mut Context, global: &JsObject) -> JsResult<()> {
-    let realm = ctx.realm().clone();
     for ty in HANDLER_EVENTS.iter().copied() {
-        if hidden(ctx, ty) {
+        if hidden(ctx, ty) || FULLSCREEN.contains(&ty) {
             continue;
         }
-        let get = NativeFunction::from_copy_closure(move |this, _, ctx| handler_get(ty, this, ctx))
-            .to_js_function(&realm);
-        let set = NativeFunction::from_copy_closure(move |this, args, ctx| {
-            handler_set(ty, this, args, ctx)
-        })
-        .to_js_function(&realm);
+        let (name, get, set) = attribute(ctx, ty);
         global.define_property_or_throw(
-            JsString::from(format!("on{ty}")),
+            name,
             PropertyDescriptor::builder()
                 .get(get)
                 .set(set)

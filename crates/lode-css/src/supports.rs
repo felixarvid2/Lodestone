@@ -18,7 +18,7 @@
 //! Parsing is bounded: [`MAX_SUPPORTS_PRELUDE_TOKENS`] tokens per prelude and
 //! [`MAX_SUPPORTS_DEPTH`] levels of parentheses (a deeper block is `<general-enclosed>`, false).
 
-use crate::parser::{find_semicolon, parse_declarations, skip_block};
+use crate::parser::{find_semicolon, parse_declarations_with, skip_block};
 use crate::properties::is_unimplemented_value;
 use crate::selector::{Namespaces, parse_selector_list_with};
 use crate::tokenizer::Token;
@@ -93,9 +93,10 @@ fn space_boolean_keywords(toks: &[Token]) -> Vec<Token> {
     out
 }
 
-/// The content of `supports(...)` in `if()`: either a `<supports-condition>` or directly a
-/// `<supports-declaration>`. `None` when malformed (or over the caps).
-pub(crate) fn evaluate_if_supports(toks: &[Token]) -> Option<bool> {
+/// The content of `supports(...)` in `if()` with the stylesheet's `@namespace` declarations:
+/// either a `<supports-condition>` or directly a `<supports-declaration>`. `None` when malformed
+/// (or over the caps).
+pub(crate) fn evaluate_if_supports_with(toks: &[Token], ns: &Namespaces) -> Option<bool> {
     if toks.len() > MAX_SUPPORTS_PRELUDE_TOKENS {
         return None;
     }
@@ -112,10 +113,10 @@ pub(crate) fn evaluate_if_supports(toks: &[Token]) -> Option<bool> {
             j += 1;
         }
         if t.get(j) == Some(&Token::Colon) {
-            return Some(supports_declaration(t));
+            return Some(supports_declaration(t, ns));
         }
     }
-    parse_condition(t, 0, &Namespaces::default())
+    parse_condition(t, 0, ns)
 }
 
 /// `<supports-condition>`; `None` when malformed (including too deep).
@@ -224,19 +225,19 @@ fn paren_value(inner: &[Token], depth: usize, ns: &Namespaces) -> bool {
         Some(Token::Ident(n)) if n.eq_ignore_ascii_case("not") => {
             parse_condition(inner, depth + 1, ns)
         }
-        Some(Token::Ident(_)) => Some(supports_declaration(inner)),
+        Some(Token::Ident(_)) => Some(supports_declaration(inner, ns)),
         _ => None,
     }
     .unwrap_or(false)
 }
 
 /// Whether `toks` (one declaration, no `;`) is accepted by the cascade's declaration parser.
-fn supports_declaration(toks: &[Token]) -> bool {
+fn supports_declaration(toks: &[Token], ns: &Namespaces) -> bool {
     if find_semicolon(toks, 0) < toks.len() {
         return false;
     }
     let mut ignored = Vec::new();
-    if parse_declarations(toks, &mut ignored)
+    if parse_declarations_with(toks, &mut ignored, ns)
         .iter()
         .all(|d| d.quirk)
     {
@@ -278,13 +279,14 @@ pub fn css_supports(condition: &str, value: Option<&str>) -> bool {
         }
         tokens.push(Token::Colon);
         tokens.extend(tokenize(value));
-        return tokens.len() <= MAX_SUPPORTS_PRELUDE_TOKENS && supports_declaration(&tokens);
+        return tokens.len() <= MAX_SUPPORTS_PRELUDE_TOKENS
+            && supports_declaration(&tokens, &Namespaces::default());
     }
     let t = trim_ws(&tokens);
     t.len() <= MAX_SUPPORTS_PRELUDE_TOKENS
         && (evaluate_supports(t).unwrap_or(false)
             || (matches!(t,[Token::Ident(_),rest @ ..] if matches!(trim_ws(rest),[Token::Colon,..]))
-                && supports_declaration(t)))
+                && supports_declaration(t, &Namespaces::default())))
 }
 
 #[cfg(test)]

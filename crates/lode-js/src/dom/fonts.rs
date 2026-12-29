@@ -3,7 +3,7 @@
 use super::{cssom::query, events::shared_of, illegal, lazy};
 use boa_engine::{Context, JsResult, JsString, JsValue, object::builtins::JsArrayBuffer};
 use lode_css::{FontFaceRule, FontFaceStyle};
-use lode_text::FontContext;
+use lode_text::{FontContext, ShapingFeature, WebFaceDesc, WebStyle};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -122,6 +122,47 @@ impl Set {
                 self.changed = true;
             }
         }
+    }
+}
+
+pub fn web_style(style: FontFaceStyle) -> WebStyle {
+    match style {
+        FontFaceStyle::Normal => WebStyle::Normal,
+        FontFaceStyle::Italic => WebStyle::Italic,
+        FontFaceStyle::Oblique(..) => WebStyle::Oblique,
+    }
+}
+
+/// How the text of a document finds the face of `rule`, which is the `order`th.
+pub fn description(rule: &FontFaceRule, order: u32) -> WebFaceDesc {
+    WebFaceDesc {
+        family: rule.family.to_string(),
+        weight: rule.weight,
+        style: web_style(rule.style),
+        auto_weight: rule.auto.weight,
+        width: (!rule.auto.stretch).then_some(rule.stretch),
+        slant: match rule.style {
+            _ if rule.auto.style => None,
+            FontFaceStyle::Normal => Some((0.0, 0.0)),
+            FontFaceStyle::Italic => Some((14.0, 14.0)),
+            FontFaceStyle::Oblique(from, to) => Some((from, to)),
+        },
+        features: rule
+            .features
+            .iter()
+            .map(|f| ShapingFeature {
+                tag: f.tag,
+                value: f.value,
+                range: f.range,
+            })
+            .collect(),
+        variations: rule.variations.iter().map(|v| (v.tag, v.value)).collect(),
+        unicode_ranges: rule.unicode_range.clone(),
+        order,
+        ascent_override: rule.ascent_override,
+        descent_override: rule.descent_override,
+        line_gap_override: rule.line_gap_override,
+        size_adjust: rule.size_adjust,
     }
 }
 
@@ -331,16 +372,13 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
         ctx.insert_data(Registry::new(256, 0, 0));
     }
     let global = ctx.global_object();
-    let page = global
-        .get(boa_engine::js_string!("document"), ctx)?
-        .as_object()
-        .ok_or_else(illegal)?;
+    let document = super::prototype(ctx, "Document")?;
     let captured = lazy::capture(ctx, include_str!("fonts_capture.js"))?;
     let ensure = lazy.defer_with(
         ctx,
         &BINDING,
         &[
-            (&page, "fonts", lazy::READ_ONLY),
+            (&document, "fonts", lazy::READ_ONLY),
             (&global, "FontFace", lazy::HIDDEN),
             (&global, "FontFaceSet", lazy::HIDDEN),
             (&global, "FontFaceSetLoadEvent", lazy::HIDDEN),

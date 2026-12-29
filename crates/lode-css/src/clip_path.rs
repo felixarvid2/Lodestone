@@ -5,9 +5,13 @@
 //! with `inset()` (with an optional `round <border-radius>`), `circle()`, `ellipse()` and
 //! `polygon()`, `shape()`, and a box (`border-box`, `padding-box`, `content-box`, `margin-box`) before
 //! or after the shape. `clip-path` defaults to `border-box`, `shape-outside` to `margin-box`.
-//! Positions accept edge offsets. Rectangles lower to insets. `path()` becomes the commands of
-//! `shape()`, and the SVG boxes the CSS boxes that stand for them. Deliberate limits: `url()` is
-//! invalid, and a polygon with more than [`MAX_CLIP_PATH_POINTS`] vertices is invalid.
+//! Positions accept edge offsets. Rectangles lower to insets. `path()` takes SVG path data
+//! (absolute and relative `M`/`L`/`H`/`V`/`C`/`S`/`Q`/`T`/`A`/`Z`, implicit repeats, exponents;
+//! `S`/`T` reflect only a matching cubic/quadratic predecessor) and becomes the commands of
+//! `shape()` in px with the same fill rule, so it computes and serializes as `shape()`, and the
+//! SVG boxes the CSS boxes that stand for them. Deliberate limits: `url()` is invalid on CSS
+//! boxes, a polygon with more than [`MAX_CLIP_PATH_POINTS`] vertices is invalid, and a `shape()`
+//! or `path()` with more than [`MAX_SHAPE_COMMANDS`] commands is invalid.
 
 use crate::GeometryBox;
 use crate::gradient::{parse_angle, split_commas};
@@ -654,6 +658,9 @@ impl PathData<'_> {
             if fraction > end + 1 {
                 any = true;
                 end = fraction;
+            } else if any {
+                // "1." is a number with an empty fraction (SVG path grammar).
+                end += 1;
             }
         }
         if !any {
@@ -701,10 +708,20 @@ pub(crate) fn is_path(d: &str) -> bool {
 
 fn path_shape(d: &str, evenodd: bool) -> Option<SpecShape> {
     use SpecShapeCommand as C;
+    /// What the previous SVG command drew: `S`/`s` reflects only a cubic predecessor and
+    /// `T`/`t` only a quadratic one (SVG 2 §9.3.3, §9.3.4).
+    #[derive(Clone, Copy, PartialEq)]
+    enum Previous {
+        Other,
+        Cubic,
+        Quadratic,
+    }
+    let zero = Lp::Len(crate::values::Length::Px(0.0));
     let mut data = PathData(d.as_bytes());
     data.separator(false);
     let mut from = None;
     let mut commands = Vec::new();
+    let mut previous = Previous::Other;
     while let Some((&letter, rest)) = data.0.split_first() {
         data.0 = rest;
         data.separator(false);
@@ -714,12 +731,14 @@ fn path_shape(d: &str, evenodd: bool) -> Option<SpecShape> {
         } else {
             SpecControlFrom::FromStart
         };
+        let lower = letter.to_ascii_lowercase();
         let mut first = true;
         loop {
             let before = data.0.len();
             let control = |(x, y): (Lp, Lp)| (x, y, anchor);
-            let command = match letter.to_ascii_lowercase() {
+            let command = match lower {
                 b'm' => {
+                    previous = Previous::Other;
                     let (x, y) = data.point()?;
                     if from.is_none() {
                         from = Some((x, y));
@@ -731,42 +750,97 @@ fn path_shape(d: &str, evenodd: bool) -> Option<SpecShape> {
                     }
                 }
                 _ if from.is_none() => return None,
-                b'z' => Some(C::Close),
+                b'z' => {
+                    previous = Previous::Other;
+                    Some(C::Close)
+                }
                 b'l' => {
+                    previous = Previous::Other;
                     let (x, y) = data.point()?;
                     Some(C::Line { to, x, y })
                 }
-                b'h' => Some(C::HLine {
-                    to,
-                    x: data.length()?,
-                }),
-                b'v' => Some(C::VLine {
-                    to,
-                    y: data.length()?,
-                }),
+                b'h' => {
+                    previous = Previous::Other;
+                    Some(C::HLine {
+                        to,
+                        x: data.length()?,
+                    })
+                }
+                b'v' => {
+                    previous = Previous::Other;
+                    Some(C::VLine {
+                        to,
+                        y: data.length()?,
+                    })
+                }
                 b'c' | b'q' => {
+                    let cubic = lower == b'c';
                     let mut controls = vec![control(data.point()?)];
-                    if letter.eq_ignore_ascii_case(&b'c') {
+                    if cubic {
                         controls.push(control(data.point()?));
                     }
                     let (x, y) = data.point()?;
+                    previous = if cubic {
+                        Previous::Cubic
+                    } else {
+                        Previous::Quadratic
+                    };
                     Some(C::Curve { to, x, y, controls })
                 }
-                b's' | b't' => {
-                    let smooth = if letter.eq_ignore_ascii_case(&b's') {
-                        Some(control(data.point()?))
-                    } else {
-                        None
-                    };
+                b's' => {
+                    let c = control(data.point()?);
                     let (x, y) = data.point()?;
-                    Some(C::Smooth {
-                        to,
-                        x,
-                        y,
-                        control: smooth,
-                    })
+                    let command = if previous == Previous::Cubic {
+                        C::Smooth {
+                            to,
+                            x,
+                            y,
+                            control: Some(c),
+                        }
+                    } else {
+                        // SVG `S` without a cubic predecessor uses the current point as its
+                        // first control point; `0px 0px from start` is that point.
+                        C::Curve {
+                            to,
+                            x,
+                            y,
+                            controls: vec![
+                                (zero.clone(), zero.clone(), SpecControlFrom::FromStart),
+                                c,
+                            ],
+                        }
+                    };
+                    previous = Previous::Cubic;
+                    Some(command)
+                }
+                b't' => {
+                    let (x, y) = data.point()?;
+                    let command = if previous == Previous::Quadratic {
+                        C::Smooth {
+                            to,
+                            x,
+                            y,
+                            control: None,
+                        }
+                    } else {
+                        // SVG `T` without a quadratic predecessor uses the current point as
+                        // its control point, which is a straight line.
+                        C::Curve {
+                            to,
+                            x,
+                            y,
+                            controls: vec![(
+                                zero.clone(),
+                                zero.clone(),
+                                SpecControlFrom::FromStart,
+                            )],
+                        }
+                    };
+                    previous = Previous::Quadratic;
+                    Some(command)
                 }
                 b'a' => {
+                    previous = Previous::Other;
                     let (rx, ry) = (data.number()?.abs(), data.number()?.abs());
                     let rotate = data.number()?;
                     let (large, clockwise) = (data.flag()?, data.flag()?);
@@ -1343,6 +1417,191 @@ mod tests {
             "shape(from 0 0, arc to 10px 10px of 1e999px -1e999px rotate 1e999deg)",
             "shape(from 0 0, curve by 10px 10px with 0 0 from start / 0 0 from end)",
         ] {
+            let _ = parse(v);
+        }
+    }
+
+    #[test]
+    fn path_svg_commands_compute_to_shape_commands() {
+        for (path, shape) in [
+            (
+                "path('M1e1 2e1 3e1 4e1 L10 20')",
+                "shape(from 10px 20px, line to 30px 40px, line to 10px 20px)",
+            ),
+            (
+                "path('M0,0 l1. 2e0 3 4')",
+                "shape(from 0px 0px, line by 1px 2px, line by 3px 4px)",
+            ),
+            (
+                "path('M0 0 H10 20 V5 6 h1 v2')",
+                "shape(from 0px 0px, hline to 10px, hline to 20px, vline to 5px, \
+                 vline to 6px, hline by 1px, vline by 2px)",
+            ),
+            (
+                "path('M0 0 C1 2 3 4 5 6 7 8 9 10 11 12')",
+                "shape(from 0px 0px, curve to 5px 6px with 1px 2px / 3px 4px, \
+                 curve to 11px 12px with 7px 8px / 9px 10px)",
+            ),
+            (
+                "path('M0 0 c1 2 3 4 5 6 s7 8 9 10')",
+                "shape(from 0px 0px, curve by 5px 6px with 1px 2px from start / 3px 4px from start, \
+                 smooth by 9px 10px with 7px 8px from start)",
+            ),
+            (
+                "path('M0 0 Q1 2 3 4 T5 6')",
+                "shape(from 0px 0px, curve to 3px 4px with 1px 2px, smooth to 5px 6px)",
+            ),
+            (
+                "path('m0 0 q1 2 3 4 t5 6')",
+                "shape(from 0px 0px, curve by 3px 4px with 1px 2px from start, \
+                 smooth by 5px 6px)",
+            ),
+            (
+                "path('M0 0 A10 20 30 011e0 0')",
+                "shape(from 0px 0px, arc to 1px 0px of 10px 20px cw small rotate 30deg)",
+            ),
+            (
+                "path('M0 0 A-10 -20 30 0 1 2 3')",
+                "shape(from 0px 0px, arc to 2px 3px of 10px 20px cw small rotate 30deg)",
+            ),
+            (
+                "path('M0 0 h10 v10 z m5 5 h5')",
+                "shape(from 0px 0px, hline by 10px, vline by 10px, close, \
+                 move by 5px 5px, hline by 5px)",
+            ),
+            (
+                "path(evenodd, 'M0 0 L10 10')",
+                "shape(evenodd from 0 0, line to 10px 10px)",
+            ),
+        ] {
+            assert_eq!(parse(path), parse(shape), "path: {path}");
+        }
+        // A moveto alone is valid path data with no commands.
+        assert!(matches!(
+            parse("path('M0 0')").unwrap().unwrap().shape,
+            Some(SpecShape::Shape { from, ref commands, .. })
+                if from == (px(0.0), px(0.0)) && commands.is_empty()
+        ));
+    }
+
+    #[test]
+    fn path_smooth_reflection_follows_the_matching_predecessor() {
+        // `S` after a quadratic uses the current point as its first control point.
+        assert_eq!(
+            parse("path('M0 0 Q1 2 3 4 S5 6 7 8')"),
+            parse(
+                "shape(from 0px 0px, curve to 3px 4px with 1px 2px, \
+                 curve to 7px 8px with 0px 0px from start / 5px 6px)"
+            )
+        );
+        // `T` after a cubic uses the current point as its control point (a straight line).
+        assert_eq!(
+            parse("path('M0 0 C1 2 3 4 5 6 T7 8')"),
+            parse(
+                "shape(from 0px 0px, curve to 5px 6px with 1px 2px / 3px 4px, \
+                 curve to 7px 8px with 0px 0px from start)"
+            )
+        );
+        // Relative variants use the same rules.
+        assert_eq!(
+            parse("path('m0 0 q1 2 3 4 s5 6 7 8')"),
+            parse(
+                "shape(from 0px 0px, curve by 3px 4px with 1px 2px from start, \
+                 curve by 7px 8px with 0px 0px from start / 5px 6px from start)"
+            )
+        );
+        // A smooth command keeps reflecting after another smooth command.
+        assert_eq!(
+            parse("path('M0 0 C1 2 3 4 5 6 S7 8 9 10 S11 12 13 14')"),
+            parse(
+                "shape(from 0px 0px, curve to 5px 6px with 1px 2px / 3px 4px, \
+                 smooth to 9px 10px with 7px 8px, smooth to 13px 14px with 11px 12px)"
+            )
+        );
+        assert_eq!(
+            parse("path('M0 0 Q1 2 3 4 T5 6 T7 8')"),
+            parse(
+                "shape(from 0px 0px, curve to 3px 4px with 1px 2px, \
+                 smooth to 5px 6px, smooth to 7px 8px)"
+            )
+        );
+    }
+
+    #[test]
+    fn path_rejects_invalid_data_and_caps_commands() {
+        for v in [
+            "path()",
+            "path('')",
+            "path('M')",
+            "path('M0')",
+            "path('M0 0 L')",
+            "path('M0 0 L10')",
+            "path('M0 0 1 2 3')",
+            "path('L0 0')",
+            "path('Z')",
+            "path('M0 0 X1 1')",
+            "path('M0 0 A5 5 0 2 1 9 9')",
+            "path('M0 0 A5 5 0 1 9 9')",
+            "path('M0 0 A5 5 0 1 1')",
+            "path('M0 0 h')",
+            "path('M0 0 c1 2 3 4 5')",
+            "path('M0 0 1e999 0')",
+            "path(evenodd)",
+            "path(odd, 'M0 0')",
+        ] {
+            assert_eq!(parse(v), None, "{v}");
+        }
+        // `z` takes no coordinate pairs; a number after it must have a command.
+        assert_eq!(parse("path('M0 0 z 1 2')"), None);
+        let lines = |n: usize| format!("path('M0 0{}')", " L1 1".repeat(n));
+        assert!(parse(&lines(MAX_SHAPE_COMMANDS)).is_some());
+        assert_eq!(parse(&lines(MAX_SHAPE_COMMANDS + 1)), None);
+        // The same cap applies to `shape-outside`.
+        let outside = |s: &str| parse_shape_outside(&toks(s));
+        assert!(outside(&lines(MAX_SHAPE_COMMANDS)).is_some());
+        assert_eq!(outside(&lines(MAX_SHAPE_COMMANDS + 1)), None);
+    }
+
+    #[test]
+    fn path_is_validated_for_svg_d_and_shape_outside() {
+        assert!(is_path("M0 0L1 1"));
+        assert!(is_path("M0 0 L1. 2."));
+        assert!(!is_path("L0 0"));
+        assert!(!is_path(""));
+        let outside = |s: &str| parse_shape_outside(&toks(s));
+        assert_eq!(
+            outside("path('M0 0 L10 10')"),
+            outside("shape(from 0 0, line to 10px 10px)")
+        );
+        let p = outside("path(evenodd, 'M0 0h10v10h-10z') content-box")
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.reference_box, GeometryBox::ContentBox);
+        assert!(matches!(
+            p.shape,
+            Some(SpecShape::Shape { evenodd: true, .. })
+        ));
+        assert!(outside("path('L0 0')").is_none());
+    }
+
+    #[test]
+    fn hostile_path_data_does_not_panic() {
+        let cases = [
+            "path('M0 0 L1e999999 0')".to_string(),
+            "path('M0 0 L1e-999999 0')".to_string(),
+            format!("path('M0 0{}')", " 1 2".repeat(10_000)),
+            format!("path('M{} 0')", "9".repeat(10_000)),
+            format!("path('M0 0{}{}')", ",".repeat(5_000), " ".repeat(5_000)),
+            format!("path('M0 0{}')", "z".repeat(5_000)),
+            format!("path('M0 0{}')", " h1".repeat(5_000)),
+            "path('M0 0 L1 1\0')".to_string(),
+            "path('M0 0 L1 1 é')".to_string(),
+            "path('M0 0 A0 0 0 0 0 1 1')".to_string(),
+            "path('M0 0 A1e30 1e30 1e30 1 1 -1e30 -1e30')".to_string(),
+            "path('M0 0 C1 2 3 4 5 6 7 8 9 10')".to_string(),
+            "path('M0 0 Q1 2 3 4 T5 6 S7 8 9 10')".to_string(),
+        ];
+        for v in &cases {
             let _ = parse(v);
         }
     }

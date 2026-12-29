@@ -531,7 +531,8 @@ pub(crate) fn tokenize_with_ends(
         i: 0,
         unicode_range: false,
     };
-    let mut out = Vec::new();
+    // Fewer than there are in most texts, so that nothing is held in vain.
+    let mut out = Vec::with_capacity(8 + input.len() / 8);
     let mut open = Vec::new();
     while let Some(tok) = t.next_token() {
         match &tok {

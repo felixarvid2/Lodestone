@@ -182,7 +182,12 @@ pub(super) fn html_members(b: &mut ConstructorBuilder<'_>, name: &str) {
                 Ok(JsString::from(url).into())
             },
             |t, args, ctx| {
-                let value = arg_string(args, 0, ctx)?;
+                let value = args
+                    .first()
+                    .cloned()
+                    .unwrap_or_default()
+                    .to_string(ctx)?
+                    .to_std_string_lossy();
                 let (id, s) = html(t, "base")?;
                 node::set_named_attribute(&s, id, "href", &value)?;
                 Ok(JsValue::undefined())
@@ -285,6 +290,14 @@ pub(super) fn html_members(b: &mut ConstructorBuilder<'_>, name: &str) {
             );
         }
         "HTMLScriptElement" => {
+            // Its own, since they take a `TrustedScript` (HTML §4.12.1.1).
+            accessor(b, "innerText", inner_text, set_inner_text);
+            accessor(
+                b,
+                "textContent",
+                node::get_text_content,
+                super::tree::set_text_content,
+            );
             let supports = boa_engine::NativeFunction::from_fn_ptr(|_, args, ctx| {
                 let kind = args
                     .first()
@@ -575,7 +588,7 @@ fn show_members(o: &JsObject, ctx: &mut Context) -> JsResult<()> {
 
 /// The constructors of the language: their members are not enumerable, and they have the
 /// `Symbol.toStringTag` they should have.
-const LANGUAGE: [&str; 36] = [
+const LANGUAGE: [&str; 34] = [
     "AggregateError",
     "Array",
     "ArrayBuffer",
@@ -599,7 +612,6 @@ const LANGUAGE: [&str; 36] = [
     "ReferenceError",
     "RegExp",
     "Set",
-    "SharedArrayBuffer",
     "String",
     "SuppressedError",
     "Symbol",
@@ -611,5 +623,4 @@ const LANGUAGE: [&str; 36] = [
     "WeakSet",
     "Temporal",
     "Intl",
-    "InternalError",
 ];

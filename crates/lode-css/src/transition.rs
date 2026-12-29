@@ -114,13 +114,15 @@
 //! properties hold at most [`MAX_TRANSITION_LIST`] items (a longer one is invalid).
 
 use std::collections::{HashMap, HashSet};
-mod composition;
+pub(crate) mod composition;
 mod custom_properties;
 mod keyframes;
 mod matrix3d;
 mod playback;
 use crate::animation::variables::Samples;
 pub(crate) type VariableSamples = (Samples, Samples);
+/// The before-change values of the custom properties a style change transitions.
+pub(crate) type BeforeValues = Vec<(Arc<str>, crate::custom::CustomValue)>;
 pub use keyframes::{LayerMotion, Unseen};
 use std::sync::Arc;
 use std::time::Instant;
@@ -1369,6 +1371,7 @@ fn fin_linear(l: Linear) -> Linear {
     Linear {
         px: fin(l.px),
         percent: fin(l.percent),
+        anchor: l.anchor.map(fin),
     }
 }
 
@@ -2158,6 +2161,7 @@ fn fin_scalc(c: &crate::calc::SCalc) -> crate::calc::SCalc {
             pct: f64::from(fin(l.pct as f32)),
             sz: f64::from(fin(l.sz as f32)),
             pct_seen: f64::from(fin(l.pct_seen as f32).abs()),
+            anchor: l.anchor.map(|a| f64::from(fin(a as f32))),
             ..Lin::default()
         }
     };
@@ -2186,6 +2190,7 @@ fn fin_scalc(c: &crate::calc::SCalc) -> crate::calc::SCalc {
                 args: t.args.iter().map(fin_scalc).collect(),
             })
         }),
+        anchors: c.anchors.clone(),
     }
 }
 
@@ -2244,6 +2249,7 @@ fn linear_of_lp(l: &LengthPercentage) -> Option<(Linear, bool)> {
             Linear {
                 px: *x,
                 percent: 0.0,
+                ..Default::default()
             },
             false,
         )),
@@ -2251,6 +2257,7 @@ fn linear_of_lp(l: &LengthPercentage) -> Option<(Linear, bool)> {
             Linear {
                 px: 0.0,
                 percent: *x,
+                ..Default::default()
             },
             true,
         )),
@@ -2264,6 +2271,7 @@ fn linear_of_lpa(l: &LengthPercentageAuto) -> Option<(Linear, bool)> {
             Linear {
                 px: *x,
                 percent: 0.0,
+                ..Default::default()
             },
             false,
         )),
@@ -2271,6 +2279,7 @@ fn linear_of_lpa(l: &LengthPercentageAuto) -> Option<(Linear, bool)> {
             Linear {
                 px: 0.0,
                 percent: *x,
+                ..Default::default()
             },
             true,
         )),
@@ -2293,6 +2302,7 @@ fn calc_of(l: Linear) -> Calc {
         nl: None,
         hypot: None,
         term: None,
+        anchors: Vec::new(),
     }
 }
 
@@ -2302,6 +2312,7 @@ fn lerp_linear(a: (Linear, bool), b: (Linear, bool), p: f32) -> (Linear, u8) {
     let v = Linear {
         px: lerp(a.0.px, b.0.px, p),
         percent: lerp(a.0.percent, b.0.percent, p),
+        ..Default::default()
     };
     let pure_px = !a.1 && !b.1;
     let pure_pct = a.1 && b.1 && a.0.px == 0.0 && b.0.px == 0.0;
@@ -2520,6 +2531,7 @@ fn linear_to_lin(l: &Linear) -> crate::calc::Lin {
         px: f64::from(l.px),
         pct,
         pct_seen: if pct == 0.0 { 0.0 } else { pct.abs() },
+        anchor: l.anchor.map(f64::from),
         ..crate::calc::Lin::default()
     }
 }
@@ -2553,6 +2565,7 @@ fn public_calc_scalc(c: &Calc) -> crate::calc::SCalc {
                 args: t.args.iter().map(public_calc_scalc).collect(),
             })
         }),
+        anchors: Vec::new(),
     }
 }
 
@@ -2573,7 +2586,10 @@ fn lp_to_scalc(l: &LengthPercentage) -> Option<crate::calc::SCalc> {
                 ..Lin::default()
             }))
         }
-        LengthPercentage::Calc(c) => Some(public_calc_scalc(c)),
+        // A `calc()` with an `anchor-size()` term is layout-resolved like the function
+        // itself; dropping its anchor table here would lose the term while interpolating.
+        LengthPercentage::Calc(c) if !c.has_anchors() => Some(public_calc_scalc(c)),
+        LengthPercentage::Calc(_) => None,
     }
 }
 
@@ -2666,7 +2682,7 @@ fn prepare_size(s: &AnimSize) -> Option<(PrepBasis, crate::calc::SCalc)> {
                 }),
             ))
         }
-        AnimSize::Length(LengthPercentageAuto::Calc(c)) => {
+        AnimSize::Length(LengthPercentageAuto::Calc(c)) if !c.has_anchors() => {
             Some((PrepBasis::Any, public_calc_scalc(c)))
         }
         AnimSize::Length(_) => None,
@@ -2735,7 +2751,56 @@ fn interpolate_scalc(
         nl: None,
         hypot: None,
         term: None,
+        anchors: Vec::new(),
     })
+}
+
+/// A plain computed `calc-size()` calculation without `size` as a `<length-percentage>`.
+fn scalc_to_lpa(c: &crate::calc::SCalc) -> Option<LengthPercentageAuto> {
+    if c.has_size() || !c.is_plain() {
+        return None;
+    }
+    let v = c.value;
+    if !v.has_pct() {
+        return Some(LengthPercentageAuto::Px(fin(v.px as f32)));
+    }
+    if v.px == 0.0 {
+        return Some(LengthPercentageAuto::Percent(fin(v.pct as f32)));
+    }
+    Some(LengthPercentageAuto::calc(calc_of(Linear {
+        px: fin(v.px as f32),
+        percent: fin(v.pct as f32),
+        ..Linear::default()
+    })))
+}
+
+/// Simplifies an interpolated `calc-size()` as a computed `calc-size()` is simplified (see
+/// `cascade::resolve_calc_size`): a calculation without `size` becomes its value, and a
+/// calculation that is exactly `size` becomes its basis.
+fn simplify_calc_size(basis: CalcSizeBasis, calc: crate::calc::SCalc) -> AnimSize {
+    if !calc.has_size() {
+        if let Some(l) = scalc_to_lpa(&calc) {
+            return AnimSize::Length(l);
+        }
+    } else if calc.is_size_only() {
+        match basis {
+            CalcSizeBasis::Auto => return AnimSize::Auto,
+            CalcSizeBasis::MinContent => return AnimSize::Keyword(SizeKeyword::MinContent),
+            CalcSizeBasis::MaxContent => return AnimSize::Keyword(SizeKeyword::MaxContent),
+            CalcSizeBasis::FitContent => return AnimSize::Keyword(SizeKeyword::FitContent),
+            CalcSizeBasis::Stretch => return AnimSize::Keyword(SizeKeyword::Stretch),
+            CalcSizeBasis::Length(l) => {
+                return AnimSize::Length(match l {
+                    LengthPercentage::Px(x) => LengthPercentageAuto::Px(x),
+                    LengthPercentage::Percent(x) => LengthPercentageAuto::Percent(x),
+                    LengthPercentage::Calc(c) => LengthPercentageAuto::Calc(c),
+                });
+            }
+            CalcSizeBasis::CalcSize(inner) => return AnimSize::CalcSize(inner),
+            CalcSizeBasis::Any => {}
+        }
+    }
+    AnimSize::CalcSize(Arc::new(CalcSize { basis, calc }))
 }
 
 fn interpolate_size(a: &AnimSize, b: &AnimSize, p: f32, allow_keywords: bool) -> Option<AnimSize> {
@@ -2765,10 +2830,7 @@ fn interpolate_size(a: &AnimSize, b: &AnimSize, p: f32, allow_keywords: bool) ->
                 _ => return None,
             };
             let calc = interpolate_scalc(&ac, &bc, p)?;
-            Some(AnimSize::CalcSize(Arc::new(CalcSize {
-                basis: basis.into_basis(),
-                calc,
-            })))
+            Some(simplify_calc_size(basis.into_basis(), calc))
         }
     }
 }
@@ -3256,14 +3318,20 @@ impl<P, V> Run<P, V> {
         }
         match self.start {
             Some(s) => now.saturating_duration_since(s).as_secs_f32() - self.delay,
-            None => -self.delay.max(0.0) - f32::MIN_POSITIVE,
+            // Not anchored to a frame yet: the style change event stands at its origin, so a
+            // negative delay has already elapsed.
+            None => -self.delay,
         }
     }
 
     /// The output progress at `now` (before the delay: 0, the start value).
     fn output(&self, now: Option<Instant>) -> f32 {
         let e = now.map_or_else(
-            || self.control.as_ref().map_or(-1., |c| c.hold - self.delay),
+            || {
+                self.control
+                    .as_ref()
+                    .map_or(-self.delay, |c| c.hold - self.delay)
+            },
             |n| self.elapsed(n),
         );
         if e < 0.0 {
@@ -3281,6 +3349,31 @@ impl<P, V> Run<P, V> {
         } else {
             0.0
         }
+    }
+
+    /// The active time at `now` (local time minus the delay): before the active interval when
+    /// negative. Unlike [`Run::elapsed`] it also gives the held value of a paused transition
+    /// when no frame time is known yet.
+    fn active_at(&self, now: Option<Instant>) -> f32 {
+        match &self.control {
+            Some(c) => now.map_or(c.hold, |n| c.local(n)) - self.delay,
+            None => match self.start {
+                Some(s) => match now {
+                    Some(n) => n.saturating_duration_since(s).as_secs_f32() - self.delay,
+                    None => -self.delay,
+                },
+                None => -self.delay,
+            },
+        }
+    }
+    /// The elapsed time a `transitionrun` / `transitionstart` event reports when the transition
+    /// is created (CSS Transitions 1 §6, Web Animations 1 §5.5): the active time clamped to the
+    /// active interval, so a negative delay starts part way in.
+    fn at_start(&self) -> f32 {
+        (-self.delay).max(0.0).min(self.duration)
+    }
+    fn cancel_elapsed(&self, now: Option<Instant>) -> f32 {
+        self.active_at(now).clamp(0.0, self.duration)
     }
 }
 impl Run {
@@ -3304,6 +3397,77 @@ impl Run {
         }
         interpolate_with(&self.from, &self.to, p, self.allow_keywords)
             .unwrap_or_else(|| self.to.clone())
+    }
+    /// Queues the events of a newly created transition and marks them sent: `transitionrun`
+    /// always, and `transitionstart` when it already is in its active phase (a negative delay).
+    fn queue_start(&mut self, (el, which): Target, starts: &mut Vec<TransitionEvent>) {
+        let event = |kind, elapsed| TransitionEvent {
+            custom_property: None,
+            animation_name: None,
+            node: el,
+            pseudo: which,
+            kind,
+            property: prop_name(self.prop),
+            elapsed,
+        };
+        if !self.run_sent {
+            self.run_sent = true;
+            starts.push(event(TransitionEventKind::Run, self.at_start()));
+        }
+        if self.delay <= 0.0 && !self.start_sent {
+            self.start_sent = true;
+            starts.push(event(TransitionEventKind::Start, self.at_start()));
+        }
+    }
+    /// Queues the events of a Web Animations control change (`old_e` and `new_e` are the
+    /// active times before and after): entering or leaving the active interval, seeking
+    /// backwards (Web Animations 1 §5.5). Returns whether the transition still runs.
+    fn control_events(
+        &mut self,
+        (el, which): Target,
+        old_e: f32,
+        new_e: f32,
+        events: &mut Vec<TransitionEvent>,
+    ) -> bool {
+        let event = |kind, elapsed| TransitionEvent {
+            custom_property: None,
+            animation_name: None,
+            node: el,
+            pseudo: which,
+            kind,
+            property: prop_name(self.prop),
+            elapsed,
+        };
+        if !self.run_sent {
+            self.run_sent = true;
+            events.push(event(TransitionEventKind::Run, self.at_start()));
+        }
+        let phase = |e: f32| {
+            if e < 0.0 {
+                0
+            } else if e >= self.duration {
+                2
+            } else {
+                1
+            }
+        };
+        let (old, new) = (phase(old_e), phase(new_e));
+        if new_e >= 0.0 && !self.start_sent {
+            self.start_sent = true;
+            events.push(event(TransitionEventKind::Start, self.at_start()));
+        } else if old == 2 && new <= 1 {
+            // Seeking back out of the after phase enters the active interval at its end.
+            events.push(event(TransitionEventKind::Start, self.duration));
+        }
+        if new == 2 {
+            events.push(event(TransitionEventKind::End, self.duration));
+            return false;
+        }
+        if new == 0 && old >= 1 {
+            // Seeking back out of the active interval before its start ends it.
+            events.push(event(TransitionEventKind::End, 0.0));
+        }
+        true
     }
 }
 impl<P, V> Run<P, V> {
@@ -3354,10 +3518,6 @@ impl<P, V> Run<P, V> {
         }
         true
     }
-    fn cancel_elapsed(&self, now: Option<Instant>) -> f32 {
-        now.map_or(0.0, |n| self.elapsed(n))
-            .clamp(0.0, self.duration)
-    }
 }
 
 /// The before-change styles of one rendering update (see [`Transitions::after_style`]): the
@@ -3365,6 +3525,9 @@ impl<P, V> Run<P, V> {
 pub(crate) struct BeforeChange {
     noted: lode_dom::NodeMap<crate::SharedStyle>,
     noted_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
+    /// The before-change custom property values of the transitions the cascade newly lists (see
+    /// `TransitionStyle::before_values`), by element.
+    noted_vars: lode_dom::NodeMap<BeforeValues>,
     prior: Vec<Option<(u32, crate::SharedStyle)>>,
     prior_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
     starting: lode_dom::NodeMap<crate::SharedStyle>,
@@ -3390,6 +3553,7 @@ type PriorStyles = (
 impl BeforeChange {
     pub(crate) fn new(
         (noted, noted_pseudo): NotedStyles,
+        noted_vars: lode_dom::NodeMap<BeforeValues>,
         (prior, prior_pseudo): PriorStyles,
         (starting, starting_pseudo): NotedStyles,
         hidden_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
@@ -3398,6 +3562,7 @@ impl BeforeChange {
         BeforeChange {
             noted,
             noted_pseudo,
+            noted_vars,
             prior,
             prior_pseudo,
             starting,
@@ -3405,6 +3570,11 @@ impl BeforeChange {
             hidden_pseudo,
             shown,
         }
+    }
+
+    /// The before-change values of the custom properties `el`'s new transition style snapshots.
+    fn vars(&self, el: NodeId) -> Option<&BeforeValues> {
+        self.noted_vars.get(&el)
     }
 
     /// The style of the generated box `t` when the cascade computed it with `display: none`
@@ -3772,6 +3942,9 @@ impl Transitions {
         candidates.dedup();
         self.scanned = candidates.len();
         let mut tracked = Vec::new();
+        // Events of the transitions this style change starts wait until every cancellation of
+        // this change is queued, so that old transitions' events come before new ones'.
+        let mut starts = Vec::new();
         for el in candidates {
             let (connected, fresh, rendered) = if doc.element(el).is_some() {
                 placement(doc, (styles, &previous), el, &inserted)
@@ -3796,7 +3969,7 @@ impl Transitions {
                     (connected, fresh, all_inserted, rendered),
                     now,
                     &mut tracked,
-                    (&mut gone, &mut changed),
+                    (&mut gone, &mut changed, &mut starts),
                 );
             }
         }
@@ -3812,6 +3985,7 @@ impl Transitions {
             }
             self.refresh_override(t);
         }
+        self.events.extend(starts);
         self.events.truncate(MAX_QUEUED_EVENTS);
         let mut out: Vec<NodeId> = changed.into_iter().map(|t| t.0).collect();
         out.dedup();
@@ -3830,7 +4004,11 @@ impl Transitions {
         (connected, (inserted, fresh), all_inserted, rendered): (bool, (bool, bool), bool, bool),
         now: Option<Instant>,
         tracked: &mut Vec<Prop>,
-        (gone, changed): (&mut Vec<Target>, &mut Vec<Target>),
+        (gone, changed, starts): (
+            &mut Vec<Target>,
+            &mut Vec<Target>,
+            &mut Vec<TransitionEvent>,
+        ),
     ) {
         let (el, which) = key;
         // How far running transitions got: at `now`, or, outside a frame (a transition started
@@ -3912,6 +4090,7 @@ impl Transitions {
         // before-change style: the element was not rendered.
         let stored = previous.get(key);
         let mut prev = stored.filter(|s| !back && s.display != Display::None);
+        let had_before = prev.is_some();
         // CSS Transitions 2 §3.3: "If an element does not have a before-change style for a
         // given style change event, the starting style is used instead of the before-change
         // style to compare with the after-change style to start transitions". Without a record
@@ -3930,6 +4109,7 @@ impl Transitions {
         {
             prev = previous.starting(key);
         }
+        let before_vars = had_before.then(|| previous.vars(el)).flatten();
         let allow_keywords = style.interpolate_size == InterpolateSize::AllowKeywords;
         let rec = self.records.entry(key).or_default();
         let mut new_after = Vec::with_capacity(tracked.len());
@@ -3949,10 +4129,12 @@ impl Transitions {
                 None => {
                     if let (true, Some(before), Some(params)) =
                         (old_after_differs, old_after.as_ref(), params.as_ref())
-                        && let Some(run) = new_run(p, before, &after, params, now, allow_keywords)
+                        && let Some(mut run) =
+                            new_run(p, before, &after, params, now, allow_keywords)
                         && rec.count() < MAX_RUNNING_PER_ELEMENT
                         && self.running < MAX_RUNNING_PER_DOCUMENT
                     {
+                        run.queue_start(key, starts);
                         rec.running.push(run);
                         self.running += 1;
                         touched = true;
@@ -3998,9 +4180,10 @@ impl Transitions {
                     } else {
                         new_run(p, &current, &after, params, now, allow_keywords)
                     };
-                    if let Some(run) = run
+                    if let Some(mut run) = run
                         && self.running < MAX_RUNNING_PER_DOCUMENT
                     {
+                        run.queue_start(key, starts);
                         rec.running.push(run);
                         self.running += 1;
                     }
@@ -4034,9 +4217,11 @@ impl Transitions {
             key,
             ts,
             prev,
+            before_vars,
             (now, at),
             &mut self.running,
             &mut self.events,
+            starts,
         );
         if which.is_none() && rec.count() != 0 && !doc.web_animations(el).is_empty() {
             let size = rec.count();
@@ -4428,6 +4613,29 @@ mod tests {
         AnimValue::Size(AnimSize::Length(v))
     }
 
+    #[test]
+    fn anchored_calc_in_size_is_not_interpolated() {
+        // A `calc()` with an `anchor-size()` term is layout-resolved like the function
+        // itself, so it must not be interpolated as a plain linear calculation (which
+        // would drop the anchor table).
+        let anchored = LengthPercentageAuto::Calc(Arc::new(Calc {
+            value: Linear {
+                anchor: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                ..Default::default()
+            },
+            anchors: vec![crate::AnchorTerm::AnchorSize(crate::AnchorSizeFunction {
+                name: None,
+                size: None,
+                fallback: None,
+            })],
+            ..Default::default()
+        }));
+        let a = size_len(anchored.clone());
+        assert!(interpolate(&a, &size_len(LengthPercentageAuto::Px(10.0)), 0.5).is_none());
+        assert!(interpolate(&a, &size_len(anchored.clone()), 0.5).is_none());
+        assert!(interpolate(&a, &AnimValue::Size(AnimSize::Auto), 0.5).is_none());
+    }
+
     fn size_calc_size(basis: CalcSizeBasis, calc: crate::calc::SCalc) -> AnimValue {
         AnimValue::Size(AnimSize::CalcSize(std::sync::Arc::new(CalcSize {
             basis,
@@ -4515,14 +4723,11 @@ mod tests {
     #[test]
     fn calc_size_interpolates_with_lengths_and_keywords() {
         // A calc-size() with a keyword basis interpolates with a length even numeric-only.
+        // A calculation without `size` simplifies to a length, as at computed-value time.
         let cs = size_calc_size(CalcSizeBasis::MinContent, plain_px(0.0));
         let len = size_len(LengthPercentageAuto::Px(100.0));
         let v = interpolate_with(&cs, &len, 0.5, false).unwrap();
-        let AnimValue::Size(AnimSize::CalcSize(c)) = &v else {
-            panic!("{v:?}");
-        };
-        assert_eq!(c.basis, CalcSizeBasis::MinContent);
-        assert_eq!(resolved_size(&v, None, 40.0), Some(50.0));
+        assert_eq!(v, size_len(LengthPercentageAuto::Px(50.0)));
 
         // A keyword interpolates with a compatible calc-size().
         let min = AnimValue::Size(AnimSize::Auto);
@@ -4552,6 +4757,7 @@ mod tests {
             nl: None,
             hypot: None,
             term: None,
+            anchors: Vec::new(),
         };
         let b = size_calc_size(CalcSizeBasis::Auto, bounded);
         assert!(interpolate_with(&a, &b, 0.5, false).is_none());
@@ -4610,7 +4816,8 @@ mod tests {
                     c.value,
                     Linear {
                         px: 5.0,
-                        percent: 25.0
+                        percent: 25.0,
+                        ..Default::default()
                     }
                 )
             }

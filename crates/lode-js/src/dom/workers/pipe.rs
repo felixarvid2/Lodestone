@@ -2,7 +2,7 @@
 //! holds only its pipe, never the owner's route table or a handle of the page's context.
 use super::*;
 use crate::ConsoleLevel;
-use crate::dom::fetch::{Completion, FetchProgress, Request};
+use crate::dom::fetch::{Completion, FetchProgress, Request, SocketData, SocketTask, SourceTask};
 use std::{
     sync::{Condvar, Mutex, MutexGuard},
     time::Instant,
@@ -93,6 +93,22 @@ impl Packet {
         self
     }
 
+    /// The charge of `bytes` that wait without a message, when there is room for them.
+    pub(super) fn charge(budget: &Budget, bytes: usize) -> Option<Self> {
+        let mut used = lock(&budget.0);
+        if used.messages >= MESSAGES || used.bytes + bytes > BYTES {
+            return None;
+        }
+        used.bytes += bytes;
+        used.messages += 1;
+        drop(used);
+        Some(Self {
+            budget: budget.clone(),
+            bytes,
+            data: None,
+        })
+    }
+
     /// The packet of a message that is already copied, when there is room for it.
     pub(super) fn of(budget: &Budget, message: Message) -> Option<Self> {
         let packet = Self::reserve(budget)?;
@@ -110,6 +126,18 @@ pub(super) enum Item {
     Progress(FetchProgress),
     /// The answer to [`Out::Module`].
     Module(u64, Option<Imported>),
+    /// An event of a WebSocket or an EventSource that the page holds for the worker, which knows
+    /// it by the number here. The end of one is not charged.
+    Socket(SocketTask, Option<Packet>),
+    Source(SourceTask, Option<Packet>),
+}
+
+/// What a worker does with a WebSocket.
+pub(super) enum SocketOp {
+    Open(Url, Vec<String>),
+    Send(SocketData),
+    Close(Option<(u16, String)>),
+    Fail,
 }
 
 /// A port that a worker transfers to its page.
@@ -128,6 +156,10 @@ pub(super) enum Out {
     ClosePort(u64),
     Fetch(u64, Request),
     Abort(u64),
+    /// An EventSource, whose number is one of the requests', with its credentials flag.
+    Source(u64, Url, bool),
+    /// What a message to send weighs is charged until the page has it.
+    Socket(u64, SocketOp, Option<Packet>),
     Import(u64, Url),
     /// A module of the worker's graphs, which it does not block for.
     Module(u64, Url),
@@ -197,6 +229,18 @@ impl Pipe {
         drop(q);
         (self.wake)();
         true
+    }
+
+    /// To the page, however much waits: the end of something that it already has. The caller sends
+    /// each end once.
+    pub(super) fn end(&self, out: Out) {
+        let mut q = lock(&self.queue);
+        if q.cancelled || q.finished {
+            return;
+        }
+        q.replies.push_back(out);
+        drop(q);
+        (self.wake)();
     }
 
     pub(super) fn take(&self, id: u32) -> Option<Delivery> {

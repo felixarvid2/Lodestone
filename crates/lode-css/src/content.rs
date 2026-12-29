@@ -5,12 +5,15 @@
 //!
 //! Limits: at most [`MAX_CONTENT_ITEMS`] items in a `content` value, [`MAX_COUNTER_ENTRIES`]
 //! entries in a counter property and [`MAX_QUOTE_PAIRS`] pairs of at most [`MAX_QUOTE_BYTES`]
-//! bytes per string in `quotes`; a longer value makes the declaration invalid.
+//! bytes per string in `quotes`; a longer value makes the declaration invalid. Each gradient
+//! image in `content` is bounded by the gradient parser's caps (at most
+//! [`MAX_GRADIENT_STOPS`](crate::MAX_GRADIENT_STOPS) stops and the shared calculation limits).
 
 use std::sync::Arc;
 
 use crate::ListStyleType;
 use crate::counter_style::parse_list_style_type_token;
+use crate::gradient::SpecGradient;
 use crate::parser::skip_block;
 use crate::properties::MAX_CONTENT_BYTES;
 use crate::tokenizer::Token;
@@ -31,6 +34,11 @@ pub enum ContentItem {
     Image(Arc<str>),
     /// An `image-set()` in generated content.
     ImageSet(Arc<crate::ImageSet>),
+    /// A gradient image in generated content (CSS Generated Content 3 §2, CSS Images 3 §3):
+    /// computed stops and geometry, shared by reference count. An element or anonymous inline
+    /// image showing it is a replaced box of the default object size (300 x 150 CSS px) when
+    /// no size is given.
+    Gradient(Arc<crate::Gradient>),
     /// A string (adjacent strings are merged; at most [`MAX_CONTENT_BYTES`] in total).
     Text(Arc<str>),
     /// `counter(name, style)`: the innermost counter of that name.
@@ -52,12 +60,41 @@ pub enum ContentItem {
     NoCloseQuote,
 }
 
-/// One `<counter-name> <integer>` entry of `counter-reset`, `counter-increment` or
-/// `counter-set` (the integer defaults per property: 0, 1, 0).
+/// One item of a specified (parsed) `content` value. `image-set()` choices and gradients are
+/// resolved at computed-value time, when lengths, `currentcolor`, `light-dark()` and the device
+/// pixel ratio are known.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SpecContentItem {
+    Image(Arc<str>),
+    ImageSet(Arc<crate::ImageSet>),
+    Gradient(SpecGradient),
+    Text(Arc<str>),
+    Counter {
+        name: Arc<str>,
+        style: ListStyleType,
+    },
+    Counters {
+        name: Arc<str>,
+        separator: Arc<str>,
+        style: ListStyleType,
+    },
+    Attr(Arc<str>),
+    OpenQuote,
+    CloseQuote,
+    NoOpenQuote,
+    NoCloseQuote,
+}
+
+/// One entry of `counter-reset`, `counter-increment` or `counter-set`: a counter name, an
+/// optional integer and whether it is a `reversed()` entry of `counter-reset` (CSS Lists 3
+/// §4.1). The integer defaults per property: 0 for `counter-reset` and `counter-set`, 1 for
+/// `counter-increment`; a `reversed()` entry without one has no starting value (`None`) and its
+/// value is calculated at layout time.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CounterOp {
     pub name: Arc<str>,
-    pub value: i32,
+    pub value: Option<i32>,
+    pub reversed: bool,
 }
 
 /// The computed `quotes` (inherited).
@@ -99,9 +136,16 @@ fn counter_name(t: &Token) -> Option<Arc<str>> {
     Some(Arc::from(s.as_str()))
 }
 
-/// `counter-reset` / `counter-increment` / `counter-set`: `none | [<name> <integer>?]+`.
-/// `default` is the integer of an entry without one. Out-of-range integers saturate.
-pub(crate) fn parse_counter_ops(toks: &[Token], default: i32) -> Option<Vec<CounterOp>> {
+/// `counter-reset` (`allow_reversed`): `none | [<name> <integer>? | reversed(<name>)
+/// <integer>?]+`; `counter-increment` / `counter-set`: `none | [<name> <integer>?]+`.
+/// `default` is the integer of an entry without one. Out-of-range integers saturate. A
+/// `reversed(<name>)` entry without an integer has `value: None` (its starting value is
+/// calculated at layout time, CSS Lists 3 §4.4.2).
+pub(crate) fn parse_counter_ops(
+    toks: &[Token],
+    default: i32,
+    allow_reversed: bool,
+) -> Option<Vec<CounterOp>> {
     if let [Token::Ident(k)] = toks
         && k.eq_ignore_ascii_case("none")
     {
@@ -110,21 +154,41 @@ pub(crate) fn parse_counter_ops(toks: &[Token], default: i32) -> Option<Vec<Coun
     let mut out = Vec::new();
     let mut i = 0;
     while i < toks.len() {
-        let name = counter_name(&toks[i])?;
-        i += 1;
-        let mut value = default;
+        let (name, reversed, after) = match &toks[i] {
+            Token::Function(f) => {
+                if !allow_reversed || !f.eq_ignore_ascii_case("reversed") {
+                    return None;
+                }
+                let (end, closed) = crate::parser::skip_block(toks, i);
+                if !closed {
+                    return None;
+                }
+                let inner = &toks[i + 1..end - 1];
+                let [Token::Ident(_)] = inner else {
+                    return None;
+                };
+                (counter_name(&inner[0])?, true, end)
+            }
+            t => (counter_name(t)?, false, i + 1),
+        };
+        i = after;
+        let mut value = if reversed { None } else { Some(default) };
         if let Some(Token::Number {
             value: v,
             is_int: true,
         }) = toks.get(i)
         {
-            value = v.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+            value = Some(v.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32);
             i += 1;
         }
         if out.len() == MAX_COUNTER_ENTRIES {
             return None;
         }
-        out.push(CounterOp { name, value });
+        out.push(CounterOp {
+            name,
+            value,
+            reversed,
+        });
     }
     (!out.is_empty()).then_some(out)
 }
@@ -154,35 +218,50 @@ pub(crate) fn parse_quotes(toks: &[Token]) -> Option<Quotes> {
     Some(Quotes::Pairs(pairs.into()))
 }
 
-fn push_text(items: &mut Vec<ContentItem>, used: &mut usize, s: &str) {
+fn push_text(items: &mut Vec<SpecContentItem>, used: &mut usize, s: &str) {
     let room = MAX_CONTENT_BYTES - *used;
     let mut cut = s.len().min(room);
     while !s.is_char_boundary(cut) {
         cut -= 1;
     }
     *used += cut;
-    if let Some(ContentItem::Text(prev)) = items.last_mut() {
+    if let Some(SpecContentItem::Text(prev)) = items.last_mut() {
         let mut t = String::with_capacity(prev.len() + cut);
         t.push_str(prev);
         t.push_str(&s[..cut]);
         *prev = Arc::from(t);
     } else {
-        items.push(ContentItem::Text(Arc::from(&s[..cut])));
+        items.push(SpecContentItem::Text(Arc::from(&s[..cut])));
     }
 }
 
-/// The optional `, <counter-style>` of `counter()` / `counters()`: `none` or a counter style name
-/// (`decimal` when absent; an unknown name renders as `decimal`).
+/// The optional `, <counter-style>` of `counter()` / `counters()`: `none`, a counter style
+/// name or a `symbols()` function (`decimal` when absent; an unknown name renders as
+/// `decimal`).
 fn style_arg(arg: &[Token]) -> Option<ListStyleType> {
     match arg {
         [] => Some(ListStyleType::Decimal),
         [Token::Comma, t @ Token::Ident(_)] => parse_list_style_type_token(t, false),
+        [Token::Comma, Token::Function(f), ..] if f.eq_ignore_ascii_case("symbols") => {
+            crate::counter_style::parse_symbols_function(&arg[1..])
+        }
         _ => None,
     }
 }
 
+/// The gradient call at `toks[i]` and the index after it, when it is one.
+fn gradient_at(toks: &[Token], i: usize) -> Option<(SpecGradient, usize)> {
+    let Token::Function(name) = toks.get(i)? else {
+        return None;
+    };
+    if !crate::gradient::is_gradient_function(name) {
+        return None;
+    }
+    crate::gradient::parse_gradient_call(toks, i)
+}
+
 /// The function item at `toks[i]` (a `Token::Function`) and the index after it.
-fn parse_function(toks: &[Token], i: usize) -> Option<(ContentItem, usize)> {
+fn parse_function(toks: &[Token], i: usize) -> Option<(SpecContentItem, usize)> {
     let Token::Function(f) = &toks[i] else {
         return None;
     };
@@ -192,7 +271,7 @@ fn parse_function(toks: &[Token], i: usize) -> Option<(ContentItem, usize)> {
     }
     let inner = &toks[i + 1..end - 1];
     let item = match (f.to_ascii_lowercase().as_str(), inner) {
-        ("counter", [name, rest @ ..]) => ContentItem::Counter {
+        ("counter", [name, rest @ ..]) => SpecContentItem::Counter {
             name: counter_name(name)?,
             style: style_arg(rest)?,
         },
@@ -200,13 +279,13 @@ fn parse_function(toks: &[Token], i: usize) -> Option<(ContentItem, usize)> {
             if sep.len() > MAX_QUOTE_BYTES {
                 return None;
             }
-            ContentItem::Counters {
+            SpecContentItem::Counters {
                 name: counter_name(name)?,
                 separator: Arc::from(sep.as_str()),
                 style: style_arg(rest)?,
             }
         }
-        ("attr", [Token::Ident(n)]) => ContentItem::Attr(Arc::from(n.to_ascii_lowercase())),
+        ("attr", [Token::Ident(n)]) => SpecContentItem::Attr(Arc::from(n.to_ascii_lowercase())),
         _ => return None,
     };
     Some((item, end))
@@ -214,10 +293,11 @@ fn parse_function(toks: &[Token], i: usize) -> Option<(ContentItem, usize)> {
 
 /// `content` (CSS Generated Content 3 §2): `normal` (`Some(None)`), `none` (`Some` of an empty
 /// list: no box, and no marker for `::marker`) or one or more of
-/// strings, `url()`, `image-set()`, `counter()`, `counters()`, `attr()` (name only) and the quote
-/// keywords, then the alternative text after a `/`, which is checked and dropped.
-/// Typed attributes and fallbacks have already been substituted here.
-pub(crate) fn parse_content(toks: &[Token]) -> Option<Option<Arc<[ContentItem]>>> {
+/// strings, `url()`, `image-set()`, gradients (`<image>`, CSS Images 3 §3), `counter()`,
+/// `counters()`, `attr()` (name only) and the quote keywords, then the alternative text after a
+/// `/`, which is checked and dropped. Typed attributes and fallbacks have already been
+/// substituted here.
+pub(crate) fn parse_content(toks: &[Token]) -> Option<Option<Arc<[SpecContentItem]>>> {
     if let [Token::Ident(k)] = toks {
         match k.to_ascii_lowercase().as_str() {
             "normal" => return Some(None),
@@ -225,16 +305,18 @@ pub(crate) fn parse_content(toks: &[Token]) -> Option<Option<Arc<[ContentItem]>>
             _ => {}
         }
     }
-    let mut items: Vec<ContentItem> = Vec::new();
+    let mut items: Vec<SpecContentItem> = Vec::new();
     let mut used = 0usize;
     // The bytes of the image URLs, which share one budget.
     let mut urls = 0usize;
     let mut i = 0;
     while i < toks.len() {
-        let image = match crate::background::url_at(toks, i) {
-            Some((url, end)) => Some((url.len(), ContentItem::Image(url.into()), end)),
-            None => crate::image_set::parse_image_set_call(toks, i)
-                .map(|(set, end)| (set.bytes(), ContentItem::ImageSet(Arc::new(set)), end)),
+        let image = if let Some((url, end)) = crate::background::url_at(toks, i) {
+            Some((url.len(), SpecContentItem::Image(url.into()), end))
+        } else if let Some((set, end)) = crate::image_set::parse_image_set_call(toks, i) {
+            Some((set.bytes(), SpecContentItem::ImageSet(Arc::new(set)), end))
+        } else {
+            gradient_at(toks, i).map(|(g, end)| (0, SpecContentItem::Gradient(g), end))
         };
         if let Some((bytes, item, end)) = image {
             urls = urls.saturating_add(bytes);
@@ -252,10 +334,10 @@ pub(crate) fn parse_content(toks: &[Token]) -> Option<Option<Arc<[ContentItem]>>
             }
             Token::Ident(k) => {
                 items.push(match k.to_ascii_lowercase().as_str() {
-                    "open-quote" => ContentItem::OpenQuote,
-                    "close-quote" => ContentItem::CloseQuote,
-                    "no-open-quote" => ContentItem::NoOpenQuote,
-                    "no-close-quote" => ContentItem::NoCloseQuote,
+                    "open-quote" => SpecContentItem::OpenQuote,
+                    "close-quote" => SpecContentItem::CloseQuote,
+                    "no-open-quote" => SpecContentItem::NoOpenQuote,
+                    "no-close-quote" => SpecContentItem::NoCloseQuote,
                     _ => return None,
                 });
                 i += 1;
@@ -267,13 +349,13 @@ pub(crate) fn parse_content(toks: &[Token]) -> Option<Option<Arc<[ContentItem]>>
             }
             Token::Delim('/') if !items.is_empty() && !toks[i + 1..].contains(&toks[i]) => {
                 let alt = parse_content(&toks[i + 1..])??;
-                let text = |item: &ContentItem| {
+                let text = |item: &SpecContentItem| {
                     matches!(
                         item,
-                        ContentItem::Text(_)
-                            | ContentItem::Attr(_)
-                            | ContentItem::Counter { .. }
-                            | ContentItem::Counters { .. }
+                        SpecContentItem::Text(_)
+                            | SpecContentItem::Attr(_)
+                            | SpecContentItem::Counter { .. }
+                            | SpecContentItem::Counters { .. }
                     )
                 };
                 if alt.is_empty() || !alt.iter().all(text) {

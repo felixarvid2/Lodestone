@@ -324,6 +324,119 @@ const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
 const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
 
+/// Total work budget of one namespaced `attr()` lookup: each attribute examined, each ancestor
+/// visited and each ancestor attribute scanned while resolving a prefix costs one step; a
+/// lookup that runs out finds no attribute. The selector matcher bounds the same walk with its
+/// per-document match budget instead.
+pub(crate) const MAX_ATTR_NAMESPACE_STEPS: usize = 8192;
+
+/// The namespace URI of the attribute `a` of the element `data` at `node`; `None` when the
+/// attribute is in no namespace. An explicit namespace from script (`setAttributeNS`) wins;
+/// otherwise `xmlns` on a non-HTML element is the XMLNS namespace, `xlink` on HTML, SVG and
+/// MathML elements is the XLink namespace, and any other prefix resolves from `xmlns`
+/// declarations on the element and its ancestors. `spend` is called once per ancestor visited
+/// and returning false aborts the walk with `Err(())`. An unprefixed attribute is in no
+/// namespace: the default namespace never applies to attributes.
+fn attribute_namespace_uri_in<'a>(
+    doc: &'a Document,
+    node: NodeId,
+    data: &'a ElementData,
+    a: &'a Attribute,
+    mut spend: impl FnMut(usize) -> bool,
+) -> Result<Option<&'a str>, ()> {
+    if let Some(uri) = &a.namespace {
+        return Ok(Some(&**uri));
+    }
+    match a.prefix.as_deref() {
+        None if a.name == "xmlns" && data.namespace != lode_dom::Namespace::Html => {
+            Ok(Some(XMLNS_NS))
+        }
+        None => Ok(None),
+        Some("xlink") if data.namespace != lode_dom::Namespace::Xml => Ok(Some(XLINK_NS)),
+        Some(prefix) => xml_prefix_uri_in(doc, node, prefix, &mut spend),
+    }
+}
+
+/// The namespace URI bound to `prefix` by the nearest `xmlns:prefix` declaration on `node` or
+/// an ancestor; `xml` and `xmlns` are fixed. An empty declaration means no namespace. Calls
+/// `spend` once per ancestor visited; false aborts the walk.
+fn xml_prefix_uri_in<'a>(
+    doc: &'a Document,
+    node: NodeId,
+    prefix: &str,
+    spend: &mut impl FnMut(usize) -> bool,
+) -> Result<Option<&'a str>, ()> {
+    if prefix == "xml" {
+        return Ok(Some(XML_NS));
+    }
+    if prefix == "xmlns" {
+        return Ok(Some(XMLNS_NS));
+    }
+    let mut cur = Some(node);
+    while let Some(id) = cur {
+        let Some(data) = doc.element(id) else {
+            break;
+        };
+        if !spend(1 + data.attrs.len()) {
+            return Err(());
+        }
+        for a in &data.attrs {
+            if a.prefix.as_deref() == Some("xmlns") && a.name == prefix {
+                return Ok((!a.value.is_empty()).then_some(a.value.as_str()));
+            }
+        }
+        cur = doc.node(id).parent();
+    }
+    Ok(None)
+}
+
+/// The value of the attribute `name` in namespace `ns` on the element `node`, using the
+/// selector namespace resolution: `None` matches attributes in no namespace, `Uri` matches
+/// attributes whose namespace URI equals it (resolving `xmlns` declarations on the element and
+/// ancestors within one shared [`MAX_ATTR_NAMESPACE_STEPS`] budget; an exhausted lookup matches
+/// nothing), `Any` (`*|`) matches attributes that have a namespace (a prefixed, XLink or script
+/// namespace), and `None` matches only attributes in no namespace (a bare `xmlns` on a non-HTML
+/// element is in the XMLNS namespace). Local names are compared ASCII case-insensitively.
+pub(crate) fn attribute_value<'a>(
+    doc: &'a Document,
+    node: NodeId,
+    name: &str,
+    ns: &NsConstraint,
+) -> Option<&'a str> {
+    let data = doc.element(node)?;
+    // One budget for the whole lookup: every attribute examined and every ancestor attribute
+    // scanned while resolving a prefix spends from it, so total work is bounded.
+    let mut steps = MAX_ATTR_NAMESPACE_STEPS;
+    for a in &data.attrs {
+        if steps == 0 {
+            return None;
+        }
+        steps -= 1;
+        if !a.name.eq_ignore_ascii_case(name) {
+            continue;
+        }
+        let uri = attribute_namespace_uri_in(doc, node, data, a, |cost| {
+            if steps < cost {
+                steps = 0;
+                false
+            } else {
+                steps -= cost;
+                true
+            }
+        })
+        .ok()?;
+        let matches = match ns {
+            NsConstraint::None => uri.is_none(),
+            NsConstraint::Any => uri.is_some(),
+            NsConstraint::Uri(want) => uri == Some(want.as_ref()),
+        };
+        if matches {
+            return Some(a.value.as_str());
+        }
+    }
+    None
+}
+
 /// The local name of an element. An inert XML element keeps its qualified name (with its
 /// prefix) in `name`; selectors match the local part after the single colon.
 pub(crate) fn element_local_name(data: &ElementData) -> &str {
@@ -1265,6 +1378,8 @@ fn pseudo_element_at(toks: &[Token], pos: usize) -> Option<(PseudoElement, usize
         "marker" if len == 3 => Some((PseudoElement::Marker, len)),
         "backdrop" if len == 3 => Some((PseudoElement::Backdrop, len)),
         "selection" if len == 3 => Some((PseudoElement::Selection, len)),
+        // `::target-text` (CSS Pseudo-Elements 4): the passage a `#:~:text=` fragment names.
+        "target-text" if len == 3 => Some((PseudoElement::TargetText, len)),
         // `::placeholder` (CSS Pseudo-Elements 4 §3.4): only the double-colon form.
         "placeholder" | "-webkit-input-placeholder"
             if len == 3 && toks.get(pos + 3) != Some(&Token::Colon) =>
@@ -1274,6 +1389,8 @@ fn pseudo_element_at(toks: &[Token], pos: usize) -> Option<(PseudoElement, usize
         "placeholder" if len == 3 => Some((PseudoElement::Placeholder, len)),
         // `::details-content` (CSS Pseudo-Elements 4 §3.3): the content slot of `<details>`.
         "details-content" if len == 3 => Some((PseudoElement::DetailsContent, len)),
+        // `::file-selector-button` (CSS Pseudo-Elements 4 §3.5): the button of a file input.
+        "file-selector-button" if len == 3 => Some((PseudoElement::FileSelectorButton, len)),
         _ => None,
     }
 }
@@ -1309,14 +1426,12 @@ fn unrendered_at(toks: &[Token], pos: usize) -> Option<usize> {
             "checkmark"
                 | "column"
                 | "cue"
-                | "file-selector-button"
                 | "grammar-error"
                 | "picker-icon"
                 | "scroll-marker"
                 | "scroll-marker-group"
                 | "search-text"
                 | "spelling-error"
-                | "target-text"
                 | "view-transition"
         ))
     .then_some(len)
@@ -2827,16 +2942,29 @@ fn parse_complex_parts(
 }
 
 fn parse_complex(toks: &[Token], ns: &Namespaces) -> Result<Selector, String> {
-    parse_complex_counted(toks, None, ns).map(|(s, _)| s)
+    parse_complex_counted(toks, Nesting::Top, ns).map(|(s, _)| s)
 }
 
-/// Parses one complex selector. With `parent`, the selector is a nested one (CSS Nesting 1):
-/// a leading combinator or the absence of `&` makes it relative to `&`, and `&` becomes
-/// `:is(<parent>)`; without, `&` is `:root` (`:scope` of a stylesheet). Also returns the
-/// number of compounds the expansion of `&` added beyond the source.
+/// How the nesting selector `&` is resolved in a complex selector.
+#[derive(Clone, Copy)]
+enum Nesting<'a> {
+    /// A top-level selector: `&` is `:root`.
+    Top,
+    /// A nested style rule (CSS Nesting 1 §3): a leading combinator or the absence of `&`
+    /// makes it relative to `&`, and `&` becomes `:is(<parent>)`.
+    Parent(&'a NestParent),
+    /// A scoped rule or `@scope` prelude (CSS Cascade 6 §2.5): `&` behaves like
+    /// `:where(:scope)` (specificity zero, matching the scoping root) and a leading
+    /// combinator or the absence of `:scope`/`&` makes it relative to the scoping root.
+    Scoped,
+}
+
+/// Parses one complex selector. `nesting` decides what `&` stands for and whether the
+/// selector is relative. Also returns the number of compounds the expansion of `&` added
+/// beyond the source.
 fn parse_complex_counted(
     toks: &[Token],
-    parent: Option<&NestParent>,
+    nesting: Nesting<'_>,
     ns: &Namespaces,
 ) -> Result<(Selector, usize), String> {
     let mut pos = 0;
@@ -2849,10 +2977,11 @@ fn parse_complex_counted(
     if toks.is_empty() {
         return Err("empty selector".into());
     }
+    let is_parent = matches!(nesting, Nesting::Parent(_));
     let lead = match toks.first() {
-        Some(Token::Delim('>')) if parent.is_some() => Some(Combinator::Child),
-        Some(Token::Delim('+')) if parent.is_some() => Some(Combinator::NextSibling),
-        Some(Token::Delim('~')) if parent.is_some() => Some(Combinator::SubsequentSibling),
+        Some(Token::Delim('>')) if is_parent => Some(Combinator::Child),
+        Some(Token::Delim('+')) if is_parent => Some(Combinator::NextSibling),
+        Some(Token::Delim('~')) if is_parent => Some(Combinator::SubsequentSibling),
         _ => None,
     };
     if lead.is_some() {
@@ -2935,15 +3064,37 @@ fn parse_complex_counted(
                 last.compound.pseudos.push(Pseudo::State(State::Never));
             }
         }
+        // User action pseudo-classes may follow a pseudo-element (Selectors 4 §3.6.4). Only
+        // `::file-selector-button` currently accepts them; they are matched against the
+        // originating input's state, since the button is drawn inside the input's box.
+        if pe == PseudoElement::FileSelectorButton {
+            while let (Some(Token::Colon), Some(Token::Ident(name))) =
+                (toks.get(pos), toks.get(pos + 1))
+            {
+                let state = match name.to_ascii_lowercase().as_str() {
+                    "hover" => State::Hover,
+                    "active" => State::Active,
+                    "focus" => State::Focus,
+                    "focus-visible" => State::FocusVisible,
+                    "focus-within" => State::FocusWithin,
+                    _ => break,
+                };
+                if let Some(last) = parts.last_mut() {
+                    last.compound.pseudos.push(Pseudo::State(state));
+                }
+                pos += 2;
+            }
+        }
         if pos < toks.len() {
             return Err("a pseudo-element must end the selector".into());
         }
         pseudo_element = Some(pe);
     }
     let mut added = 0;
-    match parent {
-        None => resolve_complex(&mut parts, &Repl::Root),
-        Some(np) => {
+    match nesting {
+        Nesting::Top => resolve_complex(&mut parts, &Repl::Root),
+        Nesting::Scoped => resolve_complex(&mut parts, &Repl::Scope),
+        Nesting::Parent(np) => {
             if lead.is_some() || !parts.iter().any(|p| count_nesting(&p.compound) > 0) {
                 // Relative selector: `& ` (or `& <lead> `) in front.
                 parts[0].combinator = lead.unwrap_or(Combinator::Descendant);
@@ -3022,6 +3173,8 @@ enum Repl<'a> {
     Root,
     /// A nested rule: `:is(<list>)`.
     Parent(&'a [Complex]),
+    /// A scoped rule or prelude: `:where(:scope)` (specificity zero, matching the root).
+    Scope,
 }
 
 /// Number of `&` in `c`, also inside its logical and `:has()` arguments.
@@ -3064,6 +3217,11 @@ fn resolve_compound(c: &mut Compound, repl: &Repl<'_>) {
                     Repl::Root => c.root = true,
                     Repl::Parent(list) => {
                         c.pseudos.push(Pseudo::Logical(Logical::Is, list.to_vec()));
+                    }
+                    Repl::Scope => {
+                        if c.scope == 0 {
+                            c.scope = 2;
+                        }
                     }
                 }
                 continue;
@@ -3182,7 +3340,7 @@ impl NestParent {
         let mut out = Vec::new();
         let mut added = 0usize;
         for piece in split_commas(prelude) {
-            let (s, a) = parse_complex_counted(piece, Some(self), ns)?;
+            let (s, a) = parse_complex_counted(piece, Nesting::Parent(self), ns)?;
             added = added.saturating_add(a);
             out.push(s);
         }
@@ -3219,6 +3377,41 @@ impl NestParent {
             ancestor_hashes: Vec::new(),
         }]
     }
+}
+
+/// The selector for declarations directly inside an `@scope` block (CSS Cascade 6 §3.5.6):
+/// `:where(:scope)`, matching the scoping root with zero specificity.
+pub(crate) fn scope_declaration_selector() -> Selector {
+    let parts = vec![Part {
+        combinator: Combinator::Descendant,
+        compound: Compound {
+            scope: 2,
+            ..Compound::default()
+        },
+    }];
+    let specificity = specificity(&parts);
+    let ancestor_hashes = ancestor_hashes(&parts);
+    Selector {
+        parts,
+        specificity,
+        pseudo_element: None,
+        highlight_name: None,
+        part: Vec::new(),
+        ancestor_hashes,
+    }
+}
+
+/// Parses a nested style-rule selector list against an arbitrary parent (`*`), for the CSSOM
+/// when the parent selector is not known. Returns whether it is valid.
+pub(crate) fn parse_nested_selector_list_syntax(
+    prelude: &[Token],
+    ns: &Namespaces,
+) -> Result<Vec<Selector>, String> {
+    let Ok(own) = parse_complex(&[Token::Delim('*')], ns) else {
+        return Err("invalid universal selector".into());
+    };
+    let parent = NestParent::new(&[own]);
+    parent.parse_list(prelude, ns).map(|(s, _)| s)
 }
 
 /// Splits `prelude` at the commas outside parentheses and brackets.
@@ -3276,7 +3469,7 @@ fn ancestor_hashes(parts: &[Part]) -> Vec<u32> {
 }
 
 /// Whether `:scope` occurs anywhere in `c`, also inside logical and `of S` arguments.
-fn compound_contains_scope(c: &Compound) -> bool {
+pub(crate) fn compound_contains_scope(c: &Compound) -> bool {
     c.scope != 0
         || c.pseudos.iter().any(|p| match p {
             Pseudo::Logical(_, args)
@@ -3299,11 +3492,10 @@ pub(crate) fn complex_contains_scope(parts: &[Part]) -> bool {
 }
 
 /// Parses a selector list that is relative to a scoping root (`@scope` preludes and the style
-/// rules inside `@scope`, CSS Cascade 6 §2.5): a selector that contains no `:scope` gets an
-/// implicit `:scope` (specificity zero) and a descendant combinator, or the leading `>`, `+` or
-/// `~` it was written with, in front. `&` is not supported by the engine. Any invalid selector
-/// invalidates the whole list.
-/// Parses a relative selector list with the stylesheet's `@namespace` declarations.
+/// rules inside `@scope`, CSS Cascade 6 §2.5): a selector that contains no `:scope` or `&` gets
+/// an implicit `:scope` (specificity zero) and a descendant combinator, or the leading `>`, `+`
+/// or `~` it was written with, in front. `&` behaves like `:where(:scope)` (specificity zero).
+/// Any invalid selector invalidates the whole list.
 pub(crate) fn parse_relative_selector_list_with(
     prelude: &[Token],
     ns: &Namespaces,
@@ -3333,7 +3525,7 @@ pub(crate) fn parse_relative_selector_list_with(
             _ => None,
         };
         let body = if lead.is_some() { &piece[1..] } else { piece };
-        let mut sel = parse_complex(body, ns)?;
+        let mut sel = parse_complex_counted(body, Nesting::Scoped, ns)?.0;
         if lead.is_some() || !complex_contains_scope(&sel.parts) {
             sel.parts[0].combinator = lead.unwrap_or(Combinator::Descendant);
             sel.parts.insert(
@@ -4014,57 +4206,13 @@ impl<'a> ElementInfo<'a> {
         }
         Ok(None)
     }
-    /// The namespace URI of `a`; `None` when the attribute is in no namespace. An explicit
-    /// namespace from script (`setAttributeNS`) wins; otherwise `xmlns` on a non-HTML element
-    /// is the XMLNS namespace, `xlink` on HTML, SVG and MathML elements is the XLink
-    /// namespace, and any other prefix resolves from `xmlns` declarations on the element and
-    /// its ancestors, spending one unit of the ancestor budget per element visited (`Err` when
-    /// the budget runs out). An unprefixed attribute is in no namespace: the default
-    /// namespace never applies to attributes.
+    /// The namespace URI of `a`; see [`attribute_namespace_uri_in`].
     fn attribute_namespace_uri(
         &self,
         a: &'a Attribute,
         m: &Meter<'_>,
     ) -> Result<Option<&'a str>, ()> {
-        if let Some(uri) = &a.namespace {
-            return Ok(Some(&**uri));
-        }
-        match a.prefix.as_deref() {
-            None if a.name == "xmlns" && self.data.namespace != lode_dom::Namespace::Html => {
-                Ok(Some(XMLNS_NS))
-            }
-            None => Ok(None),
-            Some("xlink") if self.data.namespace != lode_dom::Namespace::Xml => Ok(Some(XLINK_NS)),
-            Some(prefix) => self.xml_prefix_uri(prefix, m),
-        }
-    }
-
-    /// The namespace URI bound to `prefix` by the nearest `xmlns:prefix` declaration on the
-    /// element or an ancestor; `xml` and `xmlns` are fixed. An empty declaration means no
-    /// namespace. Spends one unit of the ancestor budget per element visited.
-    fn xml_prefix_uri(&self, prefix: &str, m: &Meter<'_>) -> Result<Option<&'a str>, ()> {
-        if prefix == "xml" {
-            return Ok(Some(XML_NS));
-        }
-        if prefix == "xmlns" {
-            return Ok(Some(XMLNS_NS));
-        }
-        let mut cur = Some(self.node);
-        while let Some(id) = cur {
-            if !m.spend() {
-                return Err(());
-            }
-            let Some(data) = self.doc.element(id) else {
-                break;
-            };
-            for a in &data.attrs {
-                if a.prefix.as_deref() == Some("xmlns") && a.name == prefix {
-                    return Ok((!a.value.is_empty()).then_some(a.value.as_str()));
-                }
-            }
-            cur = self.doc.node(id).parent();
-        }
-        Ok(None)
+        attribute_namespace_uri_in(self.doc, self.node, self.data, a, |_| m.spend())
     }
     pub(crate) fn id(&self) -> Option<&'a str> {
         if self.light { self.data.id() } else { self.id }
@@ -4146,6 +4294,11 @@ impl<'a> ElementInfo<'a> {
         }
         self.doc.first_dom_child(self.node)
     }
+    /// The previous element sibling of this element, if any.
+    pub(crate) fn prev_element_sibling(&self) -> Option<NodeId> {
+        self.prev_sibling().map(|(node, _)| node)
+    }
+
     /// The nearest previous sibling that is an element.
     fn prev_sibling(&self) -> Option<(NodeId, &'a ElementData)> {
         if self.host {
@@ -5631,6 +5784,34 @@ mod tests {
             Some(PseudoElement::Placeholder)
         );
         assert_eq!(pe("::placeholder"), Some(PseudoElement::Placeholder));
+        assert_eq!(
+            pe("input::file-selector-button"),
+            Some(PseudoElement::FileSelectorButton)
+        );
+        assert_eq!(
+            pe("::FILE-SELECTOR-BUTTON"),
+            Some(PseudoElement::FileSelectorButton)
+        );
+        // User action pseudo-classes may follow it and stay on the originating element.
+        assert_eq!(
+            pe("input::file-selector-button:hover"),
+            Some(PseudoElement::FileSelectorButton)
+        );
+        assert_eq!(
+            pe("input::file-selector-button:focus-visible"),
+            Some(PseudoElement::FileSelectorButton)
+        );
+        for state in ["hover", "active", "focus", "focus-visible", "focus-within"] {
+            let s = parse(&format!("input::file-selector-button:{state}")).unwrap();
+            assert!(
+                s[0].parts[0]
+                    .compound
+                    .pseudos
+                    .iter()
+                    .any(|p| matches!(p, Pseudo::State(_))),
+                "{state}"
+            );
+        }
         assert!(parse("p:selection").is_err());
         assert!(parse("p::selection b").is_err());
         assert_eq!(pe("LI::MARKER"), Some(PseudoElement::Marker));
@@ -5680,6 +5861,16 @@ mod tests {
             "p:::before",
             "p:placeholder",
             "p:PLACEHOLDER",
+            "p:file-selector-button",
+            "p::file-selector-button b",
+            "p::file-selector-button.x",
+            "p::file-selector-button[a]",
+            "p::file-selector-button::before",
+            "p::file-selector-button:hover b",
+            "p::file-selector-button:first-child",
+            "p::file-selector-button:hover:first-child",
+            "p::file-selector-button:hover:hover::after",
+            "p::file-selector-button(1)",
             "p::placeholder b",
             "p::placeholder:hover",
             "p::placeholder::before",
@@ -5737,6 +5928,8 @@ mod tests {
         assert_eq!(spec("p::first-line"), (0, 0, 2));
         assert_eq!(spec(".a:first-line"), (0, 1, 1));
         assert_eq!(spec("#a li.b::marker"), (1, 1, 2));
+        assert_eq!(spec("input::file-selector-button"), (0, 0, 2));
+        assert_eq!(spec("input::file-selector-button:hover"), (0, 1, 2));
     }
 
     #[test]

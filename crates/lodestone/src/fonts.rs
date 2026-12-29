@@ -75,14 +75,14 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use lode_css::{FontFaceRule, FontFaceStyle, FontSource, Stylesheet, Viewport};
+use lode_css::{FontFaceRule, FontSource, Stylesheet, Viewport};
 use lode_net::limits;
 use lode_net::policy::{self, Initiator, Verdict};
 use lode_net::redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_redirects};
 use lode_net::{
     CancelToken, CredentialsMode, Destination, FetchRequest, Fetcher, Origin, ReferrerPolicy,
 };
-use lode_text::{FaceRule, Family, FontContext, FontQuery, WebFaceDesc, WebFont, WebStyle};
+use lode_text::{FaceRule, Family, FontContext, FontQuery, WebFont};
 use url::Url;
 
 /// The `ch` and `ex` of named faces for the cascade (CSS Values 4 §6.1.1): the
@@ -370,14 +370,6 @@ impl Declared {
             status: Status::Idle,
             next_source: 0,
         }
-    }
-}
-
-fn web_style(style: FontFaceStyle) -> WebStyle {
-    match style {
-        FontFaceStyle::Normal => WebStyle::Normal,
-        FontFaceStyle::Italic => WebStyle::Italic,
-        FontFaceStyle::Oblique(..) => WebStyle::Oblique,
     }
 }
 
@@ -769,7 +761,7 @@ impl PageFonts {
                     let rule = FaceRule {
                         family: &r.family,
                         weight: r.weight,
-                        style: web_style(r.style),
+                        style: lode_js::dom::fonts::web_style(r.style),
                         width: (!r.auto.stretch).then_some(r.stretch),
                         unicode_ranges: &r.unicode_range,
                         loaded: (d.status == Status::Loaded)
@@ -926,28 +918,8 @@ impl PageFonts {
     }
 
     fn register(&mut self, rule: usize, font: &WebFont) -> bool {
-        let r = &self.declared[rule].rule;
-        let desc = WebFaceDesc {
-            family: r.family.to_string(),
-            weight: r.weight,
-            style: web_style(r.style),
-            auto_weight: r.auto.weight,
-            width: (!r.auto.stretch).then_some(r.stretch),
-            slant: match r.style {
-                _ if r.auto.style => None,
-                FontFaceStyle::Normal => Some((0.0, 0.0)),
-                FontFaceStyle::Italic => Some((14.0, 14.0)),
-                FontFaceStyle::Oblique(from, to) => Some((from, to)),
-            },
-            features: r.features.iter().map(|f| (f.tag, f.value)).collect(),
-            variations: r.variations.iter().map(|v| (v.tag, v.value)).collect(),
-            unicode_ranges: r.unicode_range.clone(),
-            order: u32::try_from(rule).unwrap_or(u32::MAX),
-            ascent_override: r.ascent_override,
-            descent_override: r.descent_override,
-            line_gap_override: r.line_gap_override,
-            size_adjust: r.size_adjust,
-        };
+        let order = u32::try_from(rule).unwrap_or(u32::MAX);
+        let desc = lode_js::dom::fonts::description(&self.declared[rule].rule, order);
         if self.ctx.add_web_face(desc, font).is_ok() {
             self.declared[rule].status = Status::Loaded;
             if !self.declared[rule].enabled {

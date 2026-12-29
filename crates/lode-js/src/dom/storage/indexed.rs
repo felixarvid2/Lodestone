@@ -2,11 +2,13 @@
 //! origin. Only owned clone graphs survive a document, never JS objects.
 //! A transaction keeps its changes apart from the database until it commits,
 //! and an optimistic revision check stops it when another one committed first.
+//! The workers of an origin use its area from their own threads. No lock is held while script runs.
 mod keys;
 mod store;
 
 use super::{MAX_STORAGE_BYTES, access, error, events, illegal};
 use crate::dom::{Shared, lazy, navigation::HistoryState};
+use crate::event_loop::Alive;
 use boa_engine::{
     Context, JsData, JsObject, JsResult, JsString, JsValue, js_string, object::builtins::JsArray,
 };
@@ -14,9 +16,12 @@ use boa_gc::{Finalize, Trace};
 pub(in crate::dom) use keys::Key;
 use keys::{Bytes, after};
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
-    rc::Rc,
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 use store::{Database, Direction, Failure, Hit, Range, Row, Transaction, pair};
 
@@ -29,16 +34,45 @@ const MAX_RESULTS: usize = 1 << 16;
 /// The most that one record (value and key) may charge.
 const MAX_RECORD_BYTES: usize = 16 << 20;
 
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[derive(Debug)]
 pub struct DatabaseArea {
     limit: usize,
     /// The next revision, and the next id of an object store or index.
-    next: Cell<u64>,
-    databases: RefCell<BTreeMap<Vec<u16>, Database>>,
+    next: AtomicU64,
+    databases: Mutex<BTreeMap<Vec<u16>, Database>>,
+    /// The transactions that run, of every document.
+    running: Arc<Mutex<Vec<Running>>>,
 }
+
+/// A transaction that runs on a database.
+#[derive(Debug)]
+struct Running {
+    id: u64,
+    name: Vec<u16>,
+    writes: bool,
+    document: Option<Alive>,
+}
+
+/// Takes a transaction off the list when it ends.
+#[derive(Debug)]
+struct Turn {
+    id: u64,
+    running: Arc<Mutex<Vec<Running>>>,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        lock(&self.running).retain(|r| r.id != self.id);
+    }
+}
+
 impl DatabaseArea {
     pub fn usage(&self) -> usize {
-        self.databases.borrow().values().map(|d| d.bytes).sum()
+        lock(&self.databases).values().map(|d| d.bytes).sum()
     }
     /// An area under the host's web storage `quota`. The full quota of web storage does not
     /// bind databases: they get more. A smaller one does.
@@ -49,8 +83,9 @@ impl DatabaseArea {
             } else {
                 MAX_DATABASE_BYTES
             },
-            next: Cell::new(1),
-            databases: RefCell::default(),
+            next: AtomicU64::new(1),
+            databases: Mutex::default(),
+            running: Arc::default(),
         }
     }
     /// The most bytes that the databases may hold.
@@ -58,9 +93,37 @@ impl DatabaseArea {
         self.limit
     }
     fn id(&self) -> Option<u64> {
-        let id = self.next.get();
-        self.next.set(id.checked_add(1)?);
-        Some(id)
+        self.next
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .ok()
+    }
+    /// Puts a transaction on the list, unless one that it has to wait for runs and it does not
+    /// `force` its way.
+    fn turn(
+        &self,
+        id: u64,
+        name: &[u16],
+        writes: bool,
+        force: bool,
+        document: Option<Alive>,
+    ) -> Option<Turn> {
+        let mut running = lock(&self.running);
+        let busy = |r: &Running| {
+            r.name == name && (writes || r.writes) && r.document.as_ref().is_none_or(Alive::get)
+        };
+        if !force && running.iter().any(busy) {
+            return None;
+        }
+        running.push(Running {
+            id,
+            name: name.to_vec(),
+            writes,
+            document,
+        });
+        Some(Turn {
+            id,
+            running: self.running.clone(),
+        })
     }
     /// What the changes of a transaction may reach before it commits: room to delete after
     /// writing, but not memory without end. The commit checks the limit itself.
@@ -71,11 +134,11 @@ impl DatabaseArea {
 
 /// A transaction, emptied when it ends.
 #[derive(JsData, Trace, Finalize)]
-struct Open(#[unsafe_ignore_trace] RefCell<Option<Transaction>>);
+struct Open(#[unsafe_ignore_trace] RefCell<Option<(Transaction, Turn)>>);
 
 /// A row that a cursor or record holds, for its value.
 #[derive(JsData, Trace, Finalize)]
-struct Held(#[unsafe_ignore_trace] Rc<Row>);
+struct Held(#[unsafe_ignore_trace] Arc<Row>);
 
 /// A copy of one record.
 fn record(value: &JsValue, limit: usize, s: &Shared, ctx: &mut Context) -> JsResult<HistoryState> {
@@ -183,7 +246,7 @@ fn seek_range(
 /// A record of a scan, out of the borrow of the databases.
 struct Found {
     key: Option<Bytes>,
-    row: Rc<Row>,
+    row: Arc<Row>,
 }
 
 impl Found {
@@ -220,8 +283,8 @@ fn with<T>(
     let object = object(value)?;
     let open = object.downcast_ref::<Open>().ok_or_else(illegal)?;
     let mut open = open.0.borrow_mut();
-    let t = open.as_mut().ok_or_else(illegal)?;
-    let databases = area.databases.borrow();
+    let (t, _) = open.as_mut().ok_or_else(illegal)?;
+    let databases = lock(&area.databases);
     let shared = databases.get(&t.name);
     let done = if shared.map_or(0, |d| d.revision) == t.revision {
         f(t, shared)
@@ -246,6 +309,7 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         .to_std_string_escaped();
     let arg = |i: usize| a.get(i).cloned().unwrap_or_default();
     match cmd.as_str() {
+        "turn" => return Ok((crate::event_loop::turn(ctx) as f64).into()),
         "clone" => return record(&arg(1), MAX_RECORD_BYTES, &s, ctx)?.read(ctx),
         // These drop or read what the realm already holds.
         "end" => {
@@ -267,9 +331,7 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     match cmd.as_str() {
         "id" => return Ok((area.id().ok_or_else(quota)? as f64).into()),
         "list" => {
-            let meta: Vec<_> = area
-                .databases
-                .borrow()
+            let meta: Vec<_> = lock(&area.databases)
                 .iter()
                 .map(|(k, v)| (JsString::from(k.as_slice()), v.version))
                 .collect();
@@ -455,22 +517,29 @@ fn database(
     }
     let name: Vec<_> = name.iter().collect();
     if cmd == "delete" {
-        let old = area.databases.borrow_mut().remove(&name);
+        let old = lock(&area.databases).remove(&name);
         return Ok((old.map_or(0, |x| x.version) as f64).into());
     }
-    let meta = area
-        .databases
-        .borrow()
-        .get(&name)
-        .map(|db| (db.revision, db.version, db.schema.clone()));
+    let meta = || {
+        lock(&area.databases)
+            .get(&name)
+            .map(|db| (db.revision, db.version, db.schema.clone()))
+    };
     if cmd == "meta" {
-        let Some((_, version, schema)) = meta else {
+        let Some((_, version, schema)) = meta() else {
             return Ok(JsValue::null());
         };
         let schema = schema.read(ctx)?;
         return Ok(array([(version as f64).into(), schema], ctx));
     }
-    let upgrade = a.get(2).is_some_and(JsValue::to_boolean);
+    let flag = |i: usize| a.get(i).is_some_and(JsValue::to_boolean);
+    let (upgrade, writes) = (flag(2), flag(3));
+    let id = area.id().ok_or_else(|| failure(s, Failure::Quota))?;
+    let Some(turn) = area.turn(id, &name, writes, flag(4), Alive::of(ctx)) else {
+        return Ok(true.into());
+    };
+    // Read only now: until its turn another transaction could write.
+    let meta = meta();
     if meta.is_none() && !upgrade {
         return Ok(JsValue::null());
     }
@@ -479,7 +548,7 @@ fn database(
         None => (0, 0, array([], ctx)),
     };
     let private = if upgrade {
-        let existing = area.databases.borrow().get(&name).cloned();
+        let existing = lock(&area.databases).get(&name).cloned();
         Some(match existing {
             Some(db) => db,
             None => Database {
@@ -493,8 +562,9 @@ fn database(
     } else {
         None
     };
-    let open = Open(RefCell::new(Some(Transaction::new(
-        name, revision, private,
+    let open = Open(RefCell::new(Some((
+        Transaction::new(name, revision, private),
+        turn,
     ))));
     let open = JsObject::from_proto_and_data(None, open);
     Ok(array([open.into(), (version as f64).into(), schema], ctx))
@@ -527,12 +597,9 @@ fn commit(a: &[JsValue], area: &DatabaseArea, s: &Shared, ctx: &mut Context) -> 
     // borrow. Only a fully validated change can reach the origin.
     let object = object(&a[1])?;
     let open = object.downcast_ref::<Open>().ok_or_else(illegal)?;
-    let t = open.0.borrow_mut().take().ok_or_else(illegal)?;
-    let mut databases = area
-        .databases
-        .try_borrow_mut()
-        .map_err(|_| failure(s, Failure::Conflict))?;
+    let (t, _turn) = open.0.borrow_mut().take().ok_or_else(illegal)?;
     let revision = area.id().ok_or_else(quota)?;
+    let mut databases = lock(&area.databases);
     let overhead = schema.charge() + t.name.len() * 2;
     let others = databases.iter().filter(|(name, _)| **name != t.name);
     let (mut count, mut bytes, mut records) = (0, 0, 0);
@@ -563,7 +630,11 @@ fn commit(a: &[JsValue], area: &DatabaseArea, s: &Shared, ctx: &mut Context) -> 
 /// never calls into the binding (`op` answers synchronously).
 pub(in crate::dom) static BINDING: lazy::Binding = lazy::Binding {
     source: include_str!("indexed.js"),
-    hooks: &[op, crate::dom::event_handlers::target_handler],
+    hooks: &[
+        op,
+        crate::dom::event_handlers::target_handler,
+        crate::event_loop::later,
+    ],
 };
 
 pub(in crate::dom) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {

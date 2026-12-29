@@ -190,11 +190,11 @@
             const composite=operation(str(options?.composite??"replace"));
             if(options&&options.pseudoElement!=null)fail("NotSupportedError");
             set(effects,this,{__proto__:null,target,keys:normalize(frames),timing:timing(options),owner:null,composite,
-                iteration:iterationMode(iteration===undefined?"replace":iteration)});
+                iteration:iterationMode(iteration===undefined?"replace":iteration),pseudo:null});
         }
         get target(){return effect(this).target;}
         set target(v){const e=effect(this);if(v!==null)valid(v);e.target=v;changed(e);}
-        get pseudoElement(){effect(this);return null;}
+        get pseudoElement(){return effect(this).pseudo??null;}
         get composite(){return effect(this).composite;}
         set composite(v){const e=effect(this);e.composite=operation(str(v));changed(e);}
         get iterationComposite(){return effect(this).iteration;}
@@ -254,7 +254,7 @@
                 ops+=v==="auto"?"-":str(code(v));
             }
             send(node,s.id,++s.revision,s.css,s.slot,time,s.rate,s.paused||s.timeline===null,false,
-                 t.delay,duration(t),t.iterations,t.iterationStart,t.direction,t.fill,t.easing,e.keys.blocks,t.endDelay,!!e.edited,s.transition,code(e.composite),ops,e.iteration==="accumulate");
+                 t.delay,duration(t),t.iterations,t.iterationStart,t.direction,t.fill,t.easing,e.keys.blocks,t.endDelay,!!e.edited,s.transition,code(e.composite),ops,e.iteration==="accumulate",s.pseudo??"",s.timeline===null);
             s.last=node;
         }
         remember(s);
@@ -267,8 +267,9 @@
         sync(s);
     }
     class AnimationPlaybackEvent extends P.Event{
-        constructor(type,init){super(type,init);prop(this,"currentTime",init?.currentTime??null);prop(this,"timelineTime",init?.timelineTime??null);}
+        constructor(type,init){super(type,init);played(this,{__proto__:null,currentTime:init?.currentTime??null,timelineTime:init?.timelineTime??null});}
     }
+    const played=P.fields(AnimationPlaybackEvent.prototype,["currentTime","timelineTime"]);
     function fire(s,type){
         const e=new AnimationPlaybackEvent(type,{__proto__:null,currentTime:current(s),timelineTime:now(s)});
         P.dispatchEvent(s.obj,e);
@@ -279,10 +280,14 @@
         ready(s);
         if(s.done)return;
         s.done=true;
-        // A non-filling effect can be replayed from its JS handle without
-        // retaining its target in the document or the active frame list.
+        // A non-filling author effect can be replayed from its JS handle without
+        // retaining its target in the document. A CSS transition's command stays
+        // until the native transition has seen its end and queued its events; the
+        // next frame clears it when the native row is gone.
         const fill=params(s).fill;
-        if((s.css===null||s.transition)&&fill!=="both"&&fill!==(s.rate<0?"backwards":"forwards")){
+        if(s.transition){
+            if(s.last){s.cleanup=true;remember(s);wake();}
+        }else if(s.css===null&&fill!=="both"&&fill!==(s.rate<0?"backwards":"forwards")){
             if(s.last)send(s.last,s.id);
             s.last=null;drop(s);
         }
@@ -293,7 +298,19 @@
     function tick(){
         pending=false;
         for(let i=live.length-1;i>=0;i--){
-            const s=live[i];if(!s||s.scroll||s.paused||!s.rate||!s.timeline)continue;
+            const s=live[i];if(!s||s.scroll)continue;
+            if(s.cleanup){
+                if(!s.last){s.cleanup=false;drop(s);continue;}
+                // The native transition dropped its row once it saw the end.
+                const rows=list(s.last,true);let found=false;
+                for(let k=0;k<rows.length;k+=ROW)
+                    if(rows[k]===s.last&&rows[k+1]===s.css&&rows[k+2]===s.slot){found=true;break;}
+                if(found){wake();continue;}
+                if(s.last)send(s.last,s.id);
+                s.last=null;s.cleanup=false;drop(s);
+                continue;
+            }
+            if(s.paused||!s.rate||!s.timeline)continue;
             if(finished(s))complete(s);else wake();
         }
     }
@@ -329,9 +346,11 @@
             if(tl!==null&&get(origins,tl)===undefined)invalid();
             const s={__proto__:null,obj:this,id:++next,revision:0,css:null,transition:false,scroll:false,slot:0,effect:null,timeline:tl,last:null,
                 waiting:false,accept:null,refuse:null,rate:1,paused:false,hold:null,start:null,tracked:false,done:false,promise:null,ready:null,resolve:null,reject:null,
-                onfinish:null,oncancel:null,onremove:null,replaceState:"active"};
-            set(state,this,s);prop(this,"id","");attach(s,e);
+                onfinish:null,oncancel:null,onremove:null,replaceState:"active",label:""};
+            set(state,this,s);attach(s,e);
         }
+        get id(){return anim(this).label;}
+        set id(v){anim(this).label=P.String(v);}
         get effect(){return anim(this).effect;}
         set effect(v){attach(anim(this),v);}
         get timeline(){return anim(this).timeline;}
@@ -342,6 +361,7 @@
         get pending(){return anim(this).waiting;}
         get playState(){
             const s=anim(this);
+            styleSync(s);
             return current(s)===null?"idle":s.paused?"paused":finished(s)?"finished":"running";
         }
         get currentTime(){return current(anim(this));}
@@ -374,7 +394,7 @@
             const s=anim(this);if(current(s)===null)return;
             if(s.last){
                 if(s.css===null)send(s.last,s.id);
-                else send(s.last,s.id,++s.revision,s.css,s.slot,0,1,true,true,0,0,1,0,"normal","none","linear",array(),0,false,s.transition,0,"",false);
+                else send(s.last,s.id,++s.revision,s.css,s.slot,0,1,true,true,0,0,1,0,"normal","none","linear",array(),0,false,s.transition,0,"",false,s.pseudo??"");
             }
             s.last=null;s.hold=null;s.start=null;s.paused=false;s.done=false;drop(s);
             if(s.waiting){
@@ -453,26 +473,57 @@
         P.defineProperty(Animation.prototype,key,{__proto__:null,configurable:true,enumerable:true,
             get(){return anim(this)[key];},set(fn){anim(this)[key]=typeof fn==="function"?fn:null;}});
     }
+    // A CSS animation's play state follows its computed style: after a style change cancels
+    // or pauses it, the same Animation object reports it (Web Animations 1 §5.2.3).
+    // Number of values per animation row built by `list` in motion.rs.
+    const ROW=18;
+    function styleSync(s){
+        if(s.css===null||s.transition||!s.last)return;
+        // Subtree, so the owner's pseudo-element rows are listed; rows of other elements are skipped.
+        const rows=list(s.last,true);
+        let at=-1;
+        for(let i=0;i<rows.length;i+=ROW){
+            if(rows[i]===s.last&&rows[i+1]===s.css&&rows[i+2]===s.slot&&(rows[i+17]||"")===(s.pseudo??"")){at=i;break;}
+        }
+        if(at<0){
+            s.hold=null;s.start=null;s.paused=false;s.rate=1;s.done=false;drop(s);
+            return;
+        }
+        s.paused=rows[at+5];s.rate=rows[at+4];
+        if(s.paused){s.hold=rows[at+3];s.start=null;}
+        else if(!s.scroll&&s.rate){s.hold=rows[at+3];s.start=now(s)-s.hold/s.rate;}
+    }
     function animations(root,subtree){
         const rows=list(root,subtree),result=[];
         const ops=["replace","add","accumulate"];
-        for(let i=0;i<rows.length;i+=17){
+        for(let i=0;i<rows.length;i+=ROW){
+            const pseudo=rows[i+17]||"";
             let found=null;
             for(let j=0;j<live.length;j++){
                 const s=live[j];
-                if(s.last===rows[i]&&s.css===rows[i+1]&&s.slot===rows[i+2]&&s.transition===rows[i+12]){found=s;break;}
+                if(s.last===rows[i]&&s.css===rows[i+1]&&s.slot===rows[i+2]&&s.transition===rows[i+12]&&(s.pseudo??"")===pseudo){found=s;break;}
             }
             if(!found){
                 const e=new KeyframeEffect(rows[i],null,{__proto__:null,delay:rows[i+6],duration:rows[i+7],iterations:rows[i+8],
                     direction:rows[i+9],fill:rows[i+10],easing:rows[i+11],composite:ops[rows[i+15]]});
+                if(pseudo)effect(e).pseudo=pseudo;
                 const a=P.setPrototypeOf(new Animation(e),rows[i+12]?CSSTransition.prototype:CSSAnimation.prototype);
                 found=anim(a);found.transition=rows[i+12];found.css=rows[i+1];found.slot=rows[i+2];found.last=rows[i];
-                found.hold=rows[i+3];found.rate=rows[i+4];found.paused=rows[i+5];found.scroll=rows[i+14];
+                found.pseudo=pseudo;found.hold=rows[i+3];found.rate=rows[i+4];found.paused=rows[i+5];found.scroll=rows[i+14];
                 if(!found.scroll&&!found.paused&&found.rate)found.start=now(found)-found.hold/found.rate;
                 remember(found);if(!found.scroll&&!found.paused)wake();
+                if(!found.transition)pendingTask(found);
             }
             if(found.effect){
                 const e=effect(found.effect);
+                if(found.css!==null&&!found.transition){
+                    e.timing.delay=rows[i+6];e.timing.duration=rows[i+7];
+                    e.timing.iterations=rows[i+8];e.timing.direction=rows[i+9];
+                    e.timing.fill=rows[i+10];e.timing.easing=rows[i+11];
+                    found.paused=rows[i+5];found.rate=rows[i+4];
+                    if(found.paused){found.hold=rows[i+3];found.start=null;}
+                    else if(!found.scroll&&found.rate){found.hold=rows[i+3];found.start=now(found)-found.hold/found.rate;}
+                }
                 if(!e.edited){
                     computed(e.keys,rows[i+13]);
                     const own=rows[i+16],frames=e.keys.frames;

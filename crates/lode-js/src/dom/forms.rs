@@ -493,9 +493,13 @@ pub(super) fn focus_area(s: &Rc<Shared>, id: NodeId, inside: bool) -> JsResult<O
 
 /// Focuses the element (or the one it delegates the focus to) or blurs it: `null` when nothing
 /// changes, else what had the focus, whether that one has an edit to report as a change, and
-/// what has it now.
+/// what has it now. With `null` for whether to focus: whether it has the focus, also in a shadow
+/// tree, where `document.activeElement` is the host.
 fn focus(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    if args.get(1).is_some_and(JsValue::is_null) {
+        return Ok((s.doc()?.focus() == Some(id)).into());
+    }
     let focus = args.get(1).is_some_and(JsValue::to_boolean);
     let next = if focus {
         focus_area(&s, id, false)?
@@ -661,6 +665,7 @@ pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
         receiver,
         control_snapshot,
         count,
+        super::layers::trust,
     ],
 };
 

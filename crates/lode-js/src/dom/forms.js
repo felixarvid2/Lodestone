@@ -1,9 +1,10 @@
 // The editor, form submission and the bindings operate on the same live
 // control state. Do Web IDL conversions before taking a document borrow.
-(function(P,share,C,collection,owner,reset,changeFocus,selection,numeric,control,snapshotControls,count){
+(function(P,share,C,collection,owner,reset,changeFocus,selection,numeric,control,snapshotControls,count,trust){
     "use strict";
     const get=P.attr,set=P.attribute,toggle=C.toggle,has=(el,name)=>get(el,name)!==null;
-    const dispatch=P.dispatchEvent,E=P.Event,F=C.FocusEvent,active=C.active;
+    // What the browser reports of a control is its own event, also when a script caused it.
+    const send=P.dispatchEvent,dispatch=(el,e)=>send(el,trust(e)),E=P.Event,F=C.FocusEvent;
     const lower=P.lower,includes=C.includes,apply=P.reflectApply;
     const store=P.weakMapSet,read=P.weakMapGet;
     const enter=(map,el)=>store(map,el,true),leave=C.forget,busy=read,resetting=new P.WeakMap();
@@ -260,14 +261,14 @@
         const old = result[0], next = result[2];
         if (old) {
             if (result[1]) dispatch(old,new E("change",{__proto__:null,bubbles:true}));
-            dispatch(old,new F("blur",{__proto__:null,relatedTarget:next}));
-            dispatch(old,new F("focusout",{__proto__:null,relatedTarget:next,bubbles:true}));
+            dispatch(old,new F("blur",{__proto__:null,relatedTarget:next,composed:true}));
+            dispatch(old,new F("focusout",{__proto__:null,relatedTarget:next,bubbles:true,composed:true}));
         }
-        if (next && active(P.page) === next) {
+        if (next && changeFocus(next,null)) {
             if (!preventScroll) reveal(next,{__proto__:null,block:"nearest",inline:"nearest"});
-            dispatch(next,new F("focusin",{__proto__:null,relatedTarget:old,bubbles:true}));
-            if (active(P.page) === next)
-                dispatch(next,new F("focus",{__proto__:null,relatedTarget:old}));
+            dispatch(next,new F("focus",{__proto__:null,relatedTarget:old,composed:true}));
+            if (changeFocus(next,null))
+                dispatch(next,new F("focusin",{__proto__:null,relatedTarget:old,bubbles:true,composed:true}));
         }
     }
     for(let i=0;i<3;i++){

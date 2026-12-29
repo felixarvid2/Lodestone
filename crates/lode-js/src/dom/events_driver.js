@@ -60,7 +60,6 @@
     function () {
         var p = takeHost();
         if (p === undefined) return;
-        if(p[1].type==='submit')__lodeSubmitEvent(p[1]);
         if (run(p[0],p[1])) {
             return __lodeLayerDefault(p[0],p[1]);
         }

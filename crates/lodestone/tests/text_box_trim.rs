@@ -111,3 +111,45 @@ fn vertical_trim_takes_leading_off_the_column_not_its_inline_extent() {
         assert!(w >= 58 && tw > 10 && tw < w - 10, "{mode}: {w} {tw}");
     }
 }
+
+#[test]
+fn line_fit_edge_supplies_the_default_trimming_edge() {
+    let blue_height = |style: &str| {
+        let f = render(&page(style));
+        let (top, bottom) = blue_rows(&f, 8).expect("background");
+        bottom - top + 1
+    };
+    let plain = blue_height("");
+    let explicit = blue_height("text-box: trim-both cap alphabetic; text-box-edge: cap alphabetic");
+    let implied = blue_height("text-box: trim-both; line-fit-edge: cap alphabetic");
+    assert_eq!(implied, explicit);
+    assert!(implied < plain - 15, "implied {implied} vs plain {plain}");
+    // `leading` reads as `text` for trimming: only the half-leading goes.
+    let leading = blue_height("text-box: trim-both; line-fit-edge: leading");
+    let text = blue_height("text-box-trim: trim-both; text-box-edge: text text");
+    assert_eq!(leading, text);
+    assert!(leading < plain && leading > implied);
+}
+
+#[test]
+fn ideographic_edges_use_the_fallback_metrics_and_trim() {
+    let blue_height = |style: &str| {
+        let f = render(&page(style));
+        let (top, bottom) = blue_rows(&f, 8).expect("background");
+        bottom - top + 1
+    };
+    let plain = blue_height("");
+    let text = blue_height("text-box-trim: trim-both; text-box-edge: text text");
+    // The bundled faces have no BASE ideographic entries and no 永 glyph, so the
+    // ideographic edges fall back to the ascent and descent, the same as `text`.
+    for style in [
+        "text-box: trim-both ideographic ideographic",
+        "text-box: trim-both ideographic-ink ideographic-ink",
+        "text-box-trim: trim-both; line-fit-edge: ideographic",
+        "text-box-trim: trim-both; line-fit-edge: ideographic-ink",
+    ] {
+        let trimmed = blue_height(style);
+        assert_eq!(trimmed, text, "{style}");
+        assert!(trimmed < plain, "{style}");
+    }
+}

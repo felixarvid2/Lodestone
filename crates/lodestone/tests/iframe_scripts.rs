@@ -133,18 +133,20 @@ fn a_frame_runs_in_its_own_context_and_sees_only_its_own_document() {
     big_stack(|| {
         let frame = r#"<p id=inner>frame</p><script>
             globalThis.mine = 'frame';
+            const of = f => { try { return f() } catch (e) { return e.name } };
             console.log('frame', document.getElementById('inner') !== null,
                 document.getElementById('outer') === null, typeof secret,
-                parent === window, parent.document, parent.secret, parent.eval);
+                parent === window, of(() => parent.document), of(() => parent.secret), of(() => parent.eval));
         </script>"#;
         // Without `allow-same-origin` its origin is no other's.
         let mock = page(&format!(
             r#"<p id=outer>page</p><script>globalThis.secret = 1</script>
             <iframe sandbox=allow-scripts srcdoc="{}"></iframe>
             <script>
+              const of = f => {{ try {{ return f() }} catch (e) {{ return e.name }} }};
               setTimeout(() => console.log('page', typeof mine,
-                document.querySelector('iframe').contentWindow.mine,
-                document.querySelector('iframe').contentWindow.document,
+                of(() => document.querySelector('iframe').contentWindow.mine),
+                of(() => document.querySelector('iframe').contentWindow.document),
                 document.querySelector('iframe').contentDocument), 50);
             </script>"#,
             srcdoc(frame)
@@ -161,8 +163,8 @@ fn a_frame_runs_in_its_own_context_and_sees_only_its_own_document() {
             sorted(&events),
             [
                 // The other window is a stub: nothing of its document or globals.
-                "frame true true undefined false undefined undefined undefined",
-                "page undefined undefined undefined null"
+                "frame true true undefined false SecurityError SecurityError SecurityError",
+                "page undefined SecurityError SecurityError null"
             ]
         );
     });
@@ -422,6 +424,32 @@ fn timers_in_a_frame_run_and_change_its_rendering() {
         }
         assert_eq!(console(&events), ["timer"]);
         assert_eq!(found(&mut v, "after timer"), 1);
+    });
+}
+
+#[test]
+fn data_frame_fragments_are_document_targets_and_never_part_of_the_payload() {
+    big_stack(|| {
+        for style in ["", "<style>:target {color:green}</style>"] {
+            let mock = page(&format!(
+                r#"<iframe src="data:text/html,{style}<script>
+                    addEventListener('load', () => {{
+                        const el=document.getElementById('foo');
+                        console.log(location.hash,el.matches(':target'),
+                            document.querySelector(':target')===el,document.body.innerHTML);
+                    }});
+                </script><p id=foo>text</p>#f%6Fo"></iframe>
+                <script>onload=()=>console.log(document.querySelector('iframe').contentDocument===null)</script>"#
+            ));
+            let (mut v, mut events) = run(mock.clone());
+            wait_for(&mut v, &mut events, 2);
+            assert_eq!(
+                sorted(&events),
+                ["#f%6Fo true true <p id=\"foo\">text</p>", "true"],
+                "{style}"
+            );
+            assert_eq!(mock.calls().len(), 1);
+        }
     });
 }
 
@@ -1101,7 +1129,7 @@ fn a_sandboxed_frame_without_allow_scripts_still_inserts_nothing() {
 
 #[test]
 fn a_script_a_frame_inserts_cannot_reach_the_page_globals() {
-    globals_stay_apart("sandbox=allow-scripts", "undefined");
+    globals_stay_apart("sandbox=allow-scripts", "SecurityError");
 }
 
 #[test]
@@ -1116,7 +1144,7 @@ fn globals_stay_apart(attributes: &'static str, through: &'static str) {
         let frame = srcdoc(
             r#"<script>setTimeout(() => {
                 const s = document.createElement('script');
-                s.textContent = "globalThis.fromFrame = 1; console.log('frame sees', typeof secret, parent.secret)";
+                s.textContent = "globalThis.fromFrame = 1; let seen; try { seen = parent.secret } catch (e) { seen = e.name } console.log('frame sees', typeof secret, seen)";
                 document.body.append(s);
             }, 10)</script>"#,
         );
@@ -1366,7 +1394,12 @@ fn a_frame_has_the_pages_storage_only_when_all_above_it_have_its_origin() {
             look(() => typeof indexedDB.open('x'))];
         console.log(name_, seen.join('|'));
         look(() => localStorage.setItem('from ' + name_, 1));
-        look(() => { document.cookie = 'from_' + name_ + '=1' });"#;
+        look(() => { document.cookie = 'from_' + name_ + '=1' });
+        (async () => {
+            const has = await document.hasStorageAccess();
+            const asked = await document.requestStorageAccess().then(() => 'given', e => e.name);
+            console.log('access of', name_, has, asked, await document.hasStorageAccess());
+        })();"#;
     big_stack(|| {
         let frame = |name: &str, more: &str| {
             format!("<script>const name_ = '{name}';{LOOK}</script>{more}")
@@ -1406,7 +1439,7 @@ fn a_frame_has_the_pages_storage_only_when_all_above_it_have_its_origin() {
         let own = ["own", "inner", "srcdoc", "kept"];
         let others = ["opaque", "data", "other", "back", "near"];
         let start = Instant::now();
-        while console(&events).len() < own.len() + others.len()
+        while console(&events).len() < 2 * (own.len() + others.len())
             && start.elapsed() < Duration::from_secs(20)
         {
             v.pump(Instant::now());
@@ -1435,6 +1468,13 @@ fn a_frame_has_the_pages_storage_only_when_all_above_it_have_its_origin() {
         has("other", "null|null||false|object");
         has("back", "null|null||false|object");
         has("near", "null|null|n=4|true|object");
+        // A frame without its cookies is told so, and asking for them does not give them.
+        for name in own.iter().chain(&["near"]) {
+            has("access of", &format!("{name} true given true"));
+        }
+        for name in ["opaque", "data", "other", "back"] {
+            has("access of", &format!("{name} false NotAllowedError false"));
+        }
         for own in own {
             assert!(page.contains(&format!("from {own}")) && page.contains(&format!("from_{own}")));
         }
@@ -1655,8 +1695,9 @@ fn a_frame_of_the_pages_origin_has_a_document_once_it_is_there() {
             <iframe id=b srcdoc="x"></iframe><iframe id=c src="data.txt"></iframe>
             <iframe id=d sandbox="allow-same-origin"></iframe><iframe id=e src=" About:Blank "></iframe>
             <script>
+              const shown = w => { try { return w.document ? 1 : 0 } catch (e) { return e.name[0] } };
               const all = () => console.log([...document.querySelectorAll('iframe')].map(f =>
-                f.id + (f.contentDocument ? 1 : 0) + (f.contentWindow.document ? 1 : 0)).join());
+                f.id + (f.contentDocument ? 1 : 0) + shown(f.contentWindow)).join());
               all();
               onload = all;
             </script>"#,
@@ -1665,7 +1706,7 @@ fn a_frame_of_the_pages_origin_has_a_document_once_it_is_there() {
         wait_for(&mut v, &mut events, 2);
         assert_eq!(
             console(&events),
-            ["a00,b00,c00,d11,e11", "a00,b11,c11,d11,e11"]
+            ["a00,b00,c00,d11,e11", "a0S,b11,c11,d11,e11"]
         );
         assert!(errors(&events).is_empty(), "{events:?}");
     });
@@ -1738,5 +1779,47 @@ fn documents_that_share_storage_hear_of_each_others_changes() {
                 "page b null x about:srcdoc true true true",
             ]
         );
+    });
+}
+
+#[test]
+fn a_frame_has_its_load_event_after_the_frames_in_it() {
+    big_stack(|| {
+        let told =
+            |what: &str| format!("<script>onload = () => top.postMessage('{what}', '*')</script>");
+        let mock = page(
+            "<script>onmessage = e => console.log(e.data); onload = () => console.log('page')</script>
+             <iframe src='https://a.test/outer' onload=\"console.log('outer element')\"></iframe>
+             <iframe src='https://b.test/plain' onload=\"console.log('plain element')\"></iframe>",
+        );
+        let within = "<iframe src=inner onload=\"top.postMessage('inner element', '*')\"></iframe>";
+        let outer = told("outer") + within;
+        mock.respond("https://a.test/outer", 200, &[HTML], outer.as_bytes());
+        mock.respond(
+            "https://a.test/inner",
+            200,
+            &[HTML],
+            told("inner").as_bytes(),
+        );
+        // One that runs no scripts waits too.
+        let plain = b"<iframe src='https://a.test/last'></iframe>";
+        mock.respond(
+            "https://b.test/plain",
+            200,
+            &[HTML, ("content-security-policy", "script-src 'none'")],
+            plain,
+        );
+        mock.respond("https://a.test/last", 200, &[HTML], told("last").as_bytes());
+        let (mut v, mut events) = run(mock);
+        wait_for(&mut v, &mut events, 7);
+        let lines = console(&events);
+        let at = |what: &str| lines.iter().position(|l| *l == what).expect(what);
+        assert!(at("inner element") < at("outer"), "{lines:?}");
+        assert!(
+            at("inner") < at("outer") && at("outer element") < at("page"),
+            "{lines:?}"
+        );
+        assert!(at("plain element") < at("page"), "{lines:?}");
+        assert!(errors(&events).is_empty(), "{events:?}");
     });
 }

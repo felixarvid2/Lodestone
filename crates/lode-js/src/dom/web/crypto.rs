@@ -1,7 +1,7 @@
 //! Random bytes only. No fallback to a predictable generator on OS errors.
 use super::{errors, exception_proto, illegal, type_error};
 use boa_engine::{
-    Context, JsObject, JsResult, JsString, JsValue, NativeFunction,
+    Context, JsData, JsObject, JsResult, JsString, JsValue, NativeFunction,
     builtins::typed_array::TypedArrayKind,
     js_string,
     object::{
@@ -10,6 +10,7 @@ use boa_engine::{
     },
     property::{Attribute, PropertyDescriptor},
 };
+use boa_gc::{Finalize, Trace};
 
 fn random(bytes: &mut [u8], ctx: &Context) -> JsResult<()> {
     let proto = exception_proto(ctx)?;
@@ -17,8 +18,20 @@ fn random(bytes: &mut [u8], ctx: &Context) -> JsResult<()> {
         .map_err(|_| errors::exception(&proto, "OperationError", "OS random source unavailable"))
 }
 
-fn values(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+/// The data of `crypto`, by which its methods know it.
+#[derive(JsData, Trace, Finalize)]
+struct Crypto;
+
+fn brand(this: &JsValue) -> JsResult<()> {
+    match this.as_object() {
+        Some(o) if o.is::<Crypto>() => Ok(()),
+        _ => Err(type_error("Illegal invocation")),
+    }
+}
+
+fn values(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     use TypedArrayKind::*;
+    brand(this)?;
     let input = args.first().ok_or_else(|| type_error("Missing array"))?;
     let proto = exception_proto(ctx)?;
     let mismatch = || {
@@ -54,7 +67,8 @@ fn values(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
     Ok(input.clone())
 }
 
-fn uuid(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+fn uuid(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    brand(this)?;
     let mut bytes = [0u8; 16];
     random(&mut bytes, ctx)?;
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
@@ -111,8 +125,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
         ctx,
     )?;
     ctx.register_global_property(js_string!("Crypto"), interface, hidden)?;
-    let crypto = JsObject::with_object_proto(ctx.intrinsics());
-    crypto.set_prototype_of(Some(prototype), ctx)?;
+    let crypto = JsObject::from_proto_and_data(prototype, Crypto);
     ctx.register_global_property(
         js_string!("crypto"),
         crypto,

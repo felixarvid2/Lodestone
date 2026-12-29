@@ -85,7 +85,9 @@
         x=+x;y=+y;z=+z;
         const a=unit(),d=hypot(x,y,z);if(!d)return a;
         x/=d;y/=d;z/=d;
-        const c=cos(t*rad),s=sin(t*rad),h=1-c;
+        // Whole quarters of a turn are exact, so that no 6e-17 is left where a zero is.
+        const q=t%90===0?((t/90)%4+4)%4:-1;
+        const c=q<0?cos(t*rad):[1,0,-1,0][q],s=q<0?sin(t*rad):[0,1,0,-1][q],h=1-c;
         a[0]=x*x*h+c;a[1]=y*x*h+z*s;a[2]=z*x*h-y*s;
         a[4]=x*y*h-z*s;a[5]=y*y*h+c;a[6]=z*y*h+x*s;
         a[8]=x*z*h+y*s;a[9]=y*z*h-x*s;a[10]=z*z*h+c;a[16]=!!(x||y);
@@ -162,6 +164,15 @@
         const row=i=>a[i]*x+a[i+4]*y+a[i+8]*z+a[i+12]*w;
         return makePoint(row(0),row(1),row(2),row(3));
     }
+    function text(o){
+        const a=get(o);let s=a[16]?"matrix3d(":"matrix(";
+        for(let i=0;i<(a[16]?16:6);i++){
+            const v=a[a[16]?i:aliases[i]];
+            if(!finite(v))throw new E("Non-finite matrix","InvalidStateError");
+            s+=(i?", ":"")+v;
+        }
+        return s+")";
+    }
     class DOMMatrixReadOnly{
         constructor(o){set(this,o===undefined?unit():typeof o==="string"?css(o):sequence(o))}
         static fromMatrix(o){return result(init(o),this)}
@@ -183,15 +194,7 @@
         transformPoint(p){return point(get(this),p)}
         toFloat32Array(){return copy(get(this),F32,16)}
         toFloat64Array(){return copy(get(this),F64,16)}
-        toString(){
-            const a=get(this);let s=a[16]?"matrix3d(":"matrix(";
-            for(let i=0;i<(a[16]?16:6);i++){
-                const v=a[a[16]?i:aliases[i]];
-                if(!finite(v))throw new E("Non-finite matrix","InvalidStateError");
-                s+=(i?", ":"")+v;
-            }
-            return s+")";
-        }
+        toString(){return text(this)}
         inverse(){return result(inverse(get(this)))}
         flipX(){return result(mul(get(this),scale(-1,1)))}
         flipY(){return result(mul(get(this),scale(1,-1)))}
@@ -247,7 +250,6 @@
         constructor(a,b,c,d){
             const list=[fromPoint(a),fromPoint(b),fromPoint(c),fromPoint(d)];
             store(quads,this,list);
-            for(let i=0;i<4;i++)def(this,"p"+(i+1),{__proto__:null,value:list[i],enumerable:true});
         }
         static fromQuad(q=empty){return new DOMQuad(q.p1,q.p2,q.p3,q.p4)}
         static fromRect(r=empty){
@@ -271,6 +273,7 @@
             return {p1:pointJSON(a[0]),p2:pointJSON(a[1]),p3:pointJSON(a[2]),p4:pointJSON(a[3])};
         }
     }
+    for(let i=0;i<4;i++)def(DOMQuad.prototype,"p"+(i+1),P.accessor("p"+(i+1),o=>fields(quads,o)[i]));
     const api=[DOMMatrixReadOnly,DOMMatrix,DOMPointReadOnly,DOMPoint,DOMQuad];
     for(let i=0;i<api.length;i++)
         share(P.global,api[i].name,{__proto__:null,value:api[i],writable:true,configurable:true});
@@ -283,6 +286,11 @@
     return P.freeze({__proto__:null,
         create:s=>result(s===undefined?unit():css(s)),
         from:o=>result(copy(data(o))),
+        is:o=>lookup(matrices,o)!==undefined,
+        is2D:o=>!get(o)[16],
+        // What is left of it in the plane.
+        flat:o=>{const a=get(o),m=unit();for(let i=0;i<6;i++)m[aliases[i]]=a[aliases[i]];return result(m)},
+        text,
         multiply:(a,b)=>result(mul(get(a),data(b)))
     });
 })

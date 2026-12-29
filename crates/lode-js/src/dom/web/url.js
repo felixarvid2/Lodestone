@@ -10,7 +10,7 @@
     const Type = TypeError, Range = RangeError, str = String;
     const define = Object.defineProperty;
     const put = (name, value) => define(proto, name, {__proto__:null,
-        value, enumerable: true, writable: true, configurable: true
+        value, enumerable: name !== iterator, writable: true, configurable: true
     });
     const label = (o,name) => define(o,tag,{__proto__:null,value:name,configurable:true});
     label(URL.prototype,"URL");

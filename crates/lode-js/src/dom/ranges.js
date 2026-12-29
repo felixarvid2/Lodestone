@@ -248,11 +248,14 @@
     class CaretPosition{
         constructor(t,n,x){
             if(t!==token)throw new Invalid("Illegal constructor");
-            def(this,"offsetNode",{__proto__:null,value:n,enumerable:true});
-            def(this,"offset",{__proto__:null,value:x,enumerable:true});
+            carets(this,{__proto__:null,offsetNode:n,offset:x});
         }
-        getClientRect(){const a=textRects(this.offsetNode,this.offset,this.offset);return a.length?a[0]:null}
+        getClientRect(){
+            const c=carets(this);if(!c)throw new Invalid("Illegal invocation");
+            const a=textRects(c.offsetNode,c.offset,c.offset);return a.length?a[0]:null;
+        }
     }
+    const carets=P.fields(CaretPosition.prototype,["offsetNode","offset"]);
     install(P.global,"CaretPosition",CaretPosition);
     install(P.DocumentPrototype,"caretPositionFromPoint",function(x,y){
         const p=caret(this,+x,+y);

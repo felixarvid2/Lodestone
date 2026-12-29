@@ -152,13 +152,8 @@
             s.ready = CLOSED;
             P.mapDelete(active, s.id);
             if (!task[4]) dispatch(socket, new P.Event("error"));
-            const event = P.setPrototypeOf(new P.Event("close"), P.closeEvent);
-            const fields = {__proto__: null, code: task[2], reason: task[3], wasClean: task[4]};
-            const keys = P.keys(fields);
-            for (let i = 0; i < keys.length; i++)
-                define(event, keys[i], {__proto__: null, value: fields[keys[i]],
-                    enumerable: true, configurable: true, writable: true});
-            dispatch(socket, event);
+            dispatch(socket, new P.CloseEvent("close",
+                {__proto__: null, code: task[2], reason: task[3], wasClean: task[4]}));
         }
         }
     }

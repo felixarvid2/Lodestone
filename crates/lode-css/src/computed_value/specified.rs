@@ -477,6 +477,35 @@ fn font_variant_emoji_values() {
         &[("font-variant-emoji", "normal"), ("font-variant", "normal")],
     );
 }
+#[test]
+fn system_font_keywords_serialize() {
+    for (keyword, size) in [
+        ("caption", "13px"),
+        ("icon", "12px"),
+        ("menu", "13px"),
+        ("message-box", "13px"),
+        ("small-caption", "10px"),
+        ("status-bar", "12px"),
+    ] {
+        let shorthand = format!("{size} sans-serif");
+        check(
+            &format!("font: {keyword}"),
+            &[
+                ("font", &shorthand),
+                ("font-family", "sans-serif"),
+                ("font-style", "normal"),
+                ("font-variant", "normal"),
+                ("font-weight", "400"),
+                ("font-size", size),
+                ("line-height", "normal"),
+            ],
+        );
+    }
+    check(
+        "font: menu; font-weight: 700",
+        &[("font", "700 13px sans-serif"), ("font-weight", "700")],
+    );
+}
 
 #[test]
 fn generated_content_counters_and_escapes() {
@@ -497,6 +526,34 @@ fn generated_content_counters_and_escapes() {
     check(
         "content:none;quotes:none",
         &[("content", "none"), ("quotes", "none")],
+    );
+    check(
+        "content: linear-gradient(to right, red, blue 50%)",
+        &[(
+            "content",
+            "linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255) 50%)",
+        )],
+    );
+    check(
+        "content: radial-gradient(circle at 30% 40%, red, blue)",
+        &[(
+            "content",
+            "radial-gradient(circle at 30% 40%, rgb(255, 0, 0), rgb(0, 0, 255))",
+        )],
+    );
+    check(
+        "content: conic-gradient(from 20deg, black, white)",
+        &[(
+            "content",
+            "conic-gradient(from 20deg, rgb(0, 0, 0), rgb(255, 255, 255))",
+        )],
+    );
+    check(
+        "content: repeating-linear-gradient(red, blue 10px)",
+        &[(
+            "content",
+            "repeating-linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255) 10px)",
+        )],
     );
     assert_eq!(super::ident("23a b"), r#"\32 3a\ b"#);
     assert_eq!(super::ident("-2"), r#"-\32 "#);

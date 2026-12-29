@@ -1,6 +1,7 @@
 //! One isolated executor for each admitted worker. Cancellation wakes the waiter
 //! immediately. The owning thread drops the engine before returning its slot.
 use super::{
+    fonts::Fonts,
     graph::{Graphs, resolver},
     realm::{Host, Link},
     *,
@@ -9,7 +10,9 @@ use crate::{
     ConsoleLevel, EventLoop, JsError, LimitKind, Limits, LoopLimits, TaskReport,
     dom::{
         HostEvent, HostTarget,
+        fetch::SourceEvent,
         navigation::{Navigation, Position},
+        storage::{Area, DatabaseArea, StorageChange, StorageError, StorageHost},
         windows::MessageEventInit,
     },
     event_loop::ScriptLocation,
@@ -32,6 +35,37 @@ pub(super) struct Setup {
     pub(super) secure: bool,
     pub(super) online: bool,
     pub(super) agent: Option<&'static str>,
+    pub(super) databases: Option<Arc<DatabaseArea>>,
+    /// The fonts of the page's text.
+    pub(super) fonts: Option<Arc<lode_text::FontContext>>,
+}
+
+/// The storage of a worker: the databases of its origin, and nothing of the page's.
+struct Databases(Arc<DatabaseArea>);
+
+impl StorageHost for Databases {
+    fn databases(&self) -> Result<Arc<DatabaseArea>, StorageError> {
+        Ok(self.0.clone())
+    }
+    fn allowed(&self) -> bool {
+        true
+    }
+    fn len(&self, _: Area) -> Result<usize, StorageError> {
+        Err(StorageError::Unavailable)
+    }
+    fn key(&self, _: Area, _: usize) -> Result<Option<Vec<u16>>, StorageError> {
+        Err(StorageError::Unavailable)
+    }
+    fn get(&self, _: Area, _: &[u16]) -> Result<Option<Vec<u16>>, StorageError> {
+        Err(StorageError::Unavailable)
+    }
+    fn change(&self, _: Area, _: StorageChange<'_>) -> Result<(), StorageError> {
+        Err(StorageError::Unavailable)
+    }
+    fn cookie(&self, _: &Url) -> String {
+        String::new()
+    }
+    fn set_cookie(&self, _: &Url, _: &str) {}
 }
 
 /// What `importScripts` needs to know.
@@ -165,6 +199,7 @@ fn realm(
     source: &Source,
     setup: &Setup,
     graphs: &Graphs,
+    fonts: &Fonts,
 ) -> Result<EventLoop, JsError> {
     let mut el = EventLoop::new(setup.limits, LoopLimits::default());
     if let Ok(now) = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) {
@@ -190,7 +225,11 @@ fn realm(
     }))?;
     let names = lazy::capture(&mut js.ctx, "Object.getOwnPropertyNames(globalThis)")
         .map_err(crate::convert_error)?;
+    js.set_font_registry(fonts.registry.clone());
     js.attach_document(Rc::default())?;
+    if let (Some(area), Some(page)) = (&setup.databases, js.dom.as_ref()) {
+        *page.storage.borrow_mut() = Some(Rc::new(Databases(area.clone())));
+    }
     let host = Rc::new(Host(link.clone()));
     js.attach_fetch(host.clone())?;
     let position = Position {
@@ -241,7 +280,8 @@ fn run(pipe: &Arc<Pipe>, source: Source, setup: Setup) -> bool {
         return true;
     }
     let graphs = Graphs::new(pipe.clone(), setup.limits, source.module_bytes);
-    let Ok(mut el) = realm(&link, &source, &setup, &graphs) else {
+    let fonts = Fonts::new(setup.fonts.clone(), link.clone());
+    let Ok(mut el) = realm(&link, &source, &setup, &graphs, &fonts) else {
         return false;
     };
     let rejected = Failed::default();
@@ -254,6 +294,7 @@ fn run(pipe: &Arc<Pipe>, source: Source, setup: Setup) -> bool {
         url: source.url.as_str().into(),
         start,
         graphs,
+        fonts,
         held: VecDeque::new(),
     };
     if pipe.cancelled() {
@@ -286,6 +327,12 @@ fn run(pipe: &Arc<Pipe>, source: Source, setup: Setup) -> bool {
         let Some(mut ran) = worker.imports() else {
             return true;
         };
+        if !pipe.closing() && worker.el.js().pending_fonts() {
+            ran = true;
+            if !worker.fonts_changed() {
+                return true;
+            }
+        }
         if !pipe.closing()
             && let Some(item) = worker.held.pop_front().or_else(|| pipe.poll())
         {
@@ -328,6 +375,7 @@ fn run(pipe: &Arc<Pipe>, source: Source, setup: Setup) -> bool {
 struct Worker {
     /// Dropped before the context: an `import()` that waits holds values of it.
     graphs: Graphs,
+    fonts: Fonts,
     el: EventLoop,
     link: Rc<Link>,
     url: Rc<str>,
@@ -395,7 +443,9 @@ impl Worker {
         shown && observed.is_none_or(|result| self.outcome(result.map(|_| ())))
     }
 
+    /// What is to be done after script ran: its reports and the fonts it asked for.
     fn outcome(&mut self, result: Result<(), JsError>) -> bool {
+        self.fonts.pump();
         let reports = self.el.js_mut().take_event_reports();
         for message in reports.errors {
             self.error(message);
@@ -438,6 +488,16 @@ impl Worker {
         self.outcome(result.map(|_| ()))
     }
 
+    /// Tells the script which fonts loaded and which did not.
+    fn fonts_changed(&mut self) -> bool {
+        self.turn(|el| {
+            let result = el.js_mut().deliver_fonts();
+            let mut report = TaskReport::idle();
+            report.result = result.map(|_| crate::Value::Undefined);
+            Some(report)
+        })
+    }
+
     fn item(&mut self, item: Item) -> bool {
         self.el
             .set_time_micros(self.start.elapsed().as_micros() as u64);
@@ -452,9 +512,20 @@ impl Worker {
                 }
                 true
             }
-            Item::Fetched(done) => {
-                !self.link.settle(done.id) || self.turn(|el| el.deliver_fetch(done).ok())
+            Item::Fetched(done) => match self.fonts.fetched(done) {
+                Some(done) => {
+                    !self.link.settle(done.id) || self.turn(|el| el.deliver_fetch(done).ok())
+                }
+                None => true,
+            },
+            Item::Source(task, _packet) => {
+                let live = match task.event {
+                    SourceEvent::Closed => self.link.settle(task.id),
+                    _ => self.link.waits(task.id),
+                };
+                !live || self.turn(|el| el.deliver_event_source(task).ok())
             }
+            Item::Socket(task, _packet) => self.turn(|el| el.deliver_socket(task).ok()),
             Item::Progress(progress) => self.turn(|el| el.deliver_fetch_progress(progress).ok()),
             Item::Module(ticket, script) => {
                 self.graphs.received(ticket, script);
@@ -493,6 +564,8 @@ mod tests {
             secure: true,
             online: true,
             agent: None,
+            databases: None,
+            fonts: None,
         };
         let program = Source {
             text: "for(let i=0;i<10000;i++); close()".into(),

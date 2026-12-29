@@ -118,8 +118,7 @@ fn invalid_content_values_drop_the_declaration() {
         "counters(n, 5)",
         "counters(n, '.', default)",
         "attr()",
-        "attr(ns|title)",
-        "linear-gradient(red, blue)",
+        "attr(ns||title)",
         "open-quotes",
         "'a' none",
         "none 'a'",
@@ -275,6 +274,9 @@ fn supports_selector_accepts_the_pseudo_elements() {
          @supports selector(::placeholder) { p { margin-left: 9px } } \
          @supports selector(input::placeholder) { p { padding-top: 4px } } \
          @supports selector(p:placeholder) { p { padding-left: 5px } } \
+         @supports selector(input::file-selector-button) { p { padding-right: 6px } } \
+         @supports selector(input::file-selector-button:hover) { p { padding-bottom: 7px } } \
+         @supports selector(p:file-selector-button) { p { padding-left: 8px } } \
          @supports selector(a::before b) { p { margin-right: 9px } }",
     );
     let (mut d, body) = skeleton();
@@ -287,8 +289,43 @@ fn supports_selector_accepts_the_pseudo_elements() {
     assert_eq!(c.margin.left, px(9.0));
     assert_eq!(c.margin.right, px(0.0));
     assert_eq!(c.padding.top, LengthPercentage::Px(4.0));
-    // The single-colon form is not valid for `::placeholder`.
+    assert_eq!(c.padding.right, LengthPercentage::Px(6.0));
+    assert_eq!(c.padding.bottom, LengthPercentage::Px(7.0));
+    // The single-colon form is not valid for `::placeholder` or `::file-selector-button`.
     assert_eq!(c.padding.left, LengthPercentage::Px(0.0));
+}
+
+#[test]
+fn target_text_is_a_highlight_pseudo_element() {
+    let (mut d, body) = skeleton();
+    let p = el(&mut d, body, "p", &[("class", "x")]);
+    let child = el(&mut d, p, "span", &[]);
+    let s = author(
+        "::target-text { color: red; background-color: #00ff00; \
+         text-decoration: underline blue; text-shadow: 1px 1px black; width: 99px } \
+         .x::target-text { background-color: blue }",
+    );
+    let st = compute_styles(&d, &[&s]);
+    let mark = st.target_text_style(p).expect("target-text style");
+    assert_eq!(mark.background, Some(Color::rgb(0, 0, 255)));
+    assert_eq!(mark.color, Some(Color::rgb(255, 0, 0)));
+    assert!(mark.decoration.is_some());
+    assert!(mark.shadows.is_some());
+    assert_eq!(st.get(p).unwrap().width, LengthPercentageAuto::Auto);
+    assert_eq!(st.get(p).unwrap().color, Color::rgb(0, 0, 0));
+    let child_mark = st.target_text_style(child).expect("universal target-text");
+    assert_eq!(child_mark.background, Some(Color::rgb(0, 255, 0)));
+    // Only the double-colon form is valid, and a target-text rule selects no box of its own.
+    let s = author(
+        "p:target-text { color: red } p::target-text b { color: red } p::target-text { color: lime }",
+    );
+    assert_eq!(s.rule_count(), 1);
+    assert_eq!(s.diagnostics().len(), 2, "{:?}", s.diagnostics());
+    // `@supports selector()` knows the pseudo-element.
+    let (mut d, body) = skeleton();
+    let p = el(&mut d, body, "p", &[]);
+    let s = author("@supports selector(::target-text) { p { width: 4px } }");
+    assert_eq!(compute_styles(&d, &[&s]).get(p).unwrap().width, px(4.0));
 }
 
 #[test]
@@ -397,6 +434,123 @@ fn content_mixes_images_and_text_and_takes_an_alternative_text() {
 }
 
 #[test]
+fn content_gradients_are_computed_gradient_images() {
+    let (mut d, body) = skeleton();
+    let p = el(&mut d, body, "p", &[]);
+    let gradient = |value: &str| {
+        let css = format!("p{{font-size:10px;color:#123456}}p::before{{content:{value}}}");
+        let st = only(&d, &css);
+        let before = st.pseudo(p, PseudoElement::Before)?;
+        match before.content.as_deref() {
+            Some([ContentItem::Gradient(g)]) => Some(g.clone()),
+            _ => None,
+        }
+    };
+    let g = gradient("linear-gradient(to right, currentcolor 1em, blue 50%)").unwrap();
+    assert_eq!(g.kind, GradientKind::Linear(GradientDirection::Angle(90.0)));
+    assert_eq!(
+        g.items[0],
+        GradientItem::Stop {
+            color: Color::rgb(0x12, 0x34, 0x56),
+            position: Some(GradientPosition::Px(10.0)),
+        }
+    );
+    assert_eq!(
+        g.items[1],
+        GradientItem::Stop {
+            color: Color::rgb(0, 0, 255),
+            position: Some(GradientPosition::Percent(50.0)),
+        }
+    );
+    for value in [
+        "radial-gradient(circle, red, blue)",
+        "conic-gradient(red, blue)",
+        "repeating-linear-gradient(red, blue 10px)",
+        "repeating-radial-gradient(circle, red, blue)",
+        "repeating-conic-gradient(red, blue)",
+    ] {
+        assert!(gradient(value).is_some(), "{value}");
+    }
+    // The computed value serializes like a background gradient.
+    let st = only(
+        &d,
+        "p::before{content:linear-gradient(to right,red,blue 50%)}",
+    );
+    assert_eq!(
+        computed_property_value(
+            st.pseudo(p, PseudoElement::Before).unwrap(),
+            "content",
+            None
+        )
+        .as_deref(),
+        Some("linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255) 50%)")
+    );
+    // Mixed with text and images; the alternative text after `/` is dropped.
+    let st = only(
+        &d,
+        "p::before{content:'a' linear-gradient(red, blue) url(x.png) / 'alt'}",
+    );
+    let items = st
+        .pseudo(p, PseudoElement::Before)
+        .unwrap()
+        .content
+        .clone()
+        .unwrap();
+    assert_eq!(items.len(), 3);
+    assert!(matches!(items[1], ContentItem::Gradient(_)));
+    // An invalid gradient invalidates the declaration, and gradients are not alternative text.
+    for bad in [
+        "linear-gradient(red)",
+        "linear-gradient(red, blue) 1",
+        "linear-gradient(red, blue) / linear-gradient(blue, red)",
+    ] {
+        let css = format!("p::before{{content:'ok';content:{bad}}}");
+        assert_eq!(
+            content_of(&css, PseudoElement::Before).as_deref(),
+            Some("ok"),
+            "{bad}"
+        );
+    }
+    // Stops keep the gradient parser's cap.
+    let stops: Vec<&str> = vec!["red"; MAX_GRADIENT_STOPS + 1];
+    let many = format!("linear-gradient({})", stops.join(","));
+    let css = format!("p::before{{content:'ok';content:{many}}}");
+    assert_eq!(
+        content_of(&css, PseudoElement::Before).as_deref(),
+        Some("ok")
+    );
+    let stops: Vec<&str> = vec!["red"; MAX_GRADIENT_STOPS];
+    let most = format!("linear-gradient({})", stops.join(","));
+    let css = format!("p::before{{content:{most}}}");
+    let st = only(&d, &css);
+    assert!(
+        st.pseudo(p, PseudoElement::Before)
+            .and_then(|s| s.content.clone())
+            .is_some()
+    );
+    // `light-dark()` resolves against the used colour scheme like a background gradient.
+    let st = only(
+        &d,
+        "p{color-scheme:dark}p::before{content:linear-gradient(light-dark(red, blue), green)}",
+    );
+    match st
+        .pseudo(p, PseudoElement::Before)
+        .unwrap()
+        .content
+        .as_deref()
+    {
+        Some([ContentItem::Gradient(g)]) => assert_eq!(
+            g.items[0],
+            GradientItem::Stop {
+                color: Color::rgb(0, 0, 255),
+                position: None,
+            }
+        ),
+        _ => panic!("not a gradient"),
+    }
+}
+
+#[test]
 fn pseudo_attributes_substitute_before_content_validation() {
     let before = PseudoElement::Before;
     assert_eq!(
@@ -407,4 +561,147 @@ fn pseudo_attributes_substitute_before_content_validation() {
         let css = format!("p::before{{content:'ok';content:{value}}}");
         assert_eq!(content_of(&css, before), None, "{value}");
     }
+}
+
+// `::file-selector-button` (CSS Pseudo-Elements 4 §3.5): the button of an `<input type=file>`.
+#[test]
+fn file_selector_button_applies_to_file_inputs_only() {
+    let (mut d, body) = skeleton();
+    let file = el(&mut d, body, "input", &[("type", "file")]);
+    let text = el(&mut d, body, "input", &[]);
+    let div = el(&mut d, body, "div", &[]);
+    let button = el(&mut d, body, "button", &[]);
+    let sheet = author(
+        "input::file-selector-button { color: red; background: #010203; padding: 4px 8px; \
+         border: 3px solid #112233; border-radius: 5px; font-size: 18px }",
+    );
+    let ua = user_agent_stylesheet();
+    let st = compute_styles(&d, &[ua, &sheet]);
+    let b = st.file_selector_button_style(file).unwrap();
+    assert_eq!(b.color, Color::rgb(255, 0, 0));
+    assert_eq!(b.background_color, Color::rgb(1, 2, 3));
+    assert_eq!(b.padding.top, LengthPercentage::Px(4.0));
+    assert_eq!(b.padding.left, LengthPercentage::Px(8.0));
+    assert_eq!(b.border_width.top, 3.0);
+    assert_eq!(b.border_style.top, BorderStyle::Solid);
+    assert_eq!(b.border_color.top, Color::rgb(0x11, 0x22, 0x33));
+    assert_eq!(
+        b.border_radius.top_left.horizontal,
+        LengthPercentage::Px(5.0)
+    );
+    assert_eq!(b.font_size, 18.0);
+    // The pseudo-element exists only on HTML file inputs.
+    assert!(st.file_selector_button_style(text).is_none());
+    assert!(st.file_selector_button_style(div).is_none());
+    assert!(st.file_selector_button_style(button).is_none());
+    // Without author rules the UA sheet gives the button its default look.
+    let st = compute_styles(&d, &[ua]);
+    let b = st.file_selector_button_style(file).unwrap();
+    assert_eq!(b.display, Display::InlineBlock);
+    assert_eq!(b.padding.top, LengthPercentage::Px(1.0));
+    assert_eq!(b.padding.left, LengthPercentage::Px(6.0));
+    assert_eq!(b.border_width.top, 2.0);
+    assert_eq!(b.border_style.top, BorderStyle::Outset);
+    assert_eq!(b.background_color, Color::rgb(239, 239, 239));
+    assert_eq!(b.color, Color::rgb(0, 0, 0));
+    assert_eq!(b.margin.right, LengthPercentageAuto::Px(4.0));
+    assert_eq!(
+        st.pseudo(file, PseudoElement::FileSelectorButton)
+            .unwrap()
+            .display,
+        Display::InlineBlock
+    );
+}
+
+#[test]
+fn file_selector_button_inherits_and_resolves_variables() {
+    let (mut d, body) = skeleton();
+    let file = el(&mut d, body, "input", &[("type", "file")]);
+    let st = only(
+        &d,
+        "input { color: #102030; font-size: 20px; --c: #0d0e0f } \
+         input::file-selector-button { --c: #445566; background-color: var(--c); \
+           border-color: currentColor; padding-left: 2em }",
+    );
+    let b = st.file_selector_button_style(file).unwrap();
+    assert_eq!(b.color, Color::rgb(0x10, 0x20, 0x30));
+    assert_eq!(b.font_size, 20.0);
+    assert_eq!(b.background_color, Color::rgb(0x44, 0x55, 0x66));
+    assert_eq!(b.border_color.top, Color::rgb(0x10, 0x20, 0x30));
+    assert_eq!(b.padding.left, LengthPercentage::Px(40.0));
+}
+
+#[test]
+fn file_selector_button_matches_pseudo_classes_of_the_input() {
+    let (mut d, body) = skeleton();
+    let file = el(&mut d, body, "input", &[("type", "file")]);
+    let disabled = el(&mut d, body, "input", &[("type", "file"), ("disabled", "")]);
+    let ua = user_agent_stylesheet();
+    // The UA sheet greys the button of a disabled input.
+    let st = compute_styles(&d, &[ua]);
+    let b = st.file_selector_button_style(disabled).unwrap();
+    assert_eq!(
+        b.color,
+        Color {
+            r: 16,
+            g: 16,
+            b: 16,
+            a: 77
+        }
+    );
+    assert_eq!(
+        st.file_selector_button_style(file).unwrap().color,
+        Color::rgb(0, 0, 0)
+    );
+    // Author rules on pseudo-classes of the input override it.
+    let sheet = author(
+        "input:disabled::file-selector-button { color: red } \
+         input::file-selector-button:hover { background-color: #00ff00 }",
+    );
+    let st = compute_styles(&d, &[ua, &sheet]);
+    assert_eq!(
+        st.file_selector_button_style(disabled).unwrap().color,
+        Color::rgb(255, 0, 0)
+    );
+    d.set_hover(Some(file));
+    let st = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
+    assert_eq!(
+        st.file_selector_button_style(file)
+            .unwrap()
+            .background_color,
+        Color::rgb(0, 255, 0)
+    );
+    d.set_hover(None);
+    let st = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
+    assert_eq!(
+        st.file_selector_button_style(file)
+            .unwrap()
+            .background_color,
+        Color::rgb(239, 239, 239)
+    );
+}
+
+#[test]
+fn hostile_file_selector_button_selectors_are_bounded() {
+    let (mut d, body) = skeleton();
+    let file = el(&mut d, body, "input", &[("type", "file")]);
+    let long = format!(
+        "input::file-selector-button{} {{ color: #010203 }}",
+        ":hover".repeat(20_000)
+    );
+    let sheet = author(&long);
+    let st = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
+    // The selector does not match while the input is not hovered.
+    assert_eq!(
+        st.file_selector_button_style(file).unwrap().color,
+        Color::rgb(0, 0, 0)
+    );
+    let rules = "input::file-selector-button { color: #010203 }".repeat(5_000);
+    let sheet = author(&rules);
+    d.set_hover(Some(file));
+    let st = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
+    assert_eq!(
+        st.file_selector_button_style(file).unwrap().color,
+        Color::rgb(1, 2, 3)
+    );
 }

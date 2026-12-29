@@ -152,7 +152,7 @@ fn ruby_align_controls_the_annotation_x() {
         ("a b", SpaceAround, 4.25, 23.5),
         // One on each side of an ideograph.
         ("a\u{304b}b", SpaceBetween, 0.0, 32.0),
-        ("a\u{304b}b", SpaceAround, 14.5 / 6.0, 17.5 + 29.0 / 3.0),
+        ("a\u{304b}b", SpaceAround, 17.0 / 6.0, 15.0 + 34.0 / 3.0),
     ] {
         let got = annotation_x(text, align);
         assert!(

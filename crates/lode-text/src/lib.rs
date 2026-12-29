@@ -83,13 +83,49 @@ fn active_features(features: &[ShapingFeature], mask: u64) -> Vec<([u8; 4], u32)
         .collect()
 }
 
+/// Joins shaped sub-runs in logical order (reversed for right-to-left text, so the logically
+/// first sub-run ends up rightmost).
+fn join_runs(mut parts: Vec<ShapedRun>, rtl: bool) -> ShapedRun {
+    if rtl {
+        parts.reverse();
+    }
+    let mut out = ShapedRun {
+        glyphs: Vec::new(),
+        width: 0.0,
+    };
+    for part in parts {
+        out.width += part.width;
+        out.glyphs.extend(part.glyphs);
+    }
+    out
+}
+
+/// The face's default feature list with the style's features appended (the style wins for a
+/// tag), capped at [`MAX_SHAPE_FEATURES`]: the earliest face entries are dropped first.
+fn merge_face_features(
+    face: &[([u8; 4], u32)],
+    style: &[harfrust::Feature],
+) -> Vec<harfrust::Feature> {
+    let room = MAX_SHAPE_FEATURES.saturating_sub(style.len());
+    let skip = face.len().saturating_sub(room);
+    face[skip..]
+        .iter()
+        .map(|&(tag, value)| harfrust::Feature::new(harfrust::Tag::new(&tag), value, ..))
+        .chain(style.iter().copied())
+        .collect()
+}
+
 /// Byte runs of `text` with a constant feature mask, at most [`MAX_RANGE_RUNS`]; past the cap
-/// the rest of the text joins the last run.
-fn feature_segments(text: &str, mask_of: impl Fn(char) -> u64) -> Vec<(usize, usize, u64)> {
+/// the rest of the text joins the last run. `mask_of` gets each character's byte offset and the
+/// character.
+fn feature_segments(
+    text: &str,
+    mut mask_of: impl FnMut(usize, char) -> u64,
+) -> Vec<(usize, usize, u64)> {
     let mut out: Vec<(usize, usize, u64)> = Vec::new();
     let mut cur: Option<(usize, usize, u64)> = None;
     for (i, c) in text.char_indices() {
-        let mask = mask_of(c);
+        let mask = mask_of(i, c);
         let end = i + c.len_utf8();
         match &mut cur {
             Some((_, e, m)) if *m == mask => *e = end,
@@ -184,12 +220,12 @@ mod woff2;
 mod woff2_tests;
 pub use stack::FaceStyle;
 use system::SystemFonts;
-pub use system::{MAX_FONT_FILE_BYTES, MAX_SYSTEM_FACES};
+pub use system::{MAX_FONT_DATA_BYTES, MAX_FONT_FILE_BYTES, MAX_SYSTEM_FACES};
 use web::{ID_RANGES, Linked, VARIATION_ID_BASE, WEB_FONT_ID_BASE, WebFonts};
 pub use web::{
-    MAX_SIZE_ADJUST_DESCRIPTOR, MAX_VARIATION_INSTANCES, MAX_WEB_FACES, MAX_WEB_FONT_BYTES,
-    MAX_WEB_VARIATION_SETTINGS, MAX_WEB_VARIATION_VALUE, MAX_WOFF_TABLES, WebFaceDesc, WebFont,
-    WebFontError, WebStyle,
+    MAX_COLLECTION_FACES, MAX_SIZE_ADJUST_DESCRIPTOR, MAX_VARIATION_INSTANCES,
+    MAX_WEB_COLLECTION_BYTES, MAX_WEB_FACES, MAX_WEB_FONT_BYTES, MAX_WEB_VARIATION_SETTINGS,
+    MAX_WEB_VARIATION_VALUE, MAX_WOFF_TABLES, WebFaceDesc, WebFont, WebFontError, WebStyle,
 };
 pub use woff2::{MAX_WOFF2_GLYPH_POINTS, MAX_WOFF2_GLYPHS, decode_woff2};
 
@@ -308,6 +344,28 @@ pub struct FontMetrics {
     pub ascent: f32,
     pub descent: f32,
     pub line_gap: f32,
+}
+
+/// The ideographic metrics of a font at a size, in px above and below the alphabetic baseline
+/// (CSS Inline Layout 3 §3.2): the ideographic em-box edges (`ideographic-over` /
+/// `ideographic-under`, OpenType BASE `idtp` / `ideo`) and the face ink edges
+/// (`ideographic-ink-over` / `ideographic-ink-under`, BASE `icft` / `icfb`).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct IdeographicMetrics {
+    pub over: f32,
+    pub under: f32,
+    pub ink_over: f32,
+    pub ink_under: f32,
+}
+
+impl IdeographicMetrics {
+    /// Zero metrics, used for an invalid face or size.
+    pub const ZERO: IdeographicMetrics = IdeographicMetrics {
+        over: 0.0,
+        under: 0.0,
+        ink_over: 0.0,
+        ink_under: 0.0,
+    };
 }
 
 /// Where and how thick the underline is that a font asks for at a size, in px. The offset is
@@ -1071,7 +1129,7 @@ impl FontContext {
     }
 
     /// Bundle plus an explicit snapshot. Never consults the system font
-    /// database. The whole snapshot uses at most [`MAX_FONT_FILE_BYTES`]
+    /// database. The whole snapshot uses at most [`MAX_FONT_DATA_BYTES`]
     /// and [`MAX_SYSTEM_FACES`], including faces inside collections.
     pub fn with_font_data(files: Vec<Vec<u8>>) -> FontContext {
         FontContext {
@@ -1291,6 +1349,19 @@ impl FontContext {
             .is_ok()
     }
 
+    /// Whether the face advertises this GPOS feature.
+    pub fn has_positioning(&self, font: FontId, tag: [u8; 4]) -> bool {
+        use skrifa::raw::TableProvider;
+        let Some(face) = self.face(font) else {
+            return false;
+        };
+        let gpos = face.font.tables().gpos().and_then(|g| g.feature_list());
+        gpos.is_ok_and(|features| {
+            let tag = skrifa::Tag::new(&tag);
+            (features.feature_records().iter()).any(|record| record.feature_tag() == tag)
+        })
+    }
+
     /// The regular face a synthetic bold id is made from.
     fn synthetic_base(&self, font: FontId) -> Option<usize> {
         match font {
@@ -1354,7 +1425,6 @@ impl FontContext {
         synthesize_bold: bool,
         width: f32,
     ) -> FontId {
-        use skrifa::raw::TableProvider;
         let width = if width.is_finite() && width >= 0.0 {
             width
         } else {
@@ -1370,20 +1440,27 @@ impl FontContext {
                 _ => {}
             }
         }
-        if synthesize_bold
-            && query.weight >= 600
-            && id.is_system_face()
-            && let Some(face) = self.face(id)
-            && face.font.axes().is_empty()
-            && face
-                .font
-                .tables()
-                .os2()
-                .is_ok_and(|t| t.us_weight_class() < 600)
-        {
+        if synthesize_bold && query.weight >= 600 && self.can_embolden(id) {
             return FontId(id.0 + SYSTEM_BOLD_OFFSET);
         }
         id
+    }
+
+    /// Whether `id` is a system face of one regular weight with outlines, of which there is a
+    /// synthetic bold.
+    fn can_embolden(&self, id: FontId) -> bool {
+        use skrifa::raw::TableProvider;
+        id.is_system_face()
+            && self.face(id).is_some_and(|face| {
+                face.font.axes().is_empty()
+                    && !face.is_color()
+                    && (face.font.tables().os2()).is_ok_and(|t| t.us_weight_class() < 600)
+            })
+    }
+
+    /// Whether the text of `id`, a face or a synthetic bold, is bold.
+    fn is_bold_face(&self, id: FontId) -> bool {
+        self.synthetic_base(id).is_some() || self.face(id).is_some_and(|f| stack::is_bold_file(&f))
     }
 
     /// The first available named face for `ex` and `ch` (CSS Fonts 3 §5.1). A web face
@@ -1439,7 +1516,9 @@ impl FontContext {
                 return Some(id);
             }
             // Use one private UI default on all platforms. It does not expose
-            // the host's UI family or make system font discovery mandatory.
+            // the host's UI family or make system font discovery mandatory. The names that mean it
+            // on a Mac (`-apple-system`, `BlinkMacSystemFont`) are passed over, as Chromium does
+            // elsewhere: sites name a font for other systems after them.
             let is = |aliases: &[&str]| aliases.iter().any(|a| name.eq_ignore_ascii_case(a));
             let bold = query.weight >= 600;
             let id = if is(&["system-ui"]) {
@@ -1628,6 +1707,128 @@ impl FontContext {
         }
     }
 
+    /// The ideographic em-box and ink metrics at `size_px` (CSS Inline Layout 3 §3.2 and
+    /// Appendix A.2), in px above and below the alphabetic baseline.
+    ///
+    /// The em-box edges come from OpenType BASE `idtp` / `ideo` on the horizontal axis (falling
+    /// back through the default and Latin script entries); when one is missing the other is
+    /// placed one em away, and when both are missing (or unusable) the font's ascent and
+    /// descent stand in, as §A.2 suggests for CJK fonts. The ink edges come from BASE `icft` /
+    /// `icfb`, else the bounding box of U+6C38 永 (also §A.2), else the em-box edges. Values
+    /// outside 0..=2 em are ignored so a hostile font cannot trim a line to nonsense.
+    /// Synthetic bold reads the unemboldened face, like [`FontContext::x_height`].
+    pub fn ideographic_metrics(&self, font: FontId, size_px: f32) -> IdeographicMetrics {
+        let specified = sanitize_size(size_px);
+        let base = self
+            .synthetic_base(font)
+            .map_or(font, |i| FontId(u16::try_from(i).unwrap_or(0)));
+        let size = self.adjusted_size(base, size_px);
+        if !(size.is_finite() && size > 0.0) {
+            return IdeographicMetrics::ZERO;
+        }
+        let fallback_metrics = self.metrics(base, size_px);
+        let sane = |v: f32| {
+            if v.is_finite() && v > 0.0 && v <= 2.0 * size {
+                v
+            } else {
+                0.0
+            }
+        };
+        let fallback_over = sane(fallback_metrics.ascent);
+        let fallback_under = sane(fallback_metrics.descent);
+        let fallback = IdeographicMetrics {
+            over: fallback_over,
+            under: fallback_under,
+            ink_over: fallback_over,
+            ink_under: fallback_under,
+        };
+        let Some(face) = self.face(base) else {
+            return fallback;
+        };
+        let coord = |tag: skrifa::Tag| -> Option<f32> {
+            use skrifa::raw::TableProvider;
+            use skrifa::raw::tables::base::{BaseAxis, BaseInstance};
+            let table = face.font.tables().base().ok()?;
+            let instance = BaseInstance::new(table);
+            for script in [*b"hani", *b"latn"] {
+                if let Some(value) =
+                    instance.baseline(tag, BaseAxis::Horizontal, skrifa::Tag::new(&script))
+                {
+                    let value = value.to_f32();
+                    if value.is_finite() {
+                        return Some(value * size / face.units_per_em);
+                    }
+                }
+            }
+            None
+        };
+        let top = |tag: skrifa::Tag| coord(tag).filter(|v| *v >= 0.0 && *v <= 2.0 * size);
+        let bottom = |tag: skrifa::Tag| {
+            coord(tag)
+                .filter(|v| *v <= 0.0 && *v >= -2.0 * size)
+                .map(|v| -v)
+        };
+        use skrifa::raw::tables::base::baseline_tags;
+        let over_top = top(baseline_tags::IDEO_EMBOX_TOP_OR_RIGHT);
+        let under_bottom = bottom(baseline_tags::IDEO_EMBOX_BOTTOM_OR_LEFT);
+        // §A.2: the ideographic-over and ideographic-under baselines are 1em apart, so one
+        // determines the other; with neither, the ascent and descent stand in.
+        let (over, under) = match (over_top, under_bottom) {
+            (Some(o), Some(u)) => (o, u),
+            (Some(o), None) if o <= size => (o, size - o),
+            (None, Some(u)) if u <= size => (size - u, u),
+            _ => (fallback_over, fallback_under),
+        };
+        // §A.2: the ink edges come from icft/icfb, else the 永 outline, else the em box.
+        let mut ink_over = top(baseline_tags::IDEO_FACE_TOP_OR_RIGHT);
+        let mut ink_under = bottom(baseline_tags::IDEO_FACE_BOTTOM_OR_LEFT);
+        if (ink_over.is_none() || ink_under.is_none())
+            && let Some((measured_over, measured_under)) =
+                self.measured_ideographic_ink(base, specified, size)
+        {
+            ink_over = ink_over.or(Some(measured_over));
+            ink_under = ink_under.or(Some(measured_under));
+        }
+        IdeographicMetrics {
+            over,
+            under,
+            ink_over: ink_over.unwrap_or(over),
+            ink_under: ink_under.unwrap_or(under),
+        }
+    }
+
+    /// The ink edges of the ideographic reference glyph U+6C38 永 at `size_px`, as distances
+    /// above and below the baseline, when the face has the glyph and its outline is usable.
+    fn measured_ideographic_ink(
+        &self,
+        font: FontId,
+        specified_size: f32,
+        size: f32,
+    ) -> Option<(f32, f32)> {
+        if !self.has_char(font, '\u{6C38}') {
+            return None;
+        }
+        let run = self.shape(font, specified_size, "\u{6C38}");
+        let glyph = run.glyphs.first()?;
+        if glyph.font != font {
+            return None;
+        }
+        let outline = self.glyph_outline(font, glyph.glyph_id, specified_size)?;
+        let (min_y, max_y) = outline_y_bounds(&outline.commands)?;
+        let over = (-min_y).max(0.0);
+        let under = max_y.max(0.0);
+        if over.is_finite()
+            && over > 0.0
+            && over <= 2.0 * size
+            && under.is_finite()
+            && under <= 2.0 * size
+        {
+            Some((over, under))
+        } else {
+            None
+        }
+    }
+
     /// What stands for the height of `x` or `H` in a face without it: the font's own ascent.
     fn missing_letter_height(&self, font: FontId, size: f32) -> f32 {
         let ascent = self.face(font).map_or(0.0, |face| {
@@ -1790,7 +1991,7 @@ impl FontContext {
             let face = runs.first().map_or(font, |r| r.1);
             return self.shape_with(face, size_px, text, 0, rtl, &features);
         }
-        let mut parts: Vec<ShapedRun> = runs
+        let parts: Vec<ShapedRun> = runs
             .iter()
             .enumerate()
             .map(|(i, &(start, face))| {
@@ -1798,16 +1999,7 @@ impl FontContext {
                 self.shape_with(face, size_px, &text[start..end], start, rtl, &features)
             })
             .collect();
-        if rtl {
-            // Visual order: the logically first sub-run ends up rightmost.
-            parts.reverse();
-        }
-        let mut out = empty;
-        for part in parts {
-            out.width += part.width;
-            out.glyphs.extend(part.glyphs);
-        }
-        out
+        join_runs(parts, rtl)
     }
 
     /// Shapes `text` as [`FontContext::shape_features`] does, with `font-variant-emoji`'s
@@ -1875,15 +2067,15 @@ impl FontContext {
             None => (text, None),
         };
         let orig_segments = if map.is_some() {
-            feature_segments(text, |c| range_mask(c, features))
+            feature_segments(text, |_, c| range_mask(c, features))
         } else {
             Vec::new()
         };
         let segments = match map {
-            None => feature_segments(shaping_text, |c| range_mask(c, features)),
+            None => feature_segments(shaping_text, |_, c| range_mask(c, features)),
             Some(map) => feature_segments_expanded(shaping_text, map, &orig_segments),
         };
-        let mut parts: Vec<ShapedRun> = segments
+        let parts: Vec<ShapedRun> = segments
             .iter()
             .map(|&(start, end, mask)| {
                 let seg_features = active_features(features, mask);
@@ -1901,15 +2093,7 @@ impl FontContext {
                 run
             })
             .collect();
-        if rtl {
-            // Visual order: the logically first run ends up rightmost.
-            parts.reverse();
-        }
-        let mut out = empty;
-        for part in parts {
-            out.width += part.width;
-            out.glyphs.extend(part.glyphs);
-        }
+        let mut out = join_runs(parts, rtl);
         if let Some(map) = map {
             emoji::remap_clusters(&mut out, map);
         }
@@ -2004,6 +2188,18 @@ impl FontContext {
             }
             self.face(id).is_some_and(|f| f.covers(c))
         };
+        // A regular face of the system that stands in for a bold one is emboldened.
+        let bold = match &stack {
+            Some(request) => request.wants_synthetic_bold(),
+            None => self.is_bold_face(own),
+        };
+        let embolden = |id: FontId| {
+            if bold && id != own && self.can_embolden(id) {
+                FontId(id.0 + SYSTEM_BOLD_OFFSET)
+            } else {
+                id
+            }
+        };
         // The faces of a stack as its style wants them, made when a character needs one.
         let mut styled: Vec<(FontId, FontId)> = Vec::new();
         let mut style = |id: FontId| match &stack {
@@ -2015,7 +2211,7 @@ impl FontContext {
                 styled.push((id, face));
                 face
             }
-            _ => id,
+            _ => embolden(id),
         };
         let mut runs: Vec<(usize, FontId)> = Vec::new();
         // White space before any text is that of the first face with a space.
@@ -2081,6 +2277,22 @@ impl FontContext {
                         let base = required().next()?;
                         order.iter().copied().find(|&id| covers(id, base))
                     })
+                    .map(|id| {
+                        // Loaded for another script: a better face may have this one.
+                        let Some(system) = &self.system else {
+                            return id;
+                        };
+                        let better = (required().next())
+                            .filter(|&c| system::is_east_asian(c) && !covers(id, system::HAN))
+                            .filter(|_| system.fallback_ids().contains(&id.0))
+                            .and_then(|c| self.system_fallback(c))
+                            .filter(|&other| required().all(|c| covers(other, c)));
+                        let face = better.unwrap_or(id);
+                        if !order.contains(&face) {
+                            order.push(face);
+                        }
+                        face
+                    })
                     .or_else(|| {
                         // No loaded face has the base character: ask the system's fallback.
                         let base = required().next()?;
@@ -2127,7 +2339,78 @@ impl FontContext {
     }
 
     /// Shapes `text` with one face, right to left when `rtl`; clusters are offset by `base` bytes.
+    /// The face's `@font-face` `font-feature-settings` defaults come first (those of the style
+    /// win for a tag); a ranged default applies only to the characters in its range, splitting
+    /// the run at range boundaries under [`MAX_RANGE_RUNS`].
     fn shape_with(
+        &self,
+        font: FontId,
+        size_px: f32,
+        text: &str,
+        base: usize,
+        rtl: bool,
+        features: &[harfrust::Feature],
+    ) -> ShapedRun {
+        let base_id = self.variation_base(font).unwrap_or(font).0;
+        let face_features: Vec<ShapingFeature> = if base_id >= WEB_FONT_ID_BASE {
+            self.with_web(base_id, |f| {
+                (!f.features.is_empty()).then(|| f.features.clone())
+            })
+            .flatten()
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        // The style's entry wins for a tag: the face's default for that tag is not used at
+        // all, including its range boundaries.
+        let face_features: Vec<ShapingFeature> = face_features
+            .into_iter()
+            .filter(|f| {
+                let tag = harfrust::Tag::new(&f.tag);
+                !features.iter().any(|s| s.tag == tag)
+            })
+            .collect();
+        if face_features.is_empty() {
+            return self.shape_with_flat(font, size_px, text, base, rtl, features);
+        }
+        if !face_features.iter().any(|f| f.range.is_some()) {
+            let flat: Vec<([u8; 4], u32)> =
+                face_features.iter().map(|f| (f.tag, f.value)).collect();
+            let merged = merge_face_features(&flat, features);
+            return self.shape_with_flat(font, size_px, text, base, rtl, &merged);
+        }
+        let face_features = &face_features[..face_features.len().min(MAX_SHAPE_FEATURES)];
+        // An emoji variation selector added by `font-variant-emoji` shares its base's mask.
+        let mut prev_mask = 0u64;
+        let segments = feature_segments(text, |_, c| {
+            let mask = if matches!(c, '\u{fe0e}' | '\u{fe0f}') {
+                prev_mask
+            } else {
+                range_mask(c, face_features)
+            };
+            prev_mask = mask;
+            mask
+        });
+        let parts: Vec<ShapedRun> = segments
+            .into_iter()
+            .map(|(start, end, mask)| {
+                let active = active_features(face_features, mask);
+                let merged = merge_face_features(&active, features);
+                self.shape_with_flat(
+                    font,
+                    size_px,
+                    &text[start..end],
+                    base.saturating_add(start),
+                    rtl,
+                    &merged,
+                )
+            })
+            .collect();
+        join_runs(parts, rtl)
+    }
+
+    /// Shapes `text` with one face and the final flat feature list.
+    fn shape_with_flat(
         &self,
         font: FontId,
         size_px: f32,
@@ -2143,26 +2426,6 @@ impl FontContext {
         let Some(face) = self.face(font) else {
             return empty;
         };
-        // The features of the `@font-face` rule come first: those of the style win.
-        let base_id = self.variation_base(font).unwrap_or(font).0;
-        let own: Option<Vec<harfrust::Feature>> = (base_id >= WEB_FONT_ID_BASE)
-            .then(|| {
-                self.with_web(base_id, |f| {
-                    (!f.features.is_empty()).then(|| {
-                        // The style's features come last and win; the cap counts both, and
-                        // the earliest descriptor entries are dropped first (later ones win).
-                        let room = MAX_SHAPE_FEATURES.saturating_sub(features.len());
-                        let skip = f.features.len().saturating_sub(room);
-                        let all = f.features.iter().skip(skip).map(|&(tag, value)| {
-                            harfrust::Feature::new(harfrust::Tag::new(&tag), value, ..)
-                        });
-                        all.chain(features.iter().copied()).collect()
-                    })
-                })
-            })
-            .flatten()
-            .flatten();
-        let features = own.as_deref().unwrap_or(features);
         let size = self.adjusted_size(font, size_px);
         let scale = size / face.units_per_em;
         // Taken out of the cell (not borrowed), so a panic or an early return just frees it.
@@ -2333,6 +2596,27 @@ impl FontContext {
         }
         (!entries.is_empty()).then_some(ColorPalette { entries })
     }
+}
+
+/// The lowest and highest y (y-down, in px) of a glyph outline, or `None` when it has none.
+fn outline_y_bounds(commands: &[PathCmd]) -> Option<(f32, f32)> {
+    let mut min = f32::INFINITY;
+    let mut max = f32::NEG_INFINITY;
+    for command in commands {
+        let ys = match *command {
+            PathCmd::MoveTo(_, y) | PathCmd::LineTo(_, y) => [Some(y), None, None],
+            PathCmd::QuadTo(_, y1, _, y) => [Some(y1), Some(y), None],
+            PathCmd::CurveTo(_, y1, _, y2, _, y) => [Some(y1), Some(y2), Some(y)],
+            PathCmd::Close => [None; 3],
+        };
+        for y in ys.into_iter().flatten() {
+            if y.is_finite() {
+                min = min.min(y);
+                max = max.max(y);
+            }
+        }
+    }
+    (min <= max).then_some((min, max))
 }
 
 /// Whether `c` is a variation selector (U+FE00..U+FE0F, U+E0100..U+E01EF): these never decide
@@ -3950,6 +4234,193 @@ mod tests {
         assert_eq!(
             ctx.cap_height(SYNTHETIC_BOLD_MONO, size),
             ctx.cap_height(FontId(3), size)
+        );
+    }
+
+    #[test]
+    fn bundled_faces_without_ideographic_metrics_fall_back_to_ascent_and_descent() {
+        let ctx = FontContext::with_bundled_fonts();
+        for id in 0..4 {
+            let f = FontId(id);
+            let size = 20.0;
+            let m = ctx.metrics(f, size);
+            let ideo = ctx.ideographic_metrics(f, size);
+            assert!((ideo.over - m.ascent).abs() < 1e-4, "face {id}");
+            assert!((ideo.under - m.descent).abs() < 1e-4, "face {id}");
+            assert!((ideo.ink_over - m.ascent).abs() < 1e-4, "face {id}");
+            assert!((ideo.ink_under - m.descent).abs() < 1e-4, "face {id}");
+        }
+        // Synthetic bold does not change the metrics; hostile sizes give zeros.
+        assert_eq!(
+            ctx.ideographic_metrics(SYNTHETIC_BOLD_SERIF, 20.0),
+            ctx.ideographic_metrics(FontId(2), 20.0)
+        );
+        assert_eq!(
+            ctx.ideographic_metrics(FontId(0), f32::NAN),
+            IdeographicMetrics::ZERO
+        );
+        assert_eq!(
+            ctx.ideographic_metrics(FontId(0), -1.0),
+            IdeographicMetrics::ZERO
+        );
+        assert_eq!(
+            ctx.ideographic_metrics(FontId(u16::MAX), 20.0),
+            IdeographicMetrics::ZERO
+        );
+    }
+
+    fn table_checksum(data: &[u8]) -> u32 {
+        let mut sum = 0u32;
+        for chunk in data.chunks(4) {
+            let mut word = [0u8; 4];
+            word[..chunk.len()].copy_from_slice(chunk);
+            sum = sum.wrapping_add(u32::from_be_bytes(word));
+        }
+        sum
+    }
+
+    /// An sfnt with the table `tag` replaced by `data`, for tests of otherwise unused tables.
+    fn with_table(font: &[u8], tag: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let count = u16::from_be_bytes([font[4], font[5]]) as usize;
+        let mut tables: Vec<([u8; 4], Vec<u8>)> = Vec::new();
+        for i in 0..count {
+            let e = 12 + i * 16;
+            let t: [u8; 4] = font[e..e + 4].try_into().unwrap();
+            if &t == tag {
+                continue;
+            }
+            let off = u32::from_be_bytes(font[e + 8..e + 12].try_into().unwrap()) as usize;
+            let len = u32::from_be_bytes(font[e + 12..e + 16].try_into().unwrap()) as usize;
+            tables.push((t, font[off..off + len].to_vec()));
+        }
+        tables.push((*tag, data.to_vec()));
+        tables.sort_by_key(|(t, _)| *t);
+        let count = tables.len();
+        let mut out = font[..4].to_vec();
+        let mut pow = 1u16;
+        let mut selector = 0u16;
+        while pow * 2 <= count as u16 {
+            pow *= 2;
+            selector += 1;
+        }
+        out.extend_from_slice(&(count as u16).to_be_bytes());
+        out.extend_from_slice(&(pow * 16).to_be_bytes());
+        out.extend_from_slice(&selector.to_be_bytes());
+        out.extend_from_slice(&((count as u16) * 16 - pow * 16).to_be_bytes());
+        let mut offset = 12 + 16 * count;
+        let mut records = Vec::new();
+        let mut body = Vec::new();
+        for (t, d) in &tables {
+            records.push((*t, table_checksum(d), d.len()));
+            body.extend_from_slice(d);
+            while body.len() % 4 != 0 {
+                body.push(0);
+            }
+        }
+        for (t, sum, len) in records {
+            out.extend_from_slice(&t);
+            out.extend_from_slice(&sum.to_be_bytes());
+            out.extend_from_slice(&(offset as u32).to_be_bytes());
+            out.extend_from_slice(&(len as u32).to_be_bytes());
+            offset += len.div_ceil(4) * 4;
+        }
+        out.extend_from_slice(&body);
+        out
+    }
+
+    /// A BASE table with one `DFLT` script and the four ideographic baseline tags.
+    fn ideographic_base(icfb: i16, icft: i16, ideo: i16, idtp: i16) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(&[0, 1, 0, 0]); // version 1.0
+        b.extend_from_slice(&8u16.to_be_bytes()); // horizontal axis at 8
+        b.extend_from_slice(&0u16.to_be_bytes()); // no vertical axis
+        // Axis (at 8): tag list at +4, script list at +4+18 = +22.
+        b.extend_from_slice(&4u16.to_be_bytes());
+        b.extend_from_slice(&22u16.to_be_bytes());
+        // BaseTagList: sorted tags icfb, icft, ideo, idtp.
+        b.extend_from_slice(&4u16.to_be_bytes());
+        b.extend_from_slice(b"icfbicftideoidtp");
+        // BaseScriptList: one DFLT record pointing at BaseScript at +8.
+        b.extend_from_slice(&1u16.to_be_bytes());
+        b.extend_from_slice(b"DFLT");
+        b.extend_from_slice(&8u16.to_be_bytes());
+        // BaseScript: BaseValues at +6, no min/max or language systems.
+        b.extend_from_slice(&6u16.to_be_bytes());
+        b.extend_from_slice(&0u16.to_be_bytes());
+        b.extend_from_slice(&0u16.to_be_bytes());
+        // BaseValues: default baseline 0, four coordinates starting at +12.
+        b.extend_from_slice(&0u16.to_be_bytes());
+        b.extend_from_slice(&4u16.to_be_bytes());
+        for i in 0..4u16 {
+            b.extend_from_slice(&(12 + i * 4).to_be_bytes());
+        }
+        for value in [icfb, icft, ideo, idtp] {
+            b.extend_from_slice(&1u16.to_be_bytes());
+            b.extend_from_slice(&value.to_be_bytes());
+        }
+        b
+    }
+
+    fn web_face(family: &str) -> WebFaceDesc {
+        WebFaceDesc {
+            family: family.into(),
+            weight: (400, 400),
+            style: WebStyle::Normal,
+            auto_weight: false,
+            width: None,
+            slant: None,
+            features: Vec::new(),
+            variations: Vec::new(),
+            unicode_ranges: Vec::new(),
+            order: 0,
+            ascent_override: None,
+            descent_override: None,
+            line_gap_override: None,
+            size_adjust: 1.0,
+        }
+    }
+
+    fn ideographic_metrics_of(base: &[u8]) -> IdeographicMetrics {
+        let ctx = FontContext::with_bundled_fonts();
+        let sfnt = with_table(SANS, b"BASE", base);
+        let font = WebFont::parse(sfnt).expect("a font with BASE parses");
+        ctx.add_web_face(web_face("IdeoTest"), &font).unwrap();
+        let query = FontQuery {
+            family: Family::SansSerif,
+            weight: 400,
+            italic: false,
+        };
+        let id = ctx.select_named(&query, &["IdeoTest"]);
+        assert!(ctx.is_web(id));
+        ctx.ideographic_metrics(id, 100.0)
+    }
+
+    #[test]
+    fn base_ideographic_metrics_are_read_and_malformed_ones_fall_back() {
+        let m = ideographic_metrics_of(&ideographic_base(-200, 1700, -300, 1800));
+        // Design units of the 2048-upem DejaVu face scaled to 100px.
+        let scale = 100.0 / 2048.0;
+        assert!((m.ink_under - 200.0 * scale).abs() < 1e-3, "{m:?}");
+        assert!((m.ink_over - 1700.0 * scale).abs() < 1e-3, "{m:?}");
+        assert!((m.under - 300.0 * scale).abs() < 1e-3, "{m:?}");
+        assert!((m.over - 1800.0 * scale).abs() < 1e-3, "{m:?}");
+        // An out-of-range BASE offset falls back to the ascent/descent.
+        let bad = ideographic_metrics_of(&[0, 1, 0, 0, 0xff, 0xff, 0, 0]);
+        let ctx = FontContext::with_bundled_fonts();
+        let reference = ctx.metrics(FontId(0), 100.0);
+        assert!((bad.over - reference.ascent).abs() < 1e-3, "{bad:?}");
+        assert!((bad.under - reference.descent).abs() < 1e-3, "{bad:?}");
+        assert!((bad.ink_over - reference.ascent).abs() < 1e-3, "{bad:?}");
+        assert!((bad.ink_under - reference.descent).abs() < 1e-3, "{bad:?}");
+        // Truncated table data also falls back rather than panicking.
+        let truncated = ideographic_metrics_of(&ideographic_base(-200, 1700, -300, 1800)[..10]);
+        assert!(
+            (truncated.over - reference.ascent).abs() < 1e-3,
+            "{truncated:?}"
+        );
+        assert!(
+            (truncated.under - reference.descent).abs() < 1e-3,
+            "{truncated:?}"
         );
     }
 }

@@ -568,6 +568,8 @@ fn transpose(b: &BoxNode, mode: WritingMode, root: Option<RootBasis>) -> Option<
         },
         abs: Vec::new(),
         inline_relative: None,
+        whole: Default::default(),
+        mark: Default::default(),
         first_line: None,
     })
 }
@@ -592,6 +594,8 @@ fn clone_physical(b: &BoxNode, mark: bool) -> Option<BoxNode> {
         }
     };
     Some(BoxNode {
+        whole: Default::default(),
+        mark: Default::default(),
         kind: b.kind,
         node: b.node,
         order: b.order,
@@ -722,6 +726,7 @@ impl Mapper {
                     upright: upright_glyphs(&f.text, &f.glyphs, orientation),
                     center,
                     combined: None,
+                    combined_cell: (0.0, 0.0),
                 });
             }
         }
@@ -899,6 +904,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: available,
             height: Some(non_negative(cb.width)),
             rtl: false,
+            justify_items: lode_css::AlignItems::Stretch,
             trim_start: false,
             trim_end: false,
         };
@@ -957,6 +963,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             extra: None,
             abs: Vec::new(),
             inline_relative: None,
+            whole: Default::default(),
+            mark: Default::default(),
             first_line: None,
         };
         let mut laid = *self.layout_block(&synthetic, cb, y, incoming, Flow::Root);
@@ -1002,6 +1010,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: available,
             height: Some(non_negative(cbw)),
             rtl: false,
+            justify_items: lode_css::AlignItems::Stretch,
             trim_start: false,
             trim_end: false,
         };
@@ -1067,6 +1076,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             extra: None,
             abs: Vec::new(),
             inline_relative: None,
+            whole: Default::default(),
+            mark: Default::default(),
             first_line: None,
         };
         let logical_cb = ContainingBlock {
@@ -1074,6 +1085,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: cbw,
             height: cb_height,
             rtl: false,
+            justify_items: lode_css::AlignItems::Stretch,
             trim_start: false,
             trim_end: false,
         };
@@ -1136,6 +1148,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: available,
             height: Some(cb.width),
             rtl: b.style.direction == Direction::Rtl,
+            justify_items: lode_css::AlignItems::Stretch,
             trim_start: false,
             trim_end: false,
         };

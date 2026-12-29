@@ -11,7 +11,7 @@ use boa_engine::property::Attribute;
 use boa_engine::{Context, JsResult, JsString, JsValue, NativeFunction};
 use lode_dom::Namespace;
 
-use super::{Builder, illegal, node, observer, read, this_element, type_error};
+use super::{Builder, half, illegal, node, observer, read, this_element, type_error};
 
 /// How a content attribute reflects.
 #[derive(Clone, Copy)]
@@ -85,6 +85,16 @@ fn rows(name: &str) -> &'static [Row] {
             Row("link", "link", Str),
             Row("text", "text", Str),
             Row("vLink", "vlink", Str),
+        ],
+        "HTMLTemplateElement" => &[
+            Row(
+                "shadowRootMode",
+                "shadowrootmode",
+                Enum(&["open", "closed"], "", ""),
+            ),
+            Row("shadowRootDelegatesFocus", "shadowrootdelegatesfocus", Bool),
+            Row("shadowRootClonable", "shadowrootclonable", Bool),
+            Row("shadowRootSerializable", "shadowrootserializable", Bool),
         ],
         "HTMLBRElement" => &[Row("clear", "clear", Str)],
         "HTMLDirectoryElement" | "HTMLDListElement" | "HTMLMenuElement" => {
@@ -588,16 +598,15 @@ fn set(
 
 /// Adds the table's attributes of the interface `name`, whose elements are `tags`.
 pub(super) fn members(b: &mut Builder<'_>, name: &str, tags: &'static str) {
-    let realm = b.context().realm().clone();
     for row in rows(name) {
-        let getter = NativeFunction::from_copy_closure(move |this, _, _| get(this, tags, row))
-            .to_js_function(&realm);
+        let getter = NativeFunction::from_copy_closure(move |this, _, _| get(this, tags, row));
         let setter = NativeFunction::from_copy_closure(move |this, args, ctx| {
             let result = set(this, args, tags, row, ctx);
             observer::after_mutation(ctx)?;
             result
-        })
-        .to_js_function(&realm);
+        });
+        let getter = half(b.context(), getter, "get", row.0);
+        let setter = half(b.context(), setter, "set", row.0);
         b.accessor(
             JsString::from(row.0),
             Some(getter),

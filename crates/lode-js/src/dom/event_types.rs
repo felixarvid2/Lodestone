@@ -11,7 +11,7 @@
 //!
 //! The host creates trusted events with [`HostEvent`] ([`crate::JsContext::dispatch_event`]).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -84,6 +84,8 @@ pub(super) struct EvState {
     /// Made by `createEvent()` and not initialized: it cannot be dispatched yet.
     pub uninitialized: bool,
     pub trusted: bool,
+    /// A script's click that its activation behaviour is dispatching (`layers.js`).
+    pub activating: bool,
     /// `eventPhase`: 0 none, 1 capturing, 2 at target, 3 bubbling.
     pub phase: u8,
     pub time: f64,
@@ -116,6 +118,8 @@ pub(super) struct EvState {
     pub tangential_pressure: f64,
     pub tilt_x: i32,
     pub tilt_y: i32,
+    /// The altitude and the azimuth that script gave a pointer event, else from the tilt.
+    pub angles: (Option<f64>, Option<f64>),
     pub twist: u32,
     pub width: f64,
     pub delta_mode: u32,
@@ -155,6 +159,10 @@ pub(super) struct EventData {
     pub related: GcRefCell<Option<JsObject>>,
     /// `CustomEvent.detail`.
     pub detail: GcRefCell<JsValue>,
+    /// For an event of [`RECORDS`]: which one, and the values of its members.
+    #[unsafe_ignore_trace]
+    record: Cell<Option<usize>>,
+    values: GcRefCell<Vec<JsValue>>,
 }
 
 impl Finalize for EventData {}
@@ -167,7 +175,14 @@ impl EventData {
             current: GcRefCell::new(None),
             related: GcRefCell::new(None),
             detail: GcRefCell::new(JsValue::null()),
+            record: Cell::new(None),
+            values: GcRefCell::new(Vec::new()),
         }
+    }
+
+    fn keep(&self, record: usize, values: Vec<JsValue>) {
+        self.record.set(Some(record));
+        *self.values.borrow_mut() = values;
     }
 
     /// `preventDefault()`: sets the canceled flag if the event is cancelable and not in a passive
@@ -226,8 +241,8 @@ enum Member {
 }
 
 /// An event interface that only adds members to `Event`: the interface, the type of the trusted
-/// events the host makes with it (or `""`) and its dictionary, in WebIDL order. The members are
-/// own data properties of the event, for a trusted event as well (see [`host_event`]).
+/// events the host makes with it (or `""`) and its dictionary, in WebIDL order. The event keeps
+/// their values in that order ([`EventData::record`]) for the getters of the interface.
 type Record = (
     &'static str,
     &'static str,
@@ -273,19 +288,37 @@ const RECORDS: &[Record] = &[
         ],
     ),
     ("TrackEvent", "", &[("track", Member::Any)]),
+    ("SubmitEvent", "submit", &[("submitter", Member::Any)]),
 ];
+
+/// The getters of the interface `RECORDS[index]`.
+fn record_members(b: &mut ConstructorBuilder<'_>, index: usize) {
+    for (i, (name, _)) in RECORDS[index].2.iter().enumerate() {
+        let get = NativeFunction::from_copy_closure(move |this, _, _| {
+            with_event(this, |e| {
+                let values = e.values.borrow();
+                let value = values.get(i).filter(|_| e.record.get() == Some(index));
+                value.cloned().ok_or_else(illegal)
+            })?
+        });
+        let get = super::half(b.context(), get, "get", name);
+        let flags = Attribute::CONFIGURABLE | Attribute::ENUMERABLE;
+        b.accessor(JsString::from(*name), Some(get), None, flags);
+    }
+}
 
 /// `new PopStateEvent(type, init)` and the other interfaces of [`RECORDS`].
 fn construct_record(
-    (iface, _, members): &Record,
+    index: usize,
     new_target: &JsValue,
     args: &[JsValue],
     ctx: &mut Context,
 ) -> JsResult<JsValue> {
+    let (iface, _, members) = RECORDS[index];
     let event = construct(Kind::Event, iface, new_target, args, ctx)?;
-    let object = event.as_object().ok_or_else(illegal)?;
     let init = dict_arg(args, 1, iface)?;
-    for &(name, kind) in *members {
+    let mut values = Vec::with_capacity(members.len());
+    for &(name, kind) in members {
         let given = member(&init, name, ctx)?;
         let value = match (kind, given) {
             (Member::Any, v) => v.unwrap_or_else(JsValue::null),
@@ -296,8 +329,9 @@ fn construct_record(
             (Member::Bool, v) => v.is_some_and(|v| v.to_boolean()).into(),
             (Member::Number, v) => v.map_or(Ok(0), |v| v.to_u32(ctx))?.into(),
         };
-        object.create_data_property_or_throw(JsString::from(name), value, ctx)?;
+        values.push(value);
     }
+    with_event(&event, |e| e.keep(index, values))?;
     Ok(event)
 }
 
@@ -406,6 +440,14 @@ impl HostEvent {
             ..Self::default()
         }
     }
+}
+
+/// Makes the event object `event` one of the browser's.
+pub(super) fn trust(event: &JsValue) -> JsResult<()> {
+    let object = event.as_object().ok_or_else(illegal)?;
+    let data = object.downcast_ref::<EventData>().ok_or_else(illegal)?;
+    data.st.borrow_mut().trusted = true;
+    Ok(())
 }
 
 /// Builds the event object of a [`HostEvent`] (trusted).
@@ -553,29 +595,27 @@ pub(super) fn create_host_event(
     };
     let proto = proto.unwrap_or_else(|| protos.of(kind)).clone();
     let obj = JsObject::from_proto_and_data(proto, data);
-    if matches!(h.type_.as_str(), "pageshow" | "pagehide") {
-        obj.create_data_property_or_throw(boa_engine::js_string!("persisted"), false, ctx)?;
-    }
-    if h.type_ == "popstate" {
-        let state = super::navigation::current_state(ctx)?;
-        obj.create_data_property_or_throw(boa_engine::js_string!("state"), state, ctx)?;
-        obj.create_data_property_or_throw(
-            boa_engine::js_string!("hasUAVisualTransition"),
-            false,
-            ctx,
-        )?;
-    }
-    if let Some((old, new)) = &h.hash_urls {
-        obj.create_data_property_or_throw(
-            boa_engine::js_string!("oldURL"),
-            JsString::from(old.as_str()),
-            ctx,
-        )?;
-        obj.create_data_property_or_throw(
-            boa_engine::js_string!("newURL"),
-            JsString::from(new.as_str()),
-            ctx,
-        )?;
+    let ty = if h.type_ == "pagehide" {
+        "pageshow"
+    } else {
+        h.type_.as_str()
+    };
+    let record = RECORDS
+        .iter()
+        .position(|r| r.1 == ty && kind == Kind::Event);
+    if let Some(record) = record {
+        // In the order of the dictionary in `RECORDS`.
+        let values = match ty {
+            "pageshow" => vec![false.into()],
+            "popstate" => vec![false.into(), super::navigation::current_state(ctx)?],
+            "hashchange" => {
+                let (old, new) = h.hash_urls.clone().unwrap_or_default();
+                vec![JsString::from(new).into(), JsString::from(old).into()]
+            }
+            "storage" => super::storage::event_members(h.storage.as_deref(), ctx)?,
+            _ => vec![super::wrap_opt(shared, h.submitter)?],
+        };
+        with_event(&obj.clone().into(), |e| e.keep(record, values))?;
     }
     if let Some((points, delta)) = &h.contacts {
         super::touch::populate(shared, &obj, points, delta, ctx)?;
@@ -583,14 +623,47 @@ pub(super) fn create_host_event(
     if let Some(init) = &h.message {
         super::windows::message_members(shared, &obj, init, ctx)?;
     }
-    if let Some(news) = &h.storage {
-        super::storage::event_members(&obj, news, ctx)?;
-    }
-    if h.type_ == "submit" {
-        let value = super::wrap_opt(shared, h.submitter)?;
-        obj.create_data_property_or_throw(boa_engine::js_string!("submitter"), value, ctx)?;
-    }
     Ok(obj)
+}
+
+/// The altitude and the azimuth, in radians, of a pen tilted by this many degrees (Pointer Events
+/// §8.1).
+fn tilt_angles(x: i32, y: i32) -> (f64, f64) {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    let (x, y) = (f64::from(x).to_radians(), f64::from(y).to_radians());
+    let flat = |v: f64| (v.abs() - FRAC_PI_2).abs() < 1e-9;
+    let azimuth = match (x == 0.0, y == 0.0) {
+        (true, true) => 0.0,
+        (true, false) => {
+            if y > 0.0 {
+                FRAC_PI_2
+            } else {
+                1.5 * PI
+            }
+        }
+        (false, true) => {
+            if x > 0.0 {
+                0.0
+            } else {
+                PI
+            }
+        }
+        // Flat on the surface: the other angle does not say where it points.
+        _ if flat(x) || flat(y) => 0.0,
+        _ => y.tan().atan2(x.tan()).rem_euclid(2.0 * PI),
+    };
+    let altitude = if flat(x) || flat(y) {
+        0.0
+    } else {
+        (1.0 / (x.tan().powi(2) + y.tan().powi(2)).sqrt()).atan()
+    };
+    (altitude, azimuth)
+}
+
+/// The tilt in degrees of a pen at this altitude and azimuth (Pointer Events §8.1).
+fn angles_tilt(altitude: f64, azimuth: f64) -> (i32, i32) {
+    let tilt = |part: f64| part.atan2(altitude.tan()).to_degrees().round() as i32;
+    (tilt(azimuth.cos()), tilt(azimuth.sin()))
 }
 
 // ---- receivers ----
@@ -876,10 +949,26 @@ fn construct(
                         st.pointer_type = str_member(&d, "pointerType", ctx)?.unwrap_or_default();
                         st.pressure = finite_member(&d, "pressure", 0.0, ctx)?;
                         st.tangential_pressure = finite_member(&d, "tangentialPressure", 0.0, ctx)?;
-                        if let Some(v) = member(&d, "tiltX", ctx)? {
+                        for (name, azimuth) in [("altitudeAngle", false), ("azimuthAngle", true)] {
+                            if member(&d, name, ctx)?.is_some() {
+                                let angle = finite_member(&d, name, 0.0, ctx)?;
+                                *(if azimuth {
+                                    &mut st.angles.1
+                                } else {
+                                    &mut st.angles.0
+                                }) = Some(angle);
+                            }
+                        }
+                        let (x, y) = (member(&d, "tiltX", ctx)?, member(&d, "tiltY", ctx)?);
+                        if x.is_none() && y.is_none() && st.angles != (None, None) {
+                            let altitude = st.angles.0.unwrap_or(std::f64::consts::FRAC_PI_2);
+                            (st.tilt_x, st.tilt_y) =
+                                angles_tilt(altitude, st.angles.1.unwrap_or(0.0));
+                        }
+                        if let Some(v) = x {
                             st.tilt_x = v.to_i32(ctx)?;
                         }
-                        if let Some(v) = member(&d, "tiltY", ctx)? {
+                        if let Some(v) = y {
                             st.tilt_y = v.to_i32(ctx)?;
                         }
                         if let Some(v) = member(&d, "twist", ctx)? {
@@ -1134,8 +1223,8 @@ pub(super) fn create_event(
                 "The provided event type ('touchevent') is invalid.",
             ));
         }
-        "beforeunloadevent"
-        | "compositionevent"
+        "beforeunloadevent" => Kind::Event,
+        "compositionevent"
         | "devicemotionevent"
         | "deviceorientationevent"
         | "dragevent"
@@ -1151,7 +1240,6 @@ pub(super) fn create_event(
                 "messageevent" => "MessageEvent",
                 "storageevent" => "StorageEvent",
                 "touchevent" => "TouchEvent",
-                "beforeunloadevent" => "BeforeUnloadEvent",
                 "devicemotionevent" => "DeviceMotionEvent",
                 _ => "DeviceOrientationEvent",
             };
@@ -1185,7 +1273,12 @@ pub(super) fn create_event(
         uninitialized: true,
         ..EvState::default()
     };
-    let proto = shared.protos.events.of(kind).clone();
+    let protos = &shared.protos.events;
+    let proto = match name.as_str() {
+        "beforeunloadevent" => protos.records.get("beforeunload"),
+        _ => None,
+    };
+    let proto = proto.unwrap_or_else(|| protos.of(kind)).clone();
     Ok(JsObject::from_proto_and_data(proto, EventData::new(st)).into())
 }
 
@@ -1463,6 +1556,30 @@ fn pointer_event_members(b: &mut ConstructorBuilder<'_>) {
             |_, st| JsValue::from(st.tangential_pressure),
         )
     });
+    getter(b, "altitudeAngle", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Pointer,
+            |_, st| {
+                let given = st.angles.0;
+                given
+                    .unwrap_or_else(|| tilt_angles(st.tilt_x, st.tilt_y).0)
+                    .into()
+            },
+        )
+    });
+    getter(b, "azimuthAngle", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Pointer,
+            |_, st| {
+                let given = st.angles.1;
+                given
+                    .unwrap_or_else(|| tilt_angles(st.tilt_x, st.tilt_y).1)
+                    .into()
+            },
+        )
+    });
     getter(b, "tiltX", |this, _, _| {
         with_kind(
             this,
@@ -1710,7 +1827,7 @@ fn define(
     ctor: NativeFunction,
     length: usize,
     parent: Option<(&JsObject, &JsObject)>,
-    members: fn(&mut ConstructorBuilder<'_>),
+    members: impl FnOnce(&mut ConstructorBuilder<'_>),
 ) -> JsResult<(JsObject, JsObject)> {
     let mut b = ConstructorBuilder::new(ctx, ctor);
     b.name(name).length(length);
@@ -1833,17 +1950,19 @@ pub(super) fn install(ctx: &mut Context, dispatch: JsObject) -> JsResult<EventPr
         animation_event_members,
     )?;
     let mut records = HashMap::new();
-    for record in RECORDS {
+    for (index, record) in RECORDS.iter().enumerate() {
         let ctor = NativeFunction::from_copy_closure(move |nt, args, ctx| {
-            construct_record(record, nt, args, ctx)
+            construct_record(index, nt, args, ctx)
         });
         let parent = Some((&event_c, &event_p));
-        let (_, proto) = define(ctx, record.0, ctor, 1, parent, |_| {})?;
+        let (_, proto) = define(ctx, record.0, ctor, 1, parent, |b| {
+            record_members(b, index);
+        })?;
         if !record.1.is_empty() {
             records.insert(record.1, proto);
         }
     }
-    // `beforeunload` has an interface without a constructor; its `returnValue` is `Event`'s.
+    // `beforeunload` has an interface without a constructor.
     let illegal_ctor =
         NativeFunction::from_fn_ptr(|_, _, _| Err(type_error("Illegal constructor")));
     let (_, unload_p) = define(
@@ -1852,7 +1971,29 @@ pub(super) fn install(ctx: &mut Context, dispatch: JsObject) -> JsResult<EventPr
         illegal_ctor,
         0,
         Some((&event_c, &event_p)),
-        |_| {},
+        |b| {
+            // A trusted event with a text asks whether to stay: the host reads that as canceled.
+            super::accessor(
+                b,
+                "returnValue",
+                |this, _, _| {
+                    with_event(this, |e| match &*e.detail.borrow() {
+                        v if v.is_string() => v.clone(),
+                        _ => js_string!("").into(),
+                    })
+                },
+                |this, args, ctx| {
+                    let text = args.first().cloned().unwrap_or_default().to_string(ctx)?;
+                    with_event(this, |e| {
+                        *e.detail.borrow_mut() = text.into();
+                        if e.st.borrow().trusted {
+                            e.cancel();
+                        }
+                        JsValue::undefined()
+                    })
+                },
+            );
+        },
     )?;
     records.insert("beforeunload", unload_p);
     Ok(EventProtos {

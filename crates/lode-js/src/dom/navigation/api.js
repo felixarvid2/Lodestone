@@ -53,15 +53,10 @@
     function eventFor(op){
         const event=proto(new E("navigate",{__proto__:null,cancelable:op.can}),NavigateEvent.prototype);
         set(events,event,op);
-        expose(event,"navigationType",op.kind);
-        expose(event,"canIntercept",op.can);
-        expose(event,"hashChange",op.fragment);
-        expose(event,"signal",C.signal(op.controller));
-        expose(event,"info",op.info);
         const target=op.target&&get(slots,op.target);
-        expose(event,"destination",freeze({url:op.url,key:target?.key??"",id:target?.id??"",
-            index:target?.index??-1,sameDocument:op.same,getState:()=>copy(op.state)}));
-        return event;
+        return navigates(event,{__proto__:null,navigationType:op.kind,canIntercept:op.can,hashChange:op.fragment,
+            signal:C.signal(op.controller),info:op.info,destination:freeze({url:op.url,key:target?.key??"",id:target?.id??"",
+            index:target?.index??-1,sameDocument:op.same,getState:()=>copy(op.state)})});
     }
     function checkIntercept(op){
         if(!op.can)throw fail("SecurityError");
@@ -93,6 +88,7 @@
             op.scrolled=true;resetScroll(op.url);
         }
     }
+    const navigates=B.fields(NavigateEvent.prototype,["navigationType","canIntercept","hashChange","signal","info","destination"]);
     function reject(op,error){
         if(op.done)return;
         op.done=true;
@@ -225,11 +221,12 @@
     for(let i=0;i<names.length;i++){
         const k=names[i];
         let handler=null;
-        def(api,"on"+k,{__proto__:null,configurable:true,enumerable:true,get(){return handler},set(v){
+        def(Navigation.prototype,"on"+k,B.accessor("on"+k,o=>{check(o);return handler},(o,v)=>{
+            check(o);
             if(handler)remove(api,k,handler);
             handler=typeof v==="function"?v:null;
             if(handler)listen(api,k,handler);
-        }});
+        }));
     }
     sync("initial");
     const classes=[Navigation,NavigationHistoryEntry,NavigateEvent];

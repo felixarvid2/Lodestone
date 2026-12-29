@@ -43,6 +43,13 @@ pub enum Edit {
         state: Option<HistoryState>,
     },
     Restoration(bool),
+    /// `location` went to a fragment of this document. The host scrolls there and sends
+    /// `hashchange` after the script; `url` still has its fragment directive.
+    Fragment {
+        old: Url,
+        url: Url,
+        replace: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -102,9 +109,20 @@ pub struct Navigation {
     actions: usize,
     /// The window's `load` event has been dispatched.
     loaded: bool,
+    /// Going to a fragment is an [`Edit::Fragment`], not a [`Request::Load`].
+    fragments_now: bool,
     base: fn(&Document, &Url) -> Url,
     can_rewrite: fn(&Url, &Url) -> bool,
     schedule: Box<Schedule>,
+}
+
+/// Takes the fragment directive off `url` and returns it: what follows `:~:` in the fragment is
+/// for the browser (`#:~:text=…` names a text to show), and a document's URL never has it.
+pub fn take_fragment_directive(url: &mut Url) -> Option<String> {
+    let (fragment, directive) = url.fragment()?.split_once(":~:")?;
+    let (fragment, directive) = (fragment.to_owned(), directive.to_owned());
+    url.set_fragment((!fragment.is_empty()).then_some(&fragment));
+    Some(directive)
 }
 
 impl std::fmt::Debug for Navigation {
@@ -131,6 +149,7 @@ impl Navigation {
             edits: vec![],
             actions: 0,
             loaded: false,
+            fragments_now: false,
             base,
             can_rewrite,
             schedule: Box::new(schedule),
@@ -140,6 +159,17 @@ impl Navigation {
     /// entry of its own.
     pub fn set_loaded(&mut self) {
         self.loaded = true;
+    }
+    /// From now on `location` changes at once when it goes to a fragment of this document, as in
+    /// HTML ("navigate to a fragment"), and the host takes an [`Edit::Fragment`].
+    pub fn fragments_at_once(&mut self) {
+        self.fragments_now = true;
+    }
+    /// Whether the host has a fragment to go to.
+    pub fn has_fragment_edit(&self) -> bool {
+        self.edits
+            .iter()
+            .any(|e| matches!(e, Edit::Fragment { .. }))
     }
     /// Current document URL, including synchronous same-document edits.
     pub fn url(&self) -> &Url {
@@ -157,7 +187,8 @@ impl Navigation {
         self.shown.as_ref().unwrap_or(&self.url)
     }
 
-    fn move_to(&mut self, url: Url) {
+    fn move_to(&mut self, mut url: Url) {
+        take_fragment_directive(&mut url);
         if let Some(mut shown) = self.shown.take() {
             shown.set_fragment(url.fragment());
             let mut here = self.url.clone();
@@ -197,12 +228,37 @@ impl Navigation {
         (self.schedule)(&doc, &self.url, req);
         Ok(JsValue::undefined())
     }
+    /// Whether `url` differs from that of the document at most in the fragment.
+    fn same_document(&self, url: &Url) -> bool {
+        url[..url::Position::AfterQuery] == self.url[..url::Position::AfterQuery]
+    }
     /// Navigates the page as `location` does. A page that goes on before it has loaded, without
     /// the user having asked for it, replaces its history entry (HTML, "Location-object
     /// navigate"): Back would only lead to a page that leaves again.
     fn go(&mut self, s: &Shared, url: Url, replace: bool, ctx: &Context) -> JsResult<JsValue> {
         let replace = replace || !(self.loaded || super::permissions::activation(ctx).0);
+        if self.fragments_now
+            && self.same_document(&url)
+            && (url.fragment().is_some() || self.url.fragment().is_some())
+        {
+            return self.go_to_fragment(s, url, replace);
+        }
         self.request(s, Request::Load { url, replace })
+    }
+    fn go_to_fragment(&mut self, s: &Shared, url: Url, replace: bool) -> JsResult<JsValue> {
+        self.charge(s)?;
+        let old = self.url.clone();
+        let replace = replace || url == old || self.position.index + 1 >= MAX_HISTORY_ENTRIES;
+        if !replace {
+            self.position.index += 1;
+            self.position.length = self.position.index + 1;
+        }
+        if url != old {
+            self.position.state = None;
+        }
+        self.move_to(url.clone());
+        self.edits.push(Edit::Fragment { old, url, replace });
+        Ok(JsValue::undefined())
     }
     fn edit(
         &mut self,
@@ -226,7 +282,8 @@ impl Navigation {
             self.position.length = self.position.index + 1;
         }
         self.position.state = state.clone();
-        self.move_to(url.clone());
+        self.move_to(url);
+        let url = self.url.clone();
         self.edits.push(Edit::State {
             url,
             state,
@@ -289,9 +346,21 @@ fn text(shared: &Shared, v: &JsValue, ctx: &mut Context) -> JsResult<String> {
 
 fn resolve(shared: &Shared, n: &Navigation, input: &str) -> JsResult<Url> {
     let doc = shared.doc()?;
-    (n.base)(&doc, &n.url)
-        .join(input)
-        .map_err(|_| shared.exc("SyntaxError", "invalid URL"))
+    join(&doc, &(n.base)(&doc, &n.url), input)
+        .ok_or_else(|| shared.exc("SyntaxError", "invalid URL"))
+}
+
+/// A reference of the document `doc`: its query is in the encoding of that.
+fn join(doc: &lode_dom::Document, base: &Url, input: &str) -> Option<Url> {
+    let charset = doc.charset();
+    if input.is_ascii() || !super::encodes(charset) {
+        return base.join(input).ok();
+    }
+    Url::options()
+        .base_url(Some(base))
+        .encoding_override(Some(&|text: &str| super::encode_text(text, charset).into()))
+        .parse(input)
+        .ok()
 }
 
 fn check_url(shared: &Shared, url: &Url) -> JsResult<()> {
@@ -424,6 +493,21 @@ pub(super) fn follow(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
     if blank && !activated {
         return Ok(false.into());
     }
+    // A link of this document to a place in it: there at once, as with `location.hash`.
+    if let Some(id) = node
+        && matches!(name.as_str(), "" | "_self")
+        && url.fragment().is_some()
+        && !super::read(&shared, id, |d| {
+            d.element(id).is_some_and(|e| e.attr("download").is_some())
+        })?
+    {
+        let handle = nav(&shared)?;
+        let mut n = handle.borrow_mut();
+        if n.fragments_now && n.same_document(&url) {
+            n.go_to_fragment(&shared, url, false)?;
+            return Ok(true.into());
+        }
+    }
     nav(&shared)?.borrow_mut().request(
         &shared,
         Request::Follow(Follow {
@@ -471,13 +555,10 @@ fn location_members(b: &mut Builder<'_>) {
             let hash = text(&s, args.first().unwrap_or(&JsValue::undefined()), ctx)?;
             let mut n = n.borrow_mut();
             let mut url = n.url.clone();
-            url.set_fragment(if hash.is_empty() {
-                None
-            } else {
-                Some(hash.strip_prefix('#').unwrap_or(&hash))
-            });
+            url.set_fragment(Some(hash.strip_prefix('#').unwrap_or(&hash)));
             check_url(&s, &url)?;
-            if url == n.url {
+            // An empty fragment is the same as none here.
+            if url.fragment().unwrap_or("") == n.url.fragment().unwrap_or("") {
                 return Ok(JsValue::undefined());
             }
             n.go(&s, url, false, ctx)
@@ -687,8 +768,7 @@ pub(super) fn request_url(s: &Shared, input: &str) -> JsResult<Url> {
 }
 
 pub(super) fn font_url(s: &Shared, input: &str) -> Option<Url> {
-    let navigation = s.navigation.borrow();
-    resolve(s, &navigation.as_ref()?.borrow(), input).ok()
+    base_uri(s)?.join(input).ok()
 }
 
 pub(super) fn base_uri(s: &Shared) -> Option<Url> {

@@ -1182,7 +1182,14 @@ fn custom_element_reactions_of_a_cross_origin_definition_do_not_reach_the_page()
             });
         "#,
         );
-        check(mock, &["Error: SECRET-CE", "page ran"]);
+        let events = settle(&mut view(mock, None));
+        // The host sees where it was thrown too, but not in which file.
+        let [error, ran] = lines(&events)[..] else {
+            panic!("{events:?}")
+        };
+        let thrown = "Error: SECRET-CE\n    at connectedCallback (cross-origin script)\n";
+        assert!(error.starts_with(thrown) && !error.contains(CDN), "{error}");
+        assert_eq!(ran, "page ran");
     });
 }
 
@@ -1567,6 +1574,28 @@ fn an_inserted_inline_script_runs_inside_the_insertion() {
                 "listener ends",
                 "end",
                 "microtask",
+            ],
+        );
+    });
+}
+
+/// The scripts to fetch keep their order around the inline ones, which run at once.
+#[test]
+fn inserted_scripts_to_fetch_stay_in_order_around_inline_ones() {
+    big_stack(|| {
+        let page = format!(
+            r#"{TOOLS}
+          const at=n=>{{const s=document.createElement("script");s.async=false;s.src="data:text/javascript,console.log("+n+")";return s}};
+          window.at=at;window.mk=mk;window.h=h;
+          h.append(at(1));h.append(mk('L("a")',{{type:"text/plain"}}));h.append(at(2));
+          h.append(mk('h.append(at(3));h.append(mk("console.log(`in`)"));h.append(at(4));console.log("out")'));
+          const f=document.createDocumentFragment();f.append(at(5),mk('h.append(at(6))'),at(7));h.append(f);
+          h.append(mk('console.log("last")'));L("end");</script>"#
+        );
+        check(
+            setup(&page, ""),
+            &[
+                "in", "out", "last", "end", "1", "2", "3", "4", "5", "7", "6",
             ],
         );
     });

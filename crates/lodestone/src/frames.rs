@@ -15,6 +15,7 @@
 //!   parent's (the `<meta>` ones are added).
 //! - no `src`, an empty or unparsable `src`, or `about:blank`: an empty document.
 //! - `data:` URLs, decoded by `lode_net::data_url` (`text/html`, or `text/plain` as `<pre>`).
+//!   The document keeps its source fragment for Location and selector matching.
 //! - `file:` URLs (only from a `file:` page, and only when [`crate::EngineConfig`] allows files).
 //! - `http(s)` through the view's fetcher (redirects followed, the embedder's [`ResourcePolicy`]
 //!   asked for every hop with [`lode_net::Destination::Frame`]).
@@ -32,18 +33,18 @@
 //! `Frame`: schemes, bad ports, `file:` gating, mixed content); every `src` then through the
 //! page's CSP `frame-src` (fallback `child-src`, then `default-src`, evaluated by the page's
 //! wrapped resource policy together with the embedder's policy; `blob:` matches only an
-//! explicit `blob:` scheme source). A blocked, failed (no fetcher, network error, a non-2xx status, a type
-//! that is not HTML or plain text, too large) or forbidden (`X-Frame-Options: DENY`, or
+//! explicit `blob:` scheme source). A blocked, failed (no fetcher, network error, an error status without a
+//! body, a type that is not HTML or plain text, too large) or forbidden (`X-Frame-Options: DENY`, or
 //! `SAMEORIGIN` from another origin) load leaves the frame empty: nothing is painted
 //! inside its border (the page shows through, unlike `about:blank`, whose document has a white
-//! canvas) and it has no frame hits; no error page is invented. The outcome is remembered per
+//! canvas) and it has no frame hits; no error page is invented (that of the server is shown). The outcome is remembered per
 //! iframe and source, so a rebuild of the display list never fetches again.
 //!
 //! Blocked frames are reported: a frame the URL policy, the CSP, the embedder's policy (on the
 //! first URL or a redirect hop), `X-Frame-Options`, the recursion guard or a cap kept from
 //! loading queues `ViewEvent::ResourceBlocked` with [`Destination::Frame`] and the requested
 //! URL, once per URL and page (`srcdoc` and `about:blank` frames have no URL to report). A
-//! network error, a non-2xx status or a wrong type raises no `ResourceBlocked`. An HTTP(S) load
+//! network error, an error status or a wrong type raises no `ResourceBlocked`. An HTTP(S) load
 //! (the `src`, or a link or form that navigates the frame) still completes the element's `load`
 //! when blocked or failed.
 //!
@@ -794,7 +795,7 @@ enum Outcome {
     /// It is for a process of its own to ask for.
     Remote(Box<remote::Start>),
     Doc(Box<Loaded>),
-    /// A network error, a non-2xx status, a type that is not a document, too large.
+    /// A network error, an error status without a body, a type that is not a document, too large.
     Failed,
     /// The URL policy, the CSP, the embedder's policy or `X-Frame-Options` refused it.
     Blocked,
@@ -908,6 +909,9 @@ pub(crate) struct FrameDoc {
     /// The scroll offset of each scrolled container, in the frame's document px (never zero,
     /// never past its maximum), kept across relayouts and dropped with the document.
     offsets: NodeMap<(f32, f32)>,
+    /// Physical direction bits of the most recent relative scroll per container (and the
+    /// frame viewport's under the root element), for `scroll-state(scrolled)`.
+    scroll_dirs: NodeMap<u8>,
     list: lode_paint::DisplayList,
     hits: lode_paint::HitMap,
     frames: FrameSet,
@@ -929,9 +933,8 @@ pub(crate) struct FrameDoc {
     /// An author sheet has a rule that mentions `:hover` or `:active`: only then is the
     /// pointer's position stored in the document (and restyles the frame).
     pointer_rules: bool,
-    /// An author sheet has a rule that mentions `:target` or `:target-within`: only then is the
-    /// document's target stored (and a fragment change restyles the frame).
-    target_rules: bool,
+    /// Either script can query the target or a sheet uses target state.
+    tracks_target: bool,
     /// `:hover`, `:active` or focus changed, or an image or a font arrived: the next refresh
     /// styles and lays out the whole document again.
     restyle: bool,
@@ -959,6 +962,8 @@ pub(crate) struct FrameDoc {
     hover_option: Option<NodeId>,
     hover_option_marked: Option<NodeId>,
     reveal_field: bool,
+    /// The preferred x of consecutive ArrowUp / ArrowDown moves in a `textarea` (see `forms`).
+    vertical_goal: Option<crate::forms::VerticalGoal>,
     /// The frame's share of the page's find (see the `find` module): its matches and the
     /// active one.
     find: Option<crate::find::LocalFind>,
@@ -1247,6 +1252,18 @@ impl FrameSet {
         }
     }
 
+    /// Sets (or clears) the preferred x of consecutive vertical caret moves in a frame
+    /// textarea.
+    pub(crate) fn set_vertical_goal(
+        &mut self,
+        path: &[NodeId],
+        goal: Option<crate::forms::VerticalGoal>,
+    ) {
+        if let Some(frame) = self.frame_mut(path) {
+            frame.vertical_goal = goal;
+        }
+    }
+
     /// Makes `sel` the selection of the frame at `path` and clears the selection of every
     /// other document (a collapsed selection counts as none). Returns whether a frame changed.
     pub(crate) fn set_selection(&mut self, path: &[NodeId], sel: Option<Selection>) -> bool {
@@ -1476,6 +1493,48 @@ impl FrameSet {
         frame.frames.point_in_frame(rest, node_local)
     }
 
+    /// The content box of the text control `node` of the frame at `path`, in that frame's
+    /// viewport coordinates.
+    pub(crate) fn field_content_rect(&self, path: &[NodeId], node: NodeId) -> Option<Rect> {
+        self.frame_at(path)?.field_content_rect_vp(node)
+    }
+
+    /// The char offsets of the viewport point `(x, y)` of the frame at `path`, clamped to the
+    /// content box of its text control `node`.
+    pub(crate) fn field_point_clamped(
+        &self,
+        path: &[NodeId],
+        node: NodeId,
+        point: (f32, f32),
+    ) -> Option<(usize, usize)> {
+        self.frame_at(path)?.field_point_clamped(node, point)
+    }
+
+    /// Scrolls the text control `node` of the frame at `path` by `(dx, dy)`, clamped.
+    pub(crate) fn scroll_field_by(
+        &mut self,
+        path: &[NodeId],
+        node: NodeId,
+        dx: f32,
+        dy: f32,
+    ) -> bool {
+        self.frame_mut(path)
+            .is_some_and(|f| f.scroll_field_by(node, dx, dy))
+    }
+
+    /// Sets the caret of the text control `node` of the frame at `path` (see
+    /// [`FrameDoc::set_field_caret`]).
+    pub(crate) fn set_field_caret(
+        &mut self,
+        path: &[NodeId],
+        node: NodeId,
+        caret: usize,
+        reveal: bool,
+    ) -> bool {
+        self.frame_mut(path)
+            .is_some_and(|f| f.set_field_caret(node, caret, reveal))
+    }
+
     /// The selected text of the innermost frame under `local` when the point is on it.
     pub(crate) fn selection_text_under(&self, node: NodeId, local: (f32, f32)) -> Option<String> {
         if !self.inside(node, local) {
@@ -1558,6 +1617,10 @@ impl FrameSet {
             crate::windows::WindowTree::keep_frames(tree, window, |n| {
                 doc.contains(n) && connected(doc, n)
             });
+            let name = |n| doc.element(n).and_then(|el| el.attr("name")).unwrap_or("");
+            let named = iframes(doc).filter(|&n| !in_shadow_tree(doc, n));
+            let named = named.map(|n| (n, name(n).into())).collect();
+            crate::windows::WindowTree::note_frames(tree, window, named);
         }
         // The size of the content box and its offset in the border box (`None` without a box).
         type Wanted = (NodeId, Size, Option<(f32, f32)>, bool);
@@ -1632,7 +1695,7 @@ impl FrameSet {
                 }
                 if slot.loaded.is_none() {
                     if let Source::Url(url) = source_of(el, owner, cx.env.max_document_bytes) {
-                        cx.blocked.push(url);
+                        cx.blocked.push(without_fragment(&url));
                     }
                     slot.loaded = Some((Source::Blank, 0));
                     changed = true;
@@ -1779,7 +1842,7 @@ impl FrameSet {
                         if matches!(o, Outcome::Blocked)
                             && let Source::Url(url) = &desired
                         {
-                            cx.blocked.push(url.clone());
+                            cx.blocked.push(without_fragment(url));
                         }
                         // Complete an HTTP(S) load, of the `src` or of a link or form, without
                         // exposing an error reason, document or window. Local sources keep
@@ -2826,6 +2889,12 @@ impl FrameSet {
                 } else {
                     frame.scroll_x = to;
                 }
+                let before_scroll = if hit.vertical {
+                    (frame.scroll_x, before)
+                } else {
+                    (before, frame.scroll_y)
+                };
+                frame.note_viewport_scroll(before_scroll, (frame.scroll_x, frame.scroll_y));
             }
             Some(owner) => {
                 let Some(c) = frame.scrollers.get(&owner).copied() else {
@@ -2840,7 +2909,7 @@ impl FrameSet {
                 if to == before {
                     return false;
                 }
-                frame.set_offset(owner, to);
+                frame.set_offset_relative(owner, to);
             }
         }
         frame.stale = true;
@@ -2976,7 +3045,8 @@ impl FrameSet {
                     let before = d.offset(n);
                     let x = if x.is_finite() { x } else { before.0 };
                     let y = if y.is_finite() { y } else { before.1 };
-                    d.set_offset(n, (x, y)).is_some_and(|now| now != before)
+                    d.set_offset_relative(n, (x, y))
+                        .is_some_and(|now| now != before)
                 }
                 Some((&n, _)) => d.frames.scroll_layer_to(n, x, y),
                 None => d.frames.scroll_inner_to(alias, x, y),
@@ -3008,7 +3078,9 @@ impl FrameSet {
         if to == (frame.scroll_x, frame.scroll_y) {
             return false;
         }
+        let before = (frame.scroll_x, frame.scroll_y);
         (frame.scroll_x, frame.scroll_y) = to;
+        frame.note_viewport_scroll(before, to);
         frame.stale = true;
         frame.rebuild_paint();
         true
@@ -3044,8 +3116,12 @@ fn source_of(el: &lode_dom::ElementData, owner: &Owner<'_>, limit: u64) -> Sourc
     }
     let src = el.attr("src").unwrap_or_default();
     let src = src.trim_matches(|c: char| c.is_ascii_whitespace());
-    lode_net::join_url(owner.base, src)
-        .map_or(Source::Blank, |url| Source::Url(without_fragment(&url)))
+    lode_net::join_url(owner.base, src).map_or(Source::Blank, |mut url| {
+        if url.scheme() != "data" {
+            url.set_fragment(None);
+        }
+        Source::Url(url)
+    })
 }
 
 /// A hash of the raw `src` and `srcdoc` attributes of the iframe `el` (see `Slot::attrs_hash`).
@@ -3057,11 +3133,21 @@ fn attrs_hash(el: &lode_dom::ElementData) -> u64 {
     h.finish()
 }
 
-/// The `<iframe>` elements in `doc`'s tree (its shadow trees too) that are not in `boxes`, in
-/// tree order. Those in the contents of a `<template>` belong to no page.
+/// The [`iframes`] of `doc` that are not in `boxes`.
 fn unrendered<'a>(doc: &'a Document, boxes: &'a NodeSet) -> impl Iterator<Item = NodeId> + 'a {
+    iframes(doc).filter(|n| !boxes.contains(n))
+}
+
+fn in_shadow_tree(doc: &Document, node: NodeId) -> bool {
+    doc.ancestors(node)
+        .any(|a| matches!(doc.data(a), lode_dom::NodeData::ShadowRoot(..)))
+}
+
+/// The `<iframe>` elements in `doc`'s tree (its shadow trees too) in tree order. Those in the
+/// contents of a `<template>` belong to no page.
+fn iframes(doc: &Document) -> impl Iterator<Item = NodeId> + '_ {
     doc.elements_by_tag_name(doc.root(), "iframe")
-        .filter(|n| doc.is_html_element(*n) && !boxes.contains(n))
+        .filter(|n| doc.is_html_element(*n))
         .filter(|&n| {
             !doc.ancestors(n)
                 .any(|a| matches!(doc.data(a), lode_dom::NodeData::TemplateContents))
@@ -3166,6 +3252,16 @@ fn load(
         Source::Url(url) => {
             let referrer = nav.map(|n| n.referrer.as_ref());
             let form = nav.and_then(|n| n.form.as_ref());
+            // Keep the request, policy checks and decoder fragment-free.
+            // Only a successfully loaded data document gets its fragment back.
+            if url.scheme() == "data" && url.fragment().is_some() {
+                let mut step =
+                    load_url(el, &without_fragment(url), referrer, form, owner, path, cx);
+                if let Step::Done(Outcome::Doc(doc)) = &mut step {
+                    doc.url.set_fragment(url.fragment());
+                }
+                return step;
+            }
             load_url(el, url, referrer, form, owner, path, cx)
         }
     }
@@ -3582,9 +3678,6 @@ fn run_fetch(
             Outcome::Failed
         };
     };
-    if !(200..300).contains(&response.response.status) {
-        return Outcome::Failed;
-    }
     // `X-Frame-Options`: DENY forbids framing, SAMEORIGIN allows the same origin only.
     // A header `frame-ancestors` supersedes it (CSP 3 §6.4.2), so it is read first.
     let final_url = response.url.clone();
@@ -3635,6 +3728,10 @@ fn run_fetch(
     let Ok(body) = response.read_body() else {
         return Outcome::Failed;
     };
+    // What a server says of an error is a document as any other; without that there is none.
+    if body.is_empty() && !(200..300).contains(&response.response.status) {
+        return Outcome::Failed;
+    }
     let kind = sniff_document(response.content_type(), response.nosniff(), &body);
     let hint = response
         .content_type()
@@ -3684,6 +3781,16 @@ impl FrameDoc {
         &self.document
     }
 
+    /// The document's layout (unscrolled), for form caret movement.
+    pub(crate) fn form_layout(&self) -> &LayoutTree {
+        &self.layout
+    }
+
+    /// The preferred x of consecutive ArrowUp / ArrowDown moves in a frame textarea.
+    pub(crate) fn vertical_goal(&self) -> Option<crate::forms::VerticalGoal> {
+        self.vertical_goal
+    }
+
     /// The plan for submitting `form` with `submitter` from this document: its base URL,
     /// Referrer Policy and URL (the URL policy checks use, `about:srcdoc` stands for the
     /// owner's).
@@ -3694,6 +3801,7 @@ impl FrameDoc {
         edited: Option<Vec<(String, String)>>,
         files: crate::submit::Files,
     ) -> crate::submit::Plan {
+        let direction = crate::submit::control_direction(&self.document, &self.styles);
         crate::submit::plan(
             &self.document,
             &self.url,
@@ -3703,6 +3811,7 @@ impl FrameDoc {
             submitter,
             edited,
             files,
+            &direction,
             self.referrer_policy,
         )
     }
@@ -3840,7 +3949,7 @@ impl FrameDoc {
                 if crate::scroll::moves(oy, c.max_y(), rest) {
                     let to = c.clamp((ox, oy + rest));
                     if to != (ox, oy) {
-                        self.set_offset(n, to);
+                        self.set_offset_relative(n, to);
                         rest = 0.0;
                         changed = true;
                     }
@@ -3861,6 +3970,7 @@ impl FrameDoc {
                 self.scroll_y = to;
                 rest = 0.0;
                 changed = true;
+                self.note_viewport_scroll(before_scroll, (self.scroll_x, self.scroll_y));
             }
         }
         if self.snap_after_scroll(&before, before_scroll) {
@@ -3899,7 +4009,7 @@ impl FrameDoc {
                 if crate::scroll::moves(ox, c.max_x(), rest) {
                     let to = c.clamp((ox + rest, oy));
                     if to != (ox, oy) {
-                        self.set_offset(n, to);
+                        self.set_offset_relative(n, to);
                         rest = 0.0;
                         changed = true;
                     }
@@ -3919,6 +4029,7 @@ impl FrameDoc {
                 self.scroll_x = to;
                 rest = 0.0;
                 changed = true;
+                self.note_viewport_scroll(before_scroll, (self.scroll_x, self.scroll_y));
             }
         }
         if self.snap_after_scroll(&before, before_scroll) {
@@ -4009,6 +4120,35 @@ impl FrameDoc {
             self.offsets.insert(n, to);
         }
         Some(to)
+    }
+
+    /// [`FrameDoc::set_offset`] for a relative scroll: records its physical direction for
+    /// `scroll-state(scrolled)` and asks for a restyle when a sheet queries scroll state.
+    fn set_offset_relative(&mut self, n: NodeId, to: (f32, f32)) -> Option<(f32, f32)> {
+        let before = self.offset(n);
+        let now = self.set_offset(n, to)?;
+        if now != before {
+            crate::scroll::note_relative_scroll(&mut self.scroll_dirs, Some(n), before, now);
+            self.scroll_state_maybe_changed();
+        }
+        Some(now)
+    }
+
+    /// Records a relative scroll of the frame's viewport (`before` -> `after`).
+    fn note_viewport_scroll(&mut self, before: (f32, f32), after: (f32, f32)) {
+        if before == after {
+            return;
+        }
+        let root = self.document.document_element();
+        crate::scroll::note_relative_scroll(&mut self.scroll_dirs, root, before, after);
+        self.scroll_state_maybe_changed();
+    }
+
+    /// Restyles the frame's document at its next refresh when a sheet queries scroll state.
+    fn scroll_state_maybe_changed(&mut self) {
+        if self.author.iter().any(|s| s.has_scroll_state_queries()) {
+            self.dirty.restyle_all();
+        }
     }
 
     /// The colour under the document in an iframe whose used colour scheme is dark or not. A
@@ -4183,6 +4323,70 @@ impl FrameDoc {
                 y + self.scroll_y,
             )
         })
+    }
+
+    /// The content box of the text control `node` in this frame's viewport coordinates (the
+    /// scroll offsets of the field's own and ancestor containers applied, the frame's own
+    /// scroll subtracted).
+    pub(crate) fn field_content_rect_vp(&self, node: NodeId) -> Option<Rect> {
+        self.with_paint_tree(|tree| crate::forms::field_content_rect(tree, node))
+            .map(|r| Rect {
+                x: r.x - self.scroll_x,
+                y: r.y - self.scroll_y,
+                ..r
+            })
+    }
+
+    /// The char offsets of the point `(x, y)` (this frame's viewport coordinates) clamped to
+    /// the content box of the text control `node`.
+    pub(crate) fn field_point_clamped(
+        &self,
+        node: NodeId,
+        (x, y): (f32, f32),
+    ) -> Option<(usize, usize)> {
+        self.with_paint_tree(|tree| {
+            let content = crate::forms::field_content_rect(tree, node)?;
+            let (px, py) =
+                crate::forms::clamp_to_rect((x + self.scroll_x, y + self.scroll_y), content);
+            crate::forms::field_point(&self.document, tree, node, px, py)
+        })
+    }
+
+    /// Scrolls the text control `node` (its own scroll container) by `(dx, dy)`, clamped.
+    /// Returns whether the offset changed; marks the frame stale.
+    pub(crate) fn scroll_field_by(&mut self, node: NodeId, dx: f32, dy: f32) -> bool {
+        if !(dx.is_finite() && dy.is_finite()) {
+            return false;
+        }
+        let Some(c) = self.scrollers.get(&node).copied() else {
+            return false;
+        };
+        let before = self.offset(node);
+        let to = c.clamp((before.0 + dx, before.1 + dy));
+        if to == before {
+            return false;
+        }
+        self.set_offset(node, to);
+        self.stale = true;
+        true
+    }
+
+    /// Moves the caret of the text control `node` to `caret`, clearing the preferred column;
+    /// stores whether the next paint must reveal it. Returns whether the caret changed.
+    pub(crate) fn set_field_caret(&mut self, node: NodeId, caret: usize, reveal: bool) -> bool {
+        if self.document.focus() != Some(node) {
+            return false;
+        }
+        let changed = self.document.control_caret(node) != caret;
+        if changed {
+            self.document.set_control_caret(node, caret);
+            self.vertical_goal = None;
+        }
+        if changed || self.reveal_field != reveal {
+            self.reveal_field = reveal;
+            self.stale = true;
+        }
+        changed
     }
 
     /// Calls `f` with this frame's layout as painted (its scroll containers and sticky boxes
@@ -4507,6 +4711,7 @@ impl FrameDoc {
             }
             None => crate::net::parse_source(&loaded.html, loaded.xml, &loaded.url).document,
         };
+        document.set_charset(loaded.encoding.name());
         details::ensure_exclusivity(&mut document);
         // `about:blank`, `about:srcdoc` and `blob:` documents keep the policies of their parent.
         let header_csp = if inherits_policy {
@@ -4667,10 +4872,9 @@ impl FrameDoc {
         let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
         let mut transitions = lode_css::Transitions::new();
-        // The frame document's `:target` is set before its first styles are computed, and only
-        // when a sheet styles `:target` or `:target-within`.
-        let target_rules = author.iter().any(|s| s.uses_target_state());
-        if target_rules {
+        // Script can query :target even without any author styles.
+        let tracks_target = script.is_some() || author.iter().any(|s| s.uses_target_state());
+        if tracks_target {
             let target = loaded
                 .url
                 .fragment()
@@ -4782,6 +4986,7 @@ impl FrameDoc {
             snaps: Default::default(),
             scroll_order: Vec::new(),
             offsets: Default::default(),
+            scroll_dirs: Default::default(),
             list: lode_paint::DisplayList {
                 background: lode_css::Color::TRANSPARENT,
                 items: Vec::new(),
@@ -4796,7 +5001,7 @@ impl FrameDoc {
             layered: Default::default(),
             as_layer: false,
             pointer_rules,
-            target_rules,
+            tracks_target,
             restyle: false,
             dirty: crate::dirty::DirtySet::default(),
             show_scrollbars: env.show_scrollbars,
@@ -4808,6 +5013,7 @@ impl FrameDoc {
             hover_option: None,
             hover_option_marked: None,
             reveal_field: false,
+            vertical_goal: None,
             find: None,
             find_marked: false,
             laid_out: true,
@@ -4831,7 +5037,7 @@ impl FrameDoc {
         self.images.set_referrer_policy(policy);
         self.fonts.set_referrer_policy(policy);
         self.parsing = self.script.as_ref().is_some_and(|s| s.parsing());
-        if !self.parsing && self.target_rules {
+        if !self.parsing && self.tracks_target {
             let fragment = self.url.fragment().map(str::to_owned);
             self.update_target(fragment.as_deref());
         }
@@ -4863,10 +5069,10 @@ impl FrameDoc {
     }
 
     /// Updates the document's `:target` element to the one `fragment` names (`None` for no
-    /// fragment, an empty one or one that names nothing) when an author sheet uses `:target` or
-    /// `:target-within`. Returns whether the target changed (the frame must then be restyled).
+    /// fragment, an empty one or one that names nothing) for script and style queries.
+    /// Returns whether the target changed (the frame must then be restyled).
     fn update_target(&mut self, fragment: Option<&str>) -> bool {
-        if !self.target_rules {
+        if !self.tracks_target {
             return false;
         }
         let wanted = fragment
@@ -4916,6 +5122,9 @@ impl FrameDoc {
             }
             None => false,
         });
+        let root = self.document.document_element();
+        self.scroll_dirs
+            .retain(|n, _| Some(*n) == root || scrollers.contains_key(n));
         self.snaps = crate::scroll::build_snaps(
             &self.styles,
             &self.document,
@@ -4930,6 +5139,7 @@ impl FrameDoc {
                 scroll_y: self.scroll_y,
                 offsets: Some(&self.offsets),
                 snaps: Some(&self.snaps),
+                dirs: Some(&self.scroll_dirs),
             };
             let current = crate::container_sizes(&self.document, &self.styles, &self.layout, view);
             if self
@@ -4966,7 +5176,7 @@ impl FrameDoc {
     }
 
     fn max_scroll(&self) -> f32 {
-        (self.layout.document_height - self.size.height).max(0.0)
+        lode_layout::scroll_range(self.layout.document_height, self.size.height)
     }
 
     /// See [`lode_layout::viewport_user_scrolls`] and [`scrolls`].
@@ -4978,7 +5188,7 @@ impl FrameDoc {
     }
 
     fn max_scroll_x(&self) -> f32 {
-        (self.layout.document_width - self.size.width).max(0.0)
+        lode_layout::scroll_range(self.layout.document_width, self.size.width)
     }
 
     /// Whether this document or one of its frames has running transitions or queued
@@ -5264,6 +5474,7 @@ impl FrameDoc {
                     scroll_y: self.scroll_y,
                     offsets: Some(&self.offsets),
                     snaps: Some(&self.snaps),
+                    dirs: Some(&self.scroll_dirs),
                 },
                 (&mut self.styles, &mut self.layout, o),
                 |styles| {
@@ -5337,14 +5548,23 @@ impl FrameDoc {
                 self.stale |= !shown.is_empty() || redraw;
                 return;
             }
-            if lode_layout::repaint_styles(
+            if let Some(boxes) = lode_layout::repaint_styles(
                 &mut self.layout,
                 &self.document,
                 &self.styles,
                 &o.painted,
-            )
-            .is_some()
-            {
+            ) {
+                if !crate::scroll::refresh_moved(
+                    &self.layout,
+                    &boxes,
+                    &mut self.scrollers,
+                    &mut self.offsets,
+                    (&self.snaps, &self.author, false),
+                ) {
+                    self.refresh_scroll();
+                }
+                self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
+                self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll());
                 self.stale = true;
                 return;
             }
@@ -5371,6 +5591,7 @@ impl FrameDoc {
                     scroll_y: self.scroll_y,
                     offsets: Some(&self.offsets),
                     snaps: Some(&self.snaps),
+                    dirs: Some(&self.scroll_dirs),
                 },
             ) {
                 self.restyle_all(cx);
@@ -5461,7 +5682,8 @@ impl FrameDoc {
         self.author = collected.sheets;
         self.blocked_sheets.extend(collected.newly_blocked);
         self.pointer_rules = self.author.iter().any(|s| s.uses_pointer_state());
-        self.target_rules = self.author.iter().any(|s| s.uses_target_state());
+        self.tracks_target =
+            self.script.is_some() || self.author.iter().any(|s| s.uses_target_state());
         self.layout_cache = lode_layout::LayoutCache::new();
     }
 
@@ -5496,9 +5718,15 @@ impl FrameDoc {
         Some(ready)
     }
 
+    /// Whether nothing holds up the `load` event any more, which is still to come. The frames in the
+    /// document do until each has had its own, and its element the event for that.
     fn load_ready(&self) -> bool {
+        let load = crate::script::Pending::Load;
         (self.unscripted_load || self.script.as_ref().is_some_and(|s| s.load_due()))
             && !self.restyle
+            && self.frames.pending_count(load) == 0
+            && self.frames.pending_scripts(load) == 0
+            && self.window.as_ref().is_none_or(|w| !w.awaits_iframe_load())
             && self.dirty.is_clean()
             && self.images.pending_load() == 0
             && self.fonts.pending() == 0
@@ -6009,7 +6237,7 @@ impl FrameDoc {
                 && (el.name == "a" || (el.name == "area" && doc.is_html_element(n)))
                 && let Some(href) = el.attr("href")
             {
-                return lode_net::join_url(&self.base, href.trim())
+                return crate::charset::join(&self.base, href.trim(), doc)
                     .filter(|u| matches!(u.scheme(), "http" | "https" | "file" | "blob"))
                     .map(|u| (n, u));
             }
@@ -6132,6 +6360,7 @@ impl FrameDoc {
                 rest.1 = 0.0;
             }
         }
+        self.note_viewport_scroll(before_scroll, (self.scroll_x, self.scroll_y));
         if self.snap_after_scroll(&before, before_scroll) {
             moved = true;
         }
@@ -6172,10 +6401,8 @@ impl FrameDoc {
             }
             if to != (ox, oy) {
                 let to = c.clamp(to);
-                if to == (0.0, 0.0) {
-                    self.offsets.remove(&n);
-                } else {
-                    self.offsets.insert(n, to);
+                if to != (ox, oy) {
+                    self.set_offset_relative(n, to);
                 }
             }
             if rest_x == 0.0 && rest_y == 0.0 {

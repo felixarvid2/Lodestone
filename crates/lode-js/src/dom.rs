@@ -142,6 +142,7 @@ mod motion;
 mod scripts;
 mod shadow;
 mod sheets;
+mod text_directive;
 pub(crate) use sheets::module_sheet;
 pub mod storage;
 mod svg;
@@ -153,6 +154,7 @@ pub use trusted::{
     TrustedTypesReport,
 };
 pub(crate) mod web;
+pub use web::{encode_text, encodes};
 pub mod windows;
 pub mod workers;
 mod written;
@@ -797,6 +799,14 @@ fn wrap_inside(shared: &Rc<Shared>, id: NodeId, ctx: &mut Context) -> JsResult<J
     Ok(wrapper)
 }
 
+/// The prototype of the interface `name`. For the installation, before any page script.
+fn prototype(ctx: &mut Context, name: &'static str) -> JsResult<JsObject> {
+    let class = ctx.global_object().get(JsString::from(name), ctx)?;
+    let class = class.as_object().ok_or_else(illegal)?;
+    let proto = class.get(js_string!("prototype"), ctx)?;
+    proto.as_object().ok_or_else(illegal)
+}
+
 fn wrap_opt(shared: &Rc<Shared>, id: Option<NodeId>) -> JsResult<JsValue> {
     match id {
         Some(id) => wrap(shared, id),
@@ -872,9 +882,23 @@ fn function(
         .build()
 }
 
+/// The `get` or `set` function of the attribute `name`, with the name and the length it has by
+/// Web IDL (§3.7.6).
+fn half(
+    ctx: &Context,
+    f: NativeFunction,
+    part: &str,
+    name: &str,
+) -> boa_engine::object::builtins::JsFunction {
+    boa_engine::object::FunctionObjectBuilder::new(ctx.realm(), f)
+        .name(JsString::from([part, " ", name].concat()))
+        .length(usize::from(part == "set"))
+        .build()
+}
+
 /// Adds a read-only accessor to the interface's prototype.
 fn getter(b: &mut Builder<'_>, name: &'static str, get: Native) {
-    let g = NativeFunction::from_fn_ptr(get).to_js_function(b.context().realm());
+    let g = half(b.context(), NativeFunction::from_fn_ptr(get), "get", name);
     b.accessor(
         JsString::from(name),
         Some(g),
@@ -891,7 +915,7 @@ fn quick_getter(
     get: NativeFunction,
     quick: impl Fn(&NodeWrapper, &Document, Reply<'_, '_>) -> Option<Replied> + Copy + 'static,
 ) {
-    let get = quick_function(get, quick).to_js_function(b.context().realm());
+    let get = half(b.context(), quick_function(get, quick), "get", name);
     let flags = Attribute::CONFIGURABLE | Attribute::ENUMERABLE;
     b.accessor(JsString::from(name), Some(get), None, flags);
 }
@@ -942,8 +966,8 @@ fn accessor(b: &mut Builder<'_>, name: &'static str, get: Native, set: Native) {
 }
 
 fn accessor_with(b: &mut Builder<'_>, name: &'static str, get: NativeFunction, set: Native) {
-    let g = get.to_js_function(b.context().realm());
-    let s = observer::native(set).to_js_function(b.context().realm());
+    let g = half(b.context(), get, "get", name);
+    let s = half(b.context(), observer::native(set), "set", name);
     b.accessor(
         JsString::from(name),
         Some(g),
@@ -1000,6 +1024,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     )?;
     platform::lifecycle(ctx)?;
     named_window::install(ctx, &protos.window, &protos.event_target)?;
+    platform::navigator(ctx)?;
     let matrix = matrix::install(ctx)?;
     // Before any page script: the DOM's primordials for the lazy bindings are captured here.
     let lazy = lazy::Lazy::extend_with_dom(ctx, matrix, rule_style)?;
@@ -1015,6 +1040,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     fetch::install_signals(ctx)?;
     sheets::install(ctx, &lazy, &protos)?;
     motion::install(ctx, &lazy, &protos)?;
+    text_directive::install(ctx, &lazy, &protos)?;
     custom::install(ctx, &lazy, &protos)?;
     aria::install(ctx, &lazy, &protos.element, &custom::form_controls(ctx)?)?;
     markup::xml::install(ctx, &lazy, &protos)?;

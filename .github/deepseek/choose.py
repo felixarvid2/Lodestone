@@ -23,6 +23,9 @@ Usage:
       Print the marker key for a task's first line.
   choose.py verify BASE AGENT_OUT
       Check the staged backlog and PR metadata. Print the task for the PR marker.
+  choose.py merge-backlog
+      In a merge that stopped at BACKLOG.md, write it merged task by task. Fails, writing
+      nothing, when both sides changed the same task.
   choose.py decide --backlog BACKLOG.md --prs prs.json [--cap N] [--has-key true|false]
                    [--lane NAME --lanes NAME,NAME] [--busy BUSY.txt --max-busy N]
       Print `mode=deepseek|claude|idle` and `task=...` lines (also appended to $GITHUB_OUTPUT).
@@ -35,6 +38,7 @@ Usage:
 
 import argparse
 import datetime
+import difflib
 import hashlib
 import json
 import os
@@ -174,6 +178,77 @@ def staged_task(base, out):
                           os.getenv("AGENT_LANE"), parse_lanes(os.getenv("AGENT_LANES")))
 
 
+def entries(text):
+    """The backlog as blocks: a task with the indented lines under it, any other line alone."""
+    blocks = []
+    in_task = False
+    for line in text.splitlines(keepends=True):
+        if OPEN_TASK.match(line) or DONE_TASK.match(line):
+            blocks.append(line)
+            in_task = True
+        elif in_task and line.strip() and line[0].isspace():
+            blocks[-1] += line
+        else:
+            blocks.append(line)
+            in_task = False
+    return blocks
+
+
+def merge_backlog(base, ours, theirs):
+    """Main's backlog (`theirs`) with the change's own tasks put in. Git takes tasks that follow each
+    other for one place, so a task ticked next to one that main added is a conflict to it. Raises
+    ValueError when both sides changed the same task, or when the change did more than change
+    tasks and add some."""
+    base, ours, merged = entries(base), entries(ours), entries(theirs)
+
+    def place(block):
+        if merged.count(block) != 1 or base.count(block) != 1:
+            raise ValueError("Main changed the same task.")
+        return merged.index(block)
+
+    def is_task(block):
+        return bool(OPEN_TASK.match(block) or DONE_TASK.match(block))
+
+    changes = difflib.SequenceMatcher(None, base, ours, autojunk=False).get_opcodes()
+    for op, a, b, c, d in changes:
+        if op == "equal":
+            continue
+        old, new = base[a:b], ours[c:d]
+        if len(new) < len(old) or not all(map(is_task, old + new)):
+            raise ValueError("The change is more than tasks changed and added.")
+        if any(task_key(o.split("\n")[0]) != task_key(n.split("\n")[0]) for o, n in zip(old, new)):
+            raise ValueError("The change moves or renames a task.")
+        # New tasks follow the last one changed here, or else the block before them.
+        if not old and a == 0:
+            raise ValueError("Nothing says where the new tasks go.")
+        at = None
+        for o, n in zip(old, new):
+            at = place(o)
+            merged[at] = n
+        if at is None:
+            before = ours[c - 1]
+            if not before.strip() or merged.count(before) != 1:
+                raise ValueError("Nothing says where the new tasks go.")
+            at = merged.index(before)
+        added = new[len(old):]
+        known = {task_key(m.split("\n")[0]) for m in merged if is_task(m)}
+        if any(task_key(n.split("\n")[0]) in known for n in added):
+            raise ValueError("Main has one of the new tasks.")
+        merged[at + 1:at + 1] = added
+    return "".join(merged)
+
+
+def resolve_backlog():
+    """Writes the merged backlog in the middle of a merge that stopped at it."""
+    path = "docs/agent/BACKLOG.md"
+    sides = [subprocess.check_output(["git", "show", f":{n}:{path}"], encoding="utf-8")
+             for n in (1, 2, 3)]
+    if any(s and not s.endswith("\n") for s in sides):
+        raise ValueError("The backlog does not end its last line.")
+    merged = merge_backlog(*sides)
+    Path(path).write_text(merged, encoding="utf-8")
+
+
 def verify_metadata(out):
     for name in ("PR_TITLE.txt", "PR_BODY.md"):
         value = (out / name).read_text(encoding="utf-8")
@@ -249,6 +324,7 @@ def main(argv=None):
     v = sub.add_parser("verify")
     v.add_argument("base")
     v.add_argument("out", type=Path)
+    sub.add_parser("merge-backlog")
     d = sub.add_parser("decide")
     d.add_argument("--backlog", required=True)
     d.add_argument("--prs", required=True)
@@ -270,6 +346,13 @@ def main(argv=None):
             verify_metadata(args.out)
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
             print(f"Incomplete change: {error}", file=sys.stderr)
+            return 1
+        return 0
+    if args.cmd == "merge-backlog":
+        try:
+            resolve_backlog()
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            print(f"The backlog cannot be merged: {error}", file=sys.stderr)
             return 1
         return 0
     try:

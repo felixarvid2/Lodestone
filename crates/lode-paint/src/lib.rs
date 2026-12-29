@@ -3294,6 +3294,23 @@ fn paint_own(
             out.pop_group();
         }
     }
+    // A replaced element's gradient (`content: linear-gradient(...)`) fills the content box,
+    // above the background and border, like an image with no intrinsic dimensions.
+    if visible
+        && paints
+        && let Some(gradient) = b.replaced.as_ref().and_then(|r| r.gradient.as_ref())
+    {
+        let content = dims.content;
+        if content.width > 0.0 && content.height > 0.0 {
+            let radii = CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height)
+                .inset(dims.border)
+                .inset(dims.padding)
+                .scaled_to_fit(content.width, content.height);
+            if let Some(item) = replaced_gradient_item(gradient, content, radii) {
+                out.push(item, Extent::of_rect(content));
+            }
+        }
+    }
     // A replaced element's image fills the content box, above the background and border.
     if visible
         && paints
@@ -4251,6 +4268,37 @@ fn local_origin(origin: lode_css::BackgroundBox, area: Rect, d: &lode_layout::Di
         lode_css::BackgroundBox::BorderBox => area.expanded_by(d.border),
         lode_css::BackgroundBox::ContentBox => area.expanded_by(neg(d.padding)),
     }
+}
+
+/// The [`DisplayItem::Gradient`] of a replaced box showing a gradient image (`content:
+/// linear-gradient(...)`, CSS Generated Content 3 §2, CSS Images 3 §3): the gradient fills its
+/// content box `rect` (rounded by `radii`). A gradient has no intrinsic dimensions or ratio, so
+/// `object-fit` and `object-position` leave it filling the box. `None` when the box has no
+/// area.
+fn replaced_gradient_item(
+    g: &lode_css::Gradient,
+    rect: Rect,
+    radii: CornerRadii,
+) -> Option<DisplayItem> {
+    if !(rect.width > 0.0 && rect.height > 0.0) {
+        return None;
+    }
+    let r = gradient::resolve(g, rect.width, rect.height)?;
+    Some(DisplayItem::Gradient {
+        rect,
+        tile: rect,
+        tiling: Tiling {
+            step_x: rect.width,
+            step_y: rect.height,
+            repeat_x: false,
+            repeat_y: false,
+        },
+        radii,
+        shape: r.shape.translated(rect.x, rect.y),
+        repeat: r.repeat,
+        stops: r.stops,
+        fixed: false,
+    })
 }
 
 /// A gradient layer painted in `clip` (rounded by `radii`), placed in the positioning area
@@ -5429,6 +5477,7 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
                     upright: vec![true; glyphs.len()].into(),
                     center: at.x,
                     combined: None,
+                    combined_cell: (0.0, 0.0),
                 });
                 let b = shadow_run_bounds(
                     *at,
@@ -5585,6 +5634,7 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
                         upright: vec![true; m.glyphs.len()].into(),
                         center: m_origin.x,
                         combined: None,
+                        combined_cell: (0.0, 0.0),
                     }),
                     Extent::of(
                         m_origin.x - 2.0 * m.font_size,
@@ -7099,7 +7149,7 @@ impl LayerStack {
         let work = pixels.saturating_mul(
             1 + layers
                 .iter()
-                .filter(|l| l.gradient.is_some() || l.border.is_some())
+                .filter(|l| l.gradient.is_some() || l.image.is_some() || l.border.is_some())
                 .count() as u64,
         );
         let fits = self.surfaces.len() < MAX_LAYER_DEPTH
@@ -8849,11 +8899,13 @@ impl GlyphRun<'_> {
                 // `text-combine-upright: all`: the run is drawn horizontally, scaled to fit one
                 // em of the column, centred across the column and in the one-em cell.
                 let s = v.combined.unwrap_or(1.0);
-                let total: f32 = self.glyphs.iter().map(|g| g.x_advance).sum::<f32>() * s;
+                let (before, cell) = v.combined_cell;
+                let own: f32 = self.glyphs.iter().map(|g| g.x_advance).sum();
+                let total = if cell > 0.0 { cell } else { own } * s;
                 let left = v.center - 0.5 * total;
                 let m = fonts.metrics(g.font, self.size);
                 let baseline = self.origin.y + 0.5 * self.size + 0.5 * (m.ascent - m.descent) * s;
-                let x = left + pen * s + g.x_offset * s;
+                let x = left + (before + pen + g.x_offset) * s;
                 let y = baseline - g.y_offset * s;
                 let transform = Transform::from_row(s, 0.0, 0.0, s, clean(x), clean(y));
                 ts.pre_concat(transform)
@@ -10512,6 +10564,7 @@ fn rasterize_inner(
                         radii,
                         flat,
                         Some(snap),
+                        MAX_BACKGROUND_IMAGE_TILES,
                     );
                 };
                 match place(clip, d, surface) {
@@ -13429,6 +13482,7 @@ mod tests {
             value: lode_css::Linear {
                 px: 10.0,
                 percent: 50.0,
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -13438,6 +13492,7 @@ mod tests {
                 value: lode_css::Linear {
                     px: -500.0,
                     percent: 0.0,
+                    ..Default::default()
                 },
                 ..Default::default()
             }),
@@ -15419,6 +15474,8 @@ mod clip_path_tests;
 #[cfg(test)]
 mod mask_tests;
 
+#[cfg(test)]
+mod file_selector_button_tests;
 #[cfg(test)]
 mod layer_tests;
 #[cfg(test)]

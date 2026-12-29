@@ -347,8 +347,13 @@
         for(let j=0;j<keys.length;j++){
             const k=keys[j],r=s[k],v=match(r.source,s.ic,data[k]);
             if(!v)return null;
-            const groups=bare({},null);
-            for(let i=0;i<r.groups.length;i++)groups[r.groups[i]]=r.optional[i]&&v[i]===""?undefined:v[i];
+            // Web IDL records have Object.prototype. Define own data
+            // properties even for "__proto__" or an inherited setter.
+            const groups={};
+            for(let i=0;i<r.groups.length;i++){
+                const value=r.optional[i]&&v[i]===""?undefined:v[i];
+                def(groups,r.groups[i],{__proto__:null,value,enumerable:true,configurable:true,writable:true});
+            }
             def(result,k,{__proto__:null,value:{input:data[k],groups},enumerable:true,configurable:true,writable:true});
         }
         return result;

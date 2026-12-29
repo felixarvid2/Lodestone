@@ -10,7 +10,12 @@ use boa_engine::{
     property::PropertyKey,
 };
 
-use super::super::{errors::exception, illegal, storage::indexed::Key, web::wasm};
+use super::super::{
+    errors::exception,
+    illegal,
+    storage::indexed::Key,
+    web::{subtle, wasm},
+};
 use boa_engine::{
     JsBigInt, Script, Source,
     object::builtins::{JsArrayBuffer, JsProxy},
@@ -32,8 +37,8 @@ pub(in crate::dom) fn install_copier(ctx: &mut Context, blob: JsValue) -> JsResu
 /// The record of what the lazy bindings add to the codec (`clones` in `primordials.js`).
 struct Lent(JsObject);
 
-/// Lets the codec copy what a lazy binding defines, once `ensure` ran: `ImageData` ("canvas") and
-/// `WebAssembly.Module` ("wasm").
+/// Lets the codec copy what a lazy binding defines, once `ensure` ran: `ImageData` ("canvas"),
+/// `WebAssembly.Module` ("wasm") and `CryptoKey` ("crypto").
 pub(in crate::dom) fn lend(
     ctx: &mut Context,
     record: &JsObject,
@@ -88,6 +93,8 @@ struct Graph {
 struct Node {
     bytes: Option<Vec<u8>>,
     module: Option<Arc<lode_wasm::Module>>,
+    /// What the handle of a `CryptoKey` holds. The object itself is a node with that name as kind.
+    key: Option<Arc<subtle::Held>>,
     kind: String,
     fields: Vec<Value>,
     length: Option<u32>,
@@ -203,6 +210,13 @@ impl Writer<'_> {
             }
             return Ok(Node {
                 module: Some(module),
+                ..Default::default()
+            });
+        }
+        if let Some(key) = subtle::held(o) {
+            self.charge(key.size())?;
+            return Ok(Node {
+                key: Some(key),
                 ..Default::default()
             });
         }
@@ -400,6 +414,8 @@ impl HistoryState {
                 JsObject::from(b)
             } else if let Some(module) = &node.module {
                 wasm::handle(module.clone())
+            } else if let Some(key) = &node.key {
+                subtle::handle(key.clone(), ctx)?
             } else if let Some(len) = node.length {
                 let array = JsArray::new(ctx)?;
                 array.set(js_string!("length"), len, true, ctx)?;
@@ -564,8 +580,8 @@ impl HistoryState {
             if let Some(bytes) = &n.bytes {
                 return Some(json!({"bytes": BASE64.encode(bytes)}));
             }
-            // A module stays in its agent cluster.
-            if n.module.is_some() {
+            // A module stays in its agent cluster, and the material of a key in its process.
+            if n.module.is_some() || n.key.is_some() {
                 return None;
             }
             let mut node = serde_json::Map::new();

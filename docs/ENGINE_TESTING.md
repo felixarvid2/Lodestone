@@ -2,7 +2,7 @@
 
 ## Status
 
-Last updated: 2026-12-21
+Last updated: 2026-12-27
 
 - [Isolated renderer](design/RENDERER_ISOLATION.md). Linux tests exercise restricted
   threads, script timers and PNG parity, cross-origin input and navigation, denied loads,
@@ -130,6 +130,9 @@ per file (`autotests = false` and a single `[[test]] name = "integration"` in th
 `iframes_keyboard::`). The tests of all files share one process, so a
 test that changes process-wide state (environment variables, the panic hook, the working
 directory) must restore it and must not run in parallel with tests that read it.
+`crates/lode-css/tests/specified_values.rs` checks the canonical text of declared values,
+including math function serialization (CSS Values 4 §10.13); `lode-css` unit tests in
+`src/fold.rs` check the serializer's depth and operand caps and malformed inputs.
 
 ### html5lib-tests (tree construction)
 
@@ -165,7 +168,9 @@ that a script-set colour swatch returns to its default when the user clicks Rese
 
 Run `cargo test -p lodestone --test integration script_navigation::` for Location and History, same-document
 events, scroll restoration, bounded state cloning, form submission and CSP redirects. These
-tests use `MockFetcher`, including for deferred loads.
+tests use `MockFetcher`, including for deferred loads. `tests/form_submission.rs` and
+`tests/form_frames.rs` cover `dirname` submission entries (from `dir` attributes and computed
+`direction`) in GET and every POST encoding, in page and frame documents.
 
 Run `cargo test -p lodestone --test integration script_sources::` for classic script loading. A mock fetcher
 and a gated worker check parser order, `DOMContentLoaded`, `load`, cancellation, insertion,
@@ -195,7 +200,12 @@ cancellation when hidden, idle wakeups, script edits, generated boxes and frame 
 `crates/lode-css/tests/css.rs` covers list parsing, serialization and limits.
 `crates/lode-js/tests/platform.rs` exercises live keyframe lists, selector edits,
 timing, playback handles and quotas. View tests also cover registered and discrete
-variables, inheritance, priority, reversal, script controls and computed style.
+variables, inheritance, priority, reversal, script controls and computed style, and
+`transitions::css_animations_start_in_the_script_that_sets_them` checks that a script during
+parsing sees CSS animations it starts (setting `animation-name`, inserting an element or a
+`@keyframes` rule), their `pending`/`ready` state, same-flush cancellation, pseudo-element
+listing order and `effect.pseudoElement`; `css_animation_control_from_script_clears_and_pauses_the_style`
+checks cancel, seek and style-driven pause from retained objects.
 The GPU compositor test samples one scene at five instants, compares it with
 freshly pumped CPU frames and checks that tile uploads stay constant. A separate
 test covers fallback for layout changes and clipping.
@@ -204,11 +214,37 @@ Transitions are timed only by the `now` given to `View::pump`, never by the cloc
 tests are deterministic: they take one `Instant::now()` as an origin and pump at explicit
 offsets (`t0`, `t0 + 250 ms`, `t0 + 500 ms`, ...), never sleeping. A style change made with
 `View::mutate` (or by a script timer) starts its transitions at the `now` of the pump whose
-rendering update sees it. `crates/lodestone/tests/transitions.rs` renders frames at chosen
+rendering update sees it. A style flush that a script read causes is a style change event
+(CSS Transitions 1 §3): `transitions_start_at_a_script_style_flush` checks that a change made
+before a computed style, geometry or `getAnimations()` read starts, reverses or retargets a
+transition there and returns its value (a negative delay included) from the same read.
+`parse_time_transitions_start_at_the_flush_and_continue`,
+`parse_time_insertions_and_starting_style_at_a_flush` and
+`generated_boxes_and_shown_elements_at_a_script_flush` check the same during parsing, that
+the transitions, CSS animations and events of the partial document continue in the built page,
+that inserted or reinserted elements start none without `@starting-style`, and generated boxes.
+`flush_started_transition_events_come_before_a_flush_cancel`,
+`flush_cancel_events_report_the_active_time`,
+`paused_and_finished_flush_transitions_fire_their_events`,
+`cancelling_a_flush_transition_clears_its_timeline_or_hides_it` and
+`transition_all_and_repeated_lists_fire_one_event_per_longhand` check the events of
+flush-started transitions: run/start before a same-change cancel, the active time for negative
+delays and removal, `display: none` or a cleared timeline, the paused-seek and `finish()` phase
+events, and one event per longhand for `all` and repeated lists.
+`registered_custom_property_transitions_use_named_and_all_lists` checks named and `all` custom
+property transitions from a script flush with negative delays and `transitionProperty`;
+`unregistered_custom_properties_transition_discretely_with_allow_discrete` checks the discrete
+rule, newly declared transitions, keyframes and `finish()`, and
+`a_custom_property_transition_overrides_important_and_its_var_uses_follow` checks the cascade
+order of a transitioned custom property over an `!important` declaration and in `var()` uses
+(its element and a child); `lode-css` covers that `<transform-function>` and `<transform-list>`
+do not interpolate across types.
+`crates/lodestone/tests/transitions.rs` renders frames at chosen
 times and checks pixels (the colour half way through a 1 s transition, a reversed transition,
 delays and `steps()`, opacity and width), the wakeup of one frame, and with scripting the order
 and details of `transitionrun` / `transitionstart` / `transitionend` / `transitioncancel` and
-the animated value `getComputedStyle` returns, transitions inside `<iframe>` documents (their
+the animated value `getComputedStyle` returns (sampled at the frame's time for a script read, also
+during parsing), transitions inside `<iframe>` documents (their
 pixels, their events, and no wakeup once the frame navigates or is removed), a container
 query that flips while its container's width transitions, and `display: none` with a
 `display` transition (`allow-discrete`) that keeps the element and its children rendered until
@@ -222,7 +258,14 @@ and the rescaling of `font-size: math`.
 (`auto`, `min-content`, `max-content`, `fit-content`, `min-` / `max-` forms) and `calc-size()`
 values through `interpolate-size: allow-keywords` and checks the used width and height half
 way through, that the after-change `interpolate-size` is the one used, and that
-`numeric-only` keeps the discrete jump.
+`numeric-only` keeps the discrete jump. With scripting it also animates `min-width` through
+Web Animations and CSS animations with `interpolate-size: allow-keywords` (including negative
+timing, extrapolation beyond 1 clamped to zero only in layout, implicit endpoints, discrete
+different keywords and `none`), compares each computed value with an element declaring the
+expected `calc-size()` text, and checks a transition's computed value at its endpoints. It
+also checks `calc-size()` in flex-basis and grid
+tracks end to end; `crates/lode-layout/src/tests/grid_calc_size.rs` covers each keyword basis,
+`minmax()` breadth separation, `fit-content` capping, auto repeats and `grid-auto-columns`.
 `an_edit_examines_only_the_restyled_transition_elements` checks through
 `Transitions::last_scanned` that an edit on a page with 300 transition elements examines only
 what the update restyled. `a_pump_that_starts_a_transition_lays_out_once` counts layouts
@@ -290,16 +333,48 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
   `crates/lodestone/tests/iframes_scrollbars.rs` feeds a 10^8 px frame document, a 100 000 px
   frame and NaN / infinite pointer points through rendering, press, drag and release, asserting
   no panic and a finite scroll offset.
+- `::file-selector-button` (CSS Pseudo-Elements 4 §3.5): `crates/lode-css/tests/pseudo.rs` checks
+  matching on file inputs only, inherited values, custom properties, pseudo-classes and hostile
+  selectors (20 000 trailing `:hover` tokens and 5 000 rules under the selector budgets);
+  `lode-layout` (`tests/forms.rs`) and `lode-paint` (`file_selector_button_tests.rs`) check the
+  button box's style and paint; `crates/lodestone/tests/form_controls_part5.rs` and `cssom.rs`
+  check author styles, hover, incremental restyle, `display: none` and `getComputedStyle`.
 - Scroll snapping considers at most 4,096 targets per document (`MAX_SNAP_TARGETS`), built in
   one iterative walk of the DOM and the layout tree; wheel, key and fragment snaps clamp every
   offset to the scrollable overflow. `hostile_scroll_snap_properties` in
   `crates/lode-fuzz/tests/regressions.rs` feeds huge, negative and `calc()` padding and
   margins with every snap axis and stop on 300 nested scroll containers under the budget.
+- Anchor functions inside math functions and nested anchor fallbacks are bounded: at most
+  `lode_css::MAX_CALC_ANCHORS` (8) anchor terms per math function and at most
+  `lode_css::MAX_ANCHOR_DEPTH` (8) nested anchor functions per value (a deeper value is
+  invalid), each falling back on the existing attribute and token budgets; layout resolves
+  each term as one anchor lookup and nested fallbacks with a remaining-depth counter under
+  the existing `MAX_ANCHOR_WORK` budget. Tests in `crates/lode-css/tests/anchor.rs`,
+  `crates/lode-layout/src/tests/anchor.rs` and `crates/lodestone/tests/anchor_position.rs`
+  cover the functions, nested fallbacks in each permitted property, missing anchors,
+  self-reference cycles, scope and caps; `hostile_nested_anchor_fallbacks` in
+  `crates/lode-fuzz/tests/regressions.rs` feeds deep nesting, huge token lists and malformed
+  functions through parsing, style and layout.
 - `image-set()` parsing is bounded: at most 64 options, 8192-byte URLs and 256-byte `type()`
   strings, with one linear pass and one sort of at most 64 resolutions per computed value.
   `hostile_image_set_values` in `crates/lode-fuzz/tests/regressions.rs` feeds 64, 65 and 500
   candidates, huge and tiny resolutions, 5000-byte type strings, nested and unclosed calls
   through `background-image`, `content` and `list-style-image` under the budget.
+- Gradients in generated `content` use the gradient parser's caps (at most 256 stops per
+  gradient and the shared calculation limits) and the content item cap (64 items); a gradient is
+  one replaced box painted once in its content box. `crates/lode-css/tests/pseudo.rs` covers
+  parsing, computation, serialization, zoom scaling and the stop cap; `crates/lode-css/tests/zoom.rs`
+  covers zoomed stop lengths; `crates/lode-paint/src/image_tests.rs` and
+  `crates/lodestone/tests/generated_content.rs` cover layout, paint, the default object size,
+  replaced elements, restyle and malformed values; `hostile_gradient_content_values` in
+  `crates/lode-fuzz/tests/regressions.rs` feeds malformed, deep and huge gradients through
+  parsing, style, layout and paint under the budget.
+- `<meta name="theme-color">` discovery is bounded: the colour parser is capped at 1024-byte
+  content, the media query list uses the media parser's query and token caps, and one walk of
+  the page document runs per commit, relevant mutation batch or media-affecting change.
+  `hostile_theme_color_metas` in `crates/lode-fuzz/tests/regressions.rs` feeds 100 000-byte
+  colours and media lists, 5000 invalid metas followed by a valid one and thousands of media
+  queries under the budget.
 - Measured in release builds (2026-12-05, architecture review). HTML and CSS parsing stays linear:
   1M unclosed `(` in 0.23 s, 1M stray end tags in 0.14 s, 200k nested divs in 0.44 s.
 - Regressions found and fixed in the review, each with a measured before and after:
@@ -1689,6 +1764,72 @@ iterations for seeds 1 and 3 took 576 and 589 list item entries, 66 and 59 scrol
 and 133 container pseudo-element checks, 0 failures. On the final code, `lode-fuzz relayout
 --iterations 2000` passes for seeds 1, 2, 3, 7 and 11 (0 failures), and with debug assertions
 300 iterations for seeds 1 and 3.
+
+**Whole boxes taken by what changed (2026-12-25).** The check of a kept box described above (a
+walk over the subtree, for some kinds of boxes only) is gone. The document stamps every node that
+changes and the nodes around it (`lode_dom::stamps`), the styles tell it which elements have
+another one (`lode_css::lineage`), and box generation (`Builder::reused`) takes the box of an
+element with nothing changed at or below it, of any kind and with all in it. What a box reads
+elsewhere is noted while it is generated (`counters::Notes`, `box_reuse::Whole`). A taken box also
+has the hashes its layouts are kept under (`subtree::Mark`), so `Store::begin` does not walk it.
+With debug assertions every taken box is compared with one generated again (boxes, styles and
+counter state) and every taken hash with one made again. `lode-fuzz relayout` found two faults
+before this was merged: a change of a child of a shadow root did not stamp the host, and a moved
+element did not stamp the shadow trees in it.
+Tests: `lode_dom::stamps`, `tests/box_reuse.rs` in `lode-layout` and
+`kept_boxes_follow_what_they_are_made_of_elsewhere` in `incremental_layout.rs`. Layout's share of
+the processor time of six sites (loaded for 10 s, `perf` at 120 Hz) went from 11.6 to 5.2 percent;
+18 sites took 430 s of processor time before and 406 s after (two rounds, over the network).
+
+**Canvas background in paint-only updates (2026-12-25).** `lode-fuzz relayout` seed 16913
+iteration 9709 found that a paint-only restyle left the root or `<body>` background image sized
+to the old document after an animated transform grew the scrollable overflow. The canvas
+background is painted over `document_height` (CSS Backgrounds 3 §2.11.2), while the partial
+repaint only repainted the boxes whose styles changed. A restyle whose isolated patch changes the
+document size now marks the whole paint stale when the root box has background images, so the
+canvas background is rebuilt. `a_transform_that_grows_the_document_paints_the_canvas_background_again`
+in `crates/lodestone/src/repaint_tests.rs` fails without the check under debug assertions, and
+the minimized seed input is in `crates/lode-fuzz/tests/regressions.rs`.
+
+**`<canvas>` replaced sizing and fallback content (2026-12-28).** `crates/lode-dom/src/canvas.rs`
+unit tests check the HTML non-negative integer parsing of the `width` / `height` attributes
+(white space, optional `+`, trailing text, missing or invalid defaults of 300 x 150, saturation
+and long hostile strings). `crates/lode-layout/src/tests/replaced.rs` checks the canvas natural
+size with a default display, CSS width/height/min/max/aspect-ratio sizing, transparent (image-less)
+replaced content, fallback children laid out without scripting (inline and block) and children
+skipped while scripting. `crates/lodestone/tests/canvas_element.rs` renders transparent canvases
+without a drawing context, a 2D bitmap scaled into its content box with `object-fit` `contain`
+and `fill`, the attribute parsing end to end through script and layout, and fallback content
+shown only without scripting.
+
+**`<video>` replaced element layout (2026-12-28).** `crates/lode-css/tests/img_hints.rs` checks the
+`width` / `height` presentational hints on `<video>`. `crates/lode-layout/src/tests/replaced.rs`
+checks the intrinsic size from the attributes (default 300 x 150, HTML non-negative integer
+parsing, hostile long values bounded), CSS width/height/min/max/aspect-ratio sizing, a decoded
+poster keeping the attribute intrinsic size, and children / fallback not laid out (inline and
+block). `crates/lodestone/tests/video_element.rs` renders transparent video boxes with fallback
+content hidden, the attribute and CSS sizing paths, a poster fitted with `object-fit: contain`
+and the default 300 x 150 size kept with a poster, an unloaded poster remaining transparent, and
+`display: contents` generating no box.
+
+**`EmbedderDelegate` permission decisions (2026-12-28).**
+`crates/lodestone/tests/permission_delegate.rs` checks `Allow` and `Deny` answers before a script
+sees a result, origin-specific answers in frames and in frames cloned with `cloneNode(true)`, the
+event stream and delegate veto with a permission handler, opaque frames refused without asking,
+the 128-request budget per document and `find_in_page`'s separate record bound (256 entries),
+`find_in_page` routed through the hook, `AllowAll` staying navigation-only (headless permissions
+denied), and `beforeunload` where a denied permission allows departure and only an allowed
+`Cancel` keeps the document.
+
+**Namespaced `attr()` names and `<url>` type (2026-12-28).** `crates/lode-css/src/attr.rs`
+unit tests cover namespaced header grammar (declared, wildcard, null, undeclared and malformed
+prefixes, case sensitivity), the `<url>` type with its forms, modifiers, length cap, `+`/`#`
+lists and hostile inputs. `crates/lode-css/tests/attr.rs` checks namespace resolution through
+`@namespace` for HTML and inert XML attributes, explicit script namespaces, XLink, null and
+wildcard forms, undeclared prefixes falling back, `@supports`, and that `<url>` values are
+tainted while fallback URLs and lengths are not. `crates/lodestone/tests/attr_pixels.rs`
+checks a namespaced attribute reading a foreign HTML attribute and a tainted `<url>` value in
+a rendered page.
 
 ## Commands
 

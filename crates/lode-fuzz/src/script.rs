@@ -438,6 +438,10 @@ fn check_binding(page: &mut EventLoop, op: u8, arg: u8) {
         Ok(Value::Bool(true)),
         "binding {index}, op {op}, arg {arg}"
     );
+    // A popover tells of its change in a task of its own; nothing else is left to do.
+    for report in page.run_until(page.now()) {
+        assert!(report.result.is_ok(), "binding {index}: {report:?}");
+    }
     assert_eq!(page.timer_count(), 0);
     assert_eq!(page.queued_microtasks(), 0);
     assert_eq!(page.queued_tasks(), 0);

@@ -35,6 +35,8 @@ mod background_images;
 mod background_layers;
 #[path = "base_url.rs"]
 mod base_url;
+#[path = "baseline_aliases.rs"]
+mod baseline_aliases;
 #[path = "bidi.rs"]
 mod bidi;
 #[path = "blend_modes.rs"]
@@ -57,6 +59,8 @@ mod box_generation_bounds;
 mod box_shadow;
 #[path = "calc_size.rs"]
 mod calc_size;
+#[path = "canvas_element.rs"]
+mod canvas_element;
 #[path = "clip_path.rs"]
 mod clip_path;
 #[path = "color_fonts.rs"]
@@ -139,10 +143,14 @@ mod focus_hidden;
 mod font_fallback;
 #[path = "font_features.rs"]
 mod font_features;
+#[path = "font_shorthand_keywords.rs"]
+mod font_shorthand_keywords;
 #[path = "font_synthesis.rs"]
 mod font_synthesis;
 #[path = "font_units.rs"]
 mod font_units;
+#[path = "foreign_window.rs"]
+mod foreign_window;
 #[path = "form_appearance.rs"]
 mod form_appearance;
 #[path = "form_colors.rs"]
@@ -159,6 +167,8 @@ mod form_frames;
 mod form_history;
 #[path = "form_list_box_style.rs"]
 mod form_list_box_style;
+#[path = "form_optgroup_labels.rs"]
+mod form_optgroup_labels;
 #[path = "form_selection.rs"]
 mod form_selection;
 #[path = "form_submission.rs"]
@@ -235,6 +245,8 @@ mod images;
 mod incremental_relayout;
 #[path = "incremental_restyle.rs"]
 mod incremental_restyle;
+#[path = "indexed_tasks.rs"]
+mod indexed_tasks;
 #[path = "individual_transforms.rs"]
 mod individual_transforms;
 #[path = "inline_look.rs"]
@@ -251,6 +263,8 @@ mod keyboard;
 mod layout_cache;
 #[path = "lazy_images.rs"]
 mod lazy_images;
+#[path = "legacy_charset.rs"]
+mod legacy_charset;
 #[path = "legacy_html.rs"]
 mod legacy_html;
 #[path = "legacy_scripts.rs"]
@@ -317,6 +331,8 @@ mod paint_order;
 mod paused_parse;
 #[path = "percentage_heights.rs"]
 mod percentage_heights;
+#[path = "permission_delegate.rs"]
+mod permission_delegate;
 #[path = "pixel_snapping.rs"]
 mod pixel_snapping;
 #[path = "pointer.rs"]
@@ -341,6 +357,8 @@ mod referrer_policy;
 mod refresh_favicon;
 #[path = "reftests.rs"]
 mod reftests;
+#[path = "register_property.rs"]
+mod register_property;
 #[path = "relative_inline.rs"]
 mod relative_inline;
 #[path = "resource_timing.rs"]
@@ -445,18 +463,24 @@ mod text_decoration_skip_ink;
 mod text_decoration_style;
 #[path = "text_emphasis.rs"]
 mod text_emphasis;
+#[path = "text_fragments.rs"]
+mod text_fragments;
 #[path = "text_overflow.rs"]
 mod text_overflow;
 #[path = "text_processing.rs"]
 mod text_processing;
 #[path = "text_shadow.rs"]
 mod text_shadow;
+#[path = "text_spacing_trim.rs"]
+mod text_spacing_trim;
 #[path = "text_stroke.rs"]
 mod text_stroke;
 #[path = "text_underline_offset.rs"]
 mod text_underline_offset;
 #[path = "text_wrap.rs"]
 mod text_wrap;
+#[path = "theme_color.rs"]
+mod theme_color;
 #[path = "transforms.rs"]
 mod transforms;
 #[path = "transitions.rs"]
@@ -471,6 +495,8 @@ mod unseen_animations;
 mod vertical_align;
 #[path = "vertical_flow.rs"]
 mod vertical_flow;
+#[path = "video_element.rs"]
+mod video_element;
 #[path = "visibility_canvas.rs"]
 mod visibility_canvas;
 #[path = "visible.rs"]

@@ -8,7 +8,7 @@
 
 use std::time::{Duration, Instant};
 
-use lode_fuzz::{fuzz_css, fuzz_html, fuzz_pipeline, fuzz_style_attr};
+use lode_fuzz::{fuzz_css, fuzz_html, fuzz_pipeline, fuzz_relayout, fuzz_style_attr};
 
 /// Generous even for unoptimized test builds on a slow CI machine; a hang or quadratic blow-up
 /// misses it by orders of magnitude.
@@ -300,10 +300,16 @@ fn nested_media_and_malformed_queries() {
 fn font_shorthand_edge_cases() {
     let css = "p{font:italic small-caps bold 1e30px/1e30 'a', serif}\
                b{font:12px/calc(1px/0) x}i{font:var(--none) serif}u{font:}\
-               div{font:99999999999999999999 12px a,b,c,d,e,f,g,h}";
+               div{font:99999999999999999999 12px a,b,c,d,e,f,g,h}\
+               em{font:caption}strong{font:small-caption}span{font:bold caption}\
+               abbr{font:caption 12px}";
     run_all(
         "font",
-        &page(css, "<p>a</p><b>b</b><i>c</i><u>d</u><div>e</div>"),
+        &page(
+            css,
+            "<p>a</p><b>b</b><i>c</i><u>d</u><div>e</div><em>f</em><strong>g</strong>\
+             <span>h</span><abbr>i</abbr>",
+        ),
     );
 }
 
@@ -750,6 +756,43 @@ fn hostile_image_set_values() {
     }
 }
 
+/// Gradients in generated `content` (CSS Generated Content 3 §2, CSS Images 3 §3): the
+/// gradient parser's caps, huge and non-finite geometry, malformed functions and long stop
+/// lists stay bounded and panic-free through parsing, style, layout and paint.
+#[test]
+fn hostile_gradient_content_values() {
+    let many = |n: usize, stop: &str| -> String {
+        format!("linear-gradient({})", vec![stop; n].join(","))
+    };
+    let values = [
+        "linear-gradient()".to_string(),
+        "linear-gradient(red,blue,)".to_string(),
+        "linear-gradient(red)".to_string(),
+        many(256, "red"),
+        many(257, "red"),
+        many(1000, "red 50%"),
+        "radial-gradient(circle at 1e308px -1e308px,red -1e308px,blue 1e308px)".to_string(),
+        "radial-gradient(ellipse 1e308px 1e-308px,red,blue)".to_string(),
+        "conic-gradient(from 1e308deg at 1e308% 1e308%,red,blue)".to_string(),
+        "repeating-linear-gradient(red 1e-308px,blue 1e308px)".to_string(),
+        "repeating-conic-gradient(red 0deg,blue 1e-308deg)".to_string(),
+        format!(
+            "{} linear-gradient(red,blue) {}",
+            many(32, "red"),
+            many(33, "blue")
+        ),
+    ];
+    for v in values {
+        let css = format!(
+            "div{{content:{v};width:1e9px;height:1e9px}}\
+             div::before{{content:'a' {v}}}div::after{{content:radial-gradient(circle,red,blue) / 'alt'}}"
+        );
+        run_all("hostile gradient content", &page(&css, "<div>x</div>"));
+        fuzz_css(css.as_bytes());
+        fuzz_style_attr(css.as_bytes());
+    }
+}
+
 /// `::placeholder` (CSS Pseudo-Elements 4 §3.4): huge font sizes and opacity, rules on every
 /// element, malformed single-colon and chained pseudo-elements, and many controls stay
 /// bounded and panic-free.
@@ -802,6 +845,124 @@ fn hostile_text_overflow_values() {
             "hostile text overflow",
             &page(&css, "<div>text long enough to overflow</div><p>x</p>"),
         );
+        fuzz_css(css.as_bytes());
+        fuzz_style_attr(css.as_bytes());
+    }
+}
+
+/// `<meta name="theme-color">` discovery: many meta elements, invalid colours, huge content
+/// and `media` lists, and template contents stay bounded and panic-free.
+#[test]
+fn hostile_theme_color_metas() {
+    let long = "a".repeat(100_000);
+    let metas = [
+        format!("<meta name=theme-color content='{long}'>"),
+        format!("<meta name=theme-color content=red media='{long}'>"),
+        format!("<meta name=theme-color content='{long}' media='{long}'>"),
+        "<meta name=theme-color content='not a colour'>".to_string(),
+        "<meta name=theme-color content='rgb(1 2 3 / 50%)' media='(min-width: 1px)'>".to_string(),
+        "<meta name=theme-color content='color-mix(in srgb, red 50%, blue)'>".to_string(),
+        "<meta name=theme-color content=red media='(min-width: )'>".to_string(),
+        "<template><meta name=theme-color content=red></template>".to_string(),
+    ];
+    for meta in metas {
+        let html = format!("<!DOCTYPE html><head>{meta}</head><body>x</body>");
+        run_all("hostile theme color", &html);
+    }
+    let many_invalid = format!(
+        "<!DOCTYPE html><head>{}</head><body>x</body>",
+        "<meta name=theme-color content=nope>".repeat(5000)
+    );
+    run_all(
+        "hostile theme color",
+        &format!("{many_invalid}<meta name=theme-color content=red>"),
+    );
+    let many_media = format!(
+        "<!DOCTYPE html><head><meta name=theme-color content=red media='{}'></head>",
+        "(min-width: 1px), ".repeat(5000)
+    );
+    run_all("hostile theme color", &many_media);
+}
+
+/// Relayout fuzz crash seed 16913 iteration 9709: an animated transform grew the document
+/// while a body background image was propagated to the canvas, and painting only the changed
+/// boxes left the canvas gradient at its old height.
+#[test]
+fn relayout_transform_growing_the_document_repaints_the_canvas_background() {
+    let input = [
+        0x7f, 0x50, 0xf4, 0x1b, 0x46, 0xd1, 0x4f, 0x0d, 0x1a, 0xfd, 0x89, 0xc2, 0x89, 0xb5, 0x6b,
+        0xb8, 0x44, 0x38, 0xf1, 0x21, 0xb5, 0x6b, 0xa8, 0x44, 0x38, 0xf1, 0x21,
+    ];
+    fuzz_relayout(&input);
+}
+
+/// `@font-face` ranged `font-feature-settings` descriptors: huge lists, reversed or
+/// out-of-range endpoints, overflowing numbers and many range boundaries stay bounded and
+/// panic-free.
+#[test]
+fn hostile_font_face_feature_ranges() {
+    let long = "a".repeat(100_000);
+    let list = |n: usize, item: &str| (0..n).map(|_| item).collect::<Vec<_>>().join(",");
+    let cases = [
+        format!(
+            "@font-face{{font-family:F;src:url(a);font-feature-settings:{}}}p{{font-family:F;font-feature-settings:'liga' 0 65 90}}",
+            list(5000, "'f001' 0 100 200")
+        ),
+        format!(
+            "@font-face{{font-family:F;src:url(a);font-feature-settings:{}}}p{{font-family:F}}",
+            list(500, "'liga' 4294967296 1114111 0")
+        ),
+        format!(
+            "@font-face{{font-family:F;src:url(a);font-feature-settings:'liga' {long}}}p{{font-family:F}}"
+        ),
+        "@font-face{font-family:F;src:url(a);font-feature-settings:'liga' 0 0 1114111,'dlig' off 65 90}p{font-family:F;font-feature-settings:'liga' 1 0 1114111}".to_string(),
+    ];
+    for css in cases {
+        run_all(
+            "hostile font-face feature ranges",
+            &page(&css, "<p>fist fi</p>"),
+        );
+        fuzz_css(css.as_bytes());
+        fuzz_style_attr(css.as_bytes());
+    }
+}
+
+/// Nested anchor functions in fallbacks: deep nesting, huge token lists and malformed
+/// functions stay bounded and panic-free through parsing, style and layout.
+#[test]
+fn hostile_nested_anchor_fallbacks() {
+    let deep = format!(
+        "{}1px{}",
+        "anchor(--a top, ".repeat(2_000),
+        ")".repeat(2_000)
+    );
+    let deep_size = format!(
+        "{}1px{}",
+        "anchor-size(--a width, ".repeat(2_000),
+        ")".repeat(2_000)
+    );
+    let open = "anchor(--a top, ".repeat(5_000);
+    let calc_terms = format!(
+        "anchor(--a top, calc({}1px))",
+        "anchor(--a top) + ".repeat(1_000)
+    );
+    let many = format!(
+        "anchor(--a top, {})",
+        "anchor-size(--a width, 1px) ".repeat(10_000)
+    );
+    let cases = [
+        format!("p{{inset: 1px; top:{deep}}}"),
+        format!("p{{width: 1px; width: {deep_size}}}"),
+        format!("p{{top: {open}}}"),
+        format!("p{{top: {calc_terms}}}"),
+        format!("p{{top: {many}}}"),
+        "p{top:anchor(--a top, anchor(--a top, anchor-size(--b width, calc(anchor(--c left) + 1px))))}"
+            .into(),
+        "p{width:anchor-size(--a width, anchor-size(--a width, anchor(--b height)))}".into(),
+        "p{top: anchor(--a top, \u{0})}".to_string(),
+    ];
+    for css in cases {
+        run_all("hostile nested anchor fallbacks", &page(&css, "<p>x</p>"));
         fuzz_css(css.as_bytes());
         fuzz_style_attr(css.as_bytes());
     }
