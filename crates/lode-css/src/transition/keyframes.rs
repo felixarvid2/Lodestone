@@ -391,7 +391,8 @@ impl Playing {
                     shown
                 }
             } else {
-                interpolate(a, b, p).unwrap_or_else(|| if p < 0.5 { a.clone() } else { b.clone() })
+                interpolate_with(a, b, p, e.allow_keywords)
+                    .unwrap_or_else(|| if p < 0.5 { a.clone() } else { b.clone() })
             };
             // Last animation in list order wins for each property.
             if let Some((_, old)) = values.iter_mut().find(|(prop, _)| *prop == track.prop) {

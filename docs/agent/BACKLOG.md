@@ -6643,7 +6643,7 @@ counts other failing pages that match the same area, not all of which need have 
   `unregistered_custom_properties_transition_discretely_with_allow_discrete`,
   `a_custom_property_transition_overrides_important_and_its_var_uses_follow` and
   `animation::variables::tests::transform_function_and_list_do_not_interpolate_across`.
-- [ ] `interpolate-size` and `calc-size()` interpolation (after: anim-sync)
+- [x] `interpolate-size` and `calc-size()` interpolation (after: anim-sync)
   CSS Values 5 §12.3 and CSS Sizing 4: `height: auto` to a length interpolates as `calc-size(auto,
   …)` only with `interpolate-size: allow-keywords` or when one end is a `calc-size()`; two keywords
   or different bases are discrete. Extrapolated values clamp at zero in layout but not in the
@@ -6653,6 +6653,16 @@ counts other failing pages that match the same area, not all of which need have 
   of 270 cases pass),
   `css/css-values/calc-size/animation/interpolate-size-max-width-interpolation.html` (120 of 282
   cases pass) and 3 more in the sample.
+  Done: CSS animations and Web Animations keyframes now read `interpolate-size: allow-keywords`
+  from the animated element's style (`Effect::allow_keywords`), so sizing keywords and lengths
+  interpolate through `calc-size()` there as they already did in transitions; interpolated
+  `calc-size()` results simplify like computed values (no `size` term becomes a length-percentage,
+  exactly `size` becomes its basis) so computed values match declared equivalents and used values
+  clamp at zero only in layout. Tests in `lodestone/tests/calc_size.rs`
+  (`animations_interpolate_sizing_keywords_through_calc_size`,
+  `css_animations_interpolate_sizing_keywords_with_allow_keywords`,
+  `transitions_to_a_keyword_serialize_like_declared_calc_size_values`) and `lode-css`
+  transition unit tests.
 - [ ] Serialize specified `calc()` values in the canonical order
   CSS Values 4 §10.13: a specified math function serializes simplified, with the number, the
   percentage and then the dimensions in alphabetical order (`calc(10px + 1vmin + 10%)` is `calc(10% + 10px + 1vmin)`),

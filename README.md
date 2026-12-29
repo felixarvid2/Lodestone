@@ -82,6 +82,11 @@ Last updated: 2026-12-28
   container's content box when definite, and `fit-content` caps at the available space;
   `fit-content()` arguments do not accept `calc-size()`, and table/replaced boxes still treat
   keyword bases as `auto` / none.
+- CSS animations and Web Animations keyframes honor `interpolate-size: allow-keywords` for
+  sizing properties (`width`, `height` and their `min-` / `max-` forms): a sizing keyword and a
+  length interpolate through `calc-size()`, an existing `calc-size()` interpolates regardless,
+  different keywords stay discrete, and extrapolated values clamp at zero in layout while the
+  computed value keeps its calculation.
 - CSS `zoom` (CSS Viewport 1 §4) scales layout used lengths and replaced, background and
   border-image natural sizes by the effective zoom; computed values stay unscaled, script CSSOM
   reports unscaled values (`getBoundingClientRect` uses the zoomed boxes and `currentCSSZoom`

@@ -2545,8 +2545,9 @@ Interpolated lengths and
 numbers are clamped to the property's range (non-negative widths, paddings and
 blur, opacity in 0..1), and every animated length, number, `calc-size()` coefficient
 and transform argument to ±10^7 with NaN as 0, however far an easing function
-overshoots. A transition through `calc-size()` folds at most the 8 stored nested
-bases and keeps the calculation's 16-level and 64-term limits; a calculation with
+overshoots. A transition or animation keyframe interpolation through `calc-size()`
+reads `interpolate-size: allow-keywords` from the element style, folds at most the 8 stored
+nested bases and keeps the calculation's 16-level and 64-term limits; a calculation with
 bounds or a `round()`-like term is not interpolated. Transition events are dispatched once per pump; at most
 16384 wait between two pumps (`MAX_QUEUED_EVENTS`), later ones are dropped.
 `@starting-style` rules (top level, nested in style rules, inside `@media`,

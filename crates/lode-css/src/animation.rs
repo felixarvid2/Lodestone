@@ -277,6 +277,10 @@ pub(crate) struct Effect {
     pub composition: Arc<[(f32, Composite)]>,
     /// Set when a scroll or view timeline, not the clock, drives the effect.
     pub scroll: Option<Arc<ScrollDriven>>,
+    /// Whether the element's `interpolate-size` is `allow-keywords` (CSS Box Sizing 4 §7.3):
+    /// keyframe interpolation between a sizing keyword and a `<length-percentage>` then goes
+    /// through `calc-size()`.
+    pub allow_keywords: bool,
 }
 /// The CSS name of a generated box (`"::before"` and so on), empty for the element itself.
 pub(crate) fn pseudo_name(which: Option<crate::PseudoElement>) -> &'static str {
@@ -395,6 +399,7 @@ impl AnimationStyle {
                 paused: keyword(7) == "paused",
                 tracks: Arc::default(),
                 variables: Arc::default(),
+                allow_keywords: false,
             })
         })
     }
@@ -525,6 +530,7 @@ pub(crate) fn web_effect(a: &lode_dom::WebAnimation) -> (Effect, Keyframes) {
         composition: Arc::default(),
         tracks: Arc::default(),
         variables: Arc::default(),
+        allow_keywords: false,
     };
     effect.apply_control(a);
     let mut frames = Vec::new();
