@@ -3326,6 +3326,77 @@ impl Run {
         interpolate_with(&self.from, &self.to, p, self.allow_keywords)
             .unwrap_or_else(|| self.to.clone())
     }
+    /// Queues the events of a newly created transition and marks them sent: `transitionrun`
+    /// always, and `transitionstart` when it already is in its active phase (a negative delay).
+    fn queue_start(&mut self, (el, which): Target, starts: &mut Vec<TransitionEvent>) {
+        let event = |kind, elapsed| TransitionEvent {
+            custom_property: None,
+            animation_name: None,
+            node: el,
+            pseudo: which,
+            kind,
+            property: prop_name(self.prop),
+            elapsed,
+        };
+        if !self.run_sent {
+            self.run_sent = true;
+            starts.push(event(TransitionEventKind::Run, self.at_start()));
+        }
+        if self.delay <= 0.0 && !self.start_sent {
+            self.start_sent = true;
+            starts.push(event(TransitionEventKind::Start, self.at_start()));
+        }
+    }
+    /// Queues the events of a Web Animations control change (`old_e` and `new_e` are the
+    /// active times before and after): entering or leaving the active interval, seeking
+    /// backwards (Web Animations 1 §5.5). Returns whether the transition still runs.
+    fn control_events(
+        &mut self,
+        (el, which): Target,
+        old_e: f32,
+        new_e: f32,
+        events: &mut Vec<TransitionEvent>,
+    ) -> bool {
+        let event = |kind, elapsed| TransitionEvent {
+            custom_property: None,
+            animation_name: None,
+            node: el,
+            pseudo: which,
+            kind,
+            property: prop_name(self.prop),
+            elapsed,
+        };
+        if !self.run_sent {
+            self.run_sent = true;
+            events.push(event(TransitionEventKind::Run, self.at_start()));
+        }
+        let phase = |e: f32| {
+            if e < 0.0 {
+                0
+            } else if e >= self.duration {
+                2
+            } else {
+                1
+            }
+        };
+        let (old, new) = (phase(old_e), phase(new_e));
+        if new_e >= 0.0 && !self.start_sent {
+            self.start_sent = true;
+            events.push(event(TransitionEventKind::Start, self.at_start()));
+        } else if old == 2 && new <= 1 {
+            // Seeking back out of the after phase enters the active interval at its end.
+            events.push(event(TransitionEventKind::Start, self.duration));
+        }
+        if new == 2 {
+            events.push(event(TransitionEventKind::End, self.duration));
+            return false;
+        }
+        if new == 0 && old >= 1 {
+            // Seeking back out of the active interval before its start ends it.
+            events.push(event(TransitionEventKind::End, 0.0));
+        }
+        true
+    }
 }
 impl<P, V> Run<P, V> {
     fn advance(
@@ -3375,9 +3446,29 @@ impl<P, V> Run<P, V> {
         }
         true
     }
+    /// The active time at `now` (local time minus the delay): before the active interval when
+    /// negative. Unlike [`Run::elapsed`] it also gives the held value of a paused transition
+    /// when no frame time is known yet.
+    fn active_at(&self, now: Option<Instant>) -> f32 {
+        match &self.control {
+            Some(c) => now.map_or(c.hold, |n| c.local(n)) - self.delay,
+            None => match self.start {
+                Some(s) => match now {
+                    Some(n) => n.saturating_duration_since(s).as_secs_f32() - self.delay,
+                    None => -self.delay,
+                },
+                None => -self.delay,
+            },
+        }
+    }
+    /// The elapsed time a `transitionrun` / `transitionstart` event reports when the transition
+    /// is created (CSS Transitions 1 §6, Web Animations 1 §5.5): the active time clamped to the
+    /// active interval, so a negative delay starts part way in.
+    fn at_start(&self) -> f32 {
+        (-self.delay).max(0.0).min(self.duration)
+    }
     fn cancel_elapsed(&self, now: Option<Instant>) -> f32 {
-        now.map_or(0.0, |n| self.elapsed(n))
-            .clamp(0.0, self.duration)
+        self.active_at(now).clamp(0.0, self.duration)
     }
 }
 
@@ -3793,6 +3884,9 @@ impl Transitions {
         candidates.dedup();
         self.scanned = candidates.len();
         let mut tracked = Vec::new();
+        // Events of the transitions this style change starts wait until every cancellation of
+        // this change is queued, so that old transitions' events come before new ones'.
+        let mut starts = Vec::new();
         for el in candidates {
             let (connected, fresh, rendered) = if doc.element(el).is_some() {
                 placement(doc, (styles, &previous), el, &inserted)
@@ -3817,7 +3911,7 @@ impl Transitions {
                     (connected, fresh, all_inserted, rendered),
                     now,
                     &mut tracked,
-                    (&mut gone, &mut changed),
+                    (&mut gone, &mut changed, &mut starts),
                 );
             }
         }
@@ -3833,6 +3927,7 @@ impl Transitions {
             }
             self.refresh_override(t);
         }
+        self.events.extend(starts);
         self.events.truncate(MAX_QUEUED_EVENTS);
         let mut out: Vec<NodeId> = changed.into_iter().map(|t| t.0).collect();
         out.dedup();
@@ -3851,7 +3946,11 @@ impl Transitions {
         (connected, (inserted, fresh), all_inserted, rendered): (bool, (bool, bool), bool, bool),
         now: Option<Instant>,
         tracked: &mut Vec<Prop>,
-        (gone, changed): (&mut Vec<Target>, &mut Vec<Target>),
+        (gone, changed, starts): (
+            &mut Vec<Target>,
+            &mut Vec<Target>,
+            &mut Vec<TransitionEvent>,
+        ),
     ) {
         let (el, which) = key;
         // How far running transitions got: at `now`, or, outside a frame (a transition started
@@ -3970,10 +4069,12 @@ impl Transitions {
                 None => {
                     if let (true, Some(before), Some(params)) =
                         (old_after_differs, old_after.as_ref(), params.as_ref())
-                        && let Some(run) = new_run(p, before, &after, params, now, allow_keywords)
+                        && let Some(mut run) =
+                            new_run(p, before, &after, params, now, allow_keywords)
                         && rec.count() < MAX_RUNNING_PER_ELEMENT
                         && self.running < MAX_RUNNING_PER_DOCUMENT
                     {
+                        run.queue_start(key, starts);
                         rec.running.push(run);
                         self.running += 1;
                         touched = true;
@@ -4019,9 +4120,10 @@ impl Transitions {
                     } else {
                         new_run(p, &current, &after, params, now, allow_keywords)
                     };
-                    if let Some(run) = run
+                    if let Some(mut run) = run
                         && self.running < MAX_RUNNING_PER_DOCUMENT
                     {
+                        run.queue_start(key, starts);
                         rec.running.push(run);
                         self.running += 1;
                     }

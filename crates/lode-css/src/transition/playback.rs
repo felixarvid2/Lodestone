@@ -90,6 +90,7 @@ impl<P, V> Run<P, V> {
             rate: self.control.as_ref().map_or(1., |c| f64::from(c.rate)),
             paused: self.paused(),
             cancelled: false,
+            timeline_null: false,
             delay: f64::from(self.delay),
             duration: f64::from(self.duration),
             end_delay: 0.,
@@ -121,7 +122,7 @@ impl Rec {
                 return true;
             };
             changed = true;
-            if c.cancelled {
+            if c.cancelled || c.timeline_null {
                 events.push(TransitionEvent {
                     node: key.0,
                     pseudo: key.1,
@@ -133,9 +134,12 @@ impl Rec {
                 });
                 return false;
             }
+            let old_e = r.active_at(now);
             r.apply(c, now);
+            let new_e = r.active_at(now);
+            let keep = r.control_events((key.0, key.1), old_e, new_e, events);
             r.current = r.value(now);
-            true
+            keep
         });
         self.custom.retain_mut(|r| {
             let Some(c) = r.input(commands) else {

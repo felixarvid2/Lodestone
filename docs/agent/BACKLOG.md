@@ -6576,7 +6576,7 @@ counts other failing pages that match the same area, not all of which need have 
   `transitions_start_at_a_script_style_flush`, `parse_time_transitions_start_at_the_flush_and_continue`,
   `parse_time_insertions_and_starting_style_at_a_flush` and
   `generated_boxes_and_shown_elements_at_a_script_flush`.
-- [ ] `transitionrun`, `transitionstart` and `transitioncancel` for transitions started by a flush (after: anim-sync-tr)
+- [x] `transitionrun`, `transitionstart` and `transitioncancel` for transitions started by a flush (after: anim-sync-tr)
   Once transitions start at script flushes, dispatch their events as CSS Transitions 1 §6 and Web
   Animations 1 §5.5 say: `transitionrun` and `transitionstart` with the right `elapsedTime` for
   negative delays, `transitioncancel` with the active time when the property leaves
@@ -6585,6 +6585,19 @@ counts other failing pages that match the same area, not all of which need have 
   missing one is a hang. Failing pages: `css/css-transitions/event-dispatch.tentative.html` (13 of
   30 cases pass), `css/css-transitions/events-001.html` (0 of 9 cases pass),
   `css/css-transitions/events-005.html` (0 of 3 cases pass) and 9 more in the sample.
+  Done: transitions queue `transitionrun` (and `transitionstart` when a negative delay is already
+  active) when the style change creates them, before any `transitioncancel` of the same change, so
+  a flush-started transition cancelled, retargeted or removed before the next frame keeps its
+  events; `transitioncancel` reports the active time from the held or frame value (a negative delay
+  included) for property, removal, `display: none` and cleared-timeline cancels. `transition: all`
+  and repeated lists emit one event per longhand. Web Animations controls of a transition (pause,
+  seek, `finish()`, clearing its timeline) queue the phase events at the control change as Web
+  Animations 1 §5.5 say; `finish()` keeps the command for the native transition and cleans it up
+  the next frame. Tests in `transitions.rs` (`flush_started_transition_events_come_before_a_flush_cancel`,
+  `flush_cancel_events_report_the_active_time`,
+  `paused_and_finished_flush_transitions_fire_their_events`,
+  `cancelling_a_flush_transition_clears_its_timeline_or_hides_it`,
+  `transition_all_and_repeated_lists_fire_one_event_per_longhand`).
 - [ ] Registered custom properties: interpolate list and colour syntaxes (after: anim-sync)
   `@property` with `<length>`, `<angle>#`, `<color>+`, `<length-percentage>#` or `<number>#` must
   interpolate item by item when both lists have the same length (CSS Properties and Values API 1

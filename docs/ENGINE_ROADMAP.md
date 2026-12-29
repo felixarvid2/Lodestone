@@ -167,7 +167,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   own. Script creating effects on pseudo-elements and script-created scroll timelines remain open.
   CSS transitions start, retarget (with reversing shortening) or cancel at the style flush a
   script read causes, return their value from the same read, and transitions started during
-  parsing continue in the built page. See [limits](SECURITY_MODEL.md#css-animations).
+  parsing continue in the built page. Transitions created, cancelled or hidden by such a flush
+  emit `transitionrun` / `transitionstart` / `transitioncancel` (with the active time for negative
+  delays and cleared timelines), and Web Animations controls of them queue their phase events.
+  See [limits](SECURITY_MODEL.md#css-animations).
 - The [GPU compositor](design/GPU_COMPOSITOR.md) can sample eligible opacity, filter and transform
   effects independently of the view. Layout, hit testing, events and script readback use
   the document timeline. Mixed and unsupported effects stay on the normal paint path.

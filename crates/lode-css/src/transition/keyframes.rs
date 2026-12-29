@@ -709,6 +709,7 @@ impl Transitions {
                         rate: e.rate(),
                         paused: e.paused,
                         cancelled: false,
+                        timeline_null: false,
                         delay: e.delay,
                         duration: e.duration,
                         iterations: e.iterations,

@@ -2790,3 +2790,341 @@ fn generated_boxes_and_shown_elements_at_a_script_flush() {
         assert_eq!(log, ["pseudo/0px", "shown/0/100px", "pseudo-mid/50px"]);
     });
 }
+
+/// A transition started by a script style flush queues `transitionrun` and `transitionstart`
+/// when it starts (CSS Transitions 1 §6), so a cancel, retarget or removal before the next
+/// frame keeps them before its `transitioncancel`, with the active time of a negative delay.
+#[test]
+fn flush_started_transition_events_come_before_a_flush_cancel() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>body{margin:0}#a{position:relative;width:10px;height:10px;
+               margin-left:0px;transition:margin-left 10s -5s linear}</style>
+             <div id=a></div><script>
+             setTimeout(function () {
+               var a = document.getElementById('a');
+               ['transitionrun','transitionstart','transitionend','transitioncancel'].forEach(function (t) {
+                 a.addEventListener(t, function (e) {
+                   console.log(e.type + ' ' + e.propertyName + ' ' + e.elapsedTime);
+                 });
+               });
+               getComputedStyle(a).marginLeft;
+               a.style.marginLeft = '100px';
+               getComputedStyle(a).marginLeft;
+               a.style.transitionProperty = 'none';
+               getComputedStyle(a).marginLeft;
+             }, 0);
+             </script>"#,
+            true,
+        );
+        let t0 = Instant::now();
+        let mut log = Vec::new();
+        for i in 0..4u64 {
+            v.pump(t0 + ms(i * 16));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(
+            log,
+            [
+                "transitionrun margin-left 5",
+                "transitionstart margin-left 5",
+                "transitioncancel margin-left 5",
+            ]
+        );
+
+        // Retargeting in the same task: the old transition's cancel comes before the new
+        // transition's run and start.
+        let mut v = load(
+            r#"<style>body{margin:0}#a{position:relative;width:10px;height:10px;
+               left:0px;transition:left 1s linear}</style>
+             <div id=a></div><script>
+             setTimeout(function () {
+               var a = document.getElementById('a');
+               ['transitionrun','transitionstart','transitioncancel'].forEach(function (t) {
+                 a.addEventListener(t, function (e) {
+                   console.log(e.type + ' ' + e.elapsedTime);
+                 });
+               });
+               getComputedStyle(a).left;
+               a.style.left = '100px';
+               getComputedStyle(a).left;
+               a.style.left = '50px';
+               getComputedStyle(a).left;
+             }, 0);
+             </script>"#,
+            true,
+        );
+        let t0 = Instant::now();
+        let mut log = Vec::new();
+        for i in 0..4u64 {
+            v.pump(t0 + ms(i * 16));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(
+            log,
+            [
+                "transitionrun 0",
+                "transitionstart 0",
+                "transitioncancel 0",
+                "transitionrun 0",
+                "transitionstart 0",
+            ]
+        );
+    });
+}
+
+/// `transitioncancel` reports the active time when the transition leaves `transition-property`,
+/// the element is removed, or the element gets `display: none`, also without a frame time.
+#[test]
+fn flush_cancel_events_report_the_active_time() {
+    big_stack(|| {
+        for (mode, action) in [
+            (
+                "property",
+                "a.style.transitionProperty = 'none'; getComputedStyle(a).marginLeft;",
+            ),
+            ("removal", "a.remove();"),
+            (
+                "display",
+                "a.style.display = 'none'; getComputedStyle(a).marginLeft;",
+            ),
+        ] {
+            let mut v = load(
+                &format!(
+                    r#"<style>body{{margin:0}}#a{{position:relative;width:10px;height:10px;
+                       margin-left:0px;transition:margin-left 10s -5s linear}}</style>
+                     <div id=a></div><script>
+                     setTimeout(function () {{
+                       var a = document.getElementById('a');
+                       ['transitionrun','transitionstart','transitioncancel'].forEach(function (t) {{
+                         a.addEventListener(t, function (e) {{
+                           console.log(e.type + ' ' + e.elapsedTime);
+                         }});
+                       }});
+                       getComputedStyle(a).marginLeft;
+                       a.style.marginLeft = '100px';
+                       getComputedStyle(a).marginLeft;
+                       {action}
+                     }}, 0);
+                     </script>"#
+                ),
+                true,
+            );
+            let t0 = Instant::now();
+            let mut log = Vec::new();
+            for i in 0..5u64 {
+                v.pump(t0 + ms(i * 16));
+                log.extend(console(&v.drain_events()));
+            }
+            assert_eq!(
+                log,
+                ["transitionrun 5", "transitionstart 5", "transitioncancel 5",],
+                "{mode}"
+            );
+        }
+    });
+}
+
+/// A flushed transition controlled through Web Animations queues its events at the control
+/// change (Web Animations 1 §5.5): a paused seek into the active phase starts it, and
+/// `finish()` runs, starts and ends it with the boundaries' elapsed times.
+#[test]
+fn paused_and_finished_flush_transitions_fire_their_events() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>body{margin:0}#a{width:10px;height:10px;margin-left:0px;
+               transition:margin-left 100s 100s linear}</style><div id=a></div><script>
+             setTimeout(function () {
+               var a = document.getElementById('a');
+               ['transitionrun','transitionstart','transitionend'].forEach(function (t) {
+                 a.addEventListener(t, function (e) {
+                   console.log(e.type + ' ' + e.elapsedTime);
+                 });
+               });
+               getComputedStyle(a).marginLeft;
+               a.style.marginLeft = '100px';
+               var tr = a.getAnimations()[0];
+               tr.currentTime = 100000;
+               tr.pause();
+             }, 0);
+             </script>"#,
+            true,
+        );
+        let t0 = Instant::now();
+        let mut log = Vec::new();
+        for i in 0..4u64 {
+            v.pump(t0 + ms(i * 16));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(log, ["transitionrun 0", "transitionstart 0"]);
+
+        let mut v = load(
+            r#"<style>body{margin:0}#a{width:10px;height:10px;margin-left:0px;
+               transition:margin-left 100s 100s linear}</style><div id=a></div><script>
+             setTimeout(function () {
+               var a = document.getElementById('a');
+               ['transitionrun','transitionstart','transitionend'].forEach(function (t) {
+                 a.addEventListener(t, function (e) {
+                   console.log(e.type + ' ' + e.elapsedTime);
+                 });
+               });
+               getComputedStyle(a).marginLeft;
+               a.style.marginLeft = '100px';
+               var tr = a.getAnimations()[0];
+               tr.finish();
+             }, 0);
+             </script>"#,
+            true,
+        );
+        let t0 = Instant::now();
+        let mut log = Vec::new();
+        for i in 0..4u64 {
+            v.pump(t0 + ms(i * 16));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(
+            log,
+            ["transitionrun 0", "transitionstart 0", "transitionend 100"]
+        );
+    });
+}
+
+/// `transition: all` and the transition shorthands fire one event per longhand, and a repeated
+/// `transition-property` list uses its last match (CSS Transitions 1 §2.1, §6).
+#[test]
+fn transition_all_and_repeated_lists_fire_one_event_per_longhand() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>#a{transition: all 125ms linear;padding:1px}</style>
+             <div id=a></div><script>
+             setTimeout(function () {
+               var a = document.getElementById('a');
+               ['transitionrun','transitionstart','transitionend'].forEach(function (t) {
+                 a.addEventListener(t, function (e) {
+                   console.log(e.type + ' ' + e.propertyName + ' ' + e.elapsedTime);
+                 });
+               });
+               getComputedStyle(a).paddingLeft;
+               a.style.padding = '10px';
+             }, 0);
+             </script>"#,
+            true,
+        );
+        let t0 = Instant::now();
+        let mut log = Vec::new();
+        for i in [0, 16, 150] {
+            v.pump(t0 + ms(i));
+            log.extend(console(&v.drain_events()));
+        }
+        let mut ends: Vec<String> = log
+            .into_iter()
+            .filter(|l| l.starts_with("transitionend "))
+            .collect();
+        ends.sort();
+        assert_eq!(
+            ends,
+            [
+                "transitionend padding-bottom 0.125",
+                "transitionend padding-left 0.125",
+                "transitionend padding-right 0.125",
+                "transitionend padding-top 0.125",
+            ]
+        );
+
+        let mut v = load(
+            r#"<style>#a{transition: padding-left 125ms, padding-left 250ms;
+               padding-left:1px}</style><div id=a></div><script>
+             setTimeout(function () {
+               var a = document.getElementById('a');
+               ['transitionrun','transitionend'].forEach(function (t) {
+                 a.addEventListener(t, function (e) {
+                   console.log(e.type + ' ' + e.propertyName + ' ' + e.elapsedTime);
+                 });
+               });
+               getComputedStyle(a).paddingLeft;
+               a.style.paddingLeft = '10px';
+             }, 0);
+             </script>"#,
+            true,
+        );
+        let t0 = Instant::now();
+        let mut log = Vec::new();
+        for i in [0, 16, 150, 250] {
+            v.pump(t0 + ms(i));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(
+            log,
+            [
+                "transitionrun padding-left 0",
+                "transitionend padding-left 0.25",
+            ]
+        );
+    });
+}
+
+/// Clearing a transition's timeline cancels it at the flush, and a paused negative-delay
+/// transition reports its active time when a flush cancels or hides it.
+#[test]
+fn cancelling_a_flush_transition_clears_its_timeline_or_hides_it() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>body{margin:0}#a{width:10px;height:10px;margin-left:0px;
+               transition:margin-left 100s 100s linear}</style><div id=a></div><script>
+             setTimeout(function () {
+               var a = document.getElementById('a');
+               ['transitionrun','transitionstart','transitionend','transitioncancel'].forEach(function (t) {
+                 a.addEventListener(t, function (e) { console.log(t + ' ' + e.elapsedTime); });
+               });
+               getComputedStyle(a).marginLeft;
+               a.style.marginLeft = '100px';
+               var tr = a.getAnimations()[0];
+               setTimeout(function () { tr.timeline = null; }, 32);
+             }, 0);
+             </script>"#,
+            true,
+        );
+        let t0 = Instant::now();
+        let mut log = Vec::new();
+        for i in 0..6u64 {
+            v.pump(t0 + ms(i * 16));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(log, ["transitionrun 0", "transitioncancel 0"]);
+
+        let mut v = load(
+            r#"<style>body{margin:0}#a{width:10px;height:10px;margin-left:0px;
+               transition:margin-left 100s -50s linear}</style><div id=a></div><script>
+             setTimeout(function () {
+               var a = document.getElementById('a');
+               ['transitionrun','transitionstart','transitionend','transitioncancel'].forEach(function (t) {
+                 a.addEventListener(t, function (e) { console.log(t + ' ' + e.elapsedTime); });
+               });
+               getComputedStyle(a).marginLeft;
+               a.style.marginLeft = '100px';
+               var tr = a.getAnimations()[0];
+               tr.pause();
+               setTimeout(function () {
+                 a.style.display = 'none';
+                 getComputedStyle(a).marginLeft;
+               }, 50);
+             }, 0);
+             </script>"#,
+            true,
+        );
+        let t0 = Instant::now();
+        let mut log = Vec::new();
+        for i in 0..8u64 {
+            v.pump(t0 + ms(i * 16));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(
+            log,
+            [
+                "transitionrun 50",
+                "transitionstart 50",
+                "transitioncancel 50",
+            ]
+        );
+    });
+}
