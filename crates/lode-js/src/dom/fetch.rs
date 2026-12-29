@@ -79,6 +79,9 @@ pub struct Request {
     /// headers are safelisted, so no byte of the body reaches a server that did not opt in.
     /// Only the private XHR path sets it; a page's `Request` never carries it.
     pub use_cors_preflight: bool,
+    /// When set, the host must fail on the first redirect without following it.
+    /// Only a script fetch can request this stricter limit.
+    pub redirect_error: bool,
     /// Whether the host may report [`FetchProgress`] for this request (XMLHttpRequest only).
     pub progress: bool,
     /// The worker script or font this request loads. The host answers only with a successful
@@ -393,6 +396,7 @@ fn parse(
                 credentials: "same-origin".into(),
                 referrer_policy: String::new(),
                 use_cors_preflight: false,
+                redirect_error: false,
                 progress: false,
                 script: None,
             }
@@ -578,6 +582,7 @@ fn start(args: &[JsValue], ctx: &mut Context, beacon: bool) -> JsResult<(u64, Op
     let sink = args.get(4).and_then(JsValue::as_callable).filter(|_| xhr);
     request.progress = sink.is_some();
     request.use_cors_preflight = xhr && args.get(5).is_some_and(JsValue::to_boolean);
+    request.redirect_error = !xhr && !beacon && args.get(6).is_some_and(JsValue::to_boolean);
     if beacon && bridge(ctx)?.host.safelisted(&request) {
         request.mode = "no-cors".into();
         bridge(ctx)?

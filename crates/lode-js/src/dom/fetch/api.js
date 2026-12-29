@@ -502,7 +502,7 @@
         // The fetch host cannot perform a cache-only lookup or expose a
         // manual redirect. Do not silently contact a server or follow a
         // redirect that the caller has ruled out.
-        if(purpose==="send"&&(cache==="only-if-cached"||redirect!=="follow"))
+        if(purpose==="send"&&(cache==="only-if-cached"||redirect==="manual"))
             throw new Type("Unsupported fetch policy");
         // Option getters and conversions can consume or lock the source.
         if(inherit&&(get(requests,input)!==previous||unavailable(previous)))throw new Type("Body already used");
@@ -782,7 +782,8 @@
         // XHR passes a private record: its progress sink and its upload listener flag.
         const hooks=arguments[2]===xhrToken?arguments[3]:null;
         const notify=hooks?(kind,loaded,head)=>hooks.notify(kind,loaded,head===undefined?undefined:wrap(head,true)):undefined;
-        const result=await owned(start(raw,undefined,state.keepalive,!!hooks,notify,!!hooks&&hooks.preflight));
+        const result=await owned(start(raw,undefined,state.keepalive,!!hooks,notify,!!hooks&&hooks.preflight,
+            state.redirect==="error"));
         const status=result.status;
         const empty=raw.method==="HEAD" || status===0 || status===204 || status===205 || status===304;
         const response=wrap(result,empty);

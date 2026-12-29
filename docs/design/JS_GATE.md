@@ -1082,9 +1082,11 @@ Script requests have both navigation flags set to false. RequestInit validates
 `window` (null or absent), `priority`, `cache` and `redirect` before taking a body.
 Clones and derived requests retain the cache and redirect values. Only
 `same-origin` requests can specify `only-if-cached`. The current host cannot serve
-cache-only requests or implement manual or error redirects, so those three
-settings reject with TypeError before dispatch. Other cache values and priority
-hints do not change the host's caching or scheduling.
+cache-only requests or implement manual redirects, so those two settings reject
+with TypeError before dispatch. Error mode sets the existing network redirect
+limit to zero. An ordinary response can succeed and no redirect is followed.
+Other cache values and priority hints do not change the host's caching or
+scheduling.
 
 Sending still requires GET, HEAD, POST, PUT, PATCH or DELETE and transport-safe
 ASCII headers. Fetch validates before moving or reading a request stream, and the

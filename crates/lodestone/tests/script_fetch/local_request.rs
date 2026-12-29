@@ -307,7 +307,7 @@ fn unsupported_fetch_policies_never_fall_back_to_following_or_sending() {
             const only=new Request("/cached",{mode:"same-origin",cache:"only-if-cached"});
             const rejects=[];
             try{new Request(only,{mode:"cors"})}catch(e){rejects.push(e.name)}
-            for(const r of [only,new Request("/",{redirect:"manual"}),new Request("/",{redirect:"error"})]){
+            for(const r of [only,new Request("/",{redirect:"manual"})]){
               try{await fetch(r.clone())}catch(e){rejects.push(e.name)}
             }
             console.log(only.cache,only.redirect,rejects.join(","));
@@ -316,8 +316,62 @@ fn unsupported_fetch_policies_never_fall_back_to_following_or_sending() {
         );
         assert_eq!(
             result,
-            ["only-if-cached follow TypeError,TypeError,TypeError,TypeError"]
+            ["only-if-cached follow TypeError,TypeError,TypeError"]
         );
         assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
+fn redirect_error_loads_the_first_response_but_never_contacts_the_next_hop() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond("https://a.test/ok", 200, &[], b"first");
+        mock.respond("https://a.test/jump", 307, &[("Location", API)], b"never");
+        mock.respond(API, 200, &[ORIGIN], b"never");
+        let out = run(
+            &mut v,
+            r#"
+          (async()=>{
+            const first=await fetch("/ok",{redirect:"error"});
+            const post=new Request("/jump",{redirect:"error",method:"POST",body:"private"});
+            const copy=post.clone();
+            Object.defineProperty(copy,"redirect",{value:"follow"});
+            let error;
+            try{await fetch(copy)}catch(e){error=e.name}
+            console.log(await first.text(),first.redirected,error,await post.text());
+          })().catch(e=>console.log("unexpected",e.message));
+        "#,
+        );
+        assert_eq!(out, ["first false TypeError private"]);
+        let calls = mock.calls();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[2].url.as_str(), "https://a.test/jump");
+        assert_eq!(calls[2].body.as_deref(), Some(&b"private"[..]));
+    });
+}
+
+#[test]
+fn redirect_override_changes_only_that_fetch_and_never_relaxes_cors() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond("https://a.test/jump", 302, &[("Location", "/ok")], b"");
+        mock.respond("https://a.test/ok", 200, &[], b"allowed");
+        mock.respond(API, 200, &[], b"secret");
+        let out = run(
+            &mut v,
+            r#"
+          (async()=>{
+            const r=new Request("/jump",{redirect:"error"});
+            const response=await fetch(r,{redirect:"follow"});
+            const failures=[];
+            try{await fetch(r)}catch(e){failures.push(e.name)}
+            try{await fetch("https://b.test/api",{redirect:"error"})}catch(e){failures.push(e.name)}
+            console.log(r.redirect,await response.text(),response.redirected,failures.join(","));
+          })().catch(e=>console.log("unexpected",e.message));
+        "#,
+        );
+        assert_eq!(out, ["error allowed true TypeError,TypeError"]);
+        assert_eq!(mock.calls().len(), 5);
     });
 }
