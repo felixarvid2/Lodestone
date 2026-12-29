@@ -17,7 +17,7 @@
         data:getter(C,"data"),setData:bind(desc(C,"data").set),text:getter(N,"textContent"),
         deleteData:bind(C.deleteData),split:bind(Text.prototype.splitText),clone:bind(N.cloneNode),
         fragment:bind(D.createDocumentFragment),append:bind(N.appendChild),insert:bind(N.insertBefore),
-        remove:bind(N.removeChild),replace:bind(E.replaceChildren),rects:bind(E.getClientRects),
+        remove:bind(N.removeChild),replace:bind(E.replaceChildren),
         Rect:DOMRect,rectData:bind(DOMRectReadOnly.prototype.toJSON),min:Math.min,max:Math.max,
         construct:Reflect.construct,Set,eachMap:bind(M.forEach),eachSet:bind(S.forEach),setHas:bind(S.has),setAdd:bind(S.add),
         setDelete:bind(S.delete),setClear:bind(S.clear),setSize:getter(S,"size"),

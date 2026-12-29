@@ -556,7 +556,11 @@ fn replace(shared: &Shared, parent: NodeId, node: NodeId, child: NodeId) -> JsRe
     doc.detach(child);
     doc.insert_before(parent, node, reference)
         .map_err(|e| dom_error(shared, e))?;
-    doc.finish_replacement(start, parent, previous, reference);
+    // Replacing a child with itself adopts it first. Its removal and
+    // reinsertion are separately observable, even though its position stays.
+    if node != child {
+        doc.finish_replacement(start, parent, previous, reference);
+    }
     shared.scripts.borrow_mut().inserted(&doc, parent, node);
     Ok(())
 }
@@ -680,7 +684,10 @@ pub(super) fn set_text_content(
 /// `Node.prototype`: the mutation methods.
 pub(super) fn node_members(b: &mut Builder<'_>) {
     super::getter(b, "baseURI", |t, _, _| {
-        let (_, s) = this_wrapper(t)?;
+        let s = match super::traversal::AttrNode::from_value(t) {
+            Some(attr) => attr.owner,
+            None => this_wrapper(t)?.1,
+        };
         let url = super::navigation::base_uri(&s);
         Ok(boa_engine::JsString::from(url.as_ref().map_or("about:blank", |u| u.as_str())).into())
     });

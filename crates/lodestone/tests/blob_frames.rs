@@ -519,7 +519,8 @@ fn a_blob_frame_resolves_relative_urls_as_its_creator() {
             "",
             r#"frame(doc(`<style>body{margin:0}img{display:block;width:50px;height:50px}</style>
                 <img src="i.svg"><script src="r.js"><\/script>
-                <script>console.log("location", location.protocol, location.origin)<\/script>`));"#,
+                <script>console.log("location", location.protocol, location.origin,
+                    document.baseURI===location.href,document.cloneNode(true).baseURI===location.href)<\/script>`));"#,
         ));
         mock.respond(
             "https://a.test/i.svg",
@@ -536,7 +537,7 @@ fn a_blob_frame_resolves_relative_urls_as_its_creator() {
         let mut v = view(mock);
         assert_eq!(
             wait(&mut v, 2).sorted(),
-            ["location blob: https://a.test", "relative script"]
+            ["location blob: https://a.test true true", "relative script"]
         );
         assert_eq!(pixel(&mut v, 25, 25), BLUE);
         let hit = v

@@ -66,6 +66,47 @@ fn live_boundary_points_and_text_operations() {
 }
 
 #[test]
+fn range_attribute_endpoints_are_zero_length_even_when_the_value_changes() {
+    check(
+        r###"
+    a.setAttribute("data-x","nonempty");
+    const attr=a.getAttributeNode("data-x"), r=d.createRange();
+    throws("WrongDocumentError",()=>r.comparePoint(attr,1));
+    throws("InvalidNodeTypeError",()=>new StaticRange({startContainer:attr,startOffset:0,endContainer:attr,endOffset:0}));
+    r.setEnd(attr,0);
+    const copy=r.cloneRange();
+    attr.value="changed";a.removeAttribute("data-x");
+    ok(r.collapsed&&r.commonAncestorContainer===attr&&copy.startContainer===attr,"identity");
+    ok(!r.intersectsNode(a)&&r.intersectsNode(attr)&&r.comparePoint(attr,0)===0,"compare");
+    throws("IndexSizeError",()=>r.setStart(attr,1));
+    throws("HierarchyRequestError",()=>r.insertNode(b));
+    ok(b.parentNode===m&&String(r)===""&&!r.cloneContents().firstChild,"empty");
+    r.selectNodeContents(a);ok(String(r)==="one"&&copy.startContainer===attr,"back in tree");
+    r.selectNodeContents(attr);
+    throws("WrongDocumentError",()=>r.compareBoundaryPoints(0,d.createRange()));
+    "###,
+    );
+}
+
+#[test]
+fn range_rect_lists_use_private_factories_after_page_overrides() {
+    check(
+        r###"
+    const r=d.createRange();
+    ok(typeof Object.getOwnPropertyDescriptor(window,"DOMRectList").get==="function","still lazy");
+    const list=r.getClientRects(), List=DOMRectList;
+    ok(!Array.isArray(list)&&list instanceof List&&list.length===0,"empty list");
+    ok(list.item(-1)===null&&list.item(0)===null&&Array.from(list).length===0,"access");
+    throws("TypeError",()=>new List());
+    throws("TypeError",()=>List.prototype.item.call({},0));
+    throws("TypeError",()=>list.item());
+    window.DOMRectList=function(){throw Error("page constructor")};
+    ok(r.getClientRects() instanceof List,"private factory");
+    "###,
+    );
+}
+
+#[test]
 fn partial_fragments_and_selection() {
     check(
         r###"
@@ -1551,6 +1592,33 @@ fn registration_uses_the_document_after_reading_options() {
     const next=ob.takeRecords();
     ok(next.length===1 && next[0].attributeName==="id","replace");
     ob.disconnect();a.id="done";ok(!ob.takeRecords().length,"disconnect");
+    "###,
+    );
+}
+
+#[test]
+fn mutation_observation_captures_namespace_and_local_name_at_the_write() {
+    check(
+        r###"
+    const all=new MutationObserver(()=>{}), filtered=new MutationObserver(()=>{});
+    const element=d.createElementNS("http://www.w3.org/2000/svg","svg");
+    all.observe(element,{attributeOldValue:true});
+    filtered.observe(element,{attributeFilter:["Key","p:Key","lang"]});
+    element.setAttributeNS("urn:a","p:Key","one");
+    element.setAttributeNS("urn:a","p:Key","two");
+    element.removeAttributeNS("urn:a","Key");
+    element.setAttributeNS("urn:b","p:Key","three");
+    element.setAttributeNS("http://www.w3.org/XML/1998/namespace","xml:lang","sv");
+    element.removeAttributeNS("http://www.w3.org/XML/1998/namespace","lang");
+    element.setAttribute("Key","x");
+    element.setAttribute("Key","x");
+    element.removeAttribute("Key");
+    const r=all.takeRecords(), f=filtered.takeRecords();
+    ok(r.length===9&&r.slice(0,4).every(v=>v.attributeName==="Key"),"local name");
+    ok(r.slice(0,3).every(v=>v.attributeNamespace==="urn:a")&&r[3].attributeNamespace==="urn:b","snapshot");
+    ok(r[1].oldValue==="one"&&r[2].oldValue==="two"&&r[3].oldValue===null,"old value");
+    ok(r.slice(4,6).every(v=>v.attributeNamespace==="http://www.w3.org/XML/1998/namespace"&&v.attributeName==="lang"),"xml");
+    ok(f.length===3&&f.every(v=>v.attributeNamespace===null&&v.attributeName==="Key"),"filter");
     "###,
     );
 }
@@ -3675,6 +3743,35 @@ fn attribute_copies_keep_names_values_and_the_destination_document() {
         ok(fromRemoved.value==="first"&&fromRemoved.prefix==="å","removed source");
         throws("NotSupportedError",()=>a.setAttributeNodeNS(imported));
         ok(imported.ownerElement===null&&imported.value==="copy","attachment guard");
+    "###,
+    );
+}
+
+#[test]
+fn namespace_attributes_keep_their_owner_base_and_qualified_name() {
+    check(
+        r###"
+        const x=d.implementation.createHTMLDocument();
+        const base=x.createElement("base");
+        base.setAttribute("href","https://example.test/");x.head.appendChild(base);
+        const src=x.createAttributeNS("urn:alpha","å:Key");
+        src.value="before";
+        const copy=src.cloneNode();
+        src.value="after";
+        ok(copy.name==="å:Key"&&copy.localName==="Key"&&copy.prefix==="å","qualified name");
+        ok(copy.value==="before"&&copy.namespaceURI==="urn:alpha","detached value");
+        ok(copy.baseURI==="https://example.test/"&&d.importNode(copy).baseURI===d.baseURI,"owner base");
+        ok(base.getAttributeNode("href").baseURI===copy.baseURI,"attached base");
+        ok(x.createAttributeNS(null,"MiXeD").name==="MiXeD","preserve case");
+        throws("NotSupportedError",()=>a.setAttributeNodeNS(copy));
+        throws("NamespaceError",()=>d.createAttributeNS(null,"p:k"));
+        throws("NamespaceError",()=>d.createAttributeNS("urn:x","xml:k"));
+        throws("InvalidCharacterError",()=>d.createAttributeNS("x","a b"));
+        throws("QuotaExceededError",()=>d.createAttributeNS("a".repeat(4097),"x"));
+        throws("TypeError",()=>d.createAttributeNS("x"));
+        const div=d.createElementNS("http://www.w3.org/1999/xhtml","p:div");
+        ok(div instanceof HTMLDivElement&&div.cloneNode() instanceof HTMLDivElement,"interface");
+        ok(div.prefix==="p"&&div.localName==="div","element name");
     "###,
     );
 }
