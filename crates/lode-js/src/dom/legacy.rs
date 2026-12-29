@@ -6,14 +6,16 @@
 use boa_engine::object::ConstructorBuilder;
 use boa_engine::property::{PropertyDescriptor, PropertyKey};
 use boa_engine::{
-    Context, JsNativeError, JsObject, JsResult, JsString, JsSymbol, JsValue, js_string,
+    Context, JsData, JsNativeError, JsObject, JsResult, JsString, JsSymbol, JsValue,
+    NativeFunction, js_string,
 };
+use boa_gc::{Finalize, Trace};
 use lode_dom::{NodeId, forms};
 
 use super::collections::{HtmlList, Source, live_list};
 use super::{
     Builder, Shared, accessor, arg_string, cssom, events, getter, illegal, lazy, lookup, markup,
-    method, node, read, this_document, this_element, tree, wrap_opt, written,
+    method, node, read, this_document, this_element, tree, type_error, wrap_opt, written,
 };
 
 fn write(this: &JsValue, args: &[JsValue], line: bool, ctx: &mut Context) -> JsResult<JsValue> {
@@ -244,6 +246,28 @@ pub(super) fn html_members(b: &mut ConstructorBuilder<'_>, name: &str) {
                 list(t, "output", HtmlList::Labels, c)
             });
         }
+        "HTMLEmbedElement" => {
+            method(b, "getSVGDocument", 0, |t, _, _| {
+                html(t, "embed")?;
+                Ok(JsValue::null())
+            });
+        }
+        "HTMLFrameElement" => {
+            for name in ["contentDocument", "contentWindow"] {
+                getter(b, name, |t, _, _| {
+                    html(t, "frame")?;
+                    Ok(JsValue::null())
+                });
+            }
+        }
+        "HTMLMarqueeElement" => {
+            for name in ["start", "stop"] {
+                method(b, name, 0, |t, _, _| {
+                    html(t, "marquee")?;
+                    Ok(JsValue::undefined())
+                });
+            }
+        }
         "HTMLObjectElement" => {
             for name in ["contentDocument", "contentWindow"] {
                 getter(b, name, |t, _, _| {
@@ -251,6 +275,10 @@ pub(super) fn html_members(b: &mut ConstructorBuilder<'_>, name: &str) {
                     Ok(JsValue::null())
                 });
             }
+            method(b, "getSVGDocument", 0, |t, _, _| {
+                html(t, "object")?;
+                Ok(JsValue::null())
+            });
         }
         "HTMLInputElement" => {
             accessor(
@@ -370,6 +398,93 @@ fn lines(plain: &str) -> String {
         }
     }
     html
+}
+
+/// A legacy `DOMStringList`: an immutable list of strings (`Location.ancestorOrigins`).
+#[derive(JsData, Trace, Finalize)]
+pub(super) struct StringList {
+    #[unsafe_ignore_trace]
+    items: Vec<String>,
+}
+
+/// The longest `DOMStringList` a script can get.
+const MAX_STRING_LIST_ITEMS: usize = 65_536;
+
+/// Makes a `DOMStringList` of `items` with the interface prototype `proto`.
+pub(super) fn string_list(
+    ctx: &mut Context,
+    proto: &JsObject,
+    items: Vec<String>,
+) -> JsResult<JsValue> {
+    let items: Vec<String> = items.into_iter().take(MAX_STRING_LIST_ITEMS).collect();
+    let object = JsObject::from_proto_and_data(
+        proto.clone(),
+        StringList {
+            items: items.clone(),
+        },
+    );
+    // Legacy platform objects expose their indexed getter as own enumerable properties.
+    for (i, item) in items.iter().enumerate() {
+        let descriptor = PropertyDescriptor::builder()
+            .value(JsString::from(item.as_str()))
+            .writable(false)
+            .enumerable(true)
+            .configurable(true);
+        object.define_property_or_throw(JsString::from(i.to_string()), descriptor, ctx)?;
+    }
+    Ok(object.into())
+}
+
+fn string_items<R>(this: &JsValue, f: impl FnOnce(&[String]) -> R) -> JsResult<R> {
+    let object = this.as_object().ok_or_else(illegal)?;
+    let list = object.downcast_ref::<StringList>().ok_or_else(illegal)?;
+    Ok(f(&list.items))
+}
+
+fn string_values(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let values = string_items(this, |items| {
+        items
+            .iter()
+            .map(|s| JsValue::from(JsString::from(s.as_str())))
+            .collect::<Vec<_>>()
+    })?;
+    let array = boa_engine::object::builtins::JsArray::from_iter(values, ctx);
+    let values = ctx.intrinsics().objects().array_prototype_values().clone();
+    values.call(&array.into(), &[], ctx)
+}
+
+/// The members of `DOMStringList.prototype`.
+pub(super) fn string_list_members(b: &mut ConstructorBuilder<'_>) {
+    getter(b, "length", |this, _, _| {
+        string_items(this, |items| JsValue::from(items.len() as f64))
+    });
+    method(b, "item", 1, |this, args, ctx| {
+        string_items(this, |_| ())?;
+        let arg = args.first().ok_or_else(|| {
+            type_error(
+                "Failed to execute 'item' on 'DOMStringList': 1 argument required, but only 0 present.",
+            )
+        })?;
+        let index = arg.to_u32(ctx)? as usize;
+        string_items(this, |items| {
+            items
+                .get(index)
+                .map_or_else(JsValue::null, |s| JsValue::from(JsString::from(s.as_str())))
+        })
+    });
+    method(b, "contains", 1, |this, args, ctx| {
+        string_items(this, |_| ())?;
+        let arg = args.first().ok_or_else(|| {
+            type_error(
+                "Failed to execute 'contains' on 'DOMStringList': 1 argument required, but only 0 present.",
+            )
+        })?;
+        let value = arg.to_string(ctx)?.to_std_string_escaped();
+        string_items(this, |items| items.contains(&value).into())
+    });
+    let iterator: boa_engine::object::FunctionBinding =
+        (JsSymbol::iterator(), js_string!("[Symbol.iterator]")).into();
+    b.method(NativeFunction::from_fn_ptr(string_values), iterator, 0);
 }
 
 pub(super) static BINDING: lazy::Binding = lazy::Binding {

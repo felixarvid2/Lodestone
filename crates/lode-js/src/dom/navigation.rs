@@ -527,6 +527,12 @@ fn assign(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
 
 fn location_members(b: &mut Builder<'_>) {
     accessor(b, "href", href, assign);
+    getter(b, "ancestorOrigins", |this, _, ctx| {
+        let (s, _) = location(this, ctx)?;
+        let items = super::windows::host_of(&s)
+            .map_or_else(Vec::new, |host| host.ancestor_origins(host.own()));
+        super::legacy::string_list(ctx, &s.protos.dom_string_list, items)
+    });
     method(b, "toString", 0, href);
     method(b, "assign", 1, assign);
     method(b, "replace", 1, |this, args, ctx| {

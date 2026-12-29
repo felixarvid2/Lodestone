@@ -6678,13 +6678,25 @@ counts other failing pages that match the same area, not all of which need have 
   alphabetically, absolute units converted to canonical units, numeric operations simplified, and
   `min()`/`max()`/`clamp()` arguments without an inner `calc()`; the 16-level/64-operand caps apply.
   Tests in `crate::fold` and `crates/lode-css/tests/specified_values.rs`.
-- [ ] Legacy interfaces and small missing members
+- [x] Legacy interfaces and small missing members
   Add `initCompositionEvent()`, `initMessageEvent()`, `initStorageEvent()`, `TextEvent` with
   `initTextEvent()`, `DOMStringList`, `HTMLMarqueeElement.start()`, `stop()` and `loop`,
   `getSVGDocument()` on `iframe`, `embed` and `object` (null across origins, by the existing check),
   and `HTMLFrameElement.contentWindow`. Failing pages: `uievents/textInput/api.html` (1 of 9 cases
   pass), `html/obsolete/requirements-for-implementations/the-marquee-element-0/marquee-loop.html` (0
   of 3 cases pass).
+  Done: `TextEvent` is a native UI event interface (constructor, `data`, `initTextEvent`, and
+  `document.createEvent("TextEvent")`); `CompositionEvent.initCompositionEvent()`,
+  `MessageEvent.initMessageEvent()` (with `MessagePort` sequence validation) and
+  `StorageEvent.initStorageEvent()` re-initialise an event only when it is not being dispatched
+  and convert their arguments per WebIDL. `DOMStringList` is a native indexed, iterable interface
+  exposed as `location.ancestorOrigins` (each window's ancestor origins, nearest first, read from
+  the host window tree). `iframe`/`embed`/`object` have `getSVGDocument()` (the `iframe` one
+  returns a same-origin `image/svg+xml` content document, null across origins and for other
+  documents); `HTMLFrameElement.contentDocument` and `contentWindow` return null (no frame-element
+  browsing context). `HTMLMarqueeElement` has `start()`/`stop()` and a `loop` long reflection
+  defaulting to -1; no marquee scrolling animation. Tests: `dom_events.rs` and `interfaces.rs`
+  (`lode-js`), `frame_access.rs` (`lodestone`).
 - [ ] `animation` attribute on `AnimationEvent` and `TransitionEvent`
   CSS Animations 2 and CSS Transitions 2 add `readonly attribute Animation? animation` to both event
   interfaces and an `animation` member (default null) to their init dictionaries. Chromium, Firefox

@@ -74,6 +74,15 @@ fn take(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(JsArray::from_iter(args, ctx).into())
 }
 
+/// Answers whether an item of a `MessageEvent` ports sequence is a `MessagePort`.
+fn port(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let ok = args
+        .first()
+        .and_then(JsValue::as_object)
+        .is_some_and(|o| crate::dom::channels::is_port(ctx, &o));
+    Ok(ok.into())
+}
+
 pub(in crate::dom) static BINDING: lazy::Binding = lazy::Binding {
     source: include_str!("event_source.js"),
     hooks: &[
@@ -81,6 +90,8 @@ pub(in crate::dom) static BINDING: lazy::Binding = lazy::Binding {
         close,
         take,
         crate::dom::event_handlers::target_handler,
+        port,
+        crate::dom::event_types::restart_event,
     ],
 };
 

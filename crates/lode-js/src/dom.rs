@@ -343,6 +343,7 @@ struct Protos {
     dom_exception: JsObject,
     html_collection: JsObject,
     node_list: JsObject,
+    dom_string_list: JsObject,
     dom_rect: JsObject,
     style_decl: JsObject,
     /// `EventTarget.prototype`.

@@ -40,6 +40,7 @@ pub(super) enum Kind {
     Keyboard,
     Focus,
     Input,
+    Text,
     Transition,
     Animation,
 }
@@ -56,6 +57,7 @@ impl Kind {
                 | Kind::Keyboard
                 | Kind::Focus
                 | Kind::Input
+                | Kind::Text
         )
     }
 
@@ -142,6 +144,8 @@ pub(super) struct EvState {
     // InputEvent
     pub data: Option<String>,
     pub input_type: String,
+    // TextEvent
+    pub text_data: String,
     // TransitionEvent
     pub property_name: String,
     pub elapsed_time: f64,
@@ -222,6 +226,7 @@ pub(super) struct EventProtos {
     pub keyboard: JsObject,
     pub focus: JsObject,
     pub input: JsObject,
+    pub text: JsObject,
     pub transition: JsObject,
     pub animation: JsObject,
     /// The interfaces of [`RECORDS`], by the type of the trusted events made with them.
@@ -348,6 +353,7 @@ impl EventProtos {
             Kind::Keyboard => &self.keyboard,
             Kind::Focus => &self.focus,
             Kind::Input => &self.input,
+            Kind::Text => &self.text,
             Kind::Transition => &self.transition,
             Kind::Animation => &self.animation,
         }
@@ -899,6 +905,10 @@ fn construct(
                 detail = v;
             }
         }
+        Kind::Text => {
+            ui_init(&shared, &d, &mut st, ctx)?;
+            st.text_data = str_member(&d, "data", ctx)?.unwrap_or_default();
+        }
         // `TransitionEventInit`, in WebIDL order.
         Kind::Animation => {
             st.property_name = str_member(&d, "animationName", ctx)?.unwrap_or_default();
@@ -1147,14 +1157,67 @@ struct LegacyInit {
 }
 
 fn legacy_init(args: &[JsValue], ctx: &mut Context) -> JsResult<LegacyInit> {
-    let ty = args
-        .first()
+    args.first()
         .ok_or_else(|| type_error("1 argument required, but only 0 present."))?;
+    legacy_init_optional(args, ctx)
+}
+
+/// [`legacy_init`] for interfaces whose `type` argument has a default of `""`.
+fn legacy_init_optional(args: &[JsValue], ctx: &mut Context) -> JsResult<LegacyInit> {
+    let ty = match args.first() {
+        Some(v) if !v.is_undefined() => v.to_string(ctx)?.to_std_string_escaped(),
+        _ => String::new(),
+    };
     Ok(LegacyInit {
-        ty: ty.to_string(ctx)?.to_std_string_escaped(),
+        ty,
         bubbles: args.get(1).is_some_and(JsValue::to_boolean),
         cancelable: args.get(2).is_some_and(JsValue::to_boolean),
     })
+}
+
+/// `LegacyInit` and the remaining fields of an event, for the `initMessageEvent()` hook of
+/// script-defined interfaces: converts the first three arguments and re-initialises `this` when
+/// it is not being dispatched. Answers whether the event changed.
+pub(super) fn restart_event(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let init = legacy_init_optional(args, ctx)?;
+    let applied = with_event(this, |e| {
+        let mut st = e.st.borrow_mut();
+        init.apply(&mut st)
+    })?;
+    Ok(applied.into())
+}
+
+/// `initCompositionEvent()`: converts its arguments and re-initialises the UI event, answering
+/// the new `data` (or `null` when the event is being dispatched).
+pub(super) fn init_composition_event(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let init = legacy_init(args, ctx)?;
+    let view = legacy_view(args.get(3), ctx)?;
+    let data = match args.get(4) {
+        Some(v) if !v.is_undefined() => v.to_string(ctx)?,
+        _ => js_string!(""),
+    };
+    let applied = with_event(this, |e| -> JsResult<bool> {
+        let mut st = e.st.borrow_mut();
+        if st.kind != Kind::Ui {
+            return Err(illegal());
+        }
+        Ok(init.apply(&mut st))
+    })??;
+    if !applied {
+        return Ok(JsValue::null());
+    }
+    with_event(this, |e| {
+        e.st.borrow_mut().view_window = view;
+    })?;
+    Ok(data.into())
 }
 
 impl LegacyInit {
@@ -1187,6 +1250,64 @@ fn legacy_view(v: Option<&JsValue>, ctx: &mut Context) -> JsResult<bool> {
             _ => Err(type_error("The view is not of type 'Window'.")),
         },
     }
+}
+
+/// A method of the event interface `RECORDS[index]`: checks the brand and changes the event when
+/// it is not being dispatched.
+fn with_record_mut(
+    this: &JsValue,
+    index: usize,
+    f: impl FnOnce(&EventData, &mut EvState),
+) -> JsResult<JsValue> {
+    let o = this.as_object().ok_or_else(illegal)?;
+    let e = o.downcast_ref::<EventData>().ok_or_else(illegal)?;
+    let mut st = e.st.borrow_mut();
+    if e.record.get() != Some(index) {
+        return Err(illegal());
+    }
+    f(&e, &mut st);
+    Ok(JsValue::undefined())
+}
+
+/// `StorageEvent.prototype.initStorageEvent()` (HTML §11.3.2): all arguments are optional.
+fn storage_event_init(b: &mut ConstructorBuilder<'_>, index: usize) {
+    let f = NativeFunction::from_copy_closure(move |this, args, ctx| {
+        let init = legacy_init_optional(args, ctx)?;
+        let nullable = |i: usize, ctx: &mut Context| -> JsResult<JsValue> {
+            match args.get(i) {
+                Some(v) if !v.is_undefined() && !v.is_null() => Ok(v.to_string(ctx)?.into()),
+                _ => Ok(JsValue::null()),
+            }
+        };
+        let key = nullable(3, ctx)?;
+        let old_value = nullable(4, ctx)?;
+        let new_value = nullable(5, ctx)?;
+        let url: JsValue = match args.get(6) {
+            Some(v) if !v.is_undefined() => v.to_string(ctx)?.into(),
+            _ => js_string!("").into(),
+        };
+        let storage: JsValue = match args.get(7) {
+            Some(v) if !v.is_undefined() && !v.is_null() => {
+                let ok = v
+                    .as_object()
+                    .is_some_and(|o| super::storage::is_storage(&o));
+                if !ok {
+                    return Err(type_error(
+                        "Failed to execute 'initStorageEvent' on 'StorageEvent': parameter 8 is not of type 'Storage'.",
+                    ));
+                }
+                v.clone()
+            }
+            _ => JsValue::null(),
+        };
+        // The member order of the interface: key, newValue, oldValue, storageArea, url.
+        with_record_mut(this, index, |e, st| {
+            if init.apply(st) {
+                *e.values.borrow_mut() = vec![key, new_value, old_value, storage, url];
+            }
+        })
+    });
+    super::shown_method(b, f, "initStorageEvent", 0);
 }
 
 /// `document.createEvent(interface)` (DOM §4.5): an event of the interface that the legacy name
@@ -1224,6 +1345,7 @@ pub(super) fn create_event(
             ));
         }
         "beforeunloadevent" => Kind::Event,
+        "textevent" => Kind::Text,
         "compositionevent"
         | "devicemotionevent"
         | "deviceorientationevent"
@@ -1231,10 +1353,9 @@ pub(super) fn create_event(
         | "hashchangeevent"
         | "messageevent"
         | "storageevent"
-        | "textevent"
         | "touchevent" => {
             let class = match name.as_str() {
-                "compositionevent" | "textevent" => "CompositionEvent",
+                "compositionevent" => "CompositionEvent",
                 "dragevent" => "DragEvent",
                 "hashchangeevent" => "HashChangeEvent",
                 "messageevent" => "MessageEvent",
@@ -1800,6 +1921,30 @@ fn animation_event_members(b: &mut ConstructorBuilder<'_>) {
     });
 }
 
+fn text_event_members(b: &mut ConstructorBuilder<'_>) {
+    getter(b, "data", |this, _, _| {
+        with_kind(this, |k| k == Kind::Text, |_, st| js_str(&st.text_data))
+    });
+    method(b, "initTextEvent", 1, |this, args, ctx| {
+        let init = legacy_init(args, ctx)?;
+        let view = legacy_view(args.get(3), ctx)?;
+        let data = match args.get(4) {
+            Some(v) if !v.is_undefined() => v.to_string(ctx)?.to_std_string_escaped(),
+            _ => String::new(),
+        };
+        with_kind_mut(
+            this,
+            |k| k == Kind::Text,
+            |_, st| {
+                if init.apply(st) {
+                    st.view_window = view;
+                    st.text_data = data;
+                }
+            },
+        )
+    });
+}
+
 fn input_event_members(b: &mut ConstructorBuilder<'_>) {
     getter(b, "data", |this, _, _| {
         with_kind(
@@ -1933,6 +2078,14 @@ pub(super) fn install(ctx: &mut Context, dispatch: JsObject) -> JsResult<EventPr
         Some((&ui_c, &ui_p)),
         input_event_members,
     )?;
+    let (_, text_p) = define(
+        ctx,
+        "TextEvent",
+        ctor!(Kind::Text, "TextEvent"),
+        1,
+        Some((&ui_c, &ui_p)),
+        text_event_members,
+    )?;
     let (_, transition_p) = define(
         ctx,
         "TransitionEvent",
@@ -1957,6 +2110,9 @@ pub(super) fn install(ctx: &mut Context, dispatch: JsObject) -> JsResult<EventPr
         let parent = Some((&event_c, &event_p));
         let (_, proto) = define(ctx, record.0, ctor, 1, parent, |b| {
             record_members(b, index);
+            if record.0 == "StorageEvent" {
+                storage_event_init(b, index);
+            }
         })?;
         if !record.1.is_empty() {
             records.insert(record.1, proto);
@@ -2009,6 +2165,7 @@ pub(super) fn install(ctx: &mut Context, dispatch: JsObject) -> JsResult<EventPr
         keyboard: keyboard_p,
         focus: focus_p,
         input: input_p,
+        text: text_p,
         transition: transition_p,
         animation: animation_p,
     })

@@ -1,7 +1,8 @@
 //! The element and event interfaces of the platform, their plain reflecting attributes and the
 //! small legacy members of `window`, `document` and the form elements.
 
-use lode_js::{JsContext, Limits, Value};
+use lode_js::dom::navigation::{Navigation, Position};
+use lode_js::{EventLoop, JsContext, Limits, LoopLimits, Value};
 use std::{cell::RefCell, rc::Rc};
 
 fn run(html: &'static str, test: impl FnOnce(&mut JsContext) + Send + 'static) {
@@ -672,6 +673,114 @@ fn recursion_through_the_dom_stops_before_the_native_stack_ends() {
                 let _ = c.eval(&format!("{f}; f()"));
                 assert_eq!(c.eval("2"), Ok(Value::Number(2.0)), "{f}");
             }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// The legacy `DOMStringList`, marquee members, frame and embed/object SVG getters, and
+/// `location.ancestorOrigins`.
+#[test]
+fn legacy_interfaces_and_small_members() {
+    run("<!DOCTYPE html><body>", |c| {
+        is(
+            c,
+            "(() => { try { new DOMStringList() } catch (e) { return e.name } })()",
+            "TypeError",
+        );
+        is(
+            c,
+            "[typeof DOMStringList.prototype.item, typeof DOMStringList.prototype.contains, \
+              typeof Object.getOwnPropertyDescriptor(DOMStringList.prototype, 'length').get, \
+              Object.getOwnPropertySymbols(DOMStringList.prototype).includes(Symbol.iterator)].join()",
+            "function,function,function,true",
+        );
+        for src in [
+            "DOMStringList.prototype.item.call({}, 0)",
+            "DOMStringList.prototype.contains.call({}, 'x')",
+            "Object.getOwnPropertyDescriptor(DOMStringList.prototype, 'length').get.call({})",
+            "Object.getOwnPropertyDescriptor(DOMStringList.prototype, 'length').get.call(Object.create(DOMStringList.prototype))",
+        ] {
+            assert!(
+                matches!(c.eval(src), Err(lode_js::JsError::Thrown(ref m)) if m.contains("Illegal invocation")),
+                "{src}"
+            );
+        }
+        is(
+            c,
+            "(m => [m.loop, (m.setAttribute('loop', '3'), m.loop), (m.loop = -2, m.getAttribute('loop')), \
+              (m.setAttribute('loop', 'x'), m.loop), typeof m.start, typeof m.stop, \
+              String(m.start()) + String(m.stop())].join())(make('marquee'))",
+            "-1,3,-2,-1,function,function,undefinedundefined",
+        );
+        is(
+            c,
+            "(() => { try { HTMLMarqueeElement.prototype.start.call(make('div')) } catch (e) { return e.name } })()",
+            "TypeError",
+        );
+        is(
+            c,
+            "(() => { try { HTMLMarqueeElement.prototype.stop.call(make('div')) } catch (e) { return e.name } })()",
+            "TypeError",
+        );
+        is(
+            c,
+            "make('frame').contentWindow === null && make('frame').contentDocument === null",
+            "true",
+        );
+        is(
+            c,
+            "(() => { try { Object.getOwnPropertyDescriptor(HTMLFrameElement.prototype, 'contentWindow').get.call(make('div')) } catch (e) { return e.name } })()",
+            "TypeError",
+        );
+        is(c, "make('embed').getSVGDocument() === null", "true");
+        is(c, "make('object').getSVGDocument() === null", "true");
+        is(c, "make('iframe').getSVGDocument() === null", "true");
+        is(
+            c,
+            "[HTMLIFrameElement.prototype.getSVGDocument.length, HTMLEmbedElement.prototype.getSVGDocument.length, \
+              HTMLObjectElement.prototype.getSVGDocument.length].join()",
+            "0,0,0",
+        );
+        for src in [
+            "HTMLEmbedElement.prototype.getSVGDocument.call(make('div'))",
+            "HTMLObjectElement.prototype.getSVGDocument.call(make('div'))",
+            "HTMLIFrameElement.prototype.getSVGDocument.call(make('div'))",
+        ] {
+            assert!(
+                matches!(c.eval(src), Err(lode_js::JsError::Thrown(ref m)) if m.contains("Illegal invocation")),
+                "{src}"
+            );
+        }
+    });
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            let doc = lode_html::parse_document("<!DOCTYPE html><body>").document;
+            let mut el = EventLoop::new(Limits::default(), LoopLimits::default());
+            let c = el.js_mut();
+            c.attach_document(Rc::new(RefCell::new(doc))).unwrap();
+            let nav = Navigation::new(
+                url::Url::parse("https://x.test/").unwrap(),
+                Position {
+                    index: 0,
+                    length: 1,
+                    state: None,
+                    manual: false,
+                },
+                |_, u| u.clone(),
+                |_, _| true,
+                |_, _, _| {},
+            );
+            c.attach_navigation(Rc::new(RefCell::new(nav))).unwrap();
+            assert_eq!(
+                c.eval(
+                    "String((o => [o instanceof DOMStringList, o.length, o.item(0), o.contains('https://x.test'), \
+                      [...o].length, Object.prototype.toString.call(o)].join())(location.ancestorOrigins))"
+                ),
+                Ok(Value::String("true,0,,false,0,[object DOMStringList]".into()))
+            );
         })
         .unwrap()
         .join()

@@ -1,6 +1,6 @@
 // Trusted editing uses native live boundaries. A beforeinput listener may
 // change either the tree or selection, so re-read both before every write.
-(function(P,share,C,host){
+(function(P,share,C,host,initCompose){
     "use strict";
     const def=P.defineProperty,str=P.String,lower=P.lower,attr=P.attr,dispatch=P.dispatchEvent;
     const doc=P.page,E=P.DOMException,editor=C.html,ranges=C.ranges;
@@ -29,6 +29,12 @@
             super(type,options);
             bare(this,new.target.prototype);
             compose(this,{__proto__:null,data:str(options?.data??"")});
+        }
+        initCompositionEvent(type){
+            if(compose(this)===undefined)throw new P.TypeError("Illegal invocation");
+            if(!arguments.length)throw new P.TypeError("Failed to execute 'initCompositionEvent' on 'CompositionEvent': 1 argument required, but only 0 present.");
+            const text=P.reflectApply(initCompose,this,arguments);
+            if(text!==null)compose(this,{__proto__:null,data:text});
         }
     }
     const compose=P.fields(CompositionEvent.prototype,["data"]);

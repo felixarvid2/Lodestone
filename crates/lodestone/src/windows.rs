@@ -1179,6 +1179,23 @@ impl WindowsHost for ContextWindows {
         self.tree.borrow().top.unwrap_or(self.own)
     }
 
+    fn ancestor_origins(&self, id: WindowId) -> Vec<String> {
+        let tree = self.tree.borrow();
+        let mut origins = Vec::new();
+        let mut parent = tree.windows.get(&id).and_then(|entry| entry.parent);
+        while let Some(above) = parent {
+            if origins.len() >= 256 {
+                break;
+            }
+            let Some(entry) = tree.windows.get(&above) else {
+                break;
+            };
+            origins.push(entry.origin.ascii_serialization());
+            parent = entry.parent;
+        }
+        origins
+    }
+
     fn length_of(&self, id: WindowId) -> usize {
         let tree = self.tree.borrow();
         tree.frames.keys().filter(|(p, _)| *p == id).count()

@@ -169,6 +169,10 @@ pub trait WindowsHost {
     fn parent_of(&self, id: WindowId) -> Option<WindowId>;
     /// The top-level window.
     fn top(&self) -> WindowId;
+    /// The origins of the ancestor windows of `id`, nearest first.
+    fn ancestor_origins(&self, _id: WindowId) -> Vec<String> {
+        Vec::new()
+    }
     /// How many frames `id` has (`window.length`).
     fn length_of(&self, id: WindowId) -> usize;
     /// The windows of the frames that `id` has, in tree order, with the `name` of each `iframe`.
@@ -456,6 +460,29 @@ pub(super) fn iframe_members(b: &mut Builder<'_>) {
     getter(b, "contentWindow", |this, _, ctx| {
         let (id, s) = super::this_element(this)?;
         content_window(&s, id, ctx)
+    });
+    // HTML §4.8.5: the content document when it is an SVG document, else null (also across
+    // origins, where `contentShared` is None).
+    super::method(b, "getSVGDocument", 0, |this, _, ctx| {
+        let (id, s) = super::this_element(this)?;
+        let iframe = super::read(&s, id, |d| {
+            d.is_html_element(id) && d.is_element(id, "iframe")
+        })?;
+        if !iframe {
+            return Err(super::illegal());
+        }
+        let window = window_of(&s, id)?;
+        if window.is_some() {
+            names::fill(&s, id, ctx)?;
+        }
+        let Some(content) = names::content_shared(&s, window, ctx)? else {
+            return Ok(JsValue::null());
+        };
+        if content.xml.get() != Some("image/svg+xml") {
+            return Ok(JsValue::null());
+        }
+        let root = content.doc()?.root();
+        crate::dom::wrap(&content, root)
     });
 }
 

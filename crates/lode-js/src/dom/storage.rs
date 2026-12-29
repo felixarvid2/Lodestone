@@ -136,6 +136,11 @@ pub trait StorageHost {
 #[derive(JsData, Trace, Finalize)]
 struct Storage(#[unsafe_ignore_trace] Area);
 
+/// Whether `o` is a `Storage` object of a window.
+pub(super) fn is_storage(o: &JsObject) -> bool {
+    o.is::<Storage>()
+}
+
 type Host = Rc<dyn StorageHost>;
 
 pub(super) fn estimate(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
