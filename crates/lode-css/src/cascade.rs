@@ -1361,6 +1361,7 @@ fn resolve_animations(
         });
         for track in &mut var_tracks {
             let value = variables::value(vars, v.reg, hasher, &track.prop.0);
+            track.base = Some(Arc::new(value.clone()));
             if track.points[0].0 != 0. {
                 track.implicit_start = true;
                 track

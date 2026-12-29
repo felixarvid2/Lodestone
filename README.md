@@ -42,6 +42,13 @@ Last updated: 2026-12-28
   queries, `@scope`, `:has()` and `:nth-child(of S)`; default namespace does not apply to the
   subject compound of `:not()`/`:is()`/`:where()`, and attribute namespaces resolve from
   `xmlns` declarations under the matcher budget.
+- Registered custom property animations (CSS Properties and Values API 1 §2.4): list syntaxes
+  (`+`, `#`) interpolate item by item when both lists have the same length, colours interpolate
+  premultiplied in sRGB, transform functions and lists interpolate function-wise or through
+  matrices, and `<image>`, `<url>`, `<custom-ident>` and keyword values are discrete; Web
+  Animations `composite: add/accumulate` and `iterationComposite: accumulate` apply to typed
+  values, and animated values resolve through `var()` and inheritance in the same style flush.
+  Computed registered colours serialize as `rgb()`/`rgba()` and comma lists with `, `.
 - Typed `attr()` (CSS Values 5 §8.7) takes namespaced attribute names (`ns|attr`, `*|attr`,
   `|attr`) resolved through the stylesheet's `@namespace` map (`*|` matches namespaced
   attributes only), with an undeclared prefix making the attribute missing, and a `<url>`

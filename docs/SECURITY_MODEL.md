@@ -2494,8 +2494,10 @@ returns up to 256 effects with a combined 1 MiB budget for computed keyframe poi
 The lazy binding captures the document clock, frame callback and promise constructor.
 
 Composition combines transform lists up to 256 functions and falls back to replacement
-for larger lists. Variable interpolation compares at most 256 canonical tokens per endpoint and
-preserves the combined taint. Unsupported pairs switch discretely. A transition
+for larger lists. Variable interpolation compares at most 256 canonical tokens per endpoint
+(and parses registered typed values by syntax, with transform lists up to 32 functions) and
+preserves the combined taint; list interpolation requires equal lengths and stays within the
+same token cap. Unsupported pairs switch discretely. A transition
 style retains up to 32 matching typed registrations in name order. Variable
 transitions share the normal running and event limits. Compositor promotion is
 limited to 32 groups and 64 tiles per scene within the existing layer limit.

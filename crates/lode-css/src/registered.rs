@@ -921,6 +921,7 @@ fn match_transform(ty: &Type, mult: Mult, toks: &[Token], ctx: Option<&Ctx>) -> 
                     }
                     if items > 0 {
                         out.push(Token::Comma);
+                        out.push(Token::Whitespace);
                     }
                     out.extend(value);
                     items += 1;
@@ -930,6 +931,25 @@ fn match_transform(ty: &Type, mult: Mult, toks: &[Token], ctx: Option<&Ctx>) -> 
             (items > 0).then_some(out)
         }
     }
+}
+
+/// Parses a computed transform list (the canonical token form produced by this module) back
+/// into its transform functions. Percentages stay percentages and lengths are already px.
+pub(crate) fn computed_transform_functions(toks: &[Token]) -> Option<Vec<TransformFunction>> {
+    let stripped: Vec<Token> = toks
+        .iter()
+        .filter(|t| **t != Token::Whitespace)
+        .cloned()
+        .collect();
+    let specs = parse_transform(&stripped)?;
+    if specs.is_empty() || specs.len() > MAX_TRANSFORM_FUNCTIONS {
+        return None;
+    }
+    let zero = Ctx::new(0.0, 0.0, Viewport::default());
+    specs
+        .iter()
+        .map(|spec| resolve_transform(spec, Some(&zero)))
+        .collect()
 }
 
 /// Computes one transform function or list (`list` allows more than one function, always
@@ -994,7 +1014,7 @@ fn transform_length_px(v: &Lp, ctx: Option<&Ctx>) -> Option<f32> {
 }
 
 /// One specified transform function computed to the engine's [`TransformFunction`].
-fn resolve_transform(spec: &SpecFn, ctx: Option<&Ctx>) -> Option<TransformFunction> {
+pub(crate) fn resolve_transform(spec: &SpecFn, ctx: Option<&Ctx>) -> Option<TransformFunction> {
     Some(match spec {
         SpecFn::Matrix(m) => TransformFunction::Matrix(*m),
         SpecFn::Translate(x, y) => {
@@ -1043,6 +1063,7 @@ fn match_alt(ty: &Type, mult: Mult, comps: &[&[Token]], ctx: Option<&Ctx>) -> Op
                         return None;
                     }
                     out.push(Token::Comma);
+                    out.push(Token::Whitespace);
                 } else {
                     out.extend(compute_one(ty, c, ctx)?);
                 }
@@ -1197,7 +1218,7 @@ fn push_signed(
 }
 
 /// The canonical tokens of a computed `<length-percentage>` calculation.
-fn calc_lp_tokens(c: &crate::Calc) -> Vec<Token> {
+pub(crate) fn calc_lp_tokens(c: &crate::Calc) -> Vec<Token> {
     if c.is_linear() {
         let mut out = vec![Token::Function("calc".into())];
         let mut first = true;
@@ -1445,13 +1466,8 @@ fn compute_one(ty: &Type, c: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> 
         Type::Color => match parse_single_color(c)? {
             ColorValue::CurrentColor => Some(vec![Token::Ident("currentcolor".into())]),
             ColorValue::Deferred(toks) => Some(toks.to_vec()),
-            ColorValue::Color(col) => tokenize(&format!(
-                "#{:02x}{:02x}{:02x}{:02x}",
-                col.r, col.g, col.b, col.a
-            ))
-            .into_iter()
-            .next()
-            .map(|t| vec![t]),
+            // Canonical computed colour serialization (CSS Color 4 §15): rgb()/rgba().
+            ColorValue::Color(col) => Some(tokenize(&crate::computed_value::color(col))),
         },
         Type::Angle => angle_deg(c, ctx).map(|deg| {
             vec![Token::Dimension {
@@ -1823,7 +1839,8 @@ mod tests {
                 .unwrap()
                 .contains("currentcolor")
         );
-        assert!(val("<color>", "#f00").unwrap().contains("ff0000ff"));
+        assert!(val("<color>", "#f00").unwrap().contains("rgb"));
+        assert!(val("<color>", "#f00").unwrap().contains("255.0"));
         assert!(val("<length>+", "1px 2em 3px").is_some());
         assert_eq!(val("<length>+", "1px, 2px"), None);
         assert!(val("<length>#", "1px, 2px").is_some());
@@ -1902,7 +1919,7 @@ mod tests {
         );
         assert_eq!(
             url("<url>#", "url(a), url(b)").as_deref(),
-            Some(r#"url("a"),url("b")"#)
+            Some(r#"url("a"), url("b")"#)
         );
         assert_eq!(url("<url>#", "url(a) url(b)"), None);
         assert_eq!(
@@ -2046,7 +2063,7 @@ mod tests {
         );
         assert_eq!(
             text("<image>#", "url(a.png), url(b.png)").as_deref(),
-            Some(r#"url("a.png"),url("b.png")"#)
+            Some(r#"url("a.png"), url("b.png")"#)
         );
         assert_eq!(text("none | <image>", "NONE").as_deref(), Some("none"));
         assert_eq!(
@@ -2562,7 +2579,7 @@ mod tests {
         );
         assert_eq!(
             text("<transform-function>#", "scale(2), rotate(90deg)").as_deref(),
-            Some("scale(2, 2),rotate(90deg)")
+            Some("scale(2, 2), rotate(90deg)")
         );
         assert_eq!(
             text(
@@ -2570,7 +2587,7 @@ mod tests {
                 "scale(2) rotate(90deg), translateX(1px)"
             )
             .as_deref(),
-            Some("scale(2, 2) rotate(90deg),translate(1px, 0px)")
+            Some("scale(2, 2) rotate(90deg), translate(1px, 0px)")
         );
         assert_eq!(
             text("<transform-function>#", "scale(2) rotate(90deg)"),

@@ -70,7 +70,7 @@ impl ComputedStyle {
 
 impl Variable {
     pub(super) fn sample(&self, now: Option<Instant>) -> CustomValue {
-        variables::sample(self.prop.1, &self.from, &self.to, self.output(now))
+        variables::sample(&self.prop.1, &self.from, &self.to, self.output(now))
     }
     pub(super) fn cancel(
         &self,
