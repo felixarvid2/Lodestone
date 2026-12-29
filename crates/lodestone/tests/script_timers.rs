@@ -107,7 +107,7 @@ fn pump(v: &mut View, now: Instant) -> (PumpStatus, Vec<String>, Vec<String>) {
 /// about 16 ms of wall-clock time, which a loaded machine can use up after the first task. The
 /// messages and errors of all those pumps are returned in order. Not for pages with
 /// `requestAnimationFrame` callbacks (their frames keep `next_wakeup` at `now`).
-fn pump_all(v: &mut View, now: Instant) -> (PumpStatus, Vec<String>, Vec<String>) {
+pub(super) fn pump_all(v: &mut View, now: Instant) -> (PumpStatus, Vec<String>, Vec<String>) {
     let (mut log, mut errs) = (Vec::new(), Vec::new());
     for _ in 0..1000 {
         let (status, l, e) = pump(v, now);
