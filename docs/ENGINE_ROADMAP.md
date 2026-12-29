@@ -165,7 +165,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   while parsing; subtree and document queries list `::before`, `::after` and `::marker`
   animations with `effect.pseudoElement`, while an element without `subtree` lists only its
   own. Script creating effects on pseudo-elements and script-created scroll timelines remain open.
-  See [limits](SECURITY_MODEL.md#css-animations).
+  CSS transitions start, retarget (with reversing shortening) or cancel at the style flush a
+  script read causes, return their value from the same read, and transitions started during
+  parsing continue in the built page. See [limits](SECURITY_MODEL.md#css-animations).
 - The [GPU compositor](design/GPU_COMPOSITOR.md) can sample eligible opacity, filter and transform
   effects independently of the view. Layout, hit testing, events and script readback use
   the document timeline. Mixed and unsupported effects stay on the normal paint path.

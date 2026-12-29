@@ -5714,16 +5714,21 @@ impl View {
         fonts.preloads = early_fonts.unwrap_or_default();
         // A new document starts with an empty cache: nothing is kept across a rebuild.
         let mut layout_cache = lode_layout::LayoutCache::with_block_reuse();
+        let mut parse_transitions = lode_css::Transitions::new();
+        let mut reused_styles = false;
         let early = parse_styles.and_then(|early| {
             let inline_styles = csp.allows_inline(lode_net::InlineStyle::Attribute);
-            let styles = early.update(
+            let (styles, transitions) = early.update(
                 &document,
                 &sheets,
                 self.viewport,
                 &fonts.ctx,
                 &self.environment,
                 inline_styles,
-            )?;
+            );
+            parse_transitions = transitions;
+            let styles = styles?;
+            reused_styles = true;
             let (layout, _) = lode_layout::layout_with_images(
                 &document,
                 &styles,
@@ -5736,7 +5741,7 @@ impl View {
                 .then_some((styles, layout))
         });
         let (mut styles, mut layout) = early.unwrap_or_else(|| {
-            let (styles, layout, _, _) = style_and_layout(
+            let (styles, layout, _, _) = style_and_layout_animated(
                 &document,
                 &sheets,
                 &fonts.ctx,
@@ -5746,6 +5751,7 @@ impl View {
                 None,
                 (&layout_cache, &images.by_node),
                 ScrollView::none(),
+                Anim::Fixed(parse_transitions.overrides()),
             );
             (styles, layout)
         });
@@ -5753,7 +5759,7 @@ impl View {
         // first layout, `http(s)` ones arrive later (see [`fonts`]).
         if fonts.update(&sheets, self.viewport.style_viewport(), &self.environment) {
             layout_cache = lode_layout::LayoutCache::with_block_reuse();
-            (styles, layout, _, _) = style_and_layout(
+            let (s, l, _, _) = style_and_layout_animated(
                 &document,
                 &sheets,
                 &fonts.ctx,
@@ -5763,7 +5769,9 @@ impl View {
                 None,
                 (&layout_cache, &images.by_node),
                 ScrollView::none(),
+                Anim::Fixed(parse_transitions.overrides()),
             );
+            (styles, layout) = (s, l);
         }
         images.touch_inline();
         images::load_backgrounds(&mut images, &document, &layout);
@@ -5848,7 +5856,7 @@ impl View {
             blocked_at_build: Vec::new(),
             started_at_build: false,
             layout_cache,
-            transitions: lode_css::Transitions::new(),
+            transitions: parse_transitions,
             animations: animations::ImageAnimations::default(),
             anim_now: None,
             display_list: Arc::new(lode_paint::DisplayList {
@@ -5945,6 +5953,11 @@ impl View {
             page.offsets = std::mem::take(&mut host.initial_scroll.borrow_mut().offsets);
         }
         page.blocked_at_build = loaded.newly_blocked;
+        // The styles from the partial document have been looked at only for what the script
+        // asked; every element with motion is examined once more for the page.
+        if reused_styles {
+            page.styles.note_all_restyled();
+        }
         // The first styles: what later style changes transition from, and the transitions of
         // the elements with a starting style.
         page.started_at_build = transitions::first_styles(&mut page);
