@@ -6557,7 +6557,7 @@ counts other failing pages that match the same area, not all of which need have 
   reports a style-cancelled animation as `idle`. Script control of pseudo-element animations is
   routed by `pseudo` to that box's cascade. Tests: `transitions::css_animations_start_in_the_script_that_sets_them`
   and `css_animation_control_from_script_clears_and_pauses_the_style`.
-- [ ] CSS transitions start at the style flush between two changes (after: anim-sync) (tag: anim-sync-tr)
+- [x] CSS transitions start at the style flush between two changes (after: anim-sync) (tag: anim-sync-tr)
   `getComputedStyle(el).left; el.style.left = '100px'; el.getAnimations().length` is 1 in Chromium
   and 0 here, and the computed value jumps to the end value: a transition only starts between two
   rendered frames. Treat each style flush that a script read causes as a style change event (CSS
@@ -6567,6 +6567,15 @@ counts other failing pages that match the same area, not all of which need have 
   applies. Failing pages: `css/css-logical/animation-001.html` (1 of 24 cases pass),
   `css/css-logical/animation-002.html` (1 of 15 cases pass), `css/css-logical/animation-004.html` (2
   of 16 cases pass) and 13 more in the sample.
+  Done: script style flushes now decide transitions with the before-change style, start, reverse
+  and cancel them and return the animated value from the same read, in the page and in the
+  partial document while parsing; the parse-time transitions, CSS animations and queued events
+  are carried into the built page and keep running. Inserted or reinserted elements noted from
+  the mutation log have no before-change style and start none unless `@starting-style` applies;
+  a negative delay is applied at a style change event that has no frame time yet. Tests:
+  `transitions_start_at_a_script_style_flush`, `parse_time_transitions_start_at_the_flush_and_continue`,
+  `parse_time_insertions_and_starting_style_at_a_flush` and
+  `generated_boxes_and_shown_elements_at_a_script_flush`.
 - [ ] `transitionrun`, `transitionstart` and `transitioncancel` for transitions started by a flush (after: anim-sync-tr)
   Once transitions start at script flushes, dispatch their events as CSS Transitions 1 §6 and Web
   Animations 1 §5.5 say: `transitionrun` and `transitionstart` with the right `elapsedTime` for

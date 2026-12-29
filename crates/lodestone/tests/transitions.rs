@@ -2592,3 +2592,201 @@ setTimeout(()=>{
         );
     });
 }
+
+/// The style flush a script read causes is a style change event (CSS Transitions 1 §3): a style
+/// change made just before the read starts a transition there, and the read returns its value.
+#[test]
+fn transitions_start_at_a_script_style_flush() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>body{margin:0}
+             .b{position:relative;width:10px;height:10px}
+             #a,#c{transition:left 1s linear}
+             #b{transition:left 1s linear -500ms}
+             </style>
+             <div id=a class=b style="left:0px"></div>
+             <div id=b class=b style="left:0px"></div>
+             <div id=c class=b style="left:0px"></div><script>
+             setTimeout(()=>{
+               const a=document.getElementById('a');
+               console.log('a0/'+getComputedStyle(a).left+'/'+a.getAnimations().length);
+               a.style.left='100px';
+               console.log('a1/'+a.getAnimations().length+'/'+getComputedStyle(a).left+'/'+a.offsetLeft);
+               const b=document.getElementById('b');
+               getComputedStyle(b).left;
+               b.style.left='100px';
+               const bn=b.getAnimations();
+               console.log('b1/'+bn.length+'/'+getComputedStyle(b).left+'/'+bn[0].currentTime
+                 +'/'+b.offsetLeft);
+             },0);
+             setTimeout(()=>{
+               const c=document.getElementById('c');
+               getComputedStyle(c).left;
+               c.style.left='100px';
+               getComputedStyle(c).left;
+             },0);
+             setTimeout(()=>{
+               const c=document.getElementById('c');
+               console.log('c1/'+getComputedStyle(c).left);
+               c.style.left='0px';
+               console.log('c2/'+getComputedStyle(c).left+'/'+c.getAnimations().length);
+             },500);
+             setTimeout(()=>{
+               const c=document.getElementById('c');
+               console.log('c3/'+getComputedStyle(c).left);
+             },750);
+             </script>"#,
+            true,
+        );
+        let t = Instant::now();
+        let mut log = Vec::new();
+        for at in [0, 500, 750] {
+            v.pump(t + ms(at));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(
+            log,
+            [
+                "a0/0px/0",
+                "a1/1/0px/0",
+                "b1/1/50px/0/50",
+                "c1/50px",
+                "c2/50px/1",
+                "c3/25px",
+            ]
+        );
+    });
+}
+
+/// Transitions started by a script during the parse continue in the built page.
+#[test]
+fn parse_time_transitions_start_at_the_flush_and_continue() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>body{margin:0}.b{position:relative;width:10px;height:10px;left:0px}
+                #a{background:rgb(255,0,0);transition:left 1s linear, background-color 1s linear}
+                #b{transition:left 1s linear -500ms}</style>
+             <div id=a class=b></div><div id=b class=b></div><script>
+             const el=document.getElementById('a');
+             window.r=[];
+             window.r.push('before/'+getComputedStyle(el).left);
+             el.style.left='100px';
+             el.style.background='rgb(0,0,255)';
+             const a=el.getAnimations();
+             window.r.push('after/'+a.length+'/'+getComputedStyle(el).left
+               +'/'+getComputedStyle(el).backgroundColor);
+             const mb=document.getElementById('b');
+             getComputedStyle(mb).left;
+             mb.style.left='100px';
+             window.r.push('delay/'+getComputedStyle(mb).left+'/'+mb.getAnimations().length);
+             </script>"#,
+            true,
+        );
+        let t = Instant::now();
+        assert!(v.evaluate_script(
+            "console.log(window.r.join('|')+'|page/'+getComputedStyle(document.getElementById('a')).left+'/'+document.getElementById('a').getAnimations().length+'/d'+getComputedStyle(document.getElementById('b')).left)"
+        ));
+        assert_eq!(
+            console(&v.drain_events()),
+            ["before/0px|after/2/0px/rgb(255, 0, 0)|delay/50px/1|page/0px/2/d50px"]
+        );
+        v.pump(t);
+        v.pump(t + ms(500));
+        assert!(v.evaluate_script(
+            "console.log('mid/'+getComputedStyle(document.getElementById('a')).left+'/'+document.getElementById('a').getAnimations()[0].currentTime+'/d'+getComputedStyle(document.getElementById('b')).left)"
+        ));
+        assert_eq!(console(&v.drain_events()), ["mid/50px/500/d100px"]);
+        // The frame shows the transition value half way through.
+        let f = v.render();
+        assert!(
+            near(px(&f, 55, 5), [128, 0, 128, 255]),
+            "{:?}",
+            px(&f, 55, 5)
+        );
+    });
+}
+
+/// An element inserted during the parse (removed and inserted again) has no before-change style
+/// and starts no transition; `@starting-style` still applies where there is one.
+#[test]
+fn parse_time_insertions_and_starting_style_at_a_flush() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>body{margin:0}#a{position:relative;width:10px;height:10px;transition:left 1s linear;
+                left:0px}</style>
+             <div id=a></div><script>
+             const a=document.getElementById('a');
+             let r=[];
+             r.push('one/'+getComputedStyle(a).left);
+             a.remove();
+             document.body.appendChild(a);
+             a.style.left='100px';
+             r.push('two/'+a.getAnimations().length+'/'+getComputedStyle(a).left);
+             const b=document.createElement('div');
+             b.style.cssText='position:relative;width:10px;height:10px;left:0px;transition:left 1s linear';
+             document.body.appendChild(b);
+             r.push('three/'+getComputedStyle(b).left+'/'+b.getAnimations().length);
+             b.style.left='100px';
+             r.push('four/'+b.getAnimations().length+'/'+getComputedStyle(b).left);
+             window.r=r.join('|');
+             </script>"#,
+            true,
+        );
+        assert!(v.evaluate_script("console.log(window.r)"));
+        assert_eq!(
+            console(&v.drain_events()),
+            ["one/0px|two/0/100px|three/0px/0|four/1/0px"]
+        );
+
+        // `@starting-style` supplies the before-change style of a first flush.
+        let mut v = load(
+            r#"<style>body{margin:0}#a{position:relative;width:10px;height:10px;left:0px;
+                transition:left 1s linear;@starting-style{left:50px}}</style>
+             <div id=a></div><script>
+             const el=document.getElementById('a');
+             window.s=el.getAnimations().length+'/'+getComputedStyle(el).left;
+             </script>"#,
+            true,
+        );
+        assert!(v.evaluate_script("console.log(window.s)"));
+        assert_eq!(console(&v.drain_events()), ["1/50px"]);
+    });
+}
+
+/// A script flush on a generated box starts its transition too, and a shown element starts none.
+#[test]
+fn generated_boxes_and_shown_elements_at_a_script_flush() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>body{margin:0}
+             #a{position:relative;width:10px;height:10px}
+             #a::before{content:'x';position:relative;transition:left 1s linear;left:0px}
+             #a.go::before{left:100px}
+             #b{position:relative;width:10px;height:10px;left:0px;transition:left 1s linear}
+             </style>
+             <div id=a></div><div id=b style="display:none"></div><script>
+             setTimeout(()=>{
+               const a=document.getElementById('a');
+               getComputedStyle(a,'::before').left;
+               a.className='go';
+               console.log('pseudo/'+getComputedStyle(a,'::before').left);
+               const b=document.getElementById('b');
+               b.style.display='block';
+               b.style.left='100px';
+               console.log('shown/'+b.getAnimations().length+'/'+getComputedStyle(b).left);
+             },0);
+             setTimeout(()=>{
+               console.log('pseudo-mid/'+getComputedStyle(document.getElementById('a'),'::before').left);
+             },500);
+             </script>"#,
+            true,
+        );
+        let t = Instant::now();
+        let mut log = Vec::new();
+        for at in [0, 500] {
+            v.pump(t + ms(at));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(log, ["pseudo/0px", "shown/0/100px", "pseudo-mid/50px"]);
+    });
+}
