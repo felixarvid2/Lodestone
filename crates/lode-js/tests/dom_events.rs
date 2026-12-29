@@ -1890,6 +1890,50 @@ fn transition_events() {
     });
 }
 
+/// UI Events legacy `initCompositionEvent()` and `TextEvent` with `initTextEvent()`.
+#[test]
+fn composition_and_text_events_have_legacy_initialisers() {
+    big_stack(|| {
+        let (_f, mut c) = ready();
+        yes(
+            &mut c,
+            "var ce = document.createEvent('CompositionEvent'); \
+             ce.initCompositionEvent('compositionend', true, true, window, 'ab', 'en'); \
+             var te = document.createEvent('TextEvent'); \
+             te.initTextEvent('textInput', true, true, window, 'xy', 1); \
+             var t2 = new TextEvent('textInput'); \
+             [ce.type, ce.bubbles, ce.cancelable, ce.view === window, ce.data, \
+              Object.getPrototypeOf(te) === TextEvent.prototype, te instanceof UIEvent, \
+              te.type, te.view === window, te.data, t2.data === ''].join() \
+             === 'compositionend,true,true,true,ab,true,true,textInput,true,xy,true'",
+        );
+        yes(
+            &mut c,
+            "var d = new CompositionEvent('a', {data: 'k'}); d.initCompositionEvent('b'); \
+             d.type === 'b' && d.data === ''",
+        );
+        yes(
+            &mut c,
+            "var l = new CompositionEvent('late', {data: 'k'}); \
+             document.body.addEventListener('late', e => e.initCompositionEvent('other', false, false, null, 'z')); \
+             document.body.dispatchEvent(l); l.type === 'late' && l.data === 'k'",
+        );
+        assert!(thrown(&mut c, "ce.initCompositionEvent()").contains("1 argument required"));
+        assert!(thrown(&mut c, "te.initTextEvent()").contains("1 argument required"));
+        assert!(
+            thrown(&mut c, "TextEvent.prototype.initTextEvent.call(ce, 'x')")
+                .contains("Illegal invocation")
+        );
+        assert!(
+            thrown(
+                &mut c,
+                "CompositionEvent.prototype.initCompositionEvent.call(te, 'x')"
+            )
+            .contains("Illegal invocation")
+        );
+    });
+}
+
 /// `document.createEvent` and the `init…Event` methods, which older libraries (lazysizes) use.
 #[test]
 fn legacy_events_are_created_uninitialized_and_dispatched_after_their_init() {

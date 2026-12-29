@@ -33,6 +33,34 @@
     }
     const compose=P.fields(CompositionEvent.prototype,["data"]);
     share(P.global,"CompositionEvent",{__proto__:null,value:CompositionEvent,writable:true,configurable:true});
+    // UI Events §5.2.3.2 (legacy): the arguments are (type, bubbles, cancelable, view, data), and
+    // an event that is being dispatched keeps its values. `type` is required.
+    const initUI=UI.prototype.initUIEvent,apply=P.reflectApply;
+    function legacyInit(fields,event,args,name){
+        if(fields(event)===undefined)throw new P.TypeError("Illegal invocation");
+        if(args.length<1)throw new P.TypeError("Failed to execute '"+name+"': 1 argument required, but only 0 present.");
+        const data=args.length>4?str(args[4]):"";
+        if(event.eventPhase!==0)return;
+        apply(initUI,event,[args[0],args[1],args[2],args[3]]);
+        fields(event,{__proto__:null,data});
+    }
+    def(CompositionEvent.prototype,"initCompositionEvent",{__proto__:null,configurable:true,writable:true,value:function initCompositionEvent(type){
+        legacyInit(compose,this,arguments,"initCompositionEvent");
+    }});
+    // UI Events §5.2.3.1: TextEvent, with a legacy initialiser (type, bubbles, cancelable, view,
+    // data, inputMethod). Deviation: the input method is accepted and not kept.
+    class TextEvent extends UI{
+        constructor(type,options={__proto__:null}){
+            super(type,options);
+            bare(this,new.target.prototype);
+            text(this,{__proto__:null,data:""});
+        }
+    }
+    const text=P.fields(TextEvent.prototype,["data"]);
+    def(TextEvent.prototype,"initTextEvent",{__proto__:null,configurable:true,writable:true,value:function initTextEvent(type){
+        legacyInit(text,this,arguments,"initTextEvent");
+    }});
+    share(P.global,"TextEvent",{__proto__:null,value:TextEvent,writable:true,configurable:true});
     // Text, or a CDATA section (which is one).
     function isText(n,K){const t=K.type(n);return t===3||t===4;}
     function textNodes(root,K){

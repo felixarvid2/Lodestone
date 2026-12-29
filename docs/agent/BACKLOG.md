@@ -6683,13 +6683,26 @@ counts other failing pages that match the same area, not all of which need have 
   alphabetically, absolute units converted to canonical units, numeric operations simplified, and
   `min()`/`max()`/`clamp()` arguments without an inner `calc()`; the 16-level/64-operand caps apply.
   Tests in `crate::fold` and `crates/lode-css/tests/specified_values.rs`.
-- [ ] Legacy interfaces and small missing members
+- [x] Legacy interfaces and small missing members
   Add `initCompositionEvent()`, `initMessageEvent()`, `initStorageEvent()`, `TextEvent` with
   `initTextEvent()`, `DOMStringList`, `HTMLMarqueeElement.start()`, `stop()` and `loop`,
   `getSVGDocument()` on `iframe`, `embed` and `object` (null across origins, by the existing check),
   and `HTMLFrameElement.contentWindow`. Failing pages: `uievents/textInput/api.html` (1 of 9 cases
   pass), `html/obsolete/requirements-for-implementations/the-marquee-element-0/marquee-loop.html` (0
   of 3 cases pass).
+  Split: this task failed three times as one change of about 750 lines. `initCompositionEvent()` and
+  `TextEvent` with `initTextEvent()` are done (script in `interaction.js`; `createEvent('TextEvent')`
+  makes a `TextEvent`; the input method argument is not kept). The rest is in the three tasks below.
+- [ ] `initMessageEvent()` and `initStorageEvent()` (split from Legacy interfaces)
+  Legacy argument order, `type` required, WebIDL conversions, `MessagePort` sequence capped at
+  65,536, no change while dispatching. Include `MessagePort` success-path tests.
+- [ ] `DOMStringList` and `location.ancestorOrigins` (split from Legacy interfaces)
+  Cap 65,536 items; one cached list object per Location.
+- [ ] `HTMLMarqueeElement` `start()`, `stop()`, `loop` and `getSVGDocument()` (split from Legacy interfaces)
+  The `loop` setter writes the attribute only when the value differs from the current loop count
+  and is above zero or -1 (HTML, the marquee element); invalid, zero and other negative attribute
+  values give -1. `getSVGDocument()` on `iframe`, `embed` and `object` (`embed` and `object` return
+  null), and `HTMLFrameElement.contentWindow`.
 - [ ] `animation` attribute on `AnimationEvent` and `TransitionEvent`
   CSS Animations 2 and CSS Transitions 2 add `readonly attribute Animation? animation` to both event
   interfaces and an `animation` member (default null) to their init dictionaries. Chromium, Firefox
