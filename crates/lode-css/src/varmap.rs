@@ -217,6 +217,21 @@ impl VarMap {
         }
     }
 
+    /// Calls `f` for every entry's name until it returns `false` (or the map ends). The walk
+    /// recurses at most as deep as the trie (17 levels) and visits a collision list in order.
+    pub(crate) fn for_each_name(&self, mut f: impl FnMut(&str) -> bool) {
+        fn walk(node: &Node, f: &mut dyn FnMut(&str) -> bool) -> bool {
+            match node {
+                Node::Leaf { key, .. } => f(key),
+                Node::Collision { entries, .. } => entries.iter().all(|(key, _)| f(key)),
+                Node::Branch { children, .. } => children.iter().all(|c| walk(c, f)),
+            }
+        }
+        if let Some(root) = &self.root {
+            walk(root, &mut f);
+        }
+    }
+
     /// Inserts or replaces `key`. `nodes_allocated` is increased by the number of trie nodes
     /// created or copied (a memory proxy for tests and budgets).
     pub(crate) fn insert(

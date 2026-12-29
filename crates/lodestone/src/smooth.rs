@@ -11,6 +11,8 @@ struct Motion {
     /// A page glide the compositor performs ([`Scrolls::glide`]): the view only waits for the
     /// offsets it adopts to reach the target, for `scrollend`.
     handed: bool,
+    /// Whether the scroll is a relative one (`scrollBy`), for `scroll-state(scrolled)`.
+    relative: bool,
 }
 
 /// How long the view waits for a compositor to bring the page to a handed glide's target
@@ -49,6 +51,7 @@ impl Scrolls {
         smooth: bool,
         target: Point,
         fits: bool,
+        relative: bool,
     ) -> bool {
         self.motions.retain(|m| m.node != node);
         if !smooth || self.motions.len() >= 32 {
@@ -81,6 +84,7 @@ impl Scrolls {
             target,
             start: None,
             handed,
+            relative,
         });
         true
     }
@@ -150,7 +154,10 @@ impl View {
                         m.target.0.clamp(0., p.max_scroll_x()),
                         m.target.1.clamp(
                             0.,
-                            (p.layout.document_height - p.layout.viewport.height).max(0.),
+                            lode_layout::scroll_range(
+                                p.layout.document_height,
+                                p.layout.viewport.height,
+                            ),
                         ),
                     ),
                 )
@@ -185,10 +192,27 @@ impl View {
             if current != value {
                 changed = true;
                 if let Some(id) = m.node {
-                    p.set_offset(id, value);
+                    if m.relative {
+                        p.set_offset_relative(id, value);
+                    } else {
+                        p.set_offset(id, value);
+                    }
                 } else {
+                    let before = (p.scroll_x, self.scroll_y);
                     p.scroll_x = value.0;
                     self.scroll_y = value.1;
+                    if m.relative {
+                        let root = p.document.document_element();
+                        crate::scroll::note_relative_scroll(
+                            &mut p.scroll_dirs,
+                            root,
+                            before,
+                            (p.scroll_x, self.scroll_y),
+                        );
+                    }
+                }
+                if p.author.iter().any(|s| s.has_scroll_state_queries()) {
+                    p.dirty.restyle_all();
                 }
             }
             t < 1. && current != to

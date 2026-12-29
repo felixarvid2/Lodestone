@@ -731,6 +731,21 @@ fn a_worker_fetches_through_its_page() {
 }
 
 #[test]
+fn a_timer_in_a_worker_calls_its_callback_on_the_worker() {
+    big_stack(|| {
+        let shown = served(
+            r#"const w = watch(new Worker(url(`"use strict";
+                setTimeout(function () { postMessage(this === self); }, 0);
+            `)));"#,
+            "",
+            &[],
+            1,
+        );
+        assert_eq!(shown, ["true"]);
+    });
+}
+
+#[test]
 fn timers_run_in_a_worker_and_an_error_does_not_end_it() {
     big_stack(|| {
         let shown = served(
@@ -874,8 +889,8 @@ fn a_worker_has_no_window() {
             r#"watch(new Worker(url(`
                 const known = new Set(["Object", "Function"]);
                 const found = Object.getOwnPropertyNames(globalThis)
-                    .filter(n => /^(HTML|SVG|CSS|Document|Node|Element|Window|History|Storage|IDB|Range|Shadow|Media|Audio|local|session|indexed|parent|top|frames|open|alert|screen|get[CS])(?!Error)/.test(n)
-                        || /^(document|window|history|cookieStore|customElements|Worker|WebSocket|EventSource|SharedArrayBuffer|Atomics)$/.test(n));
+                    .filter(n => /^(HTML|SVG|CSS(?!$|StyleValue|Keyword|Num|Unit|Math|Unparsed|Variable|Image|Trans|Matrix|Scale|Rotate|Skew|Perspective)|Document|Node|Element|Window|History|Storage|Range|Shadow|Media|Audio|local|session|parent|top|frames|open|alert|screen|get[CS])(?!Error)/.test(n)
+                        || /^(document|window|history|cookieStore|customElements|Worker|SharedArrayBuffer|Atomics)$/.test(n));
                 postMessage(found);
                 postMessage([typeof URL, typeof TextDecoder, typeof Blob, typeof crypto.subtle, typeof atob,
                     typeof structuredClone, typeof Intl, typeof Response, typeof AbortController,

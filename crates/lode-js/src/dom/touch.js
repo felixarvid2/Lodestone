@@ -3,22 +3,23 @@
 (function(P,expose,UI){
     "use strict";
     const define=P.defineProperty, freeze=P.freeze, setProto=P.setPrototypeOf;
-    const points=new P.WeakMap(),lists=new P.WeakMap();
+    const lists=new P.WeakMap();
     const get=P.weakMapGet, set=P.weakMapSet, Type=P.TypeError;
     const put=(o,k,v)=>define(o,k,{__proto__:null,value:v,enumerable:true});
     const fields=["clientX","clientY","force","identifier","pageX","pageY","radiusX","radiusY","rotationAngle","screenX","screenY"];
     const flags=["altKey","ctrlKey","metaKey","shiftKey"];
     class Touch {
         constructor(o){
+            const row={__proto__:null};
             for(let i=0;i<fields.length;i++){
                 const k=fields[i],raw=o?.[k];
                 if(k==="identifier"){
                     if(raw===undefined)throw new Type("Missing touch identifier");
-                    put(this,k,raw|0);
+                    row[k]=raw|0;
                 }else{
                     const n=raw===undefined?0:+raw;
                     if(!P.isFinite(n))throw new Type("Non-finite touch field");
-                    put(this,k,n);
+                    row[k]=n;
                 }
             }
             const target=o.target;
@@ -26,14 +27,14 @@
             // A null listener checks the native EventTarget brand without
             // reading or modifying any listener list.
             P.removeEventListener(target,"",null);
-            put(this,"target",target);
-            set(points,this,true);
-            freeze(this);
+            row.target=target;
+            points(this,row);
         }
     }
+    const points=P.fields(Touch.prototype,["clientX","clientY","force","identifier","pageX","pageY","radiusX","radiusY",
+        "rotationAngle","screenX","screenY","target"]);
     function finish(list,n){
         set(lists,list,n);
-        put(list,"length",n);
         return freeze(list);
     }
     function size(list){
@@ -46,11 +47,12 @@
             let i=0;
             if(items!==undefined)for(const p of items){
                 if(i===16)throw new P.DOMException("Touch limit","QuotaExceededError");
-                if(!get(points,p))throw new Type("Touch expected");
+                if(!points(p))throw new Type("Touch expected");
                 put(this,i++,p);
             }
             finish(this,i);
         }
+        get length(){return size(this)}
         item(n){
             const len=size(this);
             if(!arguments.length)throw new Type("Missing touch index");
@@ -59,8 +61,10 @@
         }
         [P.iterator](){size(this);return P.arrayValues(this)}
     }
-    function modifiers(e,o){
-        for(let i=0;i<flags.length;i++)put(e,flags[i],!!o[flags[i]]);
+    function modifiers(o){
+        const row={__proto__:null};
+        for(let i=0;i<flags.length;i++)row[flags[i]]=!!o[flags[i]];
+        return row;
     }
     class TouchEvent extends UI{
         constructor(t,o={}){
@@ -68,12 +72,15 @@
             if(typeof o!=="object"&&typeof o!=="function")throw new Type("Invalid touch options");
             super(t,o);
             setProto(this,new.target.prototype);
-            modifiers(this,o);
-            put(this,"changedTouches",new TouchList(o.changedTouches));
-            put(this,"targetTouches",new TouchList(o.targetTouches));
-            put(this,"touches",new TouchList(o.touches));
+            const row=modifiers(o);
+            row.changedTouches=new TouchList(o.changedTouches);
+            row.targetTouches=new TouchList(o.targetTouches);
+            row.touches=new TouchList(o.touches);
+            touched(this,row);
         }
     }
+    const touched=P.fields(TouchEvent.prototype,["altKey","ctrlKey","metaKey","shiftKey","changedTouches","targetTouches",
+        "touches"]);
     const classes=[Touch,TouchList,TouchEvent];
     for(let i=0;i<classes.length;i++){
         const c=classes[i];
@@ -89,14 +96,15 @@
         put(changed,0,change);
         let matches=0;
         for(let i=0;i<rows.length;i++){
-            const row=rows[i],t=row[0]===change.identifier?change:point(row);
+            const row=rows[i],t=row[0]===delta[0]?change:point(row);
             put(all,i,t);
-            if(t.target===change.target)put(target,matches++,t);
+            if(row[1]===delta[1])put(target,matches++,t);
         }
         setProto(e,TouchEvent.prototype);
-        put(e,"touches",finish(all,rows.length));
-        put(e,"changedTouches",finish(changed,1));
-        put(e,"targetTouches",finish(target,matches));
-        modifiers(e,{__proto__:null});
+        const values=modifiers({__proto__:null});
+        values.touches=finish(all,rows.length);
+        values.changedTouches=finish(changed,1);
+        values.targetTouches=finish(target,matches);
+        touched(e,values);
     };
 })

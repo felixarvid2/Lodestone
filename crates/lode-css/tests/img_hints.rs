@@ -32,6 +32,22 @@ fn width_and_height_attributes_set_the_size() {
 }
 
 #[test]
+fn video_width_and_height_attributes_set_the_size() {
+    let s = img_style(&[("width", "40"), ("height", "30.5")], "", "video");
+    assert_eq!(s.width, LengthPercentageAuto::Px(40.0));
+    assert_eq!(s.height, LengthPercentageAuto::Px(30.5));
+    let s = img_style(&[("width", " 50% "), ("height", "12px")], "", "video");
+    assert_eq!(s.width, LengthPercentageAuto::Percent(50.0));
+    assert_eq!(s.height, LengthPercentageAuto::Px(12.0));
+    let s = img_style(&[("width", "40")], "video { width: 10px }", "video");
+    assert_eq!(s.width, LengthPercentageAuto::Px(10.0));
+    for bad in ["", "abc", "0", "-5", "px", "99999999999"] {
+        let s = img_style(&[("width", bad)], "", "video");
+        assert_eq!(s.width, LengthPercentageAuto::Auto, "{bad:?}");
+    }
+}
+
+#[test]
 fn author_rules_beat_the_hints_even_with_low_specificity() {
     let s = img_style(&[("width", "40")], "img { width: 10px }", "img");
     assert_eq!(s.width, LengthPercentageAuto::Px(10.0));

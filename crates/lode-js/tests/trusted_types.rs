@@ -193,14 +193,30 @@ fn dynamic_compilation_needs_a_trusted_script_and_still_needs_unsafe_eval() {
             "String(Function(trustedTypes.emptyScript)())",
             "undefined",
         );
-        // eval of a TrustedScript returns it unevaluated (Boa has no HostGetCodeForEval).
+        // eval runs a TrustedScript, in the scope of the call when it is a direct one.
         is(
             c,
-            "var ts = p.createScript('6'); String(eval(ts) === ts)",
+            "var ts = p.createScript('typeof x'); \
+             (() => { let x = 1; return [eval(ts), (0, eval)(ts), eval(...[ts]), eval.call(0, ts)]; })().join()",
+            "number,undefined,number,undefined",
+        );
+        // Also one that is no longer remembered for `Function`, and without lending its trust to
+        // a string of the same text.
+        is(
+            c,
+            "ts = p.createScript('8 + 0'); for (let i = 0; i < 64; i++) p.createScript('0;' + i); \
+             eval(ts) + err(() => eval('8 + 0'))",
+            "8EvalError",
+        );
+        // Another object does not have its text run.
+        is(
+            c,
+            "var o = { toString: () => '1' }, h = p.createHTML('1'); String(eval(o) === o && eval(h) === h)",
             "true",
         );
         // A trusted value never overrides a missing 'unsafe-eval'.
         c.set_eval_allowed(false);
+        is(c, "err(() => eval(p.createScript('7')))", "EvalError");
         is(
             c,
             "err(() => Function(p.createScript('return 5')))",

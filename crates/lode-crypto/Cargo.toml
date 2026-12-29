@@ -1,0 +1,33 @@
+[package]
+name = "lode-crypto"
+description = "Lodestone: the algorithms of Web Crypto, without JavaScript."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+# RustCrypto's and dalek's primitives, see D35. Only what each algorithm needs is enabled.
+[dependencies]
+aes = "0.9"
+aes-kw = "0.3"
+cbc = { version = "0.2", features = ["alloc"] }
+ghash = "0.6"
+subtle = "2.6"
+p256 = { version = "0.14", default-features = false, features = ["alloc", "ecdh", "ecdsa", "pkcs8"] }
+p384 = { version = "0.14", default-features = false, features = ["alloc", "ecdh", "ecdsa", "pkcs8"] }
+# 0.14.1 has the fix of RUSTSEC-2026-0662.
+p521 = { version = "0.14.1", default-features = false, features = ["alloc", "ecdh", "ecdsa", "pkcs8"] }
+ed25519-dalek = "3"
+x25519-dalek = { version = "3", features = ["static_secrets"] }
+# 0.10 is the first release without RUSTSEC-2023-0071 (the Marvin attack).
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+sha1 = { version = "0.11", features = ["oid"] }
+sha2 = { version = "0.11", features = ["oid"] }
+getrandom = { version = "0.4", features = ["sys_rng"] }
+# Digests, and AES-GCM with the usual lengths.
+ring.workspace = true
+zeroize = "1"

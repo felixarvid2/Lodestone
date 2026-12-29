@@ -36,6 +36,74 @@ use lode_css::{ContentItem, CounterOp, CounterStyles, MAX_CONTENT_BYTES, Quotes}
 pub(crate) const MAX_LIVE_COUNTERS: usize = 1 << 16;
 /// Most bytes of computed generated text (not counting literal strings) in one document.
 pub(crate) const MAX_DYNAMIC_BYTES: usize = 4 << 20;
+/// Most events kept in the lookahead log that calculates the starting value of a
+/// `counter-reset: reversed(<name>)` entry without one (CSS Lists 3 §4.4.2).
+pub(crate) const MAX_REVERSED_LOG_EVENTS: usize = 1 << 18;
+/// Most counter operations kept in that log.
+pub(crate) const MAX_REVERSED_LOG_OPS: usize = 1 << 20;
+
+/// How the starting value of a reversed counter without an initial value is obtained.
+#[derive(Clone, Debug, Default)]
+enum ReversedMode {
+    /// Not calculating (the document has no such reset, or a unit test calls the engine
+    /// directly): such a reset starts at 0.
+    #[default]
+    Off,
+    /// Record the counter operations of the box generation pass, then calculate all starting
+    /// values from the log (see [`solve_reversed_log`]).
+    Record(Box<ReversedLog>),
+    /// Use the starting values calculated from the recorded pass, in encounter order.
+    Replay { values: Vec<i32>, next: usize },
+}
+
+/// The lookahead log of one box generation pass.
+#[derive(Clone, Default, Debug)]
+struct ReversedLog {
+    /// How many frames were open when recording started; a frame entered before it has no
+    /// `FrameEnter` event, so the replay starts with that many frames.
+    start_depth: Option<usize>,
+    events: Vec<LogEvent>,
+    ops: usize,
+    dynamic_count: usize,
+    started: bool,
+    overflow: bool,
+}
+
+#[derive(Clone, Debug)]
+enum LogEvent {
+    FrameEnter,
+    FrameExit,
+    Apply(Box<ApplyLog>),
+}
+
+/// One `apply` call with something that can change counters.
+#[derive(Clone, Debug)]
+struct ApplyLog {
+    /// The innermost style containment scope's frame threshold, if any.
+    scope: Option<usize>,
+    /// The implicit `list-item` reset of `ol` / `ul` / `menu` was applied.
+    implicit_reset: bool,
+    resets: Vec<LogReset>,
+    increments: Vec<LogOp>,
+    sets: Vec<LogOp>,
+    /// The implicit `list-item` increment of `display: list-item` was applied.
+    implicit_increment: bool,
+    /// `li value`: the implicit `list-item` `counter-set`, when applied.
+    implicit_value: Option<i32>,
+}
+
+#[derive(Clone, Debug)]
+struct LogReset {
+    name: Arc<str>,
+    /// The id of a reversed reset without an initial value.
+    dynamic: Option<usize>,
+}
+
+#[derive(Clone, Debug)]
+struct LogOp {
+    name: Arc<str>,
+    value: i32,
+}
 
 #[derive(Clone, Debug)]
 struct Counter {
@@ -84,6 +152,51 @@ pub(crate) struct Counters {
     styles: Arc<CounterStyles>,
     /// The name `list-item`, allocated once (see [`Counters::list_item`]).
     list_item: Option<Arc<str>>,
+    /// The boxes being generated, innermost last (see [`Counters::watch`]).
+    watches: Vec<Watch>,
+    /// How reversed counters without an initial value are calculated.
+    reversed_mode: ReversedMode,
+}
+
+/// Most counters from outside that a box can use and still be kept (see [`Notes`]).
+const MAX_SEEN: usize = 8;
+
+/// What the generation of a box has used so far of the state it found.
+#[derive(Clone, Debug, Default)]
+struct Watch {
+    /// The number of open frames when it began: a counter of a later one is its own.
+    frames: usize,
+    notes: Notes,
+    /// It used something that [`Notes`] cannot tell.
+    tainted: bool,
+}
+
+/// What the content of a box used of the counters, quotes and generated text before it, and what
+/// it left: generating it again gives the same wherever it finds the same.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Notes {
+    counters: Vec<Seen>,
+    /// The quote depth before and after.
+    quotes: Option<(usize, usize)>,
+    /// The bytes of computed text (see [`MAX_DYNAMIC_BYTES`]).
+    bytes: usize,
+}
+
+/// A counter of an element around a box or before it.
+#[derive(Clone, Debug)]
+struct Seen {
+    name: Arc<str>,
+    /// Its value and step before; `None` when there was none of the name.
+    before: Option<(i32, i32)>,
+    after: i32,
+    /// The values of those of the name around that one, when they were used too.
+    around: Option<Box<[i32]>>,
+}
+
+impl Notes {
+    fn is_empty(&self) -> bool {
+        self.counters.is_empty() && self.quotes.is_none() && self.bytes == 0
+    }
 }
 
 const LIST_ITEM: &str = "list-item";
@@ -125,9 +238,218 @@ impl Counters {
         }
     }
 
+    /// A fresh state that records reversed-counter lookahead events.
+    pub fn recording_with_styles(styles: Arc<CounterStyles>) -> Self {
+        Counters {
+            reversed_mode: ReversedMode::Record(Box::default()),
+            ..Counters::with_styles(styles)
+        }
+    }
+
+    /// A fresh state that uses `values` for reversed counters without an initial value.
+    pub fn replaying_with_styles(styles: Arc<CounterStyles>, values: Vec<i32>) -> Self {
+        Counters {
+            reversed_mode: ReversedMode::Replay { values, next: 0 },
+            ..Counters::with_styles(styles)
+        }
+    }
+
+    /// The starting values of the reversed counters without an initial value encountered
+    /// while recording, in encounter order. Empty when none was encountered; `None` when not
+    /// recording.
+    pub fn recorded_reversed_values(&self) -> Option<Vec<i32>> {
+        let ReversedMode::Record(log) = &self.reversed_mode else {
+            return None;
+        };
+        if log.dynamic_count == 0 {
+            return Some(Vec::new());
+        }
+        Some(solve_reversed_log(log))
+    }
+
+    /// Begins to note what a box uses of the state before it.
+    pub fn watch(&mut self) {
+        self.watches.push(Watch {
+            frames: self.frames.len(),
+            notes: Notes {
+                bytes: self.dynamic_bytes,
+                ..Notes::default()
+            },
+            tainted: false,
+        });
+    }
+
+    /// The box whose generation began last uses something besides its own part of the document.
+    pub fn taint(&mut self) {
+        if let Some(w) = self.watches.last_mut() {
+            w.tainted = true;
+        }
+    }
+
+    /// The box whose generation began last is done: `Err` when it was made of more than its own
+    /// part of the document and what [`Notes`] tell, which are `None` when there are none.
+    pub fn unwatch(&mut self) -> Result<Option<Notes>, ()> {
+        let Some(Watch {
+            mut notes, tainted, ..
+        }) = self.watches.pop()
+        else {
+            return Err(());
+        };
+        if tainted || self.dynamic_room() < MAX_CONTENT_BYTES {
+            self.taint();
+            return Err(());
+        }
+        notes.bytes = self.dynamic_bytes - notes.bytes;
+        if notes.is_empty() {
+            return Ok(None);
+        }
+        for c in &mut notes.counters {
+            let now = self.by_name.get(&c.name).and_then(|s| s.last());
+            c.after = now.map_or(0, |c| c.value);
+        }
+        if let Some((_, after)) = &mut notes.quotes {
+            *after = self.quote_depth;
+        }
+        // The box around it used them too, those that are not its own.
+        for c in &notes.counters {
+            self.note(&c.name, c.before);
+            if c.around.is_some() {
+                self.note_use_of_all(&c.name);
+            }
+        }
+        if let Some((before, _)) = notes.quotes {
+            self.note_quotes(before);
+        }
+        Ok(Some(notes))
+    }
+
+    /// Does what generating the box with these `notes` again would do, when it would give the same
+    /// box here.
+    pub fn replay(&mut self, notes: &Notes) -> bool {
+        let same = |c: &Seen| {
+            let now = self.by_name.get(&c.name).and_then(|s| s.split_last());
+            now.map(|(c, _)| (c.value, c.step)) == c.before
+                && (c.around.as_ref()).is_none_or(|a| {
+                    let around = now.map_or(&[][..], |(_, a)| a);
+                    around.iter().map(|c| c.value).eq(a.iter().copied())
+                })
+        };
+        // See [`Counters::note`].
+        let scope = self.style_scopes.last().map(|s| s.frame);
+        if !notes.counters.iter().all(same)
+            || !notes.counters.is_empty() && scope.is_some_and(|s| s <= self.frames.len())
+            || notes.quotes.is_some_and(|(q, _)| q != self.quote_depth)
+            || self.dynamic_room() < notes.bytes + MAX_CONTENT_BYTES
+        {
+            return false;
+        }
+        for c in &notes.counters {
+            self.note(&c.name, c.before);
+            if c.around.is_some() {
+                self.note_use_of_all(&c.name);
+            }
+            let now = self.by_name.get_mut(&c.name).and_then(|s| s.last_mut());
+            if let Some(now) = now {
+                now.value = c.after;
+            }
+        }
+        if let Some((before, after)) = notes.quotes {
+            self.note_quotes(before);
+            self.quote_depth = after;
+        }
+        self.dynamic_bytes += notes.bytes;
+        true
+    }
+
+    /// Notes that the innermost counter of `name`, now with the value and step `now`, is used.
+    fn note(&mut self, name: &Arc<str>, now: Option<(i32, i32)>) {
+        let Some(w) = self.watches.last() else {
+            return;
+        };
+        let own = self.by_name.get(name).and_then(|s| s.last());
+        if own.is_none_or(|c| c.frame <= w.frames) {
+            self.note_outside(name, now);
+        }
+    }
+
+    /// Notes that the innermost counter of `name` from outside the box, now with the value and
+    /// step `now`, is used.
+    fn note_outside(&mut self, name: &Arc<str>, now: Option<(i32, i32)>) {
+        let Some(w) = self.watches.last_mut() else {
+            return;
+        };
+        if w.notes.counters.iter().any(|c| c.name == *name) {
+            return;
+        }
+        // Whether a counter counts depends on where the scope around the box begins.
+        let scoped = self.style_scopes.last();
+        if scoped.is_some_and(|s| s.frame <= w.frames) || w.notes.counters.len() == MAX_SEEN {
+            w.tainted = true;
+            return;
+        }
+        w.notes.counters.push(Seen {
+            name: name.clone(),
+            before: now,
+            after: 0,
+            around: None,
+        });
+    }
+
+    /// [`Counters::note`] before a use of `name`.
+    fn note_use(&mut self, name: &Arc<str>) {
+        if !self.watches.is_empty() {
+            let now = self.by_name.get(name).and_then(|s| s.last());
+            self.note(name, now.map(|c| (c.value, c.step)));
+        }
+    }
+
+    /// Notes that all counters of `name` are used.
+    fn note_use_of_all(&mut self, name: &Arc<str>) {
+        let Some(frames) = self.watches.last().map(|w| w.frames) else {
+            return;
+        };
+        let stack = self.by_name.get(name).map_or(&[][..], |s| s);
+        let outside = &stack[..stack.partition_point(|c| c.frame <= frames)];
+        let now = outside.last().map(|c| (c.value, c.step));
+        let around = outside.split_last().map_or(&[][..], |(_, a)| a);
+        let around: Box<[i32]> = around.iter().map(|c| c.value).collect();
+        self.note_outside(name, now);
+        if let Some(w) = self.watches.last_mut()
+            && let Some(c) = w.notes.counters.iter_mut().find(|c| c.name == *name)
+        {
+            c.around = Some(around);
+        }
+    }
+
+    /// Notes that the quote depth, now `now`, is used.
+    fn note_quotes(&mut self, now: usize) {
+        if let Some(w) = self.watches.last_mut() {
+            w.notes.quotes.get_or_insert((now, now));
+        }
+    }
+
     /// Opens the frame of an element's children (and its pseudo-elements).
     pub fn enter_frame(&mut self) {
+        self.log_frame(true);
         self.frames.push(self.created.len());
+    }
+
+    /// Appends a frame event to the lookahead log while recording.
+    fn log_frame(&mut self, enter: bool) {
+        if let ReversedMode::Record(log) = &mut self.reversed_mode
+            && log.started
+            && !log.overflow
+        {
+            if log.events.len() >= MAX_REVERSED_LOG_EVENTS {
+                log.overflow = true;
+            } else {
+                log.events.push(if enter {
+                    LogEvent::FrameEnter
+                } else {
+                    LogEvent::FrameExit
+                });
+            }
+        }
     }
 
     /// Opens the style containment scope of an element (CSS Containment 2 §3.4): its
@@ -149,6 +471,7 @@ impl Counters {
 
     /// Closes the innermost frame: its counters go out of scope.
     pub fn exit_frame(&mut self) {
+        self.log_frame(false);
         let Some(mark) = self.frames.pop() else {
             return;
         };
@@ -176,6 +499,7 @@ impl Counters {
             return;
         }
         if self.created.len() >= MAX_LIVE_COUNTERS {
+            self.taint();
             return;
         }
         self.by_name
@@ -188,6 +512,7 @@ impl Counters {
     /// The innermost counter of `name`, instantiated with 0 when none is in scope
     /// (CSS Lists 3 §4.4). `None` only when the counter cap was reached.
     fn innermost(&mut self, name: &Arc<str>) -> Option<&mut Counter> {
+        self.note_use(name);
         if !self.by_name.contains_key(name) {
             self.instantiate(name, 0, 1);
         }
@@ -202,27 +527,9 @@ impl Counters {
             .clone()
     }
 
-    /// Whether a counter named `name` is in scope (so that [`Counters::render`] reads it without
-    /// instantiating one in the current frame).
-    pub fn in_scope(&self, name: &str) -> bool {
-        self.by_name.contains_key(name)
-    }
-
     /// The bytes of computed generated text still allowed in this pass.
-    pub fn dynamic_room(&self) -> usize {
+    fn dynamic_room(&self) -> usize {
         MAX_DYNAMIC_BYTES - self.dynamic_bytes
-    }
-
-    /// The quote depth and the computed text bytes so far: what [`Counters::render`] changes
-    /// when every counter it reads is in scope.
-    pub fn render_state(&self) -> (usize, usize) {
-        (self.quote_depth, self.dynamic_bytes)
-    }
-
-    /// Puts back a state of [`Counters::render_state`].
-    pub fn set_render_state(&mut self, (quote_depth, dynamic_bytes): (usize, usize)) {
-        self.quote_depth = quote_depth;
-        self.dynamic_bytes = dynamic_bytes;
     }
 
     /// Applies the counter properties of an element that generates a box, and returns the
@@ -234,28 +541,115 @@ impl Counters {
         set: &[CounterOp],
         list: &ListInfo,
     ) -> i32 {
-        let named = |ops: &[CounterOp]| ops.iter().any(|o| &*o.name == LIST_ITEM);
+        let named_reset = reset.iter().any(|o| &*o.name == LIST_ITEM);
+        let named_increment = increment.iter().any(|o| &*o.name == LIST_ITEM);
+        let named_set = set.iter().any(|o| &*o.name == LIST_ITEM);
+        let implicit_reset = list.reset.is_some() && !named_reset;
+        let implicit_increment = list.item && !named_increment;
+        let implicit_value = if named_set { None } else { list.value };
+
+        // Assign the lookahead ids or values of the reversed resets of this call.
+        let has_dynamic = reset.iter().any(|o| o.reversed && o.value.is_none());
+        let mut dynamic_ids: Vec<Option<usize>> = Vec::with_capacity(reset.len());
+        let mut dynamic_values: Vec<i32> = Vec::with_capacity(reset.len());
+        for op in reset {
+            if op.reversed && op.value.is_none() {
+                match &mut self.reversed_mode {
+                    ReversedMode::Off => {
+                        dynamic_ids.push(None);
+                        dynamic_values.push(0);
+                    }
+                    ReversedMode::Record(log) => {
+                        let id = log.dynamic_count;
+                        log.dynamic_count += 1;
+                        dynamic_ids.push(Some(id));
+                        dynamic_values.push(0);
+                    }
+                    ReversedMode::Replay { values, next } => {
+                        dynamic_values.push(values.get(*next).copied().unwrap_or(0));
+                        *next += 1;
+                        dynamic_ids.push(None);
+                    }
+                }
+            } else {
+                dynamic_ids.push(None);
+                dynamic_values.push(op.value.unwrap_or(0));
+            }
+        }
+        if let ReversedMode::Record(log) = &mut self.reversed_mode
+            && (log.started || has_dynamic)
+        {
+            if !log.started {
+                log.start_depth = Some(self.frames.len());
+                log.started = true;
+            }
+            let count = reset.len()
+                + increment.len()
+                + set.len()
+                + usize::from(implicit_reset)
+                + usize::from(implicit_increment)
+                + usize::from(implicit_value.is_some());
+            if log.overflow
+                || log.events.len() >= MAX_REVERSED_LOG_EVENTS
+                || log.ops.saturating_add(count) > MAX_REVERSED_LOG_OPS
+            {
+                log.overflow = true;
+            } else {
+                log.ops = log.ops.saturating_add(count);
+                let event = ApplyLog {
+                    scope: self.style_scopes.last().map(|s| s.frame),
+                    implicit_reset,
+                    resets: reset
+                        .iter()
+                        .zip(&dynamic_ids)
+                        .map(|(op, dynamic)| LogReset {
+                            name: op.name.clone(),
+                            dynamic: *dynamic,
+                        })
+                        .collect(),
+                    increments: increment
+                        .iter()
+                        .map(|op| LogOp {
+                            name: op.name.clone(),
+                            value: op.value.unwrap_or(1),
+                        })
+                        .collect(),
+                    sets: set
+                        .iter()
+                        .map(|op| LogOp {
+                            name: op.name.clone(),
+                            value: op.value.unwrap_or(0),
+                        })
+                        .collect(),
+                    implicit_increment,
+                    implicit_value,
+                };
+                log.events.push(LogEvent::Apply(Box::new(event)));
+            }
+        }
+
         if let Some((value, step)) = list.reset
-            && !named(reset)
+            && !named_reset
         {
             let list_item = self.list_item();
             self.instantiate(&list_item, value, step);
         }
-        for op in reset {
-            self.instantiate(&op.name, op.value, 1);
+        for (i, op) in reset.iter().enumerate() {
+            let step = if op.reversed { -1 } else { 1 };
+            self.instantiate(&op.name, dynamic_values[i], step);
         }
         for op in increment {
-            self.increment(&op.name, op.value);
+            self.increment(&op.name, op.value.unwrap_or(1));
         }
-        if list.item && !named(increment) {
+        if list.item && !named_increment {
             let list_item = self.list_item();
             self.increment_list_item(&list_item);
         }
         for op in set {
-            self.set(&op.name, op.value);
+            self.set(&op.name, op.value.unwrap_or(0));
         }
         if let Some(v) = list.value
-            && !named(set)
+            && !named_set
         {
             let list_item = self.list_item();
             self.set_list_item(&list_item, v);
@@ -273,6 +667,7 @@ impl Counters {
     /// outside is invisible to them, which create a fresh one instead, CSS Containment 2 §3.4).
     /// Returns `None` when the live counter cap prevents creating one.
     fn scoped_target(&mut self, name: &Arc<str>) -> Option<&mut Counter> {
+        self.note_use(name);
         let scope = self.style_scopes.last().map(|s| s.frame)?;
         let inside = self
             .by_name
@@ -345,8 +740,17 @@ impl Counters {
             if out.len() >= MAX_CONTENT_BYTES {
                 break;
             }
+            if matches!(
+                item,
+                ContentItem::OpenQuote
+                    | ContentItem::CloseQuote
+                    | ContentItem::NoOpenQuote
+                    | ContentItem::NoCloseQuote
+            ) {
+                self.note_quotes(self.quote_depth);
+            }
             match item {
-                ContentItem::Image(_) | ContentItem::ImageSet(_) => {}
+                ContentItem::Image(_) | ContentItem::ImageSet(_) | ContentItem::Gradient(_) => {}
                 ContentItem::Text(t) => {
                     push_capped(&mut out, t, None);
                 }
@@ -360,6 +764,7 @@ impl Counters {
                     separator,
                     style,
                 } => {
+                    self.note_use_of_all(name);
                     self.innermost(name);
                     let mut s = String::new();
                     if let Some(stack) = self.by_name.get(name) {
@@ -412,6 +817,219 @@ impl Counters {
     }
 }
 
+/// Clamps an integer accumulated for a reversed counter's starting value to `i32`.
+fn clamp_counter(v: i64) -> i32 {
+    v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
+/// One counter in the replay of the lookahead log.
+struct SimEntry {
+    frame: usize,
+    kind: SimKind,
+}
+
+enum SimKind {
+    /// A counter whose value the starting values do not depend on.
+    Opaque,
+    /// A reversed counter created by `reversed(<name>)` without an initial value: its starting
+    /// value is being accumulated by the algorithm of CSS Lists 3 §4.4.2.
+    Dynamic {
+        id: usize,
+        num: i64,
+        last: i64,
+        done: bool,
+    },
+}
+
+/// Replays the logged counter operations to calculate the starting value of every reversed
+/// counter that was instantiated without one (CSS Lists 3 §4.4.2), in linear time in the size
+/// of the log:
+///
+/// For each element or pseudo-element that increments this counter in its scope, the negated
+/// increment is added to a sum, remembering the last non-zero one; on the first element that
+/// sets the counter, its value is added and the calculation stops; the final starting value is
+/// the sum plus the remembered increment. Events of a nested counter of the same name or of a
+/// style containment scope that creates its own counter are invisible to it, like in box
+/// generation.
+struct ReversedSim {
+    by_name: HashMap<Arc<str>, Vec<SimEntry>>,
+    created: Vec<Arc<str>>,
+    frames: Vec<usize>,
+    results: Vec<Option<i32>>,
+}
+
+impl ReversedSim {
+    fn new(start_depth: usize, count: usize) -> Self {
+        ReversedSim {
+            by_name: HashMap::new(),
+            created: Vec::new(),
+            frames: vec![0; start_depth],
+            results: vec![None; count],
+        }
+    }
+
+    fn finish_dynamic(kind: &SimKind, results: &mut [Option<i32>]) {
+        if let SimKind::Dynamic {
+            id,
+            num,
+            last,
+            done: false,
+        } = kind
+        {
+            results[*id] = Some(clamp_counter(*num + *last));
+        }
+    }
+
+    fn instantiate(&mut self, name: &Arc<str>, dynamic: Option<usize>) {
+        let frame = self.frames.len();
+        let kind = match dynamic {
+            Some(id) => SimKind::Dynamic {
+                id,
+                num: 0,
+                last: 0,
+                done: false,
+            },
+            None => SimKind::Opaque,
+        };
+        if let Some(top) = self.by_name.get_mut(name).and_then(|s| s.last_mut())
+            && top.frame == frame
+        {
+            Self::finish_dynamic(&top.kind, &mut self.results);
+            top.kind = kind;
+            return;
+        }
+        if self.created.len() >= MAX_LIVE_COUNTERS {
+            return;
+        }
+        self.by_name
+            .entry(name.clone())
+            .or_default()
+            .push(SimEntry { frame, kind });
+        self.created.push(name.clone());
+    }
+
+    /// Makes the counter a scoped increment or set at this point would change the innermost
+    /// one, as [`Counters::scoped_target`] does.
+    fn ensure_target(&mut self, name: &Arc<str>, scope: Option<usize>) {
+        let needs = match self.by_name.get(name).and_then(|s| s.last()) {
+            None => true,
+            Some(top) => scope.is_some_and(|f| top.frame < f),
+        };
+        if needs {
+            self.instantiate(name, None);
+        }
+    }
+
+    fn pop_frame(&mut self) {
+        let Some(mark) = self.frames.pop() else {
+            return;
+        };
+        while self.created.len() > mark {
+            let Some(name) = self.created.pop() else {
+                break;
+            };
+            let Some(entry) = self.by_name.get_mut(&name).and_then(|s| s.pop()) else {
+                continue;
+            };
+            Self::finish_dynamic(&entry.kind, &mut self.results);
+            if self.by_name.get(&name).is_some_and(|s| s.is_empty()) {
+                self.by_name.remove(&name);
+            }
+        }
+    }
+
+    fn finish_all(&mut self) {
+        while let Some(name) = self.created.pop() {
+            let Some(entry) = self.by_name.get_mut(&name).and_then(|s| s.pop()) else {
+                continue;
+            };
+            Self::finish_dynamic(&entry.kind, &mut self.results);
+        }
+    }
+
+    fn apply(&mut self, ev: &ApplyLog) {
+        if ev.implicit_reset {
+            self.instantiate(&Arc::from(LIST_ITEM), None);
+        }
+        for r in &ev.resets {
+            self.instantiate(&r.name, r.dynamic);
+        }
+
+        let mut sets: HashMap<Arc<str>, i32> = HashMap::new();
+        for op in &ev.sets {
+            sets.insert(op.name.clone(), op.value);
+        }
+        if let Some(v) = ev.implicit_value {
+            sets.insert(Arc::from(LIST_ITEM), v);
+        }
+
+        let mut increments: HashMap<Arc<str>, i64> = HashMap::new();
+        for op in &ev.increments {
+            *increments.entry(op.name.clone()).or_insert(0) += i64::from(op.value);
+        }
+        if ev.implicit_increment {
+            *increments.entry(Arc::from(LIST_ITEM)).or_insert(0) -= 1;
+        }
+
+        for (name, total) in &increments {
+            let will_set = sets.contains_key(name);
+            self.ensure_target(name, ev.scope);
+            let Some(entry) = self.by_name.get_mut(name).and_then(|s| s.last_mut()) else {
+                continue;
+            };
+            if let SimKind::Dynamic {
+                num, last, done, ..
+            } = &mut entry.kind
+                && !*done
+            {
+                let negated = -total;
+                if negated != 0 {
+                    *last = negated;
+                }
+                if !will_set {
+                    *num += negated;
+                }
+            }
+        }
+
+        for (name, value) in &sets {
+            self.ensure_target(name, ev.scope);
+            let Some(entry) = self.by_name.get_mut(name).and_then(|s| s.last_mut()) else {
+                continue;
+            };
+            if let SimKind::Dynamic {
+                id,
+                num,
+                last,
+                done,
+            } = &mut entry.kind
+                && !*done
+            {
+                let v = clamp_counter(*num + i64::from(*value) + *last);
+                *done = true;
+                self.results[*id] = Some(v);
+            }
+        }
+    }
+}
+
+/// Calculates the starting values of the dynamic reversed counters recorded in `log`.
+fn solve_reversed_log(log: &ReversedLog) -> Vec<i32> {
+    let mut sim = ReversedSim::new(log.start_depth.unwrap_or(0), log.dynamic_count);
+    for event in &log.events {
+        match event {
+            LogEvent::FrameEnter => {
+                let mark = sim.created.len();
+                sim.frames.push(mark);
+            }
+            LogEvent::FrameExit => sim.pop_frame(),
+            LogEvent::Apply(ev) => sim.apply(ev),
+        }
+    }
+    sim.finish_all();
+    sim.results.into_iter().map(|v| v.unwrap_or(0)).collect()
+}
+
 /// Appends `s` to `out` up to [`MAX_CONTENT_BYTES`] (and `limit` bytes of `s`), cut at a
 /// character boundary; returns the bytes appended.
 fn push_capped(out: &mut String, s: &str, limit: Option<usize>) -> usize {
@@ -432,7 +1050,8 @@ mod tests {
     fn op(name: &str, value: i32) -> CounterOp {
         CounterOp {
             name: Arc::from(name),
-            value,
+            value: Some(value),
+            reversed: false,
         }
     }
 
@@ -552,6 +1171,96 @@ mod tests {
         let r = |c: &mut Counters, i: ContentItem| c.render(&[i], &Quotes::None, |_| None);
         assert_eq!(r(&mut c, ContentItem::OpenQuote), "");
         assert_eq!(q(&mut c, ContentItem::CloseQuote), "\u{201D}");
+    }
+
+    fn reversed_op(name: &str, value: Option<i32>) -> CounterOp {
+        CounterOp {
+            name: Arc::from(name),
+            value,
+            reversed: true,
+        }
+    }
+
+    #[test]
+    fn reversed_counters_descend_and_keep_their_step() {
+        let mut c = Counters::new();
+        c.apply(
+            &[reversed_op("a", Some(10))],
+            &[op("a", -1)],
+            &[op("a", 4), op("a", 7)],
+            &none(),
+        );
+        assert_eq!(show(&mut c, &[counter("a")]), "7");
+        c.apply(&[], &[op("a", -2)], &[], &none());
+        assert_eq!(show(&mut c, &[counter("a")]), "5");
+        // A reversed `list-item` counter counts down on implicit list-item increments.
+        let li = ListInfo {
+            item: true,
+            ..ListInfo::default()
+        };
+        let mut c = Counters::new();
+        c.apply(&[reversed_op("list-item", Some(5))], &[], &[], &none());
+        c.enter_frame();
+        assert_eq!(c.apply(&[], &[], &[], &li), 4);
+        assert_eq!(c.apply(&[], &[], &[], &li), 3);
+        c.exit_frame();
+    }
+
+    #[test]
+    fn reversed_start_values_are_calculated_from_the_scope() {
+        // One reversed counter on the element itself, with increments on the element and on
+        // its two pseudo-elements: the starting value makes the last one end at 3.
+        let mut c = Counters::recording_with_styles(Arc::default());
+        c.apply(&[reversed_op("foo", None)], &[op("foo", -1)], &[], &none());
+        c.enter_frame();
+        c.apply(&[], &[op("foo", -2)], &[], &none());
+        c.apply(&[], &[op("foo", -3)], &[], &none());
+        c.exit_frame();
+        let values = c.recorded_reversed_values().unwrap();
+        assert_eq!(values, vec![9]);
+        let mut r = Counters::replaying_with_styles(Arc::default(), values);
+        r.apply(&[reversed_op("foo", None)], &[op("foo", -1)], &[], &none());
+        assert_eq!(show(&mut r, &[counter("foo")]), "8");
+        r.enter_frame();
+        r.apply(&[], &[op("foo", -2)], &[], &none());
+        assert_eq!(show(&mut r, &[counter("foo")]), "6");
+        r.apply(&[], &[op("foo", -3)], &[], &none());
+        assert_eq!(show(&mut r, &[counter("foo")]), "3");
+        r.exit_frame();
+
+        // A nested reversed counter shadows the outer one for the rest of its frame, and
+        // `counter-set` stops the calculation.
+        let mut c = Counters::recording_with_styles(Arc::default());
+        c.apply(&[reversed_op("foo", None)], &[], &[], &none());
+        c.enter_frame();
+        c.apply(&[reversed_op("foo", None)], &[], &[], &none());
+        c.enter_frame();
+        c.apply(&[], &[op("foo", -1)], &[], &none());
+        c.exit_frame();
+        c.apply(&[], &[op("foo", -2)], &[], &none());
+        c.exit_frame();
+        let values = c.recorded_reversed_values().unwrap();
+        assert_eq!(values, vec![0, 5]);
+        let mut r = Counters::replaying_with_styles(Arc::default(), values);
+        r.apply(&[reversed_op("foo", None)], &[], &[], &none());
+        r.enter_frame();
+        r.apply(&[reversed_op("foo", None)], &[], &[], &none());
+        r.enter_frame();
+        r.apply(&[], &[op("foo", -1)], &[], &none());
+        assert_eq!(show(&mut r, &[counters("foo", ".")]), "0.4");
+        r.exit_frame();
+        r.apply(&[], &[op("foo", -2)], &[], &none());
+        assert_eq!(show(&mut r, &[counters("foo", ".")]), "0.2");
+        r.exit_frame();
+        // `counter-set` stops the calculation at its element.
+        let mut c = Counters::recording_with_styles(Arc::default());
+        c.apply(&[reversed_op("g", None)], &[], &[], &none());
+        c.enter_frame();
+        c.apply(&[], &[op("g", -1)], &[], &none());
+        c.apply(&[], &[], &[op("g", 10)], &none());
+        c.apply(&[], &[op("g", -5)], &[], &none());
+        c.exit_frame();
+        assert_eq!(c.recorded_reversed_values().unwrap(), vec![12]);
     }
 
     #[test]

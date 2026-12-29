@@ -9,6 +9,34 @@ fn check(src: &str, expected: &str) {
 }
 
 #[test]
+fn decoder_reads_the_actual_view_after_options_and_flushes_on_detach() {
+    check(
+        r#"
+        const out=[];
+        const d=new TextDecoder();
+        const bytes=new Uint8Array([0x61,0x62,0x63]);
+        const view=new DataView(bytes.buffer,1,1);
+        for(const name of ["buffer","byteLength","byteOffset"]){
+            Object.defineProperty(view,name,{get(){throw Error("own "+name)}});
+            Object.defineProperty(DataView.prototype,name,{get(){throw Error("proto "+name)}});
+        }
+        out.push(d.decode(view,{get stream(){bytes[1]=0x64;return false}}));
+        for(const kind of ["buffer","typed","view"]){
+            const buffer=new ArrayBuffer(8);
+            const v=kind==="buffer"?buffer:kind==="typed"?new Uint8Array(buffer):new DataView(buffer);
+            d.decode(new Uint8Array([0xc3]),{stream:true});
+            out.push(d.decode(v,{get stream(){buffer.transfer(0);return false}}));
+        }
+        for(const ctor of [TextEncoder,TextDecoder]){
+            out.push(Object.getOwnPropertyDescriptor(ctor.prototype,"encoding").get.name);
+        }
+        out.join("|")
+        "#,
+        "d|�|�|�|get encoding|get encoding",
+    );
+}
+
+#[test]
 fn base64_is_forgiving_about_padding_and_trailing_bits_but_not_invalid_bytes() {
     check(
         r#"

@@ -2,7 +2,7 @@
 // host grants are checked by the native entry, including after an await.
 (function(P, expose, ops, ask, blob) {
     "use strict";
-    const C=ops[0], ranges=ops[1], nav=C.navigator, doc=P.page;
+    const C=ops[0], ranges=ops[1], nav=P.NavigatorPrototype, doc=P.page, documents=P.DocumentPrototype;
     const def=P.defineProperty, str=P.String, E=P.Event, dispatch=P.dispatchEvent;
     const Type=P.TypeError, Exception=P.DOMException;
     const global=(key,value)=>expose(P.global,key,{__proto__:null,value,configurable:true,writable:true});
@@ -22,21 +22,24 @@
                 throw new Type("Unknown permission");
             const state=ask("query",name);
             const status=P.setPrototypeOf(new P.EventTarget(),PermissionStatus.prototype);
-            def(status,"name",{__proto__:null,value:name});
-            def(status,"state",{__proto__:null,value:state});
-            def(status,"onchange",{__proto__:null,value:null,writable:true,configurable:true,enumerable:true});
-            return status;
+            return granted(status,{__proto__:null,name,state,onchange:null});
         }
     }
+    const granted=P.fields(PermissionStatus.prototype,["name","state","onchange"]);
+    const statusOf=o=>{const s=granted(o);if(!s)throw new Type("Illegal invocation");return s};
+    def(PermissionStatus.prototype,"onchange",P.accessor("onchange",o=>statusOf(o).onchange,
+        (o,v)=>{statusOf(o).onchange=typeof v==="function"?v:null}));
     global("Permissions",Permissions);
-    expose(nav,"permissions",{__proto__:null,value:new Permissions(only)});
+    const permissions=new Permissions(only);
+    expose(nav,"permissions",P.ofNavigator("permissions",()=>permissions));
     class UserActivation {
         constructor(k){lock(k)}
         get isActive(){return ask("active")}
         get hasBeenActive(){return ask("ever")}
     }
     global("UserActivation",UserActivation);
-    expose(nav,"userActivation",{__proto__:null,value:P.freeze(new UserActivation(only))});
+    const activation=P.freeze(new UserActivation(only));
+    expose(nav,"userActivation",P.ofNavigator("userActivation",()=>activation));
 
     const slots=new P.WeakMap(), get=P.weakMapGet;
     function write(text){text=str(text);if(text.length>65536||!ask("write",text))deny()}
@@ -63,7 +66,7 @@
             if(style!=="unspecified"&&style!=="inline"&&style!=="attachment")throw new Type("Invalid presentation style");
             P.weakMapSet(styles,this,style);
             P.weakMapSet(slots,this,table);
-            def(this,"types",{__proto__:null,value:P.freeze(types)});
+            offered(this,{__proto__:null,types:P.freeze(types)});
         }
         static supports(k){return k==="text/plain"||k==="image/png"}
         get presentationStyle(){
@@ -73,6 +76,7 @@
         }
         getType(type){return readType(this,str(type))}
     }
+    const offered=P.fields(ClipboardItem.prototype,["types"]);
     global("ClipboardItem",ClipboardItem);
     class Clipboard extends P.EventTarget {
         constructor(k){lock(k);super()}
@@ -95,8 +99,11 @@
         }
     }
     global("Clipboard",Clipboard);
-    expose(nav,"clipboard",{__proto__:null,value:new Clipboard(only)});
-    method(doc,"execCommand",function(command,ui,value){
+    const clipboard=new Clipboard(only);
+    expose(nav,"clipboard",P.ofNavigator("clipboard",()=>clipboard));
+    method(documents,"execCommand",function execCommand(command,ui,value){
+        P.ownerDocument(this);
+        if(this!==doc)return false;
         ask("deprecatedExecCommand");
         const name=P.toLower(str(command));
         if(name!=="copy")return C.edit(name,value);
@@ -108,8 +115,10 @@
         return text.length<=65536&&ask("write",text);
     });
     const notify=(el,name)=>dispatch(el??doc,new E(name,{__proto__:null,bubbles:true}));
-    expose(doc,"fullscreenEnabled",{__proto__:null,get(){return ask("enabled")}});
-    expose(doc,"fullscreenElement",{__proto__:null,get(){return ask("current")}});
+    // Only the document of the page can have one. `ownerDocument` throws for what is no node.
+    const mine=o=>{P.ownerDocument(o);return o===doc};
+    expose(documents,"fullscreenEnabled",P.accessor("fullscreenEnabled",o=>mine(o)&&ask("enabled")));
+    expose(documents,"fullscreenElement",P.accessor("fullscreenElement",o=>mine(o)?ask("current"):null));
     method(P.ElementPrototype,"requestFullscreen",async function(){
         if(!ask("enter",this)){
             notify(C.connected(this)?this:doc,"fullscreenerror");
@@ -117,8 +126,8 @@
         }
         notify(this,"fullscreenchange");
     });
-    method(doc,"exitFullscreen",async function(){
-        const el=ask("leave");
+    method(documents,"exitFullscreen",async function exitFullscreen(){
+        const el=mine(this)?ask("leave"):null;
         if(!el)throw new Type("Document is not fullscreen");
         notify(el,"fullscreenchange");
     });

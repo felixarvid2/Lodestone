@@ -10,13 +10,23 @@ use std::time::Instant;
 
 use lode_net::{Method, MockFetcher, limits::MAX_REQUEST_BODY_BYTES};
 use lodestone::{
-    AllowAll, Engine, EngineConfig, FetchRequest, InputEvent, LoadMode, Modifiers, PickedFile,
-    PointerButton, SubmissionBlocked, View, ViewConfig, ViewEvent, ViewServices, WebDecision,
-    WebRequest,
+    EmbedderDelegate, Engine, EngineConfig, FetchRequest, InputEvent, LoadMode, Modifiers,
+    PermissionDecision, PickedFile, PointerButton, SubmissionBlocked, View, ViewConfig, ViewEvent,
+    ViewServices, WebDecision, WebRequest,
 };
 
 const PAGE: &str = "https://a.test/page";
 const ACTION: &str = "https://a.test/upload";
+
+/// A delegate that allows navigations and permission requests; the picker handler still
+/// answers each request.
+struct Permissions;
+
+impl EmbedderDelegate for Permissions {
+    fn permission_request(&self, _origin: &str, _request: &WebRequest) -> PermissionDecision {
+        PermissionDecision::Allow
+    }
+}
 /// Every element of the test pages is a 50 px high block: the n-th is at y = 50 * n.
 const STYLE: &str = "<style>body{margin:0}input:not([type=hidden]),button,textarea{display:block;\
                      height:50px;margin:0;padding:0;border:0;box-sizing:border-box;width:150px}</style>";
@@ -53,7 +63,7 @@ fn page(scripting: bool, html: &str, files: Vec<PickedFile>) -> (View, Arc<MockF
             scale_factor: 1.0,
         },
         ViewServices {
-            delegate: Box::new(AllowAll),
+            delegate: Box::new(Permissions),
             fetcher: Some(mock.clone()),
             policy: None,
         },

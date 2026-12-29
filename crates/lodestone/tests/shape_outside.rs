@@ -94,6 +94,48 @@ fn text_wraps_around_a_polygon_shape_and_stays_out_of_it() {
 }
 
 #[test]
+fn text_wraps_around_a_path_shape_and_stays_out_of_it() {
+    // The same triangle as the polygon test, written as SVG path data on the float.
+    let html = format!(
+        "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+         p{{margin:0;font-size:16px;line-height:20px}}\
+         .f{{float:left;width:200px;height:100px;\
+         shape-outside:path('M0 0 L200 50 L0 100 Z')}}</style>\
+         <div class=f></div><p>{TEXT}</p>"
+    );
+    let f = render(&html);
+    assert!(solid_white(&f, (0, 100), (40, 60)), "ink inside the path");
+    assert!(
+        has_ink(&f, (100, 200), (0, 20)),
+        "text did not use the space beside the path"
+    );
+    assert!(has_ink(&f, (0, 100), (100, 140)), "text below the float");
+}
+
+#[test]
+fn text_wraps_around_an_empty_path_shape_without_shortening() {
+    // 50 quadratic curves flatten to 1200 points, past the 1024-point exclusion budget, so the
+    // exclusion is empty and the text starts at the left edge.
+    let mut data = String::from("M0 0");
+    for i in 0..50 {
+        let (x, y) = ((i % 2) * 200, if i % 2 == 0 { 100 } else { 0 });
+        data.push_str(&format!(" Q100 100 {x} {y}"));
+    }
+    let html = format!(
+        "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+         p{{margin:0;font-size:16px;line-height:20px}}\
+         .f{{float:left;width:200px;height:100px;\
+         shape-outside:path('{data}')}}</style>\
+         <div class=f></div><p>{TEXT}</p>"
+    );
+    let f = render(&html);
+    assert!(
+        has_ink(&f, (0, 40), (0, 20)),
+        "text should start at the left edge beside an empty path shape"
+    );
+}
+
+#[test]
 fn shape_excludes_two_contours_without_a_bridge() {
     let html = format!(
         "<style>body,p{{margin:0;background:white;line-height:20px}} .f{{float:left;width:200px;height:120px;shape-outside:shape(from 0 0, hline to 100%, vline to 30px, hline to 0, close, move to 0 90px, hline by 100%, vline to 100%, hline to 0, close)}}</style><div class=f></div><p>{TEXT}</p>"

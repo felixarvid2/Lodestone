@@ -189,8 +189,8 @@
     }
     function createAttributeNS(ns,name){
         required(arguments.length,2);
-        ns=ns==null?"":string(ns);
-        return makeDetached(this,string(name),ns);
+        const uri=ns===null||ns===undefined?"":string(ns);
+        return makeDetached(this,string(name),uri);
     }
     function setAttributeNode(attr){
         required(arguments.length,1);

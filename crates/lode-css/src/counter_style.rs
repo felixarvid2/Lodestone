@@ -1,6 +1,7 @@
-//! CSS Counter Styles 3: the `@counter-style` rule, the predefined counter styles of §6 and §7
-//! and the algorithms of §3.1 (`cyclic`, `fixed`, `symbolic`, `alphabetic`, `numeric`,
-//! `additive`, `extends`) with `negative`, `prefix`, `suffix`, `range`, `pad` and `fallback`.
+//! CSS Counter Styles 3: the `@counter-style` rule, the predefined counter styles of §6 and §7,
+//! the anonymous `symbols()` counter style of §4 and the algorithms of §3.1 (`cyclic`, `fixed`,
+//! `symbolic`, `alphabetic`, `numeric`, `additive`, `extends`) with `negative`, `prefix`,
+//! `suffix`, `range`, `pad` and `fallback`.
 //!
 //! The predefined styles are built-in rules in a Rust table ([`builtin_rules`]); they run through
 //! the same code as author rules. A [`CounterStyles`] registry holds the author rules of a
@@ -20,8 +21,11 @@
 //! Deviations, all deliberate:
 //! - Additional styles such as `lower-hexadecimal` are not defined: they are unknown names and
 //!   render as `decimal`.
-//! - `speak-as` is parsed (an invalid value is dropped) and ignored. `symbols()` and images
-//!   (`url()` symbols) are not supported: a descriptor with an image is invalid.
+//! - `speak-as` is parsed (an invalid value is dropped) and ignored. Images (`url()` symbols)
+//!   are not supported: a descriptor or a `symbols()` function with an image is invalid.
+//! - `symbols()` accepts `<string>` symbols only (`<custom-ident>` is not in its grammar and
+//!   `<image>` is not supported); it is accepted in `list-style-type`, `list-style`, `counter()`
+//!   and `counters()` (§5).
 //! - Pad lengths count `char`s, not grapheme clusters, and not the `negative` sign (the sign is
 //!   added outside the padding: `decimal-leading-zero` gives `-03`).
 //! - `@counter-style` inside `@media` follows the media query; `@layer` order is ignored (source
@@ -44,7 +48,7 @@ pub use cssom::CounterRuleText;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use crate::parser::find_semicolon;
+use crate::parser::{find_semicolon, skip_block};
 use crate::tokenizer::Token;
 use crate::{ListStyleType, Stylesheet, Viewport};
 
@@ -112,6 +116,65 @@ pub enum System {
 
 /// An inclusive range; `i64::MIN` / `i64::MAX` stand for `infinite`.
 pub type Range = (i64, i64);
+
+/// The `system` keyword of the anonymous `symbols()` function (CSS Counter Styles 3 §4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SymbolsSystem {
+    Cyclic,
+    Symbolic,
+    Alphabetic,
+    Numeric,
+    Fixed,
+}
+
+impl SymbolsSystem {
+    /// The keyword as it is written and serialized.
+    pub fn keyword(self) -> &'static str {
+        match self {
+            SymbolsSystem::Cyclic => "cyclic",
+            SymbolsSystem::Symbolic => "symbolic",
+            SymbolsSystem::Alphabetic => "alphabetic",
+            SymbolsSystem::Numeric => "numeric",
+            SymbolsSystem::Fixed => "fixed",
+        }
+    }
+}
+
+/// An anonymous counter style from `symbols()` (CSS Counter Styles 3 §4): system, prefix `""`,
+/// suffix `" "`, range `auto`, fallback `decimal`, negative `"-"`, pad `0 ""`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SymbolsStyle {
+    /// The `system` keyword as written; `None` is the initial `symbolic`.
+    pub system: Option<SymbolsSystem>,
+    /// At least one symbol, at most [`MAX_COUNTER_SYMBOLS`] of at most [`MAX_SYMBOL_BYTES`].
+    pub symbols: Arc<[Arc<str>]>,
+}
+
+impl SymbolsStyle {
+    /// The rule applied by the counter algorithm. `fixed` starts at 1 (§4).
+    fn rule(&self) -> CounterStyleRule {
+        let system = match self.system.unwrap_or(SymbolsSystem::Symbolic) {
+            SymbolsSystem::Cyclic => System::Cyclic,
+            SymbolsSystem::Symbolic => System::Symbolic,
+            SymbolsSystem::Alphabetic => System::Alphabetic,
+            SymbolsSystem::Numeric => System::Numeric,
+            SymbolsSystem::Fixed => System::Fixed(1),
+        };
+        CounterStyleRule {
+            name: Arc::from(""),
+            system,
+            symbols: Some(self.symbols.to_vec()),
+            additive: None,
+            negative: None,
+            // The anonymous prefix (`""`) and suffix (`" "`) are applied by `marker_text`.
+            prefix: None,
+            suffix: None,
+            range: None,
+            pad: None,
+            fallback: None,
+        }
+    }
+}
 
 /// A parsed `@counter-style` rule. `None` fields are unspecified: the extended style's value, or
 /// the default, applies.
@@ -209,6 +272,79 @@ pub(crate) fn parse_list_style_type_token(t: &Token, allow_string: bool) -> Opti
         }
         Token::Ident(s) if s.eq_ignore_ascii_case("none") => Some(ListStyleType::None),
         Token::Ident(_) => counter_style_name(t).map(|n| style_for_name(&n)),
+        _ => None,
+    }
+}
+
+/// A whole `list-style-type` value: one token (name, `none` or string) or a complete
+/// `symbols()` function.
+pub(crate) fn parse_list_style_type(toks: &[Token], allow_string: bool) -> Option<ListStyleType> {
+    match toks {
+        [t] => parse_list_style_type_token(t, allow_string),
+        [Token::Function(_), ..] => parse_symbols_function(toks),
+        _ => None,
+    }
+}
+
+/// `symbols([<symbols-type>]? <string>+)` (CSS Counter Styles 3 §4): a complete token slice
+/// starting at the `symbols` function token and ending at its closing parenthesis.
+/// `<image>` symbols are not supported and make the function invalid.
+pub(crate) fn parse_symbols_function(toks: &[Token]) -> Option<ListStyleType> {
+    let Token::Function(name) = toks.first()? else {
+        return None;
+    };
+    if !name.eq_ignore_ascii_case("symbols") {
+        return None;
+    }
+    let (end, closed) = skip_block(toks, 0);
+    if !closed || end != toks.len() {
+        return None;
+    }
+    let inner = &toks[1..end - 1];
+    if inner.is_empty() {
+        return None;
+    }
+    let mut system = None;
+    let mut symbols: Vec<Arc<str>> = Vec::new();
+    for (i, t) in inner.iter().enumerate() {
+        if i == 0
+            && let Token::Ident(k) = t
+            && let Some(sy) = symbols_system(k)
+        {
+            system = Some(sy);
+            continue;
+        }
+        let Token::String(s) = t else {
+            return None;
+        };
+        if s.len() > MAX_SYMBOL_BYTES || symbols.len() >= MAX_COUNTER_SYMBOLS {
+            return None;
+        }
+        symbols.push(Arc::from(s.as_str()));
+    }
+    if symbols.is_empty() {
+        return None;
+    }
+    if matches!(
+        system.unwrap_or(SymbolsSystem::Symbolic),
+        SymbolsSystem::Alphabetic | SymbolsSystem::Numeric
+    ) && symbols.len() < 2
+    {
+        return None;
+    }
+    Some(ListStyleType::Symbols(Arc::new(SymbolsStyle {
+        system,
+        symbols: Arc::from(symbols),
+    })))
+}
+
+fn symbols_system(k: &str) -> Option<SymbolsSystem> {
+    match k.to_ascii_lowercase().as_str() {
+        "cyclic" => Some(SymbolsSystem::Cyclic),
+        "symbolic" => Some(SymbolsSystem::Symbolic),
+        "alphabetic" => Some(SymbolsSystem::Alphabetic),
+        "numeric" => Some(SymbolsSystem::Numeric),
+        "fixed" => Some(SymbolsSystem::Fixed),
         _ => None,
     }
 }
@@ -572,10 +708,14 @@ impl CounterStyles {
             return n.to_string();
         }
         let r = self.resolve(name);
+        self.repr_resolved(&r, n, depth)
+    }
+
+    fn repr_resolved(&self, r: &Resolved<'_>, n: i64, depth: usize) -> String {
         if r.in_range(n) {
             let neg = n < 0 && r.uses_negative();
             let m = if neg { n.unsigned_abs() as i64 } else { n };
-            if let Some(mut s) = generate(&r, m) {
+            if let Some(mut s) = generate(r, m) {
                 let (np, ns) = r
                     .pick(|x| x.negative.as_ref())
                     .map_or(("-", ""), |t| (&*t.0, &*t.1));
@@ -596,12 +736,23 @@ impl CounterStyles {
         self.repr(r.fallback(), n, depth + 1)
     }
 
+    /// The representation of `n` in an anonymous `symbols()` style.
+    fn repr_anonymous(&self, style: &SymbolsStyle, n: i32) -> String {
+        let rule = style.rule();
+        let r = Resolved {
+            layers: vec![&rule],
+            base: &rule,
+        };
+        self.repr_resolved(&r, i64::from(n), 0)
+    }
+
     /// `counter()` text of `ty`: nothing for `none`, the string for a string, else
     /// [`CounterStyles::format`].
     pub fn counter_text(&self, ty: &ListStyleType, n: i32) -> String {
         match ty {
             ListStyleType::None => String::new(),
             ListStyleType::Str(s) => s.to_string(),
+            ListStyleType::Symbols(s) => self.repr_anonymous(s, n),
             t => t
                 .counter_style_name()
                 .map_or_else(|| n.to_string(), |name| self.format(name, n)),
@@ -614,6 +765,8 @@ impl CounterStyles {
         match ty {
             ListStyleType::None => String::new(),
             ListStyleType::Str(s) => s.to_string(),
+            // `symbols()` has an empty prefix and a single-space suffix (§4).
+            ListStyleType::Symbols(s) => format!("{} ", self.repr_anonymous(s, n)),
             t => {
                 let name = t.counter_style_name().unwrap_or("decimal");
                 let name = if self.is_defined(name) {

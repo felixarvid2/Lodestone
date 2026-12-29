@@ -22,6 +22,10 @@ pub const MAX_SYSTEM_FACES: usize = 64;
 /// The largest font file (bytes) that is loaded. Larger files are skipped without being read.
 pub const MAX_FONT_FILE_BYTES: u64 = 32 * 1024 * 1024;
 
+/// The most bytes of fonts [`FontContext::with_font_data`](crate::FontContext::with_font_data)
+/// keeps. What does not fit is skipped.
+pub const MAX_FONT_DATA_BYTES: u64 = 48 * 1024 * 1024;
+
 /// Bound on the lookup caches (distinct names, distinct fallback characters).
 const MAX_CACHE_ENTRIES: usize = 1024;
 
@@ -83,7 +87,7 @@ impl SystemFonts {
             system_fonts: false,
         });
         let mut supplied = Vec::new();
-        let mut remaining = MAX_FONT_FILE_BYTES;
+        let mut remaining = MAX_FONT_DATA_BYTES;
         let mut faces = MAX_SYSTEM_FACES;
         for data in files.into_iter().take(MAX_SYSTEM_FACES) {
             if data.is_empty() || data.len() as u64 > remaining {
@@ -370,6 +374,9 @@ impl SystemFonts {
             return None;
         }
         let mut best: Option<(Blob<u8>, u32)> = None;
+        // The kana and the punctuation of a face without Han characters do not go with those of
+        // another: such a face is taken only when no other has the character.
+        let han = is_east_asian(c);
         {
             let Inner {
                 collection,
@@ -394,8 +401,14 @@ impl SystemFonts {
                     && font
                         .charmap()
                         .is_some_and(|m| m.map(u32::from(c)).is_some_and(|g| g != 0));
-                if has {
+                let whole = !han
+                    || font
+                        .charmap()
+                        .is_some_and(|m| m.map(u32::from(HAN)).is_some_and(|g| g != 0));
+                if has && (whole || best.is_none()) {
                     best = Some((font.blob.clone(), font.index));
+                }
+                if has && whole {
                     QueryStatus::Stop
                 } else {
                     QueryStatus::Continue
@@ -409,6 +422,15 @@ impl SystemFonts {
         }
     }
 }
+
+/// Han characters, kana, and the punctuation and wide forms used with them.
+pub(crate) fn is_east_asian(c: char) -> bool {
+    matches!(&script_of(c).to_bytes(), b"Hani" | b"Hira" | b"Kana")
+        || matches!(c, '\u{ff01}'..='\u{ff9f}' | '\u{ffe0}'..='\u{ffe6}' | '\u{31f0}'..='\u{31ff}')
+}
+
+/// A character that every face for Han text has.
+pub(crate) const HAN: char = '\u{4e00}';
 
 /// A rough ISO 15924 script for the fallback lookup (the common scripts; anything else maps
 /// to Latin). The platform's fallback list for that script is then searched for a face that

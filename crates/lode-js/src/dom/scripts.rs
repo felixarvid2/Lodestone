@@ -42,6 +42,8 @@ pub(super) struct Created {
     pub(super) forced: lode_dom::NodeSet,
     pub(super) current: Option<NodeId>,
     queued: Vec<(NodeId, bool)>,
+    /// So many of the first of `queued` are the host's to run: they were looked at.
+    left: usize,
     count: usize,
     links: usize,
     /// With the limits of a script, and what runs it (see [`Runner`]).
@@ -55,17 +57,18 @@ pub(super) fn run_inserted(ctx: &mut Context) -> JsResult<()> {
     let Ok(shared) = super::events::shared_of(ctx) else {
         return Ok(());
     };
-    let (gate, limits, runner, queued) = {
+    let (gate, limits, runner, at, queued) = {
         let Ok(mut created) = shared.scripts.try_borrow_mut() else {
             return Ok(());
         };
-        if created.queued.is_empty() || created.nested >= MAX_NESTED {
+        if created.queued.len() == created.left || created.nested >= MAX_NESTED {
             return Ok(());
         }
         let Some((gate, limits, runner)) = created.gate.clone() else {
             return Ok(());
         };
-        (gate, limits, runner, std::mem::take(&mut created.queued))
+        let at = created.left;
+        (gate, limits, runner, at, created.queued.split_off(at))
     };
     let mut later = Vec::new();
     let mut result = Ok(());
@@ -94,8 +97,14 @@ pub(super) fn run_inserted(ctx: &mut Context) -> JsResult<()> {
         }
     }
     let mut created = shared.scripts.borrow_mut();
-    later.append(&mut created.queued);
-    created.queued = later;
+    // Before what the scripts that ran inserted.
+    let at = at.min(created.queued.len());
+    let seen = later.len();
+    created.queued.splice(at..at, later);
+    created.left = match result {
+        Ok(()) => created.left.max(at) + seen,
+        Err(_) => at,
+    };
     result
 }
 
@@ -258,7 +267,9 @@ impl crate::JsCtx<'_> {
     /// Each element is handed off only once, even when moved or reattached.
     pub fn take_inserted_scripts(&self) -> Vec<(NodeId, bool)> {
         self.dom.as_ref().map_or_else(Vec::new, |s| {
-            std::mem::take(&mut s.scripts.borrow_mut().queued)
+            let mut created = s.scripts.borrow_mut();
+            created.left = 0;
+            std::mem::take(&mut created.queued)
         })
     }
 }

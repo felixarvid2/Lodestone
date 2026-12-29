@@ -822,6 +822,10 @@ pub fn restyle_for_container_sizes(
         return None;
     }
     let old = inc.sizes.as_ref()?;
+    // What asks for those is not kept apart.
+    if old.scroll != sizes.scroll {
+        return None;
+    }
     let resized: Vec<NodeId> = sizes
         .nodes()
         .chain(old.nodes().filter(|&n| sizes.get(n).is_none()))
@@ -1446,7 +1450,16 @@ fn restyle_from(
             if sized {
                 styled.note_first_style(node, old.clone(), old_pseudos.clone());
             }
-            let k = classify_visit((doc, styled), node, old.as_deref(), &old_pseudos);
+            let pseudos = styled.pseudos(node);
+            if !old_pseudos.same_boxes(&pseudos) {
+                styled.note_other_style(node);
+            }
+            let k = classify_visit(
+                (doc, styled),
+                node,
+                old.as_deref(),
+                (&old_pseudos, &pseudos),
+            );
             if k != ChangeKind::None {
                 out_changes.push((node, k));
                 kind = kind.max(k);
@@ -1469,6 +1482,7 @@ fn restyle_from(
     if !ok {
         return None;
     }
+    styled.tell_changes(doc);
     if let Some(inc) = styled.inc_mut() {
         inc.rem = final_rem;
         inc.sets = kept;
@@ -1489,7 +1503,7 @@ fn classify_visit(
     (doc, styled): (&Document, &StyledDocument),
     node: NodeId,
     old: Option<&crate::ComputedStyle>,
-    old_pseudos: &crate::PseudoSet,
+    (old_pseudos, new_pseudos): (&crate::PseudoSet, &crate::PseudoSet),
 ) -> ChangeKind {
     let Some(new) = styled.get(node) else {
         return ChangeKind::BoxTree;
@@ -1508,9 +1522,8 @@ fn classify_visit(
             }
         }
     };
-    let new_pseudos = styled.pseudos(node);
-    if new_pseudos != *old_pseudos {
-        kind = kind.max(crate::PseudoSet::change_kind(old_pseudos, &new_pseudos));
+    if new_pseudos != old_pseudos {
+        kind = kind.max(crate::PseudoSet::change_kind(old_pseudos, new_pseudos));
     }
     kind
 }

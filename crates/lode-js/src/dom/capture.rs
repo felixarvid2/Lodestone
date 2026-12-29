@@ -224,11 +224,7 @@ pub(super) fn install(
     element: &boa_engine::JsObject,
 ) -> JsResult<()> {
     ctx.insert_data(Pointers::default());
-    let doc = ctx
-        .global_object()
-        .get(boa_engine::js_string!("document"), ctx)?
-        .as_object()
-        .ok_or_else(super::illegal)?;
+    let doc = super::prototype(ctx, "Document")?;
     lazy.defer(
         ctx,
         &BINDING,

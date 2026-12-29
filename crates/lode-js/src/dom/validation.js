@@ -9,7 +9,7 @@
     const Invalid=TypeError, apply=Reflect.apply;
     const contains=bind(Node.prototype.contains);
     const connected=bind(Object.getOwnPropertyDescriptor(Node.prototype,"isConnected").get);
-    const slots=new WeakMap(), hosts=new WeakMap(), controls=bare([],null), key={__proto__:null};
+    const slots=new WeakMap(), sets=new WeakMap(), hosts=new WeakMap(), controls=bare([],null), key={__proto__:null};
     const stateSlots=new WeakMap();
     function requireSlot(table,o){
         const value=get(table,o);
@@ -104,7 +104,8 @@
         return ensureFetch().restoreForm(state.list);
     }
     class ElementInternals{
-        constructor(t,el){if(t!==key)throw new Invalid();set(slots,this,el);def(this,"states",{__proto__:null,value:new CustomStateSet(key,el)})}
+        constructor(t,el){if(t!==key)throw new Invalid();set(slots,this,el);set(sets,this,new CustomStateSet(key,el))}
+        get states(){const v=get(sets,this);if(!v)throw new Invalid("Illegal invocation");return v}
         get form(){return owner(host(this))}
         get labels(){return collection(host(this),2)}
         get shadowRoot(){const el=get(slots,this);if(!el)throw new Invalid();return op(el,12)}

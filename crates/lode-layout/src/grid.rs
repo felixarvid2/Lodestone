@@ -243,9 +243,10 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use lode_css::{
-    AlignContent, AlignItems, ComputedStyle, Display, FitTolerance, Gap, GridAutoFlow, GridLine,
-    GridPlacement, GridTemplateAreas, JustifyContent, LengthPercentage, LengthPercentageAuto,
-    MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, TemplateExtra, TrackBreadth, TrackSize,
+    AlignContent, AlignItems, CalcSize, CalcSizeBasis, ComputedStyle, Display, FitTolerance, Gap,
+    GridAutoFlow, GridLine, GridPlacement, GridTemplateAreas, JustifyContent, LengthPercentage,
+    LengthPercentageAuto, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, TemplateExtra, TrackBreadth,
+    TrackSize,
 };
 
 use crate::LayoutBox;
@@ -1148,20 +1149,55 @@ pub(crate) struct AxisTemplate<'a> {
     pub repeats: usize,
 }
 
+/// The size a track breadth counts for in an auto repeat, when it has a definite size:
+/// `None` for an intrinsic breadth.
+fn breadth_repeat_size(b: &TrackBreadth, avail: f32) -> Option<f64> {
+    match b {
+        TrackBreadth::Length(lp) => Some(f64::from(resolve_lp(lp, avail))),
+        TrackBreadth::CalcSize(cs) => {
+            let mut percent_auto = false;
+            let (f, plan) = calc_size_fun(cs, Some(avail), &mut percent_auto, false);
+            let Fun::Fixed(v) = f else {
+                return None;
+            };
+            let v = plan.map_or(v, |p| p.eval(avail, v));
+            Some(f64::from(non_negative(finite(v))))
+        }
+        _ => None,
+    }
+}
+
 /// The size an auto repeat counts for (§7.2.3.2): the maximum if it is definite, else the
 /// minimum; `avail` resolves percentages.
 fn repeat_size(t: &TrackSize, avail: f32) -> f64 {
-    let breadth = |b: &TrackBreadth| match b {
-        TrackBreadth::Length(lp) => Some(f64::from(resolve_lp(lp, avail))),
-        _ => None,
-    };
-    breadth(&t.max).or(breadth(&t.min)).unwrap_or(0.0).max(0.0)
+    breadth_repeat_size(&t.max, avail)
+        .or_else(|| breadth_repeat_size(&t.min, avail))
+        .unwrap_or(0.0)
+        .max(0.0)
+}
+
+/// Whether a `calc-size()` track breadth has a definite basis (a length-percentage or `any`,
+/// or a nested basis that does). Bounded to the CSS nesting cap of 8.
+fn calc_size_definite(cs: &CalcSize, depth: usize) -> bool {
+    if depth > MAX_CALC_TRACK_DEPTH {
+        return false;
+    }
+    match &cs.basis {
+        CalcSizeBasis::Length(_) | CalcSizeBasis::Any => true,
+        CalcSizeBasis::CalcSize(inner) => calc_size_definite(inner, depth + 1),
+        _ => false,
+    }
 }
 
 /// Whether a track has a definite size (§7.2.3.2): a length or percentage (a flex track never
-/// reaches an auto repeat, see `lode-css`).
+/// reaches an auto repeat, see `lode-css`), or a `calc-size()` with a definite basis.
 fn is_definite(t: &TrackSize) -> bool {
-    matches!(t.max, TrackBreadth::Length(_)) || matches!(t.min, TrackBreadth::Length(_))
+    let definite = |b: &TrackBreadth| match b {
+        TrackBreadth::Length(_) => true,
+        TrackBreadth::CalcSize(cs) => calc_size_definite(cs, 0),
+        _ => false,
+    };
+    definite(&t.max) || definite(&t.min)
 }
 
 /// CSS Grid 3 §3.1.1: the size each track of an auto repeat with content-sized tracks counts
@@ -1188,6 +1224,22 @@ pub(crate) fn hypothetical_repeat(
         };
         let e = &mut sizes[rest % len];
         *e = e.max(f64::from(finite(non_negative(c))));
+    }
+    // A content-sized `calc-size()` track still transforms its hypothetical size (the maximum
+    // breadth's calculation if it has one, else the minimum breadth's).
+    for (e, size) in sizes.iter_mut().enumerate() {
+        let Some(t) = rep.tracks.get(e) else {
+            continue;
+        };
+        let cs = match (&t.max, &t.min) {
+            (TrackBreadth::CalcSize(cs), _) | (_, TrackBreadth::CalcSize(cs)) => cs,
+            _ => continue,
+        };
+        let mut percent_auto = false;
+        let (_, plan) = calc_size_fun(cs, None, &mut percent_auto, false);
+        if let Some(plan) = plan {
+            *size = f64::from(plan.eval(0.0, finite(*size as f32)));
+        }
     }
     Some(sizes)
 }
@@ -1538,62 +1590,209 @@ pub(crate) enum Space {
     MaxContent,
 }
 
-fn fun_of(b: &TrackBreadth, avail: Option<f32>, percent_auto: &mut bool, min: bool) -> Fun {
-    match *b {
-        TrackBreadth::Length(LengthPercentage::Px(p)) => Fun::Fixed(non_negative(p)),
-        TrackBreadth::Length(ref lp) => match avail {
-            Some(a) => Fun::Fixed(resolve_lp(lp, a)),
+/// Deepest nested `calc-size()` basis in one track breadth (the CSS cap is 8).
+const MAX_CALC_TRACK_DEPTH: usize = 8;
+
+/// The calculations of a `calc-size()` track breadth, innermost basis first. The basis maps
+/// to a track sizing function ([`Fun`]); each layer transforms the size that function gives.
+/// The plan is applied once: to the base size for a minimum breadth and to the growth limit
+/// for a maximum breadth.
+#[derive(Clone, Debug)]
+struct CalcPlan {
+    layers: Vec<Arc<CalcSize>>,
+}
+
+impl CalcPlan {
+    /// The value after every layer, with `size` standing for `basis` and percentages resolved
+    /// against `percent_base`, floored at 0 and clamped to the coordinate range.
+    fn eval(&self, percent_base: f32, basis: f32) -> f32 {
+        let mut v = basis;
+        for layer in &self.layers {
+            v = layer.resolve(Some(percent_base), v).unwrap_or(0.0);
+        }
+        non_negative(finite(v))
+    }
+}
+
+/// Whether the innermost basis of a `calc-size()` is `fit-content` (bounded by nesting depth).
+fn fit_content_basis(cs: &CalcSize, depth: usize) -> bool {
+    if depth > MAX_CALC_TRACK_DEPTH {
+        return false;
+    }
+    match &cs.basis {
+        CalcSizeBasis::FitContent => true,
+        CalcSizeBasis::CalcSize(inner) => fit_content_basis(inner, depth + 1),
+        _ => false,
+    }
+}
+
+/// Resolves a `calc-size()` track breadth into the sizing function of its basis and the
+/// calculation that transforms it. A definite basis is evaluated here, once; an intrinsic
+/// basis keeps the plan for [`apply_calc_plans`]. A `calc-size()` basis nests at most 8 deep.
+fn calc_size_fun(
+    cs: &Arc<CalcSize>,
+    avail: Option<f32>,
+    percent_auto: &mut bool,
+    min: bool,
+) -> (Fun, Option<CalcPlan>) {
+    let mut layers = Vec::new();
+    let f = calc_size_basis_fun(cs, avail, percent_auto, min, 0, &mut layers);
+    if layers.is_empty() {
+        return (f, None);
+    }
+    let plan = CalcPlan { layers };
+    match f {
+        Fun::Fixed(v) => (Fun::Fixed(plan.eval(avail.unwrap_or(0.0), v)), None),
+        _ => (f, Some(plan)),
+    }
+}
+
+/// The basis `Fun` of a `calc-size()` (recursing into a nested basis) and its layers.
+fn calc_size_basis_fun(
+    cs: &Arc<CalcSize>,
+    avail: Option<f32>,
+    percent_auto: &mut bool,
+    min: bool,
+    depth: usize,
+    layers: &mut Vec<Arc<CalcSize>>,
+) -> Fun {
+    if depth > MAX_CALC_TRACK_DEPTH {
+        return Fun::Auto;
+    }
+    let f = match &cs.basis {
+        // `auto` and `stretch` take the grid container's content box when it is definite,
+        // else the track's content.
+        CalcSizeBasis::Auto | CalcSizeBasis::Stretch => match avail {
+            Some(a) => Fun::Fixed(non_negative(a)),
+            None => Fun::Auto,
+        },
+        CalcSizeBasis::MinContent => Fun::MinContent,
+        CalcSizeBasis::MaxContent => Fun::MaxContent,
+        // A `fit-content` basis sizes like the `fit-content(100%)` track function: an
+        // automatic minimum and a maximum capped at the available space.
+        CalcSizeBasis::FitContent if min => Fun::Auto,
+        CalcSizeBasis::FitContent => Fun::MaxContent,
+        CalcSizeBasis::Any => Fun::Fixed(0.0),
+        CalcSizeBasis::Length(lp) => match lp {
+            LengthPercentage::Px(p) => Fun::Fixed(non_negative(*p)),
+            _ => match avail {
+                Some(a) => Fun::Fixed(resolve_lp(lp, a)),
+                None => {
+                    *percent_auto = true;
+                    Fun::Auto
+                }
+            },
+        },
+        CalcSizeBasis::CalcSize(inner) => {
+            calc_size_basis_fun(inner, avail, percent_auto, min, depth + 1, layers)
+        }
+    };
+    layers.push(cs.clone());
+    f
+}
+
+fn fun_of(
+    b: &TrackBreadth,
+    avail: Option<f32>,
+    percent_auto: &mut bool,
+    min: bool,
+) -> (Fun, Option<CalcPlan>) {
+    match b {
+        TrackBreadth::Length(LengthPercentage::Px(p)) => (Fun::Fixed(non_negative(*p)), None),
+        TrackBreadth::Length(lp) => match avail {
+            Some(a) => (Fun::Fixed(resolve_lp(lp, a)), None),
             None => {
                 *percent_auto = true;
-                Fun::Auto
+                (Fun::Auto, None)
             }
         },
-        TrackBreadth::Fr(f) if !min => Fun::Flex(non_negative(f)),
-        TrackBreadth::Fr(_) | TrackBreadth::Auto => Fun::Auto,
-        TrackBreadth::MinContent => Fun::MinContent,
-        TrackBreadth::MaxContent | TrackBreadth::FitContent(_) => Fun::MaxContent,
+        TrackBreadth::Fr(f) if !min => (Fun::Flex(non_negative(*f)), None),
+        TrackBreadth::Fr(_) | TrackBreadth::Auto => (Fun::Auto, None),
+        TrackBreadth::MinContent => (Fun::MinContent, None),
+        TrackBreadth::MaxContent | TrackBreadth::FitContent(_) => (Fun::MaxContent, None),
+        TrackBreadth::CalcSize(cs) => calc_size_fun(cs, avail, percent_auto, min),
     }
+}
+
+/// The deferred `calc-size()` calculations of one track's two breadths.
+struct TrackCalcs {
+    min: Option<CalcPlan>,
+    max: Option<CalcPlan>,
 }
 
 /// §11.4: the initial base sizes and growth limits. The flag says whether a percentage met an
 /// indefinite size and was treated as `auto`.
-fn init_tracks(defs: &[TrackSize], avail: Option<f32>) -> (Vec<Trk>, bool) {
+fn init_tracks(defs: &[TrackSize], avail: Option<f32>) -> (Vec<Trk>, bool, Vec<TrackCalcs>) {
     let mut percent_auto = false;
-    let tracks = defs
-        .iter()
-        .map(|d| {
-            let min = fun_of(&d.min, avail, &mut percent_auto, true);
-            let max = fun_of(&d.max, avail, &mut percent_auto, false);
-            let base = if let Fun::Fixed(v) = min { v } else { 0.0 };
-            let limit = if let Fun::Fixed(v) = max {
-                v.max(base)
-            } else {
-                f32::INFINITY
-            };
-            // The automatic minimum can exceed the fit-content maximum.
-            // Revisit a percentage cap when the axis becomes definite.
-            let fit_cap = match &d.max {
-                TrackBreadth::FitContent(LengthPercentage::Px(p)) => non_negative(*p),
-                TrackBreadth::FitContent(lp) => match avail {
-                    Some(a) => non_negative(resolve_lp(lp, a)),
-                    None => {
-                        percent_auto = true;
-                        f32::INFINITY
-                    }
-                },
-                _ => f32::INFINITY,
-            };
-            Trk {
-                fit_cap,
-                min,
-                max,
-                base,
-                limit,
-                growable: false,
-            }
-        })
-        .collect();
-    (tracks, percent_auto)
+    let mut tracks = Vec::with_capacity(defs.len());
+    let mut calcs = Vec::with_capacity(defs.len());
+    for d in defs {
+        let (min, min_plan) = fun_of(&d.min, avail, &mut percent_auto, true);
+        let (max, max_plan) = fun_of(&d.max, avail, &mut percent_auto, false);
+        let base = if let Fun::Fixed(v) = min { v } else { 0.0 };
+        let limit = if let Fun::Fixed(v) = max {
+            v.max(base)
+        } else {
+            f32::INFINITY
+        };
+        // The automatic minimum can exceed the fit-content maximum.
+        // Revisit a percentage cap when the axis becomes definite.
+        let fit_cap = match &d.max {
+            TrackBreadth::FitContent(LengthPercentage::Px(p)) => non_negative(*p),
+            TrackBreadth::FitContent(lp) => match avail {
+                Some(a) => non_negative(resolve_lp(lp, a)),
+                None => {
+                    percent_auto = true;
+                    f32::INFINITY
+                }
+            },
+            TrackBreadth::CalcSize(cs) if fit_content_basis(cs, 0) => match avail {
+                Some(a) => non_negative(a),
+                None => {
+                    percent_auto = true;
+                    f32::INFINITY
+                }
+            },
+            _ => f32::INFINITY,
+        };
+        tracks.push(Trk {
+            fit_cap,
+            min,
+            max,
+            base,
+            limit,
+            growable: false,
+        });
+        calcs.push(TrackCalcs {
+            min: min_plan,
+            max: max_plan,
+        });
+    }
+    (tracks, percent_auto, calcs)
+}
+
+/// Applies the deferred `calc-size()` calculations of intrinsic bases once each: a minimum
+/// breadth transforms the base size, a maximum breadth the finite growth limit. An infinite
+/// growth limit has no basis size yet and is left alone.
+fn apply_calc_plans(tracks: &mut [Trk], calcs: &[TrackCalcs], avail: Option<f32>) {
+    let pct = avail.unwrap_or(0.0);
+    for (t, c) in tracks.iter_mut().zip(calcs) {
+        let (base, limit) = (t.base, t.limit);
+        if t.max.intrinsic()
+            && limit.is_finite()
+            && let Some(plan) = &c.max
+        {
+            t.limit = plan.eval(pct, limit);
+        }
+        if t.min.intrinsic()
+            && let Some(plan) = &c.min
+        {
+            t.base = plan.eval(pct, base);
+        }
+        if t.limit < t.base {
+            t.limit = t.base;
+        }
+    }
 }
 
 /// The minimum contribution of `it` (§6.6): the automatic minimum size only for an item that
@@ -2067,8 +2266,9 @@ pub(crate) fn size_tracks(
         Space::Definite(a) => Some(a),
         _ => None,
     };
-    let (mut tracks, percent_auto) = init_tracks(defs, avail);
+    let (mut tracks, percent_auto, calcs) = init_tracks(defs, avail);
     resolve_intrinsic(&mut tracks, items, gap, work);
+    apply_calc_plans(&mut tracks, &calcs, avail);
     finish_tracks(&mut tracks, items, gap, space, stretch, work);
     (
         tracks.iter().map(|t| non_negative(t.base)).collect(),
@@ -2701,7 +2901,14 @@ fn used_width(it: &GItem, area_w: f32) -> f32 {
         return avail;
     }
     let keywords = st.size_keywords.any().then_some(it.intr);
-    let sizes = width_sizes(st, Some(area_w), it.ph, Some(avail), keywords);
+    let sizes = width_sizes(
+        st,
+        Some(area_w),
+        it.ph,
+        Some(avail),
+        keywords,
+        it.margin_sum(1, 3),
+    );
     let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
     let w = match sizes.width {
         Some(w) => w,
@@ -2917,6 +3124,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: area.width,
             height: area.height,
             rtl: false,
+            justify_items: lode_css::AlignItems::Stretch,
             trim_start: false,
             trim_end: false,
         };
@@ -3214,6 +3422,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: area.width,
             height: area.height,
             rtl: false,
+            justify_items: lode_css::AlignItems::Stretch,
             trim_start: false,
             trim_end: false,
         };
@@ -3366,6 +3575,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 Axis::Definite { .. }
             ) {
                 lanes = lanes.max(a.row + a.rows.max(1));
+            } else if row_axis.is_none() {
+                // The implicit grid holds the largest span; a subgrid has no implicit rows.
+                lanes = lanes.max(a.rows);
             }
         }
         let mut lanes = lanes.clamp(1, MAX_GRID_TRACKS);
@@ -3381,11 +3593,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             );
         }
         for (&a, it) in plan.areas.iter().zip(&mut items) {
+            // Where an item without a definite row goes is decided below; its contribution counts
+            // here, in lanes that exist.
+            let rows = a.rows.clamp(1, lanes);
             it.area = Area {
                 col: 0,
                 cols: 1,
-                row: a.row,
-                rows: a.rows.max(1),
+                row: a.row.min(lanes - rows),
+                rows,
             };
         }
         let mut work = 0usize;
@@ -3525,6 +3740,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: cbw,
             height: area.height,
             rtl: false,
+            justify_items: lode_css::AlignItems::Stretch,
             trim_start: false,
             trim_end: false,
         };

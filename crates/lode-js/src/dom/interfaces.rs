@@ -51,6 +51,7 @@ fn tags_of(name: &str) -> &'static str {
         "HTMLTableElement" => "table",
         "HTMLTableRowElement" => "tr",
         "HTMLTableSectionElement" => "thead tbody tfoot",
+        "HTMLTemplateElement" => "template",
         "HTMLTextAreaElement" => "textarea",
         _ => idl::HTML
             .iter()
@@ -290,6 +291,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         cssom::element_members(b);
         super::shadow::element_members(b);
         super::legacy::element_members(b);
+        event_handlers::fullscreen_members(b);
     })?;
     let svg_element = define(ctx, "SVGElement", Some(&element), |b| {
         event_handlers::handler_members(b);
@@ -305,7 +307,6 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         }
         svg.insert(name, interface);
     }
-    // `style` is on `Element`; `dataset`, `focus` and `blur` are added as for SVG.
     let mathml_element = define(ctx, "MathMLElement", Some(&element), |b| {
         event_handlers::handler_members(b);
         super::reflection::svg_members(b);
@@ -469,6 +470,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         lookup::document_members(b);
         tree::document_members(b);
         event_handlers::handler_members(b);
+        event_handlers::fullscreen_members(b);
     })?;
     let xml_document = define(ctx, "XMLDocument", Some(&document), |_| {})?;
     // An HTML document's prototype; its members are all on `Document.prototype`.
@@ -483,11 +485,12 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
     let shadow_root = define(ctx, "ShadowRoot", Some(&fragment), |b| {
         super::shadow::root_members(b);
         markup::shadow_members(b);
-        event_handlers::members(b, &["slotchange"]);
+        event_handlers::members(b, &["slotchange"], |_| true);
     })?;
     super::shadow::install(ctx);
     let template = define(ctx, "HTMLTemplateElement", Some(&html_element), |b| {
-        super::getter(b, "content", tree::template_content)
+        super::getter(b, "content", tree::template_content);
+        idl::members(b, "HTMLTemplateElement", tags_of("HTMLTemplateElement"));
     })?;
     let attributes = super::traversal::install(ctx, &element.proto, &document.proto)?;
     let doctype = define(ctx, "DocumentType", Some(&node), tree::child_node_members)?;

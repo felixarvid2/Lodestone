@@ -891,3 +891,65 @@ fn horizontal_viewport_reveals_fragments_and_keyboard_focus() {
     let frag = view_at(html, "https://example.test/#here");
     assert_eq!(frag.scroll_x(), 155.);
 }
+
+/// A transform counts for how far a box scrolls, also when it changes without a layout.
+#[test]
+fn what_a_transform_moves_changes_how_far_it_scrolls() {
+    let mut v = view(
+        "<!doctype html><style>body{margin:0}#box{width:100px;height:100px;overflow:auto}\
+         #in{width:50px;height:80px;transform-origin:0 0;transform:scale(3)}\
+         #out{position:absolute;top:0;left:150px;width:20px;height:20px;transform:translateY(400px)}\
+         </style><div id=box><div id=in></div></div><div id=out></div>",
+    );
+    let (inner, outer) = (handle(&mut v, "in"), handle(&mut v, "out"));
+    let boxed = handle(&mut v, "box");
+    assert_eq!(v.set_scroll_offset_of(boxed, 500., 500.), Some((50., 140.)));
+    wheel(&mut v, 150., 150., 0., 900.);
+    assert_eq!(v.scroll_y(), 220.);
+    let layouts = v.debug_counters().relayouts;
+    let turn = |v: &mut View, node, style: &str| {
+        v.mutate(|d| d.set_attribute(node, "style", style));
+        v.pump(std::time::Instant::now());
+        v.debug_check_incremental_layout().unwrap();
+    };
+    turn(&mut v, inner, "transform:scale(1.5)");
+    assert_eq!(v.scroll_offset_of(boxed), Some((0., 20.)));
+    turn(&mut v, inner, "transform:scale(2)");
+    assert_eq!(v.set_scroll_offset_of(boxed, 500., 500.), Some((0., 60.)));
+    turn(&mut v, outer, "transform:translateY(300px)");
+    assert_eq!(v.scroll_y(), 120.);
+    assert_eq!(v.debug_counters().relayouts, layouts);
+}
+
+/// Pages take the end for reached when `scrollTop + clientHeight >= scrollHeight`, and those
+/// two are whole numbers.
+#[test]
+fn the_end_of_a_box_is_where_script_expects_it() {
+    let run = || {
+        let engine = Engine::new(EngineConfig {
+            scripting: true,
+            ..Default::default()
+        });
+        let mut v = engine.create_view(cfg(200), Box::new(AllowAll));
+        v.load_html(
+            "<!DOCTYPE html><style>body{margin:0}div div{height:300.7px;width:200.6px}</style>\
+             <div id=s style='height:100.4px;width:90.3px;overflow:auto;scrollbar-width:none'>\
+             <div></div></div><div style='height:900.6px'></div><script>\
+             const e = document.documentElement;\
+             for (const x of [s, e]) { x.scrollTo(0, 1e6); console.log(x.scrollTop, x.clientHeight, x.scrollHeight); }\
+             </script>",
+            Url::parse("https://example.test/").unwrap(),
+        );
+        v.pump(std::time::Instant::now());
+        let log: Vec<String> = (v.drain_events().into_iter())
+            .filter_map(|e| match e {
+                lodestone::ViewEvent::Console { message, .. } => Some(message),
+                lodestone::ViewEvent::ScriptError { message } => Some(message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(log, ["201 100 301", "801 200 1001"]);
+    };
+    let thread = std::thread::Builder::new().stack_size(256 << 20);
+    thread.spawn(run).unwrap().join().unwrap();
+}

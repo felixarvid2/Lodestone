@@ -95,6 +95,7 @@ pub(crate) fn outer(style: &ComputedStyle, content: impl Fn() -> Intrinsic) -> I
         edges,
         None,
         style.size_keywords.any().then(&content),
+        margins,
     );
     let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
     let inner = match sizes.width {
@@ -210,11 +211,13 @@ fn percent_height(b: &BoxNode) -> bool {
 impl<T: TextSystem> BlockLayout<'_, T> {
     /// Min-/max-content widths of an `inline-block`'s content box (memoized).
     pub fn atomic_content(&self, a: &AtomicItem) -> Intrinsic {
-        if let Some(i) = a.intrinsic.get() {
+        if let Some((pass, i)) = a.intrinsic.get()
+            && pass == self.pass
+        {
             return i;
         }
         let i = self.content_intrinsic(&a.node);
-        a.intrinsic.set(Some(i));
+        a.intrinsic.set(Some((self.pass, i)));
         i
     }
 

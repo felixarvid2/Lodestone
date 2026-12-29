@@ -102,7 +102,7 @@ pub use cookies::{Cookie, CookieJar, SameSite, SiteContext};
 pub use csp::{Csp, InlineStyle, TrustedTypesViolation};
 #[cfg(feature = "http-client")]
 pub use http::HttpFetcher;
-pub use join::join_url;
+pub use join::{join_url, join_url_in};
 pub use mock::MockFetcher;
 pub use origin::{Origin, Site};
 pub use policy::{BlockReason, Initiator, Verdict};

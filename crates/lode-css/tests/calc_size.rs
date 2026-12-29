@@ -417,6 +417,147 @@ fn interpolate_size_is_inherited_and_handles_wide_keywords() {
     assert_eq!(s.interpolate_size, InterpolateSize::NumericOnly);
 }
 
+// ---------- grid tracks ----------
+
+fn track_breadth(cs: &CalcSize) -> &CalcSizeBasis {
+    &cs.basis
+}
+
+#[test]
+fn grid_track_breadths_accept_calc_size() {
+    // A length basis simplifies at computed-value time, also inside minmax() and repeat().
+    let s = one("grid-template-columns: calc-size(10px, size + 20px) \
+         minmax(calc-size(20px, size * 2), calc-size(min-content, size + 10px)) \
+         repeat(2, calc-size(max-content, size / 2))");
+    let cols = &s.grid_template_columns;
+    assert_eq!(cols.len(), 4);
+    assert_eq!(
+        cols[0],
+        TrackSize {
+            min: TrackBreadth::Length(LengthPercentage::Px(30.0)),
+            max: TrackBreadth::Length(LengthPercentage::Px(30.0)),
+        }
+    );
+    assert_eq!(
+        cols[1].min,
+        TrackBreadth::Length(LengthPercentage::Px(40.0))
+    );
+    match (&cols[1].max, &cols[2].min, &cols[3].min) {
+        (TrackBreadth::CalcSize(a), TrackBreadth::CalcSize(b), TrackBreadth::CalcSize(c)) => {
+            assert_eq!(track_breadth(a), &CalcSizeBasis::MinContent);
+            assert_eq!(track_breadth(b), &CalcSizeBasis::MaxContent);
+            assert_eq!(track_breadth(c), &CalcSizeBasis::MaxContent);
+        }
+        other => panic!("expected keyword calc-size breadths, got {other:?}"),
+    }
+    // The calculation survives in the computed value and serialization.
+    let s = one("grid-template-columns: calc-size(min-content, size + 10px)");
+    match &s.grid_template_columns[0].min {
+        TrackBreadth::CalcSize(c) => {
+            assert_eq!(track_breadth(c), &CalcSizeBasis::MinContent);
+            assert_eq!(c.resolve(Some(200.0), 30.0), Some(40.0));
+        }
+        other => panic!("expected calc-size, got {other:?}"),
+    }
+    assert_eq!(
+        computed_property_value(&s, "grid-template-columns", None).as_deref(),
+        Some("calc-size(min-content, size + 10px)")
+    );
+
+    // A percentage length basis substitutes into the calculation.
+    let s = one("grid-template-columns: calc-size(50%, size * 2)");
+    assert_eq!(
+        s.grid_template_columns[0],
+        TrackSize {
+            min: TrackBreadth::Length(LengthPercentage::Percent(100.0)),
+            max: TrackBreadth::Length(LengthPercentage::Percent(100.0)),
+        }
+    );
+    // A bounded basis is not substituted: it stays for layout, once.
+    let s = one("grid-template-columns: calc-size(min(10%, 20px), size + 5px)");
+    match &s.grid_template_columns[0].min {
+        TrackBreadth::CalcSize(c) => {
+            assert!(matches!(
+                c.basis,
+                CalcSizeBasis::Length(LengthPercentage::Calc(_))
+            ));
+        }
+        other => panic!("expected a bounded length basis, got {other:?}"),
+    }
+
+    // Size-only calculations simplify to the grid track keywords they stand for.
+    let s = one("grid-template-columns: calc-size(auto, size)");
+    assert_eq!(s.grid_template_columns[0], TrackSize::AUTO);
+    let s = one("grid-template-columns: calc-size(min-content, size)");
+    assert_eq!(
+        s.grid_template_columns[0],
+        TrackSize {
+            min: TrackBreadth::MinContent,
+            max: TrackBreadth::MinContent,
+        }
+    );
+    let s = one("grid-template-columns: calc-size(fit-content, size)");
+    assert_eq!(
+        s.grid_template_columns[0],
+        TrackSize {
+            min: TrackBreadth::Auto,
+            max: TrackBreadth::FitContent(LengthPercentage::Percent(100.0)),
+        }
+    );
+    let s = one("grid-template-columns: calc-size(stretch, size)");
+    assert_eq!(s.grid_template_columns[0], TrackSize::AUTO);
+
+    // grid-auto-columns / -rows and the grid-template rows shorthand too.
+    let s = one("grid-auto-columns: calc-size(min-content, size + 1px); \
+         grid-auto-rows: calc-size(max-content, size * 2); \
+         grid-template: calc-size(min-content, size + 2px) / calc-size(max-content, size - 2px)");
+    assert!(matches!(
+        s.grid_auto_columns[0].min,
+        TrackBreadth::CalcSize(_)
+    ));
+    assert!(matches!(s.grid_auto_rows[0].max, TrackBreadth::CalcSize(_)));
+    assert!(matches!(
+        s.grid_template_rows[0].min,
+        TrackBreadth::CalcSize(_)
+    ));
+    assert!(matches!(
+        s.grid_template_columns[0].max,
+        TrackBreadth::CalcSize(_)
+    ));
+}
+
+#[test]
+fn grid_tracks_reject_invalid_calc_size() {
+    for bad in [
+        "grid-template-columns: calc-size(auto)",
+        "grid-template-columns: calc-size(any, size)",
+        "grid-template-columns: calc-size(min-content)",
+        "grid-template-columns: minmax(10px, calc-size(foo, size))",
+        "grid-template-columns: repeat(2, calc-size(auto, size +))",
+        "grid-auto-columns: calc-size(auto, size",
+    ] {
+        let s = one(&format!(
+            "grid-template-columns: 10px; grid-auto-columns: 10px; {bad}"
+        ));
+        assert_eq!(s.grid_template_columns.len(), 1, "{bad}");
+        assert_eq!(s.grid_auto_columns.len(), 1, "{bad}");
+    }
+    // Deep nesting is bounded and does not panic.
+    let deep = format!(
+        "{}min-content, size{}",
+        "calc-size(".repeat(200),
+        ", size)".repeat(200)
+    );
+    let s = one(&format!(
+        "grid-template-columns: 10px; grid-template-columns: {deep}"
+    ));
+    assert_eq!(s.grid_template_columns.len(), 1);
+    assert_eq!(
+        s.grid_template_columns[0].min,
+        TrackBreadth::Length(LengthPercentage::Px(10.0))
+    );
+}
+
 // ---------- robustness ----------
 
 #[test]
@@ -448,5 +589,57 @@ fn deep_and_long_calc_size_inputs_do_not_panic() {
     assert_eq!(
         one(&format!("width: calc-size({})", "auto,".repeat(10_000))).width,
         auto()
+    );
+}
+
+// ---------- flex-basis ----------
+
+#[test]
+fn flex_basis_accepts_calc_size() {
+    // A keyword basis stays a `calc-size()` for layout to resolve on the main axis.
+    let s = one("flex-basis: calc-size(min-content, size + 10px)");
+    match &s.flex_basis {
+        FlexBasis::Intrinsic(k) => {
+            assert_eq!(calc_size(k).basis, CalcSizeBasis::MinContent);
+        }
+        other => panic!("expected an intrinsic basis, got {other:?}"),
+    }
+    assert_eq!(
+        computed_property_value(&s, "flex-basis", None).as_deref(),
+        Some("calc-size(min-content, size + 10px)")
+    );
+    // A calc-size() that simplifies is a plain length-percentage or keyword.
+    let s = one("flex-basis: calc-size(10px, size * 2)");
+    assert_eq!(s.flex_basis, FlexBasis::Size(LengthPercentage::Px(20.0)));
+    let s = one("flex-basis: calc-size(auto, size)");
+    assert_eq!(s.flex_basis, FlexBasis::Auto);
+    // It works in the `flex` shorthand too.
+    let s = one("flex: 1 1 calc-size(max-content, size / 2)");
+    assert_eq!(s.flex_grow, 1.0);
+    assert!(matches!(
+        s.flex_basis,
+        FlexBasis::Intrinsic(SizeKeyword::CalcSize(_))
+    ));
+}
+
+#[test]
+fn flex_basis_rejects_invalid_calc_size() {
+    for bad in [
+        "flex-basis: calc-size(min-content)",
+        "flex-basis: calc-size(foo, size)",
+        "flex-basis: calc-size(any, size)",
+        "flex-basis: calc-size(auto, size +)",
+    ] {
+        assert_eq!(one(bad).flex_basis, FlexBasis::Auto, "{bad}");
+    }
+    // Deep nesting stays bounded and does not panic.
+    let deep = format!(
+        "{}auto, size{}",
+        "calc-size(".repeat(200),
+        ", size)".repeat(200)
+    );
+    assert_eq!(
+        one(&format!("flex-basis: {deep}")).flex_basis,
+        FlexBasis::Auto
     );
 }

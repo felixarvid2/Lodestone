@@ -111,6 +111,45 @@ fn markers_do_not_come_from_the_document() {
 }
 
 #[test]
+fn processing_instruction_attributes_follow_data_and_mutate_character_data_once() {
+    check(
+        r##"
+ const pi=d.createProcessingInstruction("t"," a='&amp;lt;'   å:c=\"&#x1F34E;\" ");
+ same(pi.getAttributeNames(),["a","å:c"]);
+ same(pi.getAttribute("å:c"),"🍎");
+ same(pi.getAttribute("a"),"&lt;");
+ const observer=new MutationObserver(()=>{});
+ observer.observe(pi,{attributes:true,characterData:true,characterDataOldValue:true});
+ const before=pi.data;
+ pi.removeAttribute("missing");
+ same(pi.toggleAttribute("a",true),true);
+ same(observer.takeRecords().length,0);
+ same(pi.data,before);
+ pi.setAttribute("a",'?"<>&');
+ same(pi.data,'a="?&quot;&lt;&gt;&amp;" å:c="🍎"');
+ const records=observer.takeRecords();
+ same(records.length,1);
+ same(records[0].type,"characterData");
+ same(records[0].oldValue,before);
+ same(pi.cloneNode().getAttribute("a"),'?"<>&');
+ for(const data of ["a='1'a='2'","a='1' a='2'","a='x' junk","a='&file;'","a='&#0;'","a='&#X41;'"]){
+    pi.data=data;same(pi.hasAttributes(),false);same(pi.getAttributeNames(),[]);
+    same(pi.toggleAttribute("a",false),false);same(pi.data,data);
+ }
+ pi.data='a="1"';
+ pi.setAttribute({toString(){pi.data='b="2"';return "k"}},3);
+ same(pi.data,'b="2" k="3"');
+ throws("InvalidCharacterError",()=>pi.toggleAttribute("0"));
+ throws("InvalidCharacterError",()=>pi.setAttribute("a","\ud800"));
+ throws("QuotaExceededError",()=>pi.setAttribute("x","a".repeat(1048577)));
+ same(pi.data,'b="2" k="3"');
+ throws("TypeError",()=>pi.getAttribute.call(d.body,"a"));
+ same(pi.sheet,null);
+ "##,
+    );
+}
+
+#[test]
 fn script_makes_cdata_sections_and_instructions() {
     check(
         r##"

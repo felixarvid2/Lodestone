@@ -43,6 +43,12 @@ fn red_width(style: &str) -> u32 {
     (0..f.width).take_while(|&x| px(&f, x, 1) == RED).count() as u32
 }
 
+/// The red pixels in the first row (the block may be offset by its margins).
+fn red_pixels(style: &str) -> u32 {
+    let f = render(&page(style));
+    (0..f.width).filter(|&x| px(&f, x, 1) == RED).count() as u32
+}
+
 #[test]
 fn width_keywords_size_the_block() {
     assert_eq!(red_width(""), 100, "auto fills the container");
@@ -70,6 +76,34 @@ fn min_and_max_width_keywords_bound_the_width() {
     assert_eq!(red_width("width:200px;max-width:max-content"), 80);
     assert_eq!(red_width("width:200px;max-width:min-content"), 40);
     assert_eq!(red_width("width:200px;max-width:fit-content(30px)"), 40);
+}
+
+#[test]
+fn stretch_sizes_the_inline_axis() {
+    assert_eq!(red_width("width:stretch"), 100, "fills the container");
+    assert_eq!(red_width("width:stretch(50%)"), 50);
+    assert_eq!(red_pixels("width:stretch(80px);margin:0 10px"), 60);
+    // Percentage margins resolve against the containing block width (10% of 100 = 10 each).
+    assert_eq!(red_pixels("width:stretch(80px);margin:0 10%"), 60);
+    // `box-sizing` does not change the stretch-fit size.
+    assert_eq!(
+        red_width("box-sizing:border-box;width:stretch(80px);padding:0 10px"),
+        80,
+        "60px content plus 20px padding"
+    );
+    // The logical inline-axis properties take `stretch()` too.
+    assert_eq!(red_width("inline-size:stretch(25%)"), 25);
+    // An invalid argument leaves the earlier value.
+    assert_eq!(red_width("width:stretch(auto)"), 100);
+}
+
+#[test]
+fn min_and_max_stretch_size_the_inline_axis() {
+    assert_eq!(red_width("width:10px;min-width:stretch"), 100);
+    assert_eq!(red_width("width:10px;min-width:stretch(80px)"), 80);
+    assert_eq!(red_width("width:200px;max-width:stretch"), 100);
+    assert_eq!(red_width("width:200px;max-width:stretch(60px)"), 60);
+    assert_eq!(red_width("width:200px;max-inline-size:stretch(25%)"), 25);
 }
 
 #[test]

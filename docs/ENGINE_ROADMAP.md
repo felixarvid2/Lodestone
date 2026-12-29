@@ -2,7 +2,7 @@
 
 ## Status
 
-Last updated: 2026-12-22
+Last updated: 2026-12-28
 
 - **M1 (minimal pipeline)** is functionally complete. Most of the scope of **M2 (static web)**
   and **M3 (interactive static web)** in [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md) is implemented.
@@ -29,7 +29,7 @@ Last updated: 2026-12-22
 | 3 | CSS and style | **Implemented** (minimal scope) |
 | 4 | Layout | **Implemented** (minimal scope; block and inline layout) |
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
-| 6 | Resource loading, navigation, input, security boundaries | **Implemented** (partial; M3.0 to M3.12 done, including the phase 6 security review M3.12). Loading: async navigation, redirects, MIME sniffing, session history, `http(s)` through `http-client` (the shell enables the network only with `--allow-network`), external style sheets and `@import`, images (PNG, JPEG, GIF first frame, WebP), web fonts (WOFF, WOFF2), an opt-in memory HTTP cache and cookie jar, CSP, CORS and `Referrer-Policy` (partial), mixed content blocking. Input: hit testing, focus and keyboard navigation, `:hover`/`:active`/`:focus-visible` from real state, scroll containers and overlay scrollbars, text selection, form controls with GET and POST submission, find in page, zoom, `<iframe>` (parts 1 to 3i). Not done: clipboard and download handling in the shell. See [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md) |
+| 6 | Resource loading, navigation, input, security boundaries | **Implemented** (partial; M3.0 to M3.12 done, including the phase 6 security review M3.12). Loading: async navigation, redirects, MIME sniffing, session history, `http(s)` through `http-client` (the shell enables the network only with `--allow-network`), external style sheets and `@import`, images (PNG, JPEG, GIF first frame, WebP), web fonts (WOFF, WOFF2, TTC/OTC collections), an opt-in memory HTTP cache and cookie jar, CSP, CORS and `Referrer-Policy` (partial), mixed content blocking. Input: hit testing, focus and keyboard navigation, `:hover`/`:active`/`:focus-visible` from real state, scroll containers and overlay scrollbars, text selection, form controls with GET and POST submission, find in page, zoom, `<iframe>` (parts 1 to 3i). Not done: clipboard and download handling in the shell. See [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md) |
 | 7 | JavaScript (evaluate Boa; DOM bindings) | **Partial**. The Boa gate (D11) passed with caveats; `lodestone` runs inline classic `<script>` elements while parsing behind `EngineConfig::scripting` (off by default, D16) with a minimal `console`, error events and the core DOM bindings (D17: interfaces, lookup, selectors, tree mutation) and CSSOM basics (`getBoundingClientRect`, `getComputedStyle`, a forced flush from script). Timers, `requestAnimationFrame`, `queueMicrotask`, `performance.now()` and unhandled-rejection reports run from `View::pump`. Events: `EventTarget`, `Event` and the mouse/keyboard/focus/input/custom interfaces, listeners and `on*` handlers, input dispatch with `preventDefault`. HTTP(S) classic script loading supports blocking, async and deferred execution; module scripts load with import maps; frames get script contexts of their own. Both M4 application tests pass (2026-12-14). Remaining work: test262 and WPT through WebDriver in CI, workers, WebSocket, shadow DOM, WebAssembly and the sandbox |
 | 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** (not started; the phase 6 security review it waits on is done) |
 
@@ -149,9 +149,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   right to left. The clock comes from `View::pump`, including for iframe documents and
   `::before`, `::after` and `::marker`. Script can edit `CSSKeyframesRule` and
   `CSSKeyframeRule`, read the sampled style and listen for the four `AnimationEvent` types.
-  Registered custom properties animate by computed type in transitions and keyframes.
-  Unregistered custom properties switch discretely in keyframes. The sampled variables
-  feed substitution and inheritance before layout.
+  Registered custom properties animate by computed type in transitions and keyframes: list
+  syntaxes (`+`, `#`) interpolate item by item when both lists have the same length, colours
+  interpolate premultiplied in sRGB, transform functions and lists interpolate function-wise
+  or through matrices, and `<image>`, `<url>`, `<custom-ident>` and keyword values are
+  discrete. `composite: add`/`accumulate` and `iterationComposite: accumulate` apply to typed
+  registered values (256 tokens per endpoint, 32 transform functions). Unregistered custom
+  properties switch discretely in keyframes. Custom property transitions snapshot at most 32
+  named, registered or `all` properties per style (reading before-change values from the previous
+  custom property map when a transition is newly declared): registered properties interpolate by
+  type, while unregistered and universal-syntax properties are discrete and start only with
+  `transition-behavior: allow-discrete`; `<transform-function>` against `<transform-list>` does
+  not interpolate. The sampled variables feed substitution and inheritance before layout in the
+  same style flush.
 - Web Animations (M5). Element.animate, document.timeline, DocumentTimeline, Animation,
   KeyframeEffect, playback events and getAnimations on documents and elements share the
   style and frame machinery. Scripts can seek, pause, reverse, edit keyframes, commit
@@ -160,8 +170,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   to the underlying value. Compatible transform lists can accumulate. Other values use
   replacement. KeyframeEffect.iterationComposite can accumulate an explicit last endpoint
   over completed iterations (saturating the index at u32::MAX, at most 32 doubling steps).
-  Custom properties and implicit endpoints use one iteration. Script targeting of pseudo-elements
-  and script-created scroll timelines remain open. See [limits](SECURITY_MODEL.md#css-animations).
+  Custom properties and implicit endpoints use one iteration. `getAnimations()` and computed
+  style see CSS animations from the style flush that starts, updates or cancels them, including
+  while parsing; subtree and document queries list `::before`, `::after` and `::marker`
+  animations with `effect.pseudoElement`, while an element without `subtree` lists only its
+  own. Script creating effects on pseudo-elements and script-created scroll timelines remain open.
+  CSS transitions start, retarget (with reversing shortening) or cancel at the style flush a
+  script read causes, return their value from the same read, and transitions started during
+  parsing continue in the built page. Transitions created, cancelled or hidden by such a flush
+  emit `transitionrun` / `transitionstart` / `transitioncancel` (with the active time for negative
+  delays and cleared timelines), and Web Animations controls of them queue their phase events.
+  See [limits](SECURITY_MODEL.md#css-animations).
 - The [GPU compositor](design/GPU_COMPOSITOR.md) can sample eligible opacity, filter and transform
   effects independently of the view. Layout, hit testing, events and script readback use
   the document timeline. Mixed and unsupported effects stay on the normal paint path.
@@ -235,6 +254,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - CSS Box Alignment 3 `place-items`, `place-content`, `place-self`: **Implemented** as shorthands for
   the `align-*` and `justify-*` longhands (one value sets both and must be valid for both, so
   `place-items: auto` is invalid; `place-self` takes `auto`).
+- Block alignment (`justify-items`, `justify-self`): **Implemented** (CSS Box Alignment 3 §6.1).
+  Block containers apply `justify-items` to normal-flow block children whose `justify-self` is
+  `auto`; `left` and `right` are physical, `start` and `end` follow the containing block's
+  direction and `self-start` and `self-end` the item's. A non-`stretch` effective alignment makes
+  an `auto` width shrink to fit, auto margins take precedence, overflow follows `safe` / `unsafe`;
+  floats and out-of-flow boxes stay unaligned. Vertical writing modes are not tested.
 - Selectors: type, universal, id, class, attribute selectors (`[attr]`, `=`, `~=`, `|=`, `^=`, `$=`,
   `*=`, identifier or string values, `i`/`s` flags; empty values never match `^=`, `$=`, `*=`;
   names match ASCII case-insensitively except inert XML elements, which are case-sensitive;
@@ -294,21 +319,28 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `:visited` parses in selector lists and always matches nothing. Styling and queries never
     consult history. Each counts `(0,1,0)`. **Implemented**.
   - Pseudo-elements `::before` and `::after` (and the legacy `:before` / `:after`) with
-    `content: normal | none | [<string> | counter() | counters() | attr() | open-quote | close-quote |
-    no-open-quote | no-close-quote]+` (CSS Pseudo-Elements 4, CSS Generated Content 3).
-    **Implemented** (partial). They parse only at the end of a complex selector (not inside
-    `:not()`/`:is()`/`:where()`, not followed by a pseudo-class); other pseudo-elements make the
-    rule invalid. Specificity: the pseudo-element counts like a type selector. A box is generated
-    when `content` is not `normal` / `none` (an empty string counts) and `display` is not `none`; it inherits from
-    its originating element and is the first (`::before`) or last (`::after`) child, inline,
-    `inline-block` or block by its `display`. The DOM is untouched (box generation reads the
-    pseudo styles from `StyledDocument::pseudo`). A single `url()` or `image-set()` item is a
-    generated image (a `::before` / `::after` box sized at its font size when `width`/`height` are
-    `auto`, painted with the chosen `image-set()` option's density); typed attributes and fallbacks
-    use the normal substitution and URL taint checks; `content` has no effect on elements. Not
-    generated for `<br>`. Caps: 64 KiB of text per pseudo-element (`MAX_CONTENT_BYTES`, longer
-    strings are cut), 64 items per `content`, and 4 MiB of generated text per document (later
-    pseudo-elements generate no box; computed items are charged 32 bytes each there). `::first-letter` (also `:first-letter`) wraps the first letter of a block container's first
+    `content: normal | none | [<string> | counter() | counters() | attr() | url() | image-set() |
+    <gradient> | open-quote | close-quote | no-open-quote | no-close-quote]+` (CSS Pseudo-Elements 4,
+    CSS Generated Content 3). **Implemented** (partial). They parse only at the end of a complex
+    selector (not inside `:not()`/`:is()`/`:where()`, not followed by a pseudo-class); other
+    pseudo-elements make the rule invalid. Specificity: the pseudo-element counts like a type
+    selector. A box is generated when `content` is not `normal` / `none` (an empty string counts)
+    and `display` is not `none`; it inherits from its originating element and is the first
+    (`::before`) or last (`::after`) child, inline, `inline-block` or block by its `display`. The
+    DOM is untouched (box generation reads the pseudo styles from `StyledDocument::pseudo`). A
+    single `url()`, `image-set()` or gradient item is a generated image (a `::before` / `::after`
+    box sized at its font size when `width`/`height` are `auto`, painted with the chosen
+    `image-set()` option's density; a gradient is an inline replaced box sized by the replaced
+    element rules, the default object size 300 x 150 CSS px when no size is given, filled in its
+    content box and clipped by `border-radius`; `object-fit` and `object-position` leave it
+    filling the box); typed attributes and fallbacks use the normal substitution and URL taint
+    checks. An element whose `content` is one image or gradient is replaced by it (an image once
+    it has loaded, a gradient at once); other `content` values have no effect on elements.
+    Gradient items in `::marker` content are not painted. Not generated for `<br>`. Caps: 64 KiB
+    of text per pseudo-element (`MAX_CONTENT_BYTES`, longer strings are cut), 64 items per
+    `content`, 256 stops per gradient with the shared calculation caps, and 4 MiB of generated
+    text per document (later pseudo-elements generate no box; computed items are charged 32 bytes
+    each there). `::first-letter` (also `:first-letter`) wraps the first letter of a block container's first
     line in an inline box (leading and trailing punctuation included, preceding white space skipped,
     `::before` text counts, plain block children entered; not inline-blocks, tables, flex/grid, list
     items); the allowed properties are font, color, line-height, text-transform, letter/word-spacing,
@@ -342,6 +374,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     elements keep their normal style on the line; later blocks with rules get none); the search
     for the block of the first line visits at most 100 000 boxes and items.
     `::selection` supports `color`, `background-color` and `text-shadow` (inherited down the tree).
+    `::target-text` styles the passages a `#:~:text=` fragment names with `color`, `background-color`,
+    `text-decoration-*` and `text-shadow`, inherited down the flat tree with Chromium's violet
+    background and black text as defaults (see links to text in `docs/features.toml`).
     `::placeholder` (CSS Pseudo-Elements 4 §3.4) styles the placeholder text of text fields
     (`input` of a text type) and `textarea`; first-line properties and `opacity` apply.
     Layout geometry is ignored, it inherits from the control, and the UA default is
@@ -457,7 +492,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   **Implemented**.
 - `calc()`, `min()`, `max()` and `clamp()` for lengths, percentages and numbers, in width, height,
   min/max sizes, margin, padding, border widths, font-size, line-height and border-radius.
-  **Implemented**. Caps: nesting 16, 64 operands; division by zero is invalid. Not supported:
+  **Implemented**. Caps: nesting 16, 64 operands; division by zero is invalid. Specified values
+  serialize math functions canonically (CSS Values 4 §10.13): simplified, nested `calc()`
+  flattened, absolute units in px, terms sorted number, percentage and dimensions alphabetically,
+  with `min()`/`max()`/`clamp()` arguments without an inner `calc()`. Not supported:
   calc in some non-length properties.
 - `progress()` (CSS Values 5): **Implemented**. `progress(<value>, <start>, <end>)` in
   `calc()` and the other math contexts returns a number clamped to 0..1; a zero range returns 0
@@ -494,22 +532,36 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   layout (`lode_layout::block`): `auto` is the available width (or the content's block size), the
   intrinsic keywords the content measure, `fit-content` the clamp of the available space,
   `stretch` the available dimension less margins and edges; percentages in the calculation
-  resolve against the property's percentage basis and `size` against the basis. Flex, grid, table
-  and replaced boxes treat the keyword bases as `auto` / none (their own algorithms size them),
+  resolve against the property's percentage basis and `size` against the basis. Flex, table and
+  replaced boxes treat the keyword bases as `auto` / none (their own algorithms size them),
   with `stretch` available on both axes in block layout. `interpolate-size: numeric-only | allow-keywords` is
-  inherited, parsed, computed and serialized. Transitions (`lode_css::transition`, CSS Transitions
-  1 / CSS Box Sizing 4 §7.2, §7.3) interpolate sizing values: a `<length-percentage>` and a sizing
-  keyword (`auto`, `min-content`, `max-content`, `fit-content`; `stretch` on the block axis) go
-  through `calc-size()` when the after-change style has `interpolate-size: allow-keywords`, while
+  inherited, parsed, computed and serialized. Transitions, CSS animations and Web Animations
+  keyframes (`lode_css::transition`, CSS Transitions 1 / CSS Box Sizing 4 §7.2, §7.3) interpolate
+  sizing values: a `<length-percentage>` and a sizing keyword (`auto`, `min-content`, `max-content`,
+  `fit-content`, `stretch`) go through `calc-size()` when the after-change style (transitions) or
+  the animated element's style (animations) has `interpolate-size: allow-keywords`, while
   `numeric-only` keeps them discrete (a half-way flip with `transition-behavior: allow-discrete`).
   A `calc-size()` interpolates with a `<length-percentage>` or a compatible keyword /
   `calc-size()` regardless of `interpolate-size`, and different keywords never interpolate.
   Preparation folds a nested basis into the outer calculation and substitutes a length basis as
   `any` or a de-percentified percentage basis as `100%`; the linear calculations then interpolate
-  and the result is a `calc-size()` in the non-`any` basis (or `any`). **Not supported:**
-  transitions with a bounded or `round()`-like calculation or with `fit-content()` /
-  `stretch()` keyword values (discrete), `calc-size()` in `flex-basis`, in grid tracks and in
-  other length properties. Caps: nesting 8, the usual 16-level and 64-term calculation limits;
+  and the result is simplified like a computed `calc-size()` (a calculation without `size` becomes
+  its length-percentage, exactly `size` becomes its basis), leaving a `calc-size()` in the
+  non-`any` basis (or `any`); extrapolated calculations keep negative values in the computed
+  value and clamp at zero in layout. **Not supported:**
+  transitions or animations with a bounded or `round()`-like calculation or with `fit-content()` /
+  `stretch()` keyword values (discrete), `calc-size()` in other length properties (beyond
+  width/height, `flex-basis` and grid track breadths) and as the argument of `fit-content()`.
+  `flex-basis` accepts `calc-size()` (also in the `flex` shorthand): a row item resolves
+  it like a width, a column item uses its measured content size for a keyword basis. Grid track
+  breadths (`grid-template-columns` / `rows`, `grid-auto-columns` / `rows`, `minmax()` and
+  `repeat()`) accept `calc-size()`: a definite basis evaluates once at layout, while an
+  intrinsic basis maps to its track sizing function and its calculation applies once to the
+  base size for a minimum breadth or to the finite growth limit for a maximum breadth; `auto`
+  and `stretch` use the grid container's content box when definite (else the content) and
+  `fit-content` caps at the available space, and a content-sized track of an auto repeat
+  applies its calculation to its hypothetical size. Caps: nesting 8 (checked again while layout
+  resolves a basis), the usual 16-level and 64-term calculation limits;
   values clamp to ±1e7 px ([SECURITY_MODEL.md](SECURITY_MODEL.md)).
 - CSS keyframe animations and scroll-driven timelines (`lode_css::animation`, CSS Animations 1,
   CSS Scroll-driven Animations 1): **partial** (not inherited). The `animation-*` longhands and
@@ -542,9 +594,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   substituted; when none matches and there is no `else`, an empty token stream is substituted
   (invalid at computed-value time for a normal property, an empty value for a custom property).
   `var()`/`env()`/`attr()`, sibling functions and nested `if()` work inside branches, and `if()`
-  works in custom properties, `var()` fallbacks, `calc()` and `@supports`. Malformed conditions,
+  works in custom properties, `var()` fallbacks, `calc()`, `@supports` and generated `content`
+  (the chosen branch is parsed as a content list at computed-value time, and untyped `attr()`
+  there stays lazy for box generation). Malformed conditions,
   empty branches, unsupported tests and non-custom-property `style()` features make the
-  declaration invalid at parse time. Not supported: `if()` in `content`, in `@property`
+  declaration invalid at parse time. Not supported: `if()` in `@property`
   `initial-value`, and in `@media`/`@container` conditions; `style()` queries on regular
   properties; general-enclosed tests (invalid instead of false); media/print media other than
   the screen view. Style ranges compare one numeric custom property with one or two
@@ -560,17 +614,56 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   index and count can supply counters displayed in generated content. Bare numbers are
   invalid as content items. Tree-dependent expressions require an element and cannot
   supply a computationally independent registered initial value.
-- `@property`: **Implemented** (Properties and Values API 1 §2 and §3, no script). `syntax` is `*` or
+- `@property`: **Implemented** (Properties and Values API 1 §2, §3 and §4). `syntax` is `*` or
   `|`-separated `<length>`, `<number>`, `<percentage>`, `<length-percentage>`, `<color>`, `<integer>`,
-  `<angle>` and `<custom-ident>` with `+` and `#`; any other syntax string, a missing `syntax` or
+  `<angle>`, `<time>`, `<resolution>`, `<string>`, `<custom-ident>`, `<url>`, `<image>`,
+  `<transform-function>`, `<transform-list>` and literal keyword components (an `<ident>` that is not a CSS-wide
+  keyword or `default`) with `+` and `#`; keywords match identifiers ASCII case-insensitively and
+  compute to the lowercase keyword. Any other syntax string, a missing `syntax` or
   `inherits`, a missing `initial-value` (unless `*`) and a non-absolute or `var()` initial value make
-  the rule invalid. Unset properties take the initial value (found by `var()`), `inherits: false`
-  resets children to it, declared values are computed (lengths in px, colours resolved) before they
-  are inherited, and a value that does not match is invalid at computed-value time (`unset`). The
-  last rule wins, also inside `@media` and `@supports`. Not supported: `CSS.registerProperty`,
-  keyword and other syntax components, `calc()` in percentage, angle and integer values, and a
-  `font-size` set with `var()` for the `em` of registered values on the same element. Caps: 256
-  rules per stylesheet and per document, 256-byte syntax, 1024-token initial value
+  the rule invalid (except that a relative `<url>` initial value is accepted and resolved against
+  the sheet or document base URL). `CSS.registerProperty({name, syntax, inherits, initialValue})` validates the
+  descriptor through the same parser into an `@property` rule of the document's registry: missing
+  required members and symbol conversions throw `TypeError`; a missing `initialValue` is accepted
+  for any syntax and makes the initial value the guaranteed-invalid value (recorded by the internal
+  `-lodestone-initial-value: guaranteed-invalid` descriptor, since an authored `@property` rule
+  still requires `initial-value` unless the syntax is `*`); an invalid name, syntax or initial
+  value `SyntaxError`; a name already
+  registered by script or an `@property` rule `InvalidModificationError`; and the caps
+  `QuotaExceededError`. Any
+  valid `@property` rule in the document's sheets counts as registered for duplicate checks, also
+  inside `@media`. Unset properties take the initial value (found by `var()`, else the
+  guaranteed-invalid value), `inherits: false`
+  resets children to it, declared values are computed (lengths in px, times in s, resolutions
+  in dppx, strings as written, colours resolved and serialized as `rgb()`/`rgba()`, URLs as
+  canonical quoted `url("...")` tokens, absolute when the sheet parser resolved them against the
+  sheet or document base; a relative URL from a style attribute or CSSOM stays as written, as for
+  other URL properties) before they are inherited, and a value that does not match is invalid at
+  computed-value time (`unset`). A `<url>` accepts a url token or `url(<string>)` without
+  modifiers, and a tainted `attr()` URL is invalid at computed-value time. The last rule wins,
+  also inside `@media` and `@supports`. Math functions are accepted for
+  `<percentage>` (pure percentage math folds to one percentage), `<angle>` (canonical degrees),
+  `<time>` (canonical seconds), `<resolution>` (canonical dppx), `<integer>` (rounded to the
+  nearest integer, ties toward +infinity) and `<length-percentage>`
+  values that mix lengths and percentages (a canonical `calc()`, relative units resolved at
+  computed-value time); initial values must be computationally independent (absolute units only).
+  `<transform-function>` is one transform function and `<transform-list>` is one or more (at
+  most 32); both use the `transform` parser and compute the same way (lengths to px against the
+  element, angles to degrees, aliases to two-axis forms, 3D functions to `matrix3d()`,
+  percentages kept), serialize as canonical function lists, reject `none` (write
+  `none | <transform-list>` to accept it), and their initial values use absolute lengths only.
+  `<image>` accepts the engine's supported images: a `url()` (canonical quoted token, at most
+  8192 bytes), a gradient (`linear-`, `radial-`, `conic-` and `repeating-` forms computed like a
+  background gradient to canonical tokens, lengths resolved to px, angles to degrees,
+  `currentcolor` kept, at most 256 stops) or an `image-set()` (canonical URLs, resolutions in
+  dppx as `x`, at most 64 options); `none` is not part of `<image>` (write `none | <image>`),
+  and `image()`, `cross-fade()`, `element()`, `paint()`, `src()` and gradient options of
+  `image-set()` are unsupported and make the value invalid. Initial gradient values use absolute
+  lengths or percentages only. Not supported: other syntax components, `<url>`
+  modifiers, and a `font-size` set with `var()` for the `em` of registered values on the same
+  element. Caps: 256 rules per
+  stylesheet and 256 registrations per document, 256-byte name and syntax, 1024-token and 64 KiB
+  initial value, 256 KiB of script registration source
   ([SECURITY_MODEL.md](SECURITY_MODEL.md)).- `@media`: **Implemented**. Media types `all`, `screen` and `print`, with `only` and `not`.
   Features: width, height and aspect-ratio (plain, `min-`, `max-`), orientation,
   `prefers-color-scheme` (light), `prefers-reduced-motion` (no-preference), `hover`, `any-hover`,
@@ -593,8 +686,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   parentheses drops the rule. Evaluated once at parse time; nests with `@media`.
   `font-tech()` and `font-format()` share the font loader's checks for OpenType features,
   variations, COLR v0, palettes and supported formats.
-- Typed attribute syntax accepts space and comma lists, URL-free images, transform functions
-  and transform lists. Substituted values still carry URL taint.
+- Typed `attr()` accepts space and comma lists, `<url>` (`url` token or `url(<string>)` without
+  modifiers, up to `MAX_URL_LEN`), URL-free images, transform functions and transform lists,
+  and namespaced attribute names (`ns|attr`, `*|attr`, `|attr`) resolved at parse time through
+  the stylesheet's `@namespace` map (`*|` matches namespaced attributes only; an undeclared
+  prefix makes the attribute missing).
+  Substituted values still carry URL taint, including values typed as `<url>`.
 - `@page` parsing stores selectors, size, margins, rotation, bleed, marks and margin boxes.
   Limits per sheet are 256 rules, with 256 selectors and 64 boxes per rule. These descriptors
   have no effect on screen styles. There is no print renderer.
@@ -612,23 +709,33 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `unicode-bidi`. Leading named layer statements order subsequent imports. Imports accept
   `layer`, `layer(name)` and `supports()`. Capped at 1024 layers and at 131072 history entries
   looked at per element's rollbacks (see `SECURITY_MODEL.md`).
-- `@scope` (CSS Cascade 6 §2.5): **Implemented** (partial: no `&`). `@scope [(<scope-start>)] [to
+- `@scope` (CSS Cascade 6 §2.5): **Implemented**. `@scope [(<scope-start>)] [to
   (<scope-end>)] { rules }` with selector lists in both preludes (no pseudo-elements), the
   prelude-less form (scoping root = parent element of the `<style>` element, or the document
   element for a sheet without an owner node), `:scope` (a pseudo-class `(0,1,0)`; outside
-  `@scope` it matches the document element). Style rules inside match the root and its
+  `@scope` it matches the document element), and `&` behaving like `:where(:scope)` (specificity
+  zero, matching the scoping root) in scoped rules, `<scope-end>` and nested `<scope-start>`.
+  `@scope` nests inside style rules (CSS Nesting 1 §3.3.1): its `<scope-start>` is relative to
+  the nearest ancestor style rule (`&` refers to that rule's elements), its block contents are
+  scoped rules and scoped declarations, and the CSSOM exposes it among the parent style rule's
+  `cssRules`. Direct declarations in a top-level `@scope` are not supported yet. Style rules inside match the root and its
   descendants minus the limit elements (and their subtrees; a root inside a limit starts a new
   scope); selectors without `:scope` get an implicit `:scope ` descendant combinator (specificity
   zero, so the root itself only matches through `:scope`), and a leading `>`, `+` or `~` is
-  relative to the root. The scope-start selector adds nothing to the specificity. Scope
-  proximity (generations to the nearest root the selector matches through) sorts after layers
-  and specificity and before order of appearance; unscoped rules have infinite proximity. Nests
-  in `@media`, `@supports`, `@layer`, `@container` and itself (an inner `@scope` is rooted at
-  elements in the outer scope and its start is relative to the outer root). The CSSOM exposes
-  kept blocks as `CSSScopeRule` (§2.5.1) with `start`, `end`, `cssRules` and `cssText`;
-  malformed preludes are dropped when parsing and throw `SyntaxError` from `insertRule`.
-  Not supported: sibling hops in proximity. Caps: 64 `@scope` blocks per sheet (256 tracked per
-  document), 8 nested levels, 8 roots remembered per scope and element, and a
+  relative to the root. Relative selectors in the `to` prelude and a nested `<scope-start>`
+  accept the same leading combinators: `>` stays in the root's subtree, while `+` and `~` establish horizontal scope
+  over the root's following element siblings (and their descendants); a sibling limit (`to
+  (+ .b)` or `to (~ .b)`) excludes the limit and cuts off later siblings' horizontal scope, and
+  a nested `<scope-start>` may root an inner scope at a following sibling. The scope-start
+  selector adds nothing to the specificity. Scope proximity counts generational and
+  sibling-element hops to the nearest root the selector matches through (a root itself is 0, a
+  child or next sibling 1); it sorts after layers and specificity and before order of
+  appearance; unscoped rules have infinite proximity. Nests in `@media`, `@supports`, `@layer`,
+  `@container` and itself (an inner `@scope` is rooted at elements in the outer scope and its
+  start is relative to the outer root). The CSSOM exposes kept blocks as `CSSScopeRule`
+  (§2.5.1) with `start`, `end`, `cssRules` and `cssText`; malformed preludes are dropped when
+  parsing and throw `SyntaxError` from `insertRule`. Caps: 64 `@scope` blocks per sheet (256
+  tracked per document), 8 nested levels, 8 roots remembered per scope and element, and a
   match/evaluation budget (see `SECURITY_MODEL.md`).
 - CSS Nesting Module 1: **Implemented** (lode-css parser, no cascade changes: nested rules are
   flattened into ordinary rules in source order). Style rules nest inside style rules
@@ -646,14 +753,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   there and dropped with a diagnostic. An invalid nested selector drops only that nested rule.
   Caps: 16 levels (shared with `@media`), `&` expansion limited to 512 compounds and 8 levels
   of `:is()` per selector and 262144 added compounds per sheet (see `SECURITY_MODEL.md`).
-  `@starting-style` nests too (its declarations apply to the parent selector in starting
-  styles only). In the CSSOM `CSSStyleRule` is a `CSSGroupingRule`: declarations before the
-  first nested rule are its `style`, later declaration runs and nested rules are its `cssRules`
-  (declarations after nested rules, and all declarations directly in a nested group rule, are
-  `CSSNestedDeclarations` rules with `style` and `cssText`). Nested selectors serialize
-  absolutized (`> .a` becomes `& > .a`), `insertRule` accepts nested rules and declaration
-  runs, and the 16-level, 32768-rule and 2 MiB limits apply. Not supported: `@scope` inside
-  style rules.
+  `@starting-style` and `@scope` nest too (their declarations apply to the parent selector in
+  starting styles only, or as scoped declarations for `@scope`). In the CSSOM `CSSStyleRule` is
+  a `CSSGroupingRule`: declarations before the first nested rule are its `style`, later
+  declaration runs and nested rules are its `cssRules` (declarations after nested rules, and all
+  declarations directly in a nested group rule, are `CSSNestedDeclarations` rules with `style`
+  and `cssText`). Nested selectors serialize absolutized (`> .a` becomes `& > .a`),
+  `insertRule` accepts nested rules and declaration runs (including nested `@scope`), and the
+  16-level, 32768-rule and 2 MiB limits apply.
 - `contain-intrinsic-size`, `contain-intrinsic-width`, `contain-intrinsic-height` and the logical
   `contain-intrinsic-inline-size` / `-block-size` (CSS Sizing 4 §5.1): **Implemented**. Grammar
   `auto? [none | <length>]` (non-negative length or `calc()`, no percentage); the shorthand takes
@@ -686,16 +793,20 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   value differs from the initial value. A condition of `style()` queries alone selects the
   nearest ancestor element (also `container-type: normal`), filtered by the name; a condition
   with a size feature still needs a size container. `scroll-state(stuck: ...)`,
-  `scroll-state(snapped: ...)` and `scroll-state(scrollable: ...)` (also boolean forms, `none`,
-  physical and logical edges/axes, `and` / `or` / `not` and nesting) query the nearest
-  `scroll-state` container: `stuck` when a sticky box is shifted toward the edge, `snapped` when
-  it is a snap target at its snap position, `scrollable` when its user-scrollable scrollport can
-  still move past the edge/axis (logical values follow the query container's writing mode and
-  direction, snapped block/inline the snap container's); scrollable queries select only a
-  container scrollable on the queried axis. Scroll state is snapshotted after layout
-  (`lode_layout::stuck_states`, the snap positions and the scroll offsets) into
-  `ContainerSizes::insert_scroll`, restyle runs when it changes (including scrolling), and
-  `scroll-state(scrolled)` / viewport / unknown features are unknown (false). Containment: `inline-size` and `size` make the box's
+  `scroll-state(snapped: ...)`, `scroll-state(scrollable: ...)` and `scroll-state(scrolled: ...)`
+  (also boolean forms, `none`, physical and logical edges/axes, `and` / `or` / `not` and nesting)
+  query the nearest `scroll-state` container: `stuck` when a sticky box is shifted toward the
+  edge, `snapped` when it is a snap target at its snap position, `scrollable` when its
+  user-scrollable scrollport can still move past the edge/axis, and `scrolled` the direction of
+  its most recent relative scroll (a wheel, key, touch, scrollbar, compositor or script `scrollBy`
+  scroll; absolute scrolls do not change it, and no value matches on a non-scroll container)
+  (logical values follow the query container's writing mode and direction, snapped block/inline
+  the snap container's); scrollable queries select only a container scrollable on the queried
+  axis and scrolled queries only a scroll container. Scroll state is snapshotted after layout
+  (`lode_layout::stuck_states`, `lode_layout::scrolled_direction`, the snap positions and the
+  scroll offsets) into `ContainerSizes::insert_scroll`, restyle runs when it changes (including
+  scrolling), and the viewport is queried through the root element; unknown features are unknown
+  (false). Containment: `inline-size` and `size` make the box's
   intrinsic inline size (shrink-to-fit, `fit-content`, flex basis) that of an empty box; `size`
   also gives an `auto` height of 0 for block boxes (the contents overflow). Style and layout are
   separate passes, so `lodestone` lays out with all `@container` rules false, records the container
@@ -704,9 +815,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `MAX_STYLE_LAYOUT_PASSES` (4) passes have run; the last pass wins as it is. A document without
   `@container` rules takes one pass. **Deviations:** layer order declared inside `@container`
   counts whether or not the query holds; `@counter-style` inside `@container` is dropped;
-  `scroll-state(scrolled)` is not supported (unknown); a scrollable query with a bare/`none`
-  value requires a user-scrollable axis; `snapped` uses the settled snap position; snap state
-  is not computed for the initial
+  a scrollable query with a bare/`none` value requires a user-scrollable axis; `snapped` uses
+  the settled snap position; snap state is not computed for the initial
   `style_and_layout` of an `<iframe>` document until its first refresh.
   **`contain` property** (CSS Containment 2 §2): **Implemented**. `none | strict | content |
   [ [size | inline-size] || layout || style || paint ]`, with `strict` = `size layout style
@@ -762,7 +872,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   physical sides, `inside`/`outside` (the inset's own or opposite side), `start`/`end`
   (resolved in the positioned box's containing block's writing mode and direction),
   `self-start`/`self-end` (in the positioned box's own), `center`, a percentage side and a
-  `<length-percentage>` fallback. Layout resolves it against block-level anchors in the
+  fallback that is a `<length-percentage>` (including `calc()`/`min()`/`max()`/`clamp()` with
+  anchor terms) or a nested `anchor()` / `anchor-size()` function (nested up to
+  `MAX_ANCHOR_DEPTH` 8 anchor functions, and `anchor-size()` only where the property permits
+  it). `anchor()` also works as a term of a math function in the inset properties. Layout
+  resolves it against block-level anchors in the
   containing block element and its already laid out subtree (the nearest ancestor anchor is
   tried first, else the last in tree order), rejects anchors inside the positioned box and
   applies `anchor-scope` (`all` or names: an anchor defined in a scope element's subtree is
@@ -774,11 +888,20 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   an optional `<anchor-size>` keyword (`width`, `height`, `block`, `inline`, `self-block`,
   `self-inline`; omitted uses the axis of the property, so `width: anchor-size()` is
   `width: anchor-size(width)` and `margin-top: anchor-size()` is `height`) and a
-  `<length-percentage>` fallback. Layout resolves it to the anchor border box's width or
+  fallback that is a `<length-percentage>` or a nested `anchor-size()` function (and a nested
+  `anchor()` in the inset properties; nested up to `MAX_ANCHOR_DEPTH` 8). Layout resolves it
+  to the anchor border box's width or
   height (no axis match restriction): `block`/`inline` use the containing block's writing
   mode and `self-block`/`self-inline` the positioned box's. A missing, out-of-scope or
   unacceptable anchor uses the fallback, else the initial value (`auto` for sizes and
-  insets, `0` for margins). Anchors outside that subtree (in an earlier
+  insets, `0` for margins). It also works as a term inside `calc()`, `min()`, `max()` and
+  `clamp()` (at most `MAX_CALC_ANCHORS` 8 terms per math function; `anchor()` terms are
+  allowed only in the inset properties): layout replaces each term with the anchor's size,
+  or its fallback (resolved recursively when it is a nested anchor function) evaluated
+  against the property's containing block basis (else `0`) when the anchor is missing, out
+  of scope, on the wrong side or the work budget is spent; nested anchor functions in
+  fallbacks use the same lookup and work budget and at most `MAX_ANCHOR_DEPTH` 8 nested
+  functions. Anchors outside that subtree (in an earlier
   containing block) and anchors generated by inline boxes are not found. `position-area`
   takes the physical, `x-*`/`y-*`, `block`/`inline`, `self-block`/`self-inline` and short
   logical/self keyword families (long logical keywords compute to short forms; mixing
@@ -803,8 +926,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   fallback layouts per pass), using the first fitting option, or the largest available
   inset-modified containing block size for `most-width`/`most-height`/`most-block-size`/
   `most-inline-size` (the base style is one of the options, sorted stably), else the last
-  fallback tried. Not supported: `anchor-size()` inside `calc()`/`min()`/`max()`/`clamp()`
-  (or as a fallback), implicit anchor elements (popovers), `match-parent`, percentage sides resolved against the writing
+  fallback tried. Not supported: implicit anchor elements (popovers), `match-parent`, percentage sides resolved against the writing
   mode, overflow safe-alignment shifting;
   fallback declarations are applied to the positioned box only (descendants keep the base
   style's inherited values) and not to generated boxes (`::before`/`::after`);
@@ -812,13 +934,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   from the accepted-property list of §6.4), and `flip-start` swaps the start sides
   diagonally (top↔left, bottom↔right; top↔right, bottom↔left in `vertical-rl`) without
   taking `direction` into account. Tests in `crates/lode-css/tests/anchor.rs`,
-  `crates/lode-layout/src/tests/anchor.rs` and
-  `crates/lodestone/tests/anchor_position.rs`. Caps in
+  `crates/lode-layout/src/tests/anchor.rs`,
+  `crates/lodestone/tests/anchor_position.rs` and `crates/lode-fuzz/tests/regressions.rs`.
+  Caps in
   [SECURITY_MODEL.md](SECURITY_MODEL.md).
 - `font` shorthand: **Implemented**. Style, variant (`normal` and `small-caps`; `small-caps` sets
   `font-variant-caps`), weight, stretch (ignored), size with optional `/line-height`, and family.
   It resets the unset subproperties (including `font-variant-caps`, `font-variant-ligatures`,
-  `font-variant-numeric` and `font-feature-settings`). System font keywords are not supported.
+  `font-variant-numeric` and `font-feature-settings`). The system font keywords `caption`, `icon`,
+  `menu`, `message-box`, `small-caption` and `status-bar` are accepted only as the whole value
+  (mixing them with other font components is invalid) and map to fixed longhands independent of
+  the host: the bundled `sans-serif` family at 13px (`caption`, `menu`, `message-box`), 12px
+  (`icon`, `status-bar`) or 10px (`small-caption`), weight 400, upright, with the other font
+  subproperties reset to their initial values. The fixed mapping is a deliberate deviation from
+  CSS Fonts 4 §7, which leaves system fonts to the platform. Computed values serialize as the
+  resulting longhands.
 - `font-feature-settings`, `font-variant-ligatures`, `font-variant-numeric`: **Implemented**
   (partial; inherited). `font-feature-settings: normal | <string> [<integer >= 0> | on | off]?
   [<start> <end>]?` (comma list; the string is exactly 4 printable ASCII characters; more than 32
@@ -843,8 +973,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   or `zero` (their numerals are tabular already), so the numeric keywords only change text in a
   system or other face that has them. The `font-variant` shorthand also takes both properties'
   keywords (see the caps entry below). The `@font-face` `font-feature-settings` descriptor sets
-  default features for the face, overridden per tag by the element's features (`normal` leaves it
-  unchanged); ranged entries in the descriptor are not supported and make the descriptor invalid.
+  default features for the face with the same grammar and 32-entry cap, including inclusive
+  Unicode code point ranges; a ranged default applies only to the characters in its range
+  (shaping splits the face's text at the range boundaries under `MAX_RANGE_RUNS`) and the
+  element's features win per tag (`normal` leaves the descriptor unchanged).
   Ligatures are not disabled for non-zero `letter-spacing` (see below).
 - `font-kerning`: **Implemented** (inherited). `auto | normal | none`: `normal` adds `kern` 1 and
   `none` `kern` 0 to the front of the feature list (`auto`, the initial value, adds nothing, so the
@@ -937,11 +1069,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `text-combine-upright`: **Implemented** (inherited). `none | all | digits [2-4]?`; in
   vertical writing modes `all` draws a shaped run horizontally inside a one-em cell of the
   column, scaled down when wider than one em; `digits` combines ASCII digit runs from two to the given maximum (default two). Runs longer
-  than 256 bytes stay uncombined. `text-autospace` (normal, auto, no-autospace and ideograph-alpha or ideograph-numeric or both) and
-  `text-spacing-trim` (`normal | space-all | space-first | trim-start`) use 1/8 em
-  between ideographs/kana/Hangul and letters or digits, and half-advance trimming of blank
-  halves between adjacent fullwidth punctuation and at line starts (`trim-start`, `space-first`),
-  within one shaped run.
+  than 256 bytes stay uncombined. With `all`, touching runs in adjacent inline elements on one line (zero-width edges only) share one cell. `text-autospace` (normal, auto, no-autospace and ideograph-alpha or ideograph-numeric or both) and
+  `text-spacing-trim` (`normal | space-all | space-first | trim-start | trim-both | trim-all |
+  punctuation`) use 1/8 em between ideographs/kana/Hangul and letters or digits, and
+  half-advance trimming of blank halves between adjacent fullwidth punctuation, at line starts
+  (`trim-start`, `space-first`, `trim-both`) and at line ends (`trim-both` always; `normal`,
+  `space-first` and `trim-start` trim a closing punctuation at line end only when the line
+  would otherwise not fit, the `allow-end` fit trimming, which also lets the line breaker keep
+  the punctuation on the line); `trim-all` trims every fullwidth opening, closing and middle
+  dot punctuation, and `punctuation` trims adjacent pairs only. Pairs and `trim-all` are
+  applied while shaping runs; pairs split across inline element boundaries and line-edge
+  trimming are applied when a line is finished, on lines separated by forced breaks as well.
+  Only glyphs of a face with `halt`/`chws` (`vhal`/`vchw` in vertical text) are trimmed.
 - Ruby layout, `ruby-position` and `ruby-align`: **Implemented** (both properties
   inherited). `display: ruby | ruby-base | ruby-text | ruby-base-container |
   ruby-text-container` parse, compute, serialize, blockify out of flow and work in
@@ -1013,9 +1152,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   through the platform's fallback list for a rough script of the character (regular weight, upright).
   Caps: 64 system faces, 32 MiB per file, unparsable files skipped (`docs/SECURITY_MODEL.md`). Named faces
   support synthetic bold on static regular faces and variable wght and wdth axes, with explicit
-  variation settings taking priority. Remaining limitations include `font-family` names
-  in `font` for system UI keywords, locale-aware fallback. Output with system fonts on depends on the
-  machine; tests, reftests and demos use the bundled fonts only.
+  variation settings taking priority. Remaining limitations: locale-aware fallback. Output with
+  system fonts on depends on the machine; tests, reftests and demos use the bundled fonts only.
 - `@font-face` (phase 6 / long-term plan C, part 1): **Implemented** (partial). `lode-css` parses the rule
   (`font_face.rs`; also inside `@media`, `@supports` and `@layer`, dropped in `@container`) with `font-family`,
   `src` (`url()` with `format()` and `tech()`, `local()`), `font-weight` and `font-style` ranges, `font-stretch`
@@ -1030,8 +1168,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   resource policy asked per hop, `ResourceBlocked` events with destination `Font`); the `src` list is tried in
   order, an entry that is blocked, unreadable, too big or not a font moves on. TrueType, OpenType, WOFF 1.0
   (zlib) and WOFF2 (Brotli, glyf/loca/hmtx transforms undone, `lode_text::woff2`), all rebuilt into an `sfnt` by
-  `lode_text::WebFont`; a font skrifa rejects, without a usable character
-  map or metrics, or a bad container is a failed load. `lode-text` keeps the faces per page
+  `lode_text::WebFont`; `.ttc`/`.otc` collections and WOFF2 collections are rebuilt as a TTC and registered as
+  one face, choosing among the usable member faces by matching `name` family and the rule's weight, style and
+  width (midpoint of a weight range, or 400 when the rule leaves it to the font; the first member wins ties); a
+  face skrifa rejects, without a usable character map or metrics, or a bad container is a failed load (unusable
+  members of a collection are skipped). `lode-text` keeps the faces per page
   (`FontContext::fork`, `add_web_face`), tries them before system and bundled faces of the same
   family, matches style then weight per CSS Fonts 4 §5.2 (later rule wins ties) and picks the
   face per character from the `unicode-range` (sibling faces of the family, then the usual fallback).
@@ -1041,14 +1182,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (`MAX_VARIATION_INSTANCES` 4096); the metric overrides replace ascent, descent and line gap in
   `FontContext::metrics` as ratios of the adjusted font size, and `size-adjust` scales the face's
   outlines, advances and metrics (overrides included) in shaping, metrics, decorations, outlines and
-  `ex` / `ch` units. Not done: font collections
-  (also as WOFF2),
-  `local()` sources, `font-stretch` matching,
+  `ex` / `ch` units. Not done: collection named instances and selecting a collection member by variation axes
+  (the member's default attributes are used), WOFF 1.0 collection containers, `local()` sources, `font-stretch` matching,
   synthetic bold or oblique for web families, `@font-face` in `@container`, `FontFace` API,
   `font-display` timing. `font-feature-settings` and `font-variation-settings` descriptors set
-  default features and axis values for the face, overridden by element properties. Caps: 256
+  default features and axis values for the face, overridden by element properties;
+  `font-feature-settings` accepts inclusive code point ranges that limit its defaults to the
+  characters in them. Caps: 256
   rules per sheet and per page, 16 `src` entries, 256 `unicode-range` ranges, 256 faces per page, 16 MiB per
-  font and 64 MiB of font data per page, 64 MiB decoded WOFF / WOFF2, 16384 points per WOFF2 glyph (`docs/SECURITY_MODEL.md`).
+  font and 64 MiB of font data per page, 64 MiB decoded WOFF / WOFF2 table data (collections: up to 64 MiB + 512 KiB
+  of headers, at most 256 faces and 64 tables per face), 16384 points per WOFF2 glyph (`docs/SECURITY_MODEL.md`).
   Fonts are fetched in CORS mode with same-origin credentials (CSS Fonts 4 section 4.9): a cross-origin `http(s)`
   font needs `Access-Control-Allow-Origin` (`*` or the page origin), else that `src` entry fails (see the CORS entry).
 - Shaping (harfrust), metrics and outlines (skrifa): **Implemented** (minimal scope)
@@ -1222,8 +1365,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   generated summary handles Tab, Enter and Space. Find and fragment navigation can reveal hidden
   matches. Remaining deviations include disclosure animations and transitions on `::details-content`.
 - List markers for `display: list-item`: **Implemented**. `list-style-type` none, any counter
-  style (see "CSS Counter Styles 3" below: every predefined style of §6 and §7.1 and
-  `@counter-style` rules) or a string; the `list-style` shorthand; `ol start`, `li value`, `ol reversed`. `list-style-position: outside` draws
+  style (see "CSS Counter Styles 3" below: every predefined style of §6 and §7.1, `@counter-style`
+  rules and `symbols()`) or a string; the `list-style` shorthand; `ol start`, `li value`, `ol reversed`. `list-style-position: outside` draws
   the marker left of the content box; `inside` makes it the first inline of the first line (in the
   first line of the first plain block descendant; before a table, flex container, scroll container
   or atomic box it gets an anonymous line of its own), with bullets as the glyphs U+2022 / U+25E6 /
@@ -1245,10 +1388,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   evaluated at the item, before its children. Works for `outside` and `inside`. Limits: an outside
   marker is one unwrapped run in the marker's font and colour (`white-space`, `text-transform`
   and `letter-spacing` only take effect for `inside` markers); bullets scale with the marker's
-  `font-size`; `::marker` has no pseudo-classes and no box properties.
+  `font-size`; `::marker` has no pseudo-classes and no box properties; gradient items in
+  `::marker` content are not painted.
 - CSS counters and quotes (CSS Lists 3 §4, CSS Content 3 §2): **Implemented**.
-  `counter-reset`, `counter-increment` and `counter-set` (`none | [<name> <integer>?]+`, at most
-  64 entries, integers saturate at the `i32` range, applied in that order), `counter()` /
+  `counter-reset` (`none | [<name> <integer>? | reversed(<name>) <integer>?]+`), `counter-increment`
+  and `counter-set` (`none | [<name> <integer>?]+`, at most 64 entries, integers saturate at the
+  `i32` range, applied in that order), `counter()` /
   `counters()` in `content` with any counter style (see "CSS Counter Styles 3" below; `none`
   gives nothing, an unknown name is decimal), `attr(<name>)` (string form: the
   originating element's attribute, empty when missing), `open-quote`, `close-quote`,
@@ -1260,9 +1405,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   pseudo-elements of `display: none` elements, neither reset nor increment), which the cascade
   does not know, and generation is already the single document-order walk. A counter lives in
   its parent's child list (the element, later siblings, their descendants, and the parent's
-  `::before` / `::after`); a reset by a sibling replaces it, a reset in a descendant nests. Not
-  supported: `reversed()`, `symbols()` as a counter style, and counters on elements deeper than the 256-level box
-  generation limit (they generate nothing). Caps: 64 counter entries per property, 64 `content`
+  `::before` / `::after`); a reset by a sibling replaces it, a reset in a descendant nests.
+  `reversed(<name>)` creates a reversed counter (CSS Lists 3 §4.1): it counts down on the
+  implicit `list-item` increment of `display: list-item` (including `ol reversed`), and without
+  an `<integer>` its starting value is calculated at layout time per §4.4.2 from the negated
+  increments of its whole scope up to the first `counter-set` (a document with such a counter is
+  generated twice: a recording pass and the pass using the calculated values; its boxes are not
+  reused across passes while it has one). Reversed counters without a starting value use a
+  lookahead log of at most `MAX_REVERSED_LOG_EVENTS` (262 144) events and
+  `MAX_REVERSED_LOG_OPS` (1 048 576) operations; beyond it later starting values are 0.
+  Not supported: counters on elements deeper than the 256-level box generation limit (they
+  generate nothing). Caps: 64 counter entries per property, 64 `content`
   items, 64 KiB per generated string, 65 536 counters in scope at once, `counters()` joins at
   most 256 nested counters (one per frame), 4 MiB of computed generated text per document
   (later computed items generate nothing).
@@ -1274,7 +1427,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   and fallback loops end in decimal) and `speak-as` (parsed, ignored). Symbols are strings and
   identifiers; a `url()` symbol makes the descriptor invalid, so do invalid rules (a system
   without the symbols it needs, `extends` with `symbols`, additive weights not strictly
-  descending). Cascade: later rules with the same name win (UA sheet first, then author sheets in
+  descending). The anonymous counter style `symbols([<symbols-type>]? <string>+)` of §4 is
+  accepted by `list-style-type`, `list-style`, `counter()` and `counters()`: its optional system
+  is `cyclic`, `symbolic`, `alphabetic`, `numeric` or `fixed` (default `symbolic`, `fixed`
+  starts at 1, `alphabetic` and `numeric` need two symbols); it has an empty prefix, a single
+  space suffix, range `auto`, `decimal` fallback, `-` negative and no padding. Only strings are
+  accepted: `<image>` symbols are not supported and make the function invalid, like a `url()`
+  symbol in a descriptor. It is held by `ListStyleType::Symbols` (`SymbolsStyle`); computed
+  serialization writes `symbols(` with the system keyword only when it was given and the
+  strings CSSOM-escaped, and uses the same symbol count and length caps. Cascade: later rules with the same name win (UA sheet first, then author sheets in
   order; `@media` is evaluated, `@layer` order is ignored); `decimal`, `disc`, `square`,
   `circle`, `disclosure-open`, `disclosure-closed`, `none` and CSS-wide keywords cannot be
   defined; `extends` cycles, an unknown target and chains deeper than 16 extend `decimal`.
@@ -1301,8 +1462,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `prefix` + representation + `suffix` of the named style (suffix `" "` for the bullets, `"/ "` for
   `ethiopic-numeric`, `、` for the Japanese and CJK branch/stem styles and the §7.1 Japanese and
   Chinese styles, `, ` for the Korean styles). An unknown name is `decimal`. Not supported: the
-  additional styles such as `lower-hexadecimal` (unknown names, so decimal), `symbols()`, image
-  symbols, speech.
+  additional styles such as `lower-hexadecimal` (unknown names, so decimal), image symbols and
+  speech; `symbols()` accepts strings only.
   Deviations: implementing the optional extended range of §7.1.2 means values above 9999 use
   longhand groups rather than the required implementation's `cjk-decimal`; pad counts `char`s
   and not the negative sign (`-03`); `lower-latin` /
@@ -1333,7 +1494,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Layout 3 §A.3). Deviations: `middle` and `mathematical` use the x-middle baseline (the
   mathematical baseline has no metric table), `central` the midpoint of the content area,
   `hanging` the §A.2 0.6em fallback, and `ideographic` the text-under baseline; the legacy
-  SVG aliases `text-before-edge` / `text-after-edge` are invalid; `vertical-align` is not
+  SVG aliases `text-before-edge` / `text-after-edge` are accepted as `text-top` / `text-bottom`
+  and serialize canonically; `vertical-align` is not
   expanded into `alignment-baseline` / `baseline-shift` (its `top` / `bottom` still align
   with the line box, its `sub` / `super` and lengths still shift, it resets `baseline-source` and
   `alignment-baseline`, and its `text-top` / `text-bottom` / `middle` keywords keep the
@@ -1464,7 +1626,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `shape-outside`, `shape-margin` and `shape-image-threshold` (CSS Shapes 1 §3, §4, §6.3):
   **Implemented**. On a float, `shape-outside: none | [<basic-shape> || <shape-box>] | <image>`
   accepts `inset()`, `rect()`, `xywh()` (with round), `circle()`, `ellipse()` (including edge
-  offsets), `shape()`, `polygon()` (nonzero or evenodd, at most 1024 vertices), a reference box
+  offsets), `shape()` and `path()` (SVG path data, computing to `shape()` commands; both flattened
+  within the 1024-point budget across all contours, a larger exclusion empty), `polygon()` (nonzero
+  or evenodd, at most 1024 vertices), a reference box
   (`margin-box`, `border-box`, `padding-box`, `content-box`; `margin-box` when not given), and an
   `<image>`: a `url()` or a linear/radial/conic (repeating) gradient. `shape-margin` is a
   non-negative length-percentage of the containing block's width; `shape-image-threshold` is a
@@ -1791,8 +1955,32 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     - Not supported: the percentage-of-table-border-box nuances above, a row group without rows
       generates no box. Anonymous tables inherit `border-spacing` and `border-collapse` from their parent.
 - Replaced elements: `<img>` is **Implemented** (phase 6, M3.7, `http(s)` images asynchronous);
-  `<iframe>` is **Implemented, partial** (parts 1 to 3i, see below); other replaced elements (`video`,
-  `canvas`, `svg`) are **Planned**.
+  `<canvas>` is **Implemented** (HTML §4.12.5: a replaced box while scripting is enabled and its
+  fallback children otherwise); `<video>` is **Implemented, partial** (HTML §4.8.6: a replaced box
+  with the intrinsic size from its `width` / `height` attributes, 300 x 150 by default, an already
+  decoded `poster` image or transparent paint, children not laid out; no playback, decoding,
+  poster fetch or controls); `<iframe>` is **Implemented, partial** (parts 1 to 3i, see below);
+  `<svg>` is **Implemented** (see the SVG section below).
+  - A `<canvas>` is a replaced box while scripting is enabled: its natural size is the `width` /
+    `height` attribute pair parsed with the HTML rules for parsing non-negative integers (default
+    300 x 150) and it has a natural ratio when both are non-zero. CSS sizing, `min-*` / `max-*`,
+    `aspect-ratio`, percentages and `object-fit` / `object-position` work as for `<img>`; the box
+    paints transparently until a 2D context draws its bitmap, which is scaled into the content box
+    (`lode-dom` `canvas_size`, `lode-layout` `replaced`, `lode-paint` images; the 2D context is in
+    `lode-js`, see "Canvas 2D" in `docs/design/JS_GATE.md`). Its children are not laid out; while
+    scripting is disabled the element is not replaced and its children are the fallback content
+    laid out in its place (HTML §4.12.5). Not supported: a drawing context here (Canvas 2D is
+    script-only) and WebGL/WebGPU.
+  - A `<video>` is always a replaced box (HTML §4.8.6): its natural size is the `width` / `height`
+    attribute pair parsed with the HTML non-negative integer rules (default 300 x 150), with a
+    natural ratio when both are non-zero, and those attributes are also presentational hints
+    (HTML §15.3.1). CSS sizing, `min-*` / `max-*`, `aspect-ratio` and `object-fit` /
+    `object-position` work as for `<img>`. A `poster` image that the page has already decoded is
+    painted in the content box (`object-fit: contain` from the UA sheet); without one the box
+    paints transparently. Its `<source>` / `<track>` children and fallback content are not laid
+    out, and `display: contents` gives it no box (CSS Display 3 §2.5.1). Not supported: media
+    playback, decoding, `<source>` fetching, poster requests (a poster reuses a decoded image of
+    the same URL; see `docs/SECURITY_MODEL.md`) and media controls.
   - An `<img>` generates one replaced box without children or `::before` / `::after`, whatever its
     `display`: atomic inline by default (baseline on the bottom margin edge, laid out by the
     atomic-inline path of the inline formatting context), a block with `display: block` (auto
@@ -2143,26 +2331,34 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `allow-end`. Fitting and alignment discount the measured glyph advances. For mixed
   and right-to-left lines the paragraph level identifies the visual edge. Borders, padding
   or a separate embedding level can prevent a character from hanging.
-- `text-box-trim: none | trim-start | trim-end | trim-both`, `text-box-edge: auto | [text |
-  cap | ex] [text | alphabetic]?` (a single keyword implies `text` for the under edge) and the
-  `text-box` shorthand (CSS Inline Layout 3 §6): **Implemented**. `text-box-trim` is not inherited
-  and `text-box-edge` is inherited; the shorthand sets an omitted trim to `trim-both`, an
-  omitted edge to `auto`, and `normal` to both initial values. An ordinary block container trims
-  the block-start edge of its first formatted line and the block-end edge of its last formatted
-  line to the `text-box-edge` metric of its root inline box: `text` is the font's ascent
-  (descent), `cap` its cap height (`OS/2` `sCapHeight` when usable, else the uppercase `H`
-  outline, else 0.7 em), `ex` its x-height, and `alphabetic` the baseline. Trimming removes
-  the half-leading and the space above or below the metric, moving the text and baselines up
-  (on the start edge) and shrinking the box; out-of-flow static positions follow the trimmed
-  lines. A trim propagates to the first / last in-flow descendant block that holds the line
-  (the start trim skips an empty child); non-zero padding or a border on the way blocks an
-  ancestor's trim, while the block's own padding does not. Vertical columns trim
-  the logical block dimension before physical placement. Deviations: inline boxes, multi-column
-  columns, fragmentation, `ideographic`/`ideographic-ink` edges and
-  `line-fit-edge` are not supported (`auto` is `text`); trimming does not apply to or propagate
-  through flex, grid or table formatting contexts, flex items or table cells; a propagated
-  end trim goes to the last in-flow child that may contain a line (a nested empty block is
-  not skipped); a trim on a box that is not an ordinary block container does nothing.
+- `text-box-trim: none | trim-start | trim-end | trim-both`, `text-box-edge: auto | <text-edge>`,
+  `line-fit-edge: leading | <text-edge>` and the `text-box` shorthand (CSS Inline Layout 3
+  §§5.2, 6.3): **Implemented**. `<text-edge>` accepts an over keyword (`text`, `cap`, `ex`,
+  `ideographic`, `ideographic-ink`), an under keyword (`text`, `alphabetic`, `ideographic`,
+  `ideographic-ink`) or one keyword (a single `text`, `ideographic` or `ideographic-ink` sets
+  both edges; `cap`/`ex` imply `text` under; a lone `alphabetic` is invalid), and serializes
+  to the canonical single keyword when one suffices. `text-box-trim` is not inherited;
+  `text-box-edge` and `line-fit-edge` are inherited. The shorthand sets an omitted trim to
+  `trim-both`, an omitted edge to `auto`, and `normal` to both initial values. An ordinary block
+  container trims the block-start edge of its first formatted line and the block-end edge of
+  its last formatted line to the `text-box-edge` metric of its root inline box: `text` is the
+  font's ascent (descent), `cap` its cap height (`OS/2` `sCapHeight` when usable, else the
+  uppercase `H` outline, else 0.7 em), `ex` its x-height, `alphabetic` the baseline,
+  `ideographic` the ideographic em-box edges (OpenType BASE `idtp`/`ideo`, one derived 1 em
+  from the other, else the ascent/descent), and `ideographic-ink` the face ink edges (BASE
+  `icft`/`icfb`, else the U+6C38 永 outline, else the em box); metrics outside 0..=2 em are
+  ignored. `text-box-edge: auto` uses `line-fit-edge`, interpreting `leading` as `text`. Trimming
+  removes the half-leading and the space above or below the metric, moving the text and
+  baselines up (on the start edge) and shrinking the box; out-of-flow static positions follow
+  the trimmed lines. A trim propagates to the first / last in-flow descendant block that holds
+  the line (the start trim skips an empty child); non-zero padding or a border on the way blocks
+  an ancestor's trim, while the block's own padding does not. Vertical columns trim
+  the logical block dimension before physical placement. Deviations: `line-fit-edge` does not
+  yet change inline box layout bounds or line box sizing; inline boxes, multi-column columns,
+  fragmentation are not supported; trimming does not apply to or propagate through flex, grid
+  or table formatting contexts, flex items or table cells; a propagated end trim goes to the
+  last in-flow child that may contain a line (a nested empty block is not skipped); a trim on
+  a box that is not an ordinary block container does nothing.
 - `text-decoration-skip-ink` (`auto`, `none`, `all`): **Implemented**, inherited, and the
   decoration uses the value of the element that declared it. A line is cut into segments
   between the ink of the glyphs it crosses (`auto`: underlines and overlines; `all`:
@@ -2283,22 +2479,28 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   frame, is left unfiltered.
 - `clip-path` (CSS Masking 1 §5, CSS Shapes 1 §3): **Implemented** for basic shapes (not inherited).
   `none | [<basic-shape> || <geometry-box>]` with `inset(<lp>{1,4} [round <border-radius>]?)`,
-  `circle([<radius>]? [at <position>]?)`, `ellipse([<radius>{2}]? [at <position>]?)` and
-  `polygon([nonzero|evenodd,]? <lp> <lp>#)`; a radius is a length-percentage, `closest-side` or
+  `circle([<radius>]? [at <position>]?)`, `ellipse([<radius>{2}]? [at <position>]?)`,
+  `polygon([nonzero|evenodd,]? <lp> <lp>#)`, `rect(<lp>{1,4} [round <border-radius>]?)` and
+  `xywh(<lp>{2} <length-percentage [0,∞]>{2} [round <border-radius>]?)` (the rectangles lower to
+  insets; `rect()` accepts `auto` as the box edge); a radius is a length-percentage, `closest-side` or
   `farthest-side`; `shape([nonzero|evenodd,]? from <position>, <command>#)` with `move`, `line`,
   `hline`, `vline` (`by` or `to`; axis keywords for `to`), `curve` (`by` or `to` with one or two
   control points separated by `/`, each optionally `from start|origin|end`), `smooth` (optional one
   control point), `arc` (`by` or `to`, `of <rx> [<ry>]`, `cw`/`ccw`, `large`/`small`, `rotate
-  <angle>`) and `close`; a `shape()` is capped at 1024 commands and flattened to at most 65 536
-  points, with coordinates clamped to 1e7 px. `clip-path` transitions interpolate two `shape()`
+  <angle>`) and `close`; `path([nonzero|evenodd,]? <string>)` takes SVG path data with absolute and
+  relative `M`/`L`/`H`/`V`/`C`/`S`/`Q`/`T`/`A`/`Z` commands, implicit repeats and exponents
+  (SVG 2 §9.3); `S`/`T` reflect only a cubic/quadratic predecessor and otherwise use the current
+  point as the control. `path()` becomes the equivalent `shape()` commands in px with the same
+  fill rule, so it computes and serializes as `shape()`. A `shape()` or `path()` is capped at 1024
+  commands and flattened to at most 65 536 points, with coordinates clamped to 1e7 px. `clip-path` transitions interpolate two `shape()`
   values at the same reference box when the fill rule, command kinds, directions, control counts and
   reference kinds, and arc `cw`/`large` flags match; otherwise the change is discrete. `shape-outside`
   shares this flattener. A move starts a separate contour. The 1024-point polygon limit applies
   across all contours of a float exclusion. Larger exclusions are empty. The geometry box (`border-box` by default,
   `padding-box`, `content-box`, `margin-box`)
-  may come before or after the shape and alone clips to that box. `url()`, `path()`, `rect()`, `xywh()` and
-  the SVG boxes `fill-box`, `stroke-box`, `view-box` make the declaration invalid; so does a polygon with
-  more than 1024 points. Percentages resolve against the reference box (the circle radius against
+  may come before or after the shape and alone clips to that box. `url()` is invalid on a CSS box,
+  and a polygon with more than 1024 points is invalid. The SVG boxes `fill-box`, `stroke-box` and
+  `view-box` stand for `content-box`, `border-box` and `border-box`. Percentages resolve against the reference box (the circle radius against
   `sqrt(w^2 + h^2) / sqrt(2)`). A clipped box is a stacking context (not a containing block) and paints
   into one offscreen group, inside its transform group and outside its filter group, cut by an
   anti-aliased mask of the shape; descendants are clipped with it. Hit testing treats the shape as a clip.
@@ -2309,22 +2511,32 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `shape()` starting points and absolute end points also take edge offsets (three or four
   components). Relative `by` commands still require coordinate pairs. As before,
   non-atomic inline elements ignore `clip-path`; coordinates and radii are capped at 1e7 px.
-- Image masks (CSS Masking 1 §6): **Implemented** with gradient sources. `mask-image: none | <gradient>#`,
-  `mask-mode: alpha | luminance | match-source` (`match-source` is alpha for gradients; luminance uses the
-  `feColorMatrix` luminance-to-alpha coefficients times the alpha, in sRGB), `mask-repeat`, `mask-position`,
-  `mask-size`, `mask-origin` (`border-box`, `padding-box`, `content-box`), `mask-clip` (the same boxes and
-  `no-clip`), `mask-composite: add | subtract | intersect | exclude` and the `mask` shorthand, with up to 16
-  layers parsed and placed like background layers (positions, sizes, `repeat`/`space`/`round`). The layers
-  compose bottom-up; the last layer's operator is ignored; a `none` layer is transparent black and an
-  all-`none` list is no mask. A masked box is a stacking context (not a containing block) painted into one
-  offscreen group inside its transform group and outside its clip-path and filter groups; descendants are
-  masked with it. The mask does not affect hit testing (§6.1). Not inherited. **Not supported:** `url()`
-  sources (images and SVG `<mask>` references: the declaration is invalid; Lodestone loads no images),
-  `fill-box`, `stroke-box`, `view-box` and `margin-box`, `mask-type`, and the other `-webkit-mask-*`
-  aliases (`-webkit-mask-box-image` is supported with `mask-border` below). **Limits:** a group over 2^24 pixels, or past 2^28 mask pixel passes per
-  frame, paints nothing; at most 4096 tiles of a layer's image paint (then only the first tile); the
-  layer limits of the other groups apply (32 nested surfaces, 2^27 live pixels). Non-atomic inline
-  elements ignore masks like `clip-path`.
+- Image masks (CSS Masking 1 §6): **Implemented** for `none`, gradients, `url()` images and
+  `image-set()`. `mask-image: none | <image>#`,
+  `mask-mode: alpha | luminance | match-source` (`match-source` is alpha for gradients and images;
+  luminance uses the `feColorMatrix` luminance-to-alpha coefficients times the alpha, in sRGB),
+  `mask-repeat`, `mask-position`, `mask-size`, `mask-origin`, `mask-clip` (the three CSS boxes and
+  `no-clip`; `fill-box` stands for `content-box` and `stroke-box`/`view-box` for `border-box`),
+  `mask-composite: add | subtract | intersect | exclude` and the `mask` shorthand,
+  with up to 16 layers parsed and placed like background layers (positions, sizes,
+  `repeat`/`space`/`round`). A `url()` is resolved against the sheet's base URL when it has one,
+  is an image reference (there is no SVG `<mask>` support: `url(#id)` fails to load), and loads
+  through the same resource map, URL policy, CSP, decode limits and restyle-on-arrival path as
+  `background-image` (one decode per URL; a broken, missing or unloaded image is a transparent
+  black layer, so the box is not painted); `image-set()` shares the background candidate limits
+  and density selection. The layers compose bottom-up; the last layer's operator is ignored; a
+  `none` layer is transparent black and an all-`none` list is no mask. A masked box is a stacking
+  context (not a containing block) painted into one offscreen group inside its transform group and
+  outside its clip-path and filter groups; descendants are masked with it. The mask does not
+  affect hit testing (§6.1). Not inherited. **Not supported:** SVG `<mask>` references,
+  `image()`/`cross-fade()` and other image functions, `margin-box`, `mask-type`, and the other
+  `-webkit-mask-*` aliases (`-webkit-mask-box-image` is supported with `mask-border` below).
+  **Limits:** a group over 2^24 pixels, or past 2^28 mask pixel passes per frame (layers with a
+  gradient, `url()` image or `mask-border` source each count a pass), paints nothing; at most
+  4096 tiles of a layer's image paint (then only the first tile; `repeat`/`round` are one
+  repeating shader when the tile aligns and `space` paints tiles one by one); image geometry is
+  capped at `MAX_TILE_SIZE` (10^7 px); the layer limits of the other groups apply (32 nested
+  surfaces, 2^27 live pixels). Non-atomic inline elements ignore masks like `clip-path`.
 - `mask-border-*` and `mask-border` (CSS Masking 1 §8, plus the `-webkit-mask-box-image` alias):
   **Implemented** (partial; not inherited). `mask-border-source`, `-slice` (with `fill`), `-width`,
   `-outset`, `-repeat`, `-mode` (`alpha` initial or `luminance`), the `mask-border` shorthand and
@@ -2412,22 +2624,24 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   height resolves against the height before these keywords clamp it (there is no second layout).
   `flex-basis` and `flex` accept the intrinsic keywords and `fit-content(L)`. Rows use
   the measured inline widths and columns use the measured block content size.
-- `stretch` and `stretch(<length-percentage>)` on `height`, `min-height` and `max-height` (and
-  through the logical `block-size` forms; CSS Box Sizing 3 §3.2, Box Sizing 4 §4.2):
-  **Implemented for block boxes in normal flow.** The stretch-fit size is the argument (or the
-  containing block's height) minus the margins, border and padding, floored at zero (the inner
-  size is never negative); `box-sizing` does not change it, a percentage is of the containing
-  block's height, and a margin that would be adjoining to the parent's if its sizing properties
-  were initial is treated as zero (a box in a block formatting context subtracts all of them).
-  On `min-height` the size is a floor and on `max-height` a cap; an indefinite containing block
-  height leaves the property `auto`. It applies to the block axis of a box in normal flow, the
-  root, a float and a block-level table (as that table's minimum height). Flex items, grid items,
-  table cells, out-of-flow boxes and `inline-block` boxes treat it as `auto` / `0` / `none` (their
-  own layout algorithm decides the size). **Not
-  supported:** `width`, `min-width`, `max-width` and `inline-size` (`stretch` and `stretch()`
-  are invalid there; for a block in normal flow `auto` is already the stretch-fit inline size).
-  `stretch()` in a vertical writing mode is not supported (a vertical box with a size keyword is
-  laid out horizontally).
+- `stretch` and `stretch(<length-percentage>)` on `width`, `min-width`, `max-width`, `height`,
+  `min-height`, `max-height` and their logical `inline-size` / `block-size` forms (CSS Box Sizing 3
+  §3.2, Box Sizing 4 §4.2): **Implemented on both axes.** The stretch-fit size is the argument
+  (or the containing block's size in the axis) minus the margins, border and padding, floored at
+  zero (the inner size is never negative); `box-sizing` does not change it, a percentage is of the
+  containing block's size in the axis, and a block-axis margin that would be adjoining to the
+  parent's if its sizing properties were initial is treated as zero (a box in a block formatting
+  context subtracts all of them). On `min-*` the size is a floor and on `max-*` a cap; an
+  indefinite containing block size leaves `stretch` and percentage `stretch()` `auto` (a length
+  argument still resolves; an intrinsic contribution treats `stretch` the same way). On the block
+  axis it applies to a box in normal flow, the root, a float and a block-level table (as that
+  table's minimum height); flex items, grid items, table cells, out-of-flow boxes and
+  `inline-block` boxes treat it as `auto` / `0` / `none` (their own algorithm decides the size).
+  On the inline axis it applies to width and the width limits through the ordinary box sizing of
+  block boxes, floats, `inline-block` and other atomic inlines, flex and grid items, out-of-flow
+  boxes, replaced elements and block-level tables (table cells size through the table algorithm).
+  **Not supported:** a vertical writing mode with a size keyword (the vertical box is laid out
+  horizontally).
 - `visibility: visible | hidden | collapse`: **Implemented**. Inherited;
   `collapse` computes to `collapse`, paints like `hidden`, and on flex items (CSS Flexbox 1 §4.4)
   removes the item from the main axis and from rendering (including descendants with
@@ -2472,7 +2686,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the shader). Several comma-separated layers stack, the first on top, over `background-color`. The
   image is sized to the padding box and repeats (the initial `background-origin: padding-box`,
   `background-repeat: repeat`) into the border box (initial `background-clip: border-box`), with
-  `border-radius` clipping. Caps: 256 stops per gradient, 16 layers, 64 repeated tiles per box (conic: also at most the surface's pixels per layer).
+  `border-radius` clipping. Caps: 256 stops per gradient, 16 layers, 64 repeated tiles per box (conic: also at most the surface's pixels per layer). The same gradient images are `<image>` items of generated `content` (CSS Generated Content 3 §2): there a gradient is an inline replaced box of the default 300 x 150 CSS px object size or the element's given size, painted once filling its content box and clipped by `border-radius`, under the 64-content-item cap; `::marker` content gradients are not painted.
   `radial-gradient()` (CSS Images 3 §3.2): `circle | ellipse` with `closest-side | farthest-side |
   closest-corner | farthest-corner` (the corner ellipses keep the side ellipse's aspect ratio) or
   explicit non-negative sizes (one length for a circle, two lengths or percentages of the box for an
@@ -2521,16 +2735,22 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   than 64 tiles paints only the first tile. Painted for block-level boxes and `inline-block`s,
   not for inline elements' own fragments; `currentcolor` in stops is resolved against the element's
   own colour (also through `inherit`, using the parent's resolved colour).
-- `border-image` (CSS Backgrounds 3 §6): **Partial**. `border-image-source` (`none | <gradient>`: linear, radial,
-  conic and the `repeating-` forms; `url()` and other images are invalid, as Lodestone loads no images),
+- `border-image` (CSS Backgrounds 3 §6): **Partial**. `border-image-source` (`none | <gradient> |
+  <url()> | <image-set()>`: gradients are linear, radial,
+  conic and the `repeating-` forms; a `url()` loads through the same resource map, policy, CSP,
+  decode limits and restyle-on-arrival path as `background-image`, resolved against the sheet's
+  base URL when it has one, and `image-set()` shares the background candidate limits and density
+  selection),
   `-slice` (1 to 4 numbers or percentages, `fill`), `-width` (lengths, percentages, numbers as multiples of
-  the border width, `auto` = the border width because a gradient has no intrinsic size; 1 to 4 values),
+  the border width, `auto` = the border width for a gradient and the slice size for a `url()` image; 1 to 4 values),
   `-outset` (lengths and numbers, 1 to 4), `-repeat` (`stretch | repeat | round | space`, 1 or 2 values) and
   the `border-image` shorthand (any order, `/` forms); not inherited; the `border` shorthand resets it.
   A gradient is sized to the border image area (the border box grown by the outset) and cut into nine slices;
-  corners stretch, the edges and the `fill` middle follow the repeat modes (`repeat` centres a tile, `round`
+  a `url()` image's natural pixels are the slice units (numbers are image px, percentages of the natural
+  size); corners stretch, the edges and the `fill` middle follow the repeat modes (`repeat` centres a tile, `round`
   rescales to a whole number, `space` shares the leftover space around whole tiles), widths that do not fit
-  are scaled down together (§6.4). It replaces the border styles' painting (border widths still lay out), is
+  are scaled down together (§6.4). A missing or failed `url()` image paints nothing, so the border style
+  shows. It replaces the border styles' painting (border widths still lay out), is
   not clipped by `border-radius` (box-shadow and background still use it) and follows `opacity`. Limits: at
   most 64 tiles per region (more: stretched), `calc()` not accepted for the plain numbers of the slice, width
   and outset, no `image()` or `cross-fade()`, not painted on `::first-line`, collapsed table borders ignore
@@ -2810,7 +3030,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `<link rel=icon | shortcut icon | apple-touch-icon>` pick (`sizes` 32x32 or `any`, then the nearest larger square, then the largest smaller one, then the first;
   policy-checked as an image) at a commit when it differs from the last reported one (`None` after an icon page, no event
   for an icon-less first page; the embedder may then try `/favicon.ico`) and again when a mutation changes it; nothing is fetched or decoded. Not done:
-  other `http-equiv` values, `<meta name=theme-color>`, a `RefreshScheduled` event.
+  other `http-equiv` values, a `RefreshScheduled` event.
+- `<meta name=theme-color>`: **Implemented**. The first `<meta name=theme-color>` outside
+  `<template>` contents in tree order of the page document whose `content` is a valid CSS colour
+  (the bounded declaration colour grammar, at most 1024 bytes; `currentcolor` resolves to black)
+  and whose optional `media` query matches the viewport and environment is the theme colour.
+  `Color` is re-exported and `ViewEvent::ThemeColorChanged { nav, color }` reports `Some(color)`
+  when the pick changes at a commit (after `FaviconChanged`), on a mutation of nodes or `name`,
+  `content` or `media`, and when a resize, zoom or safe-area change flips a media query (`None`
+  clears a previous colour; an uncoloured page emits no event when the previous page had none);
+  `View::theme_color()` returns the current colour. Frame documents are not read; nothing is
+  fetched. Tests in `lodestone/tests/theme_color.rs`.
 - Fragment navigation (M3.5): **Implemented**. A URL that only changes the fragment (link click,
   `load_url`, back/forward between such entries) pushes an entry, scrolls to the element with
   that `id`, else the first `<a name>` (percent-decoded; empty, `top` and a missing target go to
@@ -2819,9 +3049,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   inline anchor, `display: none`) scrolls to the next box in tree order; scroll containers other
   than the viewport are scrolled too: the target's scroll containers align it to their top edge and the page
   follows (horizontal alignment is not done).
-- `EmbedderDelegate`: `navigation_request`. **Implemented**. Subresource decisions go through the
-  embedder's `ResourcePolicy` (`ResourceRequest`, `ResourceDecision`). **Implemented**. Permission
-  decisions are **Planned**.
+- `EmbedderDelegate`: `navigation_request` and `permission_request`. **Implemented**. Subresource
+  decisions go through the embedder's `ResourcePolicy` (`ResourceRequest`, `ResourceDecision`).
+  **Implemented**. Permission requests from a non-opaque origin are answered first by the
+  delegate's `permission_request` (`Allow` / `Deny`, denied by default; `AllowAll` stays
+  navigation-only so headless permissions are denied), then by the handler installed with
+  `View::set_permission_handler` when allowed (or granted without one), with the `WebPermission`
+  event stream kept; a denied `beforeunload` permission lets the document leave. The view records
+  the delegate's decisions in a bounded list (256 records, about 1 MiB of request data) returned
+  by `View::permission_decisions()`.
 - `lode-shell` PNG output: **Implemented**
 - Window mode in the shell (winit and softbuffer): **Implemented**; keys go to the engine (Tab, Enter, Space, arrows, Page, Home, End) next to the
   shell shortcuts (Esc and Ctrl+Q quit, Ctrl+R / F5 reload, Alt+arrows history); wheel handling (`WheelAt` with the pointer position and both deltas; see "Scroll containers")
@@ -2957,7 +3193,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   [design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)) and a change that
   only alters a block's `background-color` skips layout. Simple explicit `@scope` boundaries invalidate the affected subtree.
   Nested roots and limits count up to eight checks per selector toward a 32-check
-  budget per tree entry. Complex, implicit-owner and over-budget scopes, unsupported
+  budget per tree entry. Complex, implicit-owner and over-budget scopes (including scoped
+  selectors whose sibling combinator after `:scope` leaves the root's subtree), unsupported
   sheet or container changes, `::first-line` rules, unanchored
   `:has()` and viewport changes restyle everything. Parent-relative layout coordinates are **Implemented**
   (step 5: the layout tree stores every position relative to the content-box origin of the box that
@@ -3097,24 +3334,31 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (partial). A list box is N rows high (`size` when positive, else 4 with `multiple`, capped at
   `MAX_SELECT_ROWS` 1000), with presentational hints `line-height: 1.2`,
   `height: calc(N * 1.2em + 2px)` (the 1px border on each side, with the UA `border-box`) and
-  `padding: 0 4px` (no arrow room, and no arrow). Each shown option is a block box of its own
-  (`lode_dom::forms::list_box_rows`: options in tree order, including those of `optgroup`s,
-  each label capped at `MAX_CONTROL_CHARS`, at most `MAX_SCAN_NODES` options and
-  `MAX_LIST_BOX_CHARS` 64 KiB of labels per list box), styled by the option's computed style
-  (author background, colour, font, padding, borders and margins; `optgroup`s wrap their
-  options in a box of their own), white space preserved and clipped to the rows; a selected
-  option's row is painted with the selection highlight (`LIST_BOX_HIGHLIGHT`, `#3390FF` at
-  alpha 0.4) behind the row. A disabled option (also through its `optgroup`) is greyed by the
-  UA sheet (`option:disabled`, which author rules override), and a hovered row gets a hover
-  highlight (`LIST_BOX_HOVER`) without changing the selection; author `:hover` rules on the
-  option apply. Options and `optgroup`s inside a list box get a lowest-priority
+  `padding: 0 4px` (no arrow room, and no arrow). Each shown `optgroup` with a non-empty
+  `label` has a non-selectable label row above its options: an anonymous block box inheriting
+  the group's computed text properties (colour, font, line height, white space, decoration) in
+  a group box that keeps the group's background, padding, borders and margins. Each shown
+  option and group label is a block row box
+  (`lode_dom::forms::list_box_rows`: rows in tree order, including `optgroup` labels and the
+  options of `optgroup`s, each capped at `MAX_LABEL_CHARS`, at most `MAX_SCAN_NODES` nodes and
+  `MAX_LIST_BOX_CHARS` 64 KiB of option and group labels per list box), options styled by
+  their computed style (author background, colour, font, padding, borders and margins;
+  `optgroup`s wrap their label and options in a box of their own), white space preserved and
+  clipped to the rows. The label rows are in the group box and in the list box's scroll
+  extent. A selected option's row is painted with the selection highlight
+  (`LIST_BOX_HIGHLIGHT`, `#3390FF` at alpha 0.4) behind the row. A disabled option (also
+  through its `optgroup`) and a disabled group's label are greyed by the UA sheet
+  (`option:disabled` and `optgroup:disabled`, which author rules override), and a hovered row
+  gets a hover highlight (`LIST_BOX_HOVER`) without changing the selection; author `:hover`
+  rules on the option apply. Options and `optgroup`s inside a list box get a lowest-priority
   `display: block` hint (so options show, and an author `display: none` on either hides the
-  option or the group's options). A list box has no implicit first selection (only `multiple`
-  keeps several selected options); a click on a row selects it (a plain click replaces the
-  selection, Ctrl/Cmd + click toggles a row in a `multiple` list box, Shift + click selects
-  the range from the anchor), and ArrowUp/ArrowDown move the selection (skipping disabled
-  options; Shift extends a `multiple` selection from the anchor). Not done: the
-  drop-down pop-up, `<optgroup>` labels, `<label>`, `<fieldset>` / `<legend>`
+  option or the group's label and options). A list box has no implicit first selection (only
+  `multiple` keeps several selected options); a click on a row selects it (a plain click
+  replaces the selection, Ctrl/Cmd + click toggles a row in a `multiple` list box, Shift +
+  click selects the range from the anchor), a click on a group label row changes no selection,
+  and ArrowUp/ArrowDown move the selection (skipping disabled options and group label rows;
+  Shift extends a `multiple` selection from the anchor). Not done: the
+  drop-down pop-up, `<label>`, `<fieldset>` / `<legend>`
   borders beyond the generic block UA style, `<datalist>`, the `form` attribute,
   `:valid` / `:invalid` / `:in-range`, `:user-valid`. `field-sizing: fixed | content` (CSS UI 4, not
   inherited) is parsed, computed and serialized: with `content` on `input`, `textarea` or
@@ -3171,8 +3415,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the previous / next enabled option. The edit keys do not scroll. A 1 px caret in the text
   colour is appended to the display list. API: `View::form_value`, `set_form_value`,
   `is_checked`, `set_checked`, `ViewEvent::FormControlChanged`. Not done: IME, spellcheck, `input` /
-  `change` events, visual-line caret movement in a wrapped
-  textarea, caret blink, a pop-up for select, multiple selection (caret placement, selection and
+  `change` events, caret blink, a pop-up for select, multiple selection (caret placement, selection and
   scrolling of fields: part 4, below).
 - Form controls, phase C part 4 (caret from the pointer, selection in fields and field scrolling,
   `crates/lodestone/src/forms.rs`, `FormState` anchor in `lode_dom::forms`): **Done** (partial). A primary
@@ -3194,9 +3437,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   and frame documents; each edit is one step (no grouping of typed runs), at most
   `MAX_UNDO_STEPS` (64) steps are kept for each of at most `MAX_UNDO_CONTROLS` (32) controls per
   document (a new control drops the others) within `MAX_UNDO_BYTES` (16 MiB), a new edit clears the redo steps, and a script or
-  embedder value write or a form reset clears the history. Not done: IME, spellcheck, drag and drop of text, bidi-aware caret movement and selection
-  in fields (logical order), wrapped-line caret movement, auto-scroll while dragging outside
-  the box (each pointer move reveals the caret instead), caret blink.
+  embedder value write or a form reset clears the history. ArrowUp / ArrowDown in a textarea
+  move along its laid-out visual lines (soft wraps, empty lines and preserved newlines), keeping
+  the preferred column across consecutive moves (and with Shift), in page and frame documents;
+  the layout is brought current first, so a move after an edit or from a script sees the new
+  lines. A primary drag works in page and frame documents, and a pointer outside the field's
+  content box clamps the caret to the nearest visible grapheme boundary and auto-scrolls the
+  field's scroll container toward the pointer by at most 16 CSS px per frame with no catch-up
+  (stopping on release, pointer leave, hiding, focus loss or the scroll end). Not done: IME,
+  spellcheck, drag and drop of text, bidi-aware caret movement and selection
+  in fields (logical order), caret blink.
 - Form controls, phase C part 3 (submission, reset and `<label>`, `crates/lodestone/src/submit.rs`,
   `lode_dom::forms::entry_list`, `lode_net::form`): **Done** (partial). A submit button (click, Enter
   or Space when focused; `<button>` without `type`, `type=submit`, `<input type=submit>`) or Enter in
@@ -3205,7 +3455,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   form owner by the `form` attribute or the nearest ancestor `<form>`, current state, checked
   checkboxes and radios with default value `on`, every selected option of a list box (one without
   `multiple`, none for a single-selection list box without a selection), only the submitter among the
-  buttons, disabled controls and those in a disabled fieldset skipped, CRLF newlines, `_charset_`).
+  buttons, disabled controls and those in a disabled fieldset skipped, CRLF newlines, `_charset_`;
+  a named text field or textarea with a non-empty `dirname` adds a following entry named by
+  `dirname` with `ltr` or `rtl` from the control's computed `direction`).
   `formaction` / `formmethod` / `formenctype` override the form. `GET` replaces the query of the
   action (default: the document URL) and keeps its fragment; `POST` sends
   `application/x-www-form-urlencoded` (or `text/plain`, or `multipart/form-data` with file parts
@@ -3220,7 +3472,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   re-request the final URL with GET and never re-submit. `<input type=reset>` / `<button type=reset>`
   clear the user state of the form's controls. A click on a `<label>` (`for` or the first labelable
   descendant) toggles a checkbox or radio, focuses a field or clicks a button. Not done:
-  `type=image`, target browsing contexts, `dirname`, a "confirm resubmission" prompt, the parser's
+  `type=image`, target browsing contexts, a "confirm resubmission" prompt, the parser's
   form-element pointer (nearest ancestor `<form>` is the owner), radio groups across the `form`
   attribute.
 - JavaScript (`lode-js`, Boa evaluation, DOM bindings): **Partial** (phase 7, D16). The D11 evaluation gate
@@ -3328,6 +3580,14 @@ Next, in order (the milestone each item serves in brackets):
 5. The remaining phase 6 gaps: clipboard and download handling in the shell.
 6. Ferrite integration (phase 8, D14) as an opt-in engine, once approved (M6).
 
+### Web platform part 29
+
+- Block containers apply `justify-items` to normal-flow block children whose `justify-self` is
+  `auto`, and `justify-self`'s `left`, `right`, `self-start` and `self-end` resolve against the
+  containing block's and the item's directions (CSS Box Alignment 3 §6.1). A non-`stretch`
+  effective alignment makes an `auto` width shrink to fit; auto margins take precedence and
+  overflow follows `safe` / `unsafe`; floats and out-of-flow boxes stay unaligned.
+
 ### Web platform part 28
 
 - Scripts have the SVG DOM: `node.transform.baseVal.consolidate()`, `svg.createSVGPoint()` with
@@ -3353,8 +3613,13 @@ Next, in order (the milestone each item serves in brackets):
   A legend stays below a border thicker than its font size, where browsers center it on the border.
 - `<input type=image>` shows its image, or its `alt` text, and submits its form with `name.x` and
   `name.y`, which are 0. It was a text field before.
-- `<input type=file>` has a button and a text after it; `::file-selector-button` is not supported.
-  Date and time fields are still text fields for the value as it is submitted.
+- `<input type=file>` has a button styled by `::file-selector-button` (CSS Pseudo-Elements 4 §3.5)
+  and a text after it: author rules cascade font, colour, background, border, padding,
+  border-radius and the other supported properties from the input's `::file-selector-button`
+  style, `:hover` / `:active` / `:focus` / `:focus-visible` / `:focus-within` after it match the
+  input's state, `display: none` hides the button, the UA sheet keeps the default look and
+  disabled colours, and `getComputedStyle` reads it. Other `display` values keep it an atomic
+  inline box. Date and time fields are still text fields for the value as it is submitted.
 - An inline element without a box of its own shows `url()` images, `border-radius`, `box-shadow`,
   `background-clip: text`, `mask-image`, `clip-path` and `border-image` (`InlineLook`): cut over
   several lines it is one box in parts, or a whole one on each with `box-decoration-break: clone`.
@@ -3379,7 +3644,7 @@ Next, in order (the milestone each item serves in brackets):
   cut at the end side of the direction.
 - `justify-self` on a block in normal flow makes it as wide as its content and places it in the room
   its margins leave (CSS Box Alignment 3 §6.1), as in Chromium. `justify-items` on its container
-  does nothing yet, nor do `left`, `right`, `self-start` and `self-end`.
+  and the direction-aware `left`, `right`, `self-start` and `self-end` sides followed in part 29.
 - `safe` and `unsafe` in every alignment property and shorthand, in flex, grid and block
   containers. `safe end` and `safe center` start at the start when the content does not fit.
 - Bullets have the size and place of Chromium's: a disc or square of about a third of the ascent,

@@ -68,6 +68,9 @@ fn predefined_styles_in_markers() {
     assert_eq!(markers("", "decimal-leading-zero", 2), ["[01. ]", "[02. ]"]);
     assert_eq!(markers("", "thai", 1), ["[๑. ]"]);
     assert_eq!(markers("", "disclosure-closed", 1), ["[\u{25B8} ]"]);
+    let rtl = "ol{direction:rtl}";
+    assert_eq!(markers(rtl, "disclosure-closed", 1), ["[\u{25C2} ]"]);
+    assert_eq!(markers(rtl, "disclosure-open", 1), ["[\u{25BE} ]"]);
     // Complex East Asian styles (CSS Counter Styles 3 §7.1) in markers.
     assert_eq!(
         markers("", "japanese-informal", 2),

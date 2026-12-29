@@ -88,7 +88,8 @@
     });
     const handler=traps(api), ruleHandler=traps(ruleApi);
     for(const trap of ownKeys(handler))hosted[trap]=handler[trap];
-    define(Element.prototype,"style",{__proto__:null,enumerable:true,configurable:true,get:getStyle,set:setStyle});
+    for(const of of [HTMLElement,SVGElement,MathMLElement])
+        define(of.prototype,"style",{__proto__:null,enumerable:true,configurable:true,get:getStyle,set:setStyle});
     return {__proto__:null,members:api,rule(parent,operation){
         const target=create(proto),style=new ProxyCtor(target,ruleHandler);
         const binding={__proto__:null,parent,operation};

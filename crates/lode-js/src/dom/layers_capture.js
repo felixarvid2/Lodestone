@@ -7,7 +7,7 @@
     const H=HTMLElement.prototype,D=HTMLDialogElement.prototype,F=HTMLFormElement.prototype;
     const button=HTMLButtonElement.prototype,input=HTMLInputElement.prototype;
     const node=Node.prototype,element=Element.prototype;
-    return Object.freeze({__proto__:null,H,D,F,button,input,MouseEvent,construct:Reflect.construct,
+    return Object.freeze({__proto__:null,H,D,F,button,input,PointerEvent,construct:Reflect.construct,
         rect:bind(element.getBoundingClientRect),find:bind(element.querySelector),
         remove:bind(element.removeAttribute),closest:bind(element.closest),
         root:bind(node.getRootNode),parent:field(node,"parentElement"),
@@ -17,6 +17,7 @@
         checked:field(input,"checked"),setChecked:bind(Object.getOwnPropertyDescriptor(input,"checked").set),
         inputForm:field(input,"form"),buttonForm:field(button,"form"),
         buttonType:field(button,"type"),inputType:field(input,"type"),
+        mixed:field(input,"indeterminate"),setMixed:bind(Object.getOwnPropertyDescriptor(input,"indeterminate").set),
         submit:bind(F.submit),request:bind(F.requestSubmit),reset:bind(F.reset),
         exit:document.exitFullscreen.bind(document)
     });

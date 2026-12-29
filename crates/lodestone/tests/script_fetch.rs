@@ -1178,6 +1178,58 @@ fn xhr_cannot_follow_a_redirect_blocked_by_connect_src() {
 }
 
 #[test]
+fn blob_metadata_uses_the_mime_parser_without_altering_headers_or_transport() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond(
+            "https://a.test/mime",
+            200,
+            &[("Content-Type", "text/plain; charset=windows-1252")],
+            &[0xe5],
+        );
+        let logs = run(
+            &mut v,
+            r#"
+            const load=(mime,type="blob")=>new Promise(resolve=>{
+              const x=new XMLHttpRequest();
+              x.open("GET","/mime");
+              x.responseType=type;
+              x.overrideMimeType(mime);
+              x.onload=()=>resolve(x);
+              x.send();
+            });
+            (async()=>{
+              const lines=[];
+              const x=await load('Text/Plain; X="a;b";CHARSET=GBK; charset=lost');
+              lines.push(x.response.type,structuredClone(x.response).type,
+                x.getResponseHeader("Content-Type"),x.response.size);
+              lines.push((await load("text/bad name")).response.type);
+              lines.push((await load("text/plain;v="+"x".repeat(65536))).response.type);
+              lines.push((await load('text/plain;x=";charset=utf-8"', "text")).response);
+              const value='Multipart/Form-Data; Boundary=AuTo';
+              const req=new Request("/mime",{headers:{"Content-Type":value}});
+              lines.push((await req.blob()).type,req.headers.get("content-type"));
+              const r=new Response("ok",{headers:{"Content-Type":'text/html; charset=GBK, text/html; x="a,b"'}});
+              lines.push((await r.blob()).type,(await new Response(null,{headers:{"content-type":"invalid"}}).blob()).type==="");
+              lines.push(new Blob([],{type:"TEXT/PLAIN; X=Ab"}).type);
+              console.log(lines.join("|"));
+            })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(
+            logs,
+            [
+                "text/plain;x=\"a;b\";charset=GBK|text/plain;x=\"a;b\";charset=GBK|\
+              text/plain; charset=windows-1252|1|application/octet-stream|application/octet-stream|\
+              å|multipart/form-data;boundary=AuTo|Multipart/Form-Data; Boundary=AuTo|\
+              text/html;x=\"a,b\";charset=GBK|true|text/plain; x=ab"
+            ]
+        );
+        assert_eq!(mock.calls().len(), 5);
+    });
+}
+
+#[test]
 fn response_blob_preserves_exposed_type_and_binary_data() {
     big_stack(|| {
         let (mut v, mock) = setup("");
@@ -2602,6 +2654,46 @@ fn late_timeline_keeps_the_navigation_url_across_history_edits() {
 }
 
 #[test]
+fn xhr_header_syntax_and_fetch_network_policy_are_separate_checks() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond("https://a.test/p", 200, &[], b"ok");
+        let logs = run(
+            &mut v,
+            r#"
+            const x=new XMLHttpRequest();
+            x.open("GET","/p");
+            const errors=[];
+            for(const [k,v] of [["bad key","a"],["a","b\rc"],["a","b\nc"],["a","\0"],["a","☃"]]){
+              try {x.setRequestHeader(k,v)} catch(e) {errors.push(e.name)}
+            }
+            for(const value of ["\x01","\xa0"]){
+              const h=new Headers({a:value});
+              try {new Request("/p",{headers:h})} catch(e) {errors.push(e.name)}
+              try {x.setRequestHeader("b",value)} catch(e) {errors.push(e.name)}
+            }
+            x.setRequestHeader("Cookie","secret");
+            x.setRequestHeader("X-Ok","\r\n good \t");
+            x.onload=()=>console.log(x.status,errors.join(" "));
+            x.send();
+            "#,
+        );
+        assert_eq!(
+            logs,
+            [
+                "200 SyntaxError SyntaxError SyntaxError SyntaxError TypeError TypeError TypeError TypeError TypeError"
+            ]
+        );
+        let calls = mock.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(header(&calls[1], "x-ok"), Some("good"));
+        for key in ["a", "b", "cookie"] {
+            assert_eq!(header(&calls[1], key), None);
+        }
+    });
+}
+
+#[test]
 fn xhr_installs_after_fetch_globals_are_replaced_and_keeps_native_header_guards() {
     big_stack(|| {
         let (mut v, mock) = setup("");
@@ -3263,6 +3355,45 @@ fn local_response_stream_rejects_locked_used_and_invalid_chunks() {
 }
 
 #[test]
+fn cloned_default_streams_preserve_view_types_and_share_no_memory_with_the_source() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        let out = run(
+            &mut v,
+            r#"
+            (async()=>{
+                const buffer=new ArrayBuffer(16);
+                const words=new Uint16Array(buffer,2,2), data=new DataView(buffer,4,8);
+                words[1]=1234;
+                const original={buffer,words,data};
+                original.self=original;
+                const stream=value=>new ReadableStream({start(c){c.enqueue(value);c.close()}});
+                globalThis.structuredClone=()=>{throw Error("unexpected page hook")};
+                const response=new Response(stream(original)), copy=response.clone();
+                const a=(await response.body.getReader().read()).value;
+                const b=(await copy.body.getReader().read()).value;
+                words[1]=0;
+                const log=[a===original,b!==a,b.self===b,b.buffer!==buffer,
+                    b.words instanceof Uint16Array,b.words.buffer===b.buffer,
+                    b.words.byteOffset,b.words.length,b.words[1],b.data instanceof DataView,
+                    b.data.buffer===b.buffer,b.data.byteOffset,b.data.byteLength];
+                const bad=new Response(stream(words)),other=bad.clone();
+                for(const r of [bad,other]){
+                    try{await r.bytes()}catch(e){log.push(e.name,r.bodyUsed)}
+                }
+                console.log(log.join(" "));
+            })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(
+            out,
+            ["true true true true true true 2 2 1234 true true 4 8 TypeError true TypeError true"]
+        );
+        assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
 fn local_response_stream_clones_are_independent_even_for_default_byte_chunks() {
     big_stack(|| {
         let (mut v, _) = setup("");
@@ -3770,4 +3901,80 @@ fn performance_entries_answer_through_accessors_of_their_interfaces() {
             is('marks',performance.getEntriesByType('mark').length,1);",
         );
     })
+}
+
+#[test]
+fn a_worker_draws_with_a_font_it_loaded() {
+    big_stack(|| {
+        let (mut v, mock) = font_page("<!doctype html>");
+        let small = include_bytes!("../../lode-text/fonts/SbixTest.ttf");
+        mock.respond("https://a.test/dir/small.ttf", 200, &[], small);
+        let js = ("Content-Type", "text/javascript");
+        mock.respond("https://a.test/dir/w.js", 200, &[js], br#"(async () => {
+            const g = new OffscreenCanvas(100, 50).getContext("2d");
+            const width = () => (g.font = "20px Sample", g.measureText("iiiiiiiiii").width);
+            const before = width(), f = new FontFace("Sample", "url(article.ttf)");
+            f.load();
+            const loading = f.status, after = width();
+            self.fonts.add(f);
+            await self.fonts.ready;
+            postMessage([loading, before === after, f.status, width() !== before, fonts.size, fonts.check("20px Sample")].join());
+            fonts.delete(f);
+            await 0;
+            setTimeout(async () => {
+                const gone = width() === before;
+                const bytes = await (await fetch("binary.ttf")).arrayBuffer();
+                const own = await new FontFace("Own", bytes).load();
+                let text = "";
+                const small = await (await fetch("small.ttf")).arrayBuffer();
+                for (const byte of new Uint8Array(small)) text += String.fromCharCode(byte);
+                const inline = await new FontFace("Inline", `url(data:font/ttf;base64,${btoa(text)})`).load();
+                const foreign = await new FontFace("No", "url(https://b.test/a.ttf)").load().catch(e => e.name);
+                const next = await new FontFace("Next", "url(missing.ttf), url(https://b.test/b.ttf)").load();
+                postMessage([gone, own.status, inline.status, foreign, next.status, typeof document].join());
+            }, 0);
+        })().catch(e => postMessage(String(e)))"#);
+        assert!(v.evaluate_script(
+            "const w = new Worker('w.js'); w.onmessage = e => console.log(e.data); w.onerror = e => console.log(e.message)"
+        ));
+        assert_eq!(
+            wait(&mut v, 2),
+            [
+                "loading,true,loaded,true,1,true",
+                "true,loaded,loaded,NetworkError,loaded,undefined"
+            ]
+        );
+        let calls = mock.calls();
+        let font = |url: &str| calls.iter().find(|r| r.url.as_str() == url).unwrap();
+        let article = font("https://a.test/dir/article.ttf");
+        assert_eq!(article.destination, Destination::Font);
+        assert_eq!(font("https://b.test/a.ttf").mode, RequestMode::Cors);
+    });
+}
+
+#[test]
+fn a_workers_font_is_under_the_pages_font_src() {
+    big_stack(|| {
+        let (mut v, mock) =
+            font_page(r#"<meta http-equiv="Content-Security-Policy" content="font-src 'self'">"#);
+        let js = ("Content-Type", "text/javascript");
+        mock.respond(
+            "https://a.test/dir/w.js",
+            200,
+            &[js],
+            br#"Promise.all(["article.ttf", "https://b.test/b.ttf", "data:,x"].map(u =>
+                new FontFace("F", `url(${u})`).load().then(f => f.status, e => e.name)))
+                .then(a => postMessage(a.join()))"#,
+        );
+        assert!(v.evaluate_script(
+            "const w = new Worker('w.js'); w.onmessage = e => console.log(e.data)"
+        ));
+        let mut lines = vec![];
+        while lines.is_empty() {
+            lines = wait(&mut v, 1);
+            lines.retain(|l| !l.contains("font-src"));
+        }
+        assert_eq!(lines, ["loaded,NetworkError,NetworkError"]);
+        assert!(!mock.calls().iter().any(|r| r.url.path() == "/b.ttf"));
+    });
 }

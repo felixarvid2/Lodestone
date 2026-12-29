@@ -108,6 +108,7 @@ use crate::env::Environment;
 use crate::media::MediaQueryList;
 use crate::properties::{DeclKind, DeclValue, Prop, parse_property};
 use crate::registered::{Registry, Syntax, compute};
+use crate::selector::{Namespaces, NsConstraint};
 use crate::tokenizer::Token;
 use crate::values::Ctx;
 use crate::varmap::{Slot, VarMap, VarValue};
@@ -168,6 +169,7 @@ pub(crate) enum Piece {
     /// `Some([])`.
     Attr {
         name: Arc<str>,
+        namespace: Option<NsConstraint>,
         ty: crate::attr::AttrType,
         fallback: Option<Vec<Piece>>,
     },
@@ -273,9 +275,6 @@ pub(crate) struct PendingValue {
     pub(crate) property: Box<str>,
     /// Side of a logical pair to extract after validating the whole substituted value.
     pub(crate) pair_end: Option<bool>,
-    /// For a logical size whose physical name does not say which axis it maps to (a
-    /// `vertical-rl` `block-size` maps to `width`): whether the value is on the block axis.
-    pub(crate) size_axis: Option<bool>,
     pub(crate) template: VarTemplate,
 }
 
@@ -313,6 +312,12 @@ pub(crate) fn contains_var_env(toks: &[Token]) -> bool {
     toks.iter().any(|t| {
         matches!(t, Token::Function(n) if n.eq_ignore_ascii_case("var") || n.eq_ignore_ascii_case("env"))
     })
+}
+
+/// True when `toks` contain an `if()` function anywhere.
+pub(crate) fn contains_if(toks: &[Token]) -> bool {
+    toks.iter()
+        .any(|t| matches!(t, Token::Function(n) if n.eq_ignore_ascii_case("if")))
 }
 
 /// True when `toks` contain an `attr()` function anywhere.
@@ -353,7 +358,17 @@ fn decl_kind_uses_sibling(k: &DeclKind) -> bool {
 
 /// Parses a custom property value (the tokens after the colon, `!important` already
 /// removed). Returns an error message for an invalid declaration.
+#[cfg(test)]
 pub(crate) fn parse_custom_value(toks: &[Token]) -> Result<CustomValue, String> {
+    parse_custom_value_with(toks, &Namespaces::default())
+}
+
+/// [`parse_custom_value`] with the stylesheet's `@namespace` map for namespaced `attr()`
+/// names.
+pub(crate) fn parse_custom_value_with(
+    toks: &[Token],
+    ns: &Namespaces,
+) -> Result<CustomValue, String> {
     let toks = trim_whitespace(toks);
     if let [Token::Ident(k)] = toks {
         match k.to_ascii_lowercase().as_str() {
@@ -363,7 +378,7 @@ pub(crate) fn parse_custom_value(toks: &[Token]) -> Result<CustomValue, String> 
             _ => {}
         }
     }
-    Ok(match parse_template(toks)? {
+    Ok(match parse_template_with(toks, true, ns)? {
         Some(t) => CustomValue::Template(Arc::new(t)),
         None => CustomValue::Tokens(Arc::new(VarValue {
             tokens: Arc::from(toks),
@@ -404,6 +419,7 @@ enum Open {
     },
     Attr {
         name: Arc<str>,
+        namespace: Option<NsConstraint>,
         ty: crate::attr::AttrType,
     },
 }
@@ -438,16 +454,18 @@ impl Frame {
 /// [`MAX_VAR_NESTING`]. Blocks left open at the end are closed, as at the end of a stylesheet.
 /// The walk is iterative, so deeply nested blocks cannot overflow the stack.
 pub(crate) fn parse_template(toks: &[Token]) -> Result<Option<VarTemplate>, String> {
-    parse_template_with(toks, true)
+    parse_template_with(toks, true, &Namespaces::default())
 }
 
 /// [`parse_template`] with `attr`: false to leave `attr()` functions as ordinary tokens (the
-/// `content` property handles its own untyped `attr(name)`).
+/// `content` property handles its own untyped `attr(name)`), and `ns` the stylesheet's
+/// `@namespace` map for namespaced `attr()` names.
 pub(crate) fn parse_template_with(
     toks: &[Token],
     attr: bool,
+    ns: &Namespaces,
 ) -> Result<Option<VarTemplate>, String> {
-    parse_template_at(toks, attr, 0)
+    parse_template_at(toks, attr, ns, 0)
 }
 
 /// Recursive template parsing (`if()` branches and `supports()` declarations inside them);
@@ -455,6 +473,7 @@ pub(crate) fn parse_template_with(
 fn parse_template_at(
     toks: &[Token],
     attr: bool,
+    ns: &Namespaces,
     base_depth: usize,
 ) -> Result<Option<VarTemplate>, String> {
     let _guard = ParseDepthGuard::enter()?;
@@ -628,7 +647,7 @@ fn parse_template_at(
                 let (end, closed) = crate::parser::skip_block(toks, i);
                 let body_end = if closed { end - 1 } else { end };
                 let body = toks.get(i + 1..body_end).unwrap_or(&[]);
-                let parsed = parse_if_branches(body, attr, var_depth + 1)?;
+                let parsed = parse_if_branches(body, attr, ns, var_depth + 1)?;
                 let Some(frame) = frames.last_mut() else {
                     return Err("internal: no frame".into());
                 };
@@ -645,7 +664,7 @@ fn parse_template_at(
                 continue;
             }
             Token::Function(n) if attr && n.eq_ignore_ascii_case("attr") => {
-                let header = crate::attr::parse_attr_header(toks, i)?;
+                let header = crate::attr::parse_attr_header(toks, i, ns)?;
                 let Some(frame) = frames.last_mut() else {
                     return Err("internal: no frame".into());
                 };
@@ -664,6 +683,7 @@ fn parse_template_at(
                     frames.push(Frame {
                         open: Some(Open::Attr {
                             name: header.name,
+                            namespace: header.namespace,
                             ty: header.ty,
                         }),
                         pieces: Vec::new(),
@@ -672,6 +692,7 @@ fn parse_template_at(
                 } else {
                     frame.pieces.push(Piece::Attr {
                         name: header.name,
+                        namespace: header.namespace,
                         ty: header.ty,
                         fallback: None,
                     });
@@ -839,7 +860,12 @@ struct IfParsed {
 }
 
 /// Parses the body of one `if(...)`: branches with their conditions and value pieces.
-fn parse_if_branches(body: &[Token], attr: bool, nested_depth: usize) -> Result<IfParsed, String> {
+fn parse_if_branches(
+    body: &[Token],
+    attr: bool,
+    ns: &Namespaces,
+    nested_depth: usize,
+) -> Result<IfParsed, String> {
     let mut out = IfParsed {
         branches: Vec::new(),
         refs: Vec::new(),
@@ -849,9 +875,9 @@ fn parse_if_branches(body: &[Token], attr: bool, nested_depth: usize) -> Result<
     let mut seen_else = false;
     for part in split_if_branches(body)? {
         let (cond_toks, value_toks) = split_if_colon(part)?;
-        let cond = parse_if_condition(cond_toks, 0)?;
+        let cond = parse_if_condition(cond_toks, ns, 0)?;
         let (tokens, pieces, refs, has_attr, has_sibling) =
-            match parse_template_at(value_toks, attr, nested_depth)? {
+            match parse_template_at(value_toks, attr, ns, nested_depth)? {
                 Some(t) => (t.tokens, t.pieces, t.refs, t.has_attr, t.has_sibling),
                 None => {
                     let tokens: Box<[Token]> = value_toks.to_vec().into();
@@ -929,7 +955,7 @@ fn has_top_level_comma(toks: &[Token]) -> bool {
 
 /// Parses an `<if-condition>`: `else` or a boolean expression of `supports()`, `media()` and
 /// `style()` tests.
-fn parse_if_condition(toks: &[Token], depth: usize) -> Result<IfCond, String> {
+fn parse_if_condition(toks: &[Token], ns: &Namespaces, depth: usize) -> Result<IfCond, String> {
     if depth > MAX_VAR_NESTING {
         return Err("`if()` condition nested too deep".into());
     }
@@ -942,22 +968,22 @@ fn parse_if_condition(toks: &[Token], depth: usize) -> Result<IfCond, String> {
     {
         return Ok(IfCond::Else);
     }
-    parse_if_bool(t, depth)
+    parse_if_bool(t, ns, depth)
 }
 
-fn parse_if_bool(toks: &[Token], depth: usize) -> Result<IfCond, String> {
+fn parse_if_bool(toks: &[Token], ns: &Namespaces, depth: usize) -> Result<IfCond, String> {
     let start = skip_style_ws(toks, 0);
     if let Some(Token::Ident(id)) = toks.get(start)
         && id.eq_ignore_ascii_case("not")
     {
         let after = skip_style_ws(toks, start + 1);
-        let (inner, next) = parse_if_primary(toks, after, depth)?;
+        let (inner, next) = parse_if_primary(toks, after, ns, depth)?;
         if skip_style_ws(toks, next) < toks.len() {
             return Err("`not` in an `if()` condition takes one test".into());
         }
         return Ok(IfCond::Not(Box::new(inner)));
     }
-    let (first, mut i) = parse_if_primary(toks, 0, depth)?;
+    let (first, mut i) = parse_if_primary(toks, 0, ns, depth)?;
     let mut op: Option<bool> = None;
     let mut items = vec![first];
     loop {
@@ -982,7 +1008,7 @@ fn parse_if_bool(toks: &[Token], depth: usize) -> Result<IfCond, String> {
         }
         op = Some(is_and);
         let next = skip_style_ws(toks, i + 1);
-        let (item, ni) = parse_if_primary(toks, next, depth)?;
+        let (item, ni) = parse_if_primary(toks, next, ns, depth)?;
         items.push(item);
         i = ni;
     }
@@ -993,7 +1019,12 @@ fn parse_if_bool(toks: &[Token], depth: usize) -> Result<IfCond, String> {
     })
 }
 
-fn parse_if_primary(toks: &[Token], i: usize, depth: usize) -> Result<(IfCond, usize), String> {
+fn parse_if_primary(
+    toks: &[Token],
+    i: usize,
+    ns: &Namespaces,
+    depth: usize,
+) -> Result<(IfCond, usize), String> {
     if depth > MAX_VAR_NESTING {
         return Err("`if()` condition nested too deep".into());
     }
@@ -1004,7 +1035,7 @@ fn parse_if_primary(toks: &[Token], i: usize, depth: usize) -> Result<(IfCond, u
     match tok {
         Token::Ident(id) if id.eq_ignore_ascii_case("not") => {
             let after = skip_style_ws(toks, i + 1);
-            let (inner, next) = parse_if_primary(toks, after, depth + 1)?;
+            let (inner, next) = parse_if_primary(toks, after, ns, depth + 1)?;
             Ok((IfCond::Not(Box::new(inner)), next))
         }
         Token::LParen => {
@@ -1013,7 +1044,7 @@ fn parse_if_primary(toks: &[Token], i: usize, depth: usize) -> Result<(IfCond, u
                 return Err("unclosed `(` in an `if()` condition".into());
             }
             let inner = &toks[i + 1..end - 1];
-            let cond = parse_if_bool(trim_whitespace(inner), depth + 1)?;
+            let cond = parse_if_bool(trim_whitespace(inner), ns, depth + 1)?;
             Ok((cond, end))
         }
         Token::Function(name) => {
@@ -1025,7 +1056,7 @@ fn parse_if_primary(toks: &[Token], i: usize, depth: usize) -> Result<(IfCond, u
             let lname = name.to_ascii_lowercase();
             let cond = match lname.as_str() {
                 "supports" => {
-                    let value = crate::supports::evaluate_if_supports(inner)
+                    let value = crate::supports::evaluate_if_supports_with(inner, ns)
                         .ok_or_else(|| "invalid `supports()` test in `if()`".to_string())?;
                     IfCond::Supports(value)
                 }
@@ -1296,8 +1327,13 @@ fn close_var_frame(frames: &mut Vec<Frame>, end: usize, resume: usize) -> Result
             indices,
             fallback: Some(f.pieces),
         },
-        Open::Attr { name, ty } => Piece::Attr {
+        Open::Attr {
             name,
+            namespace,
+            ty,
+        } => Piece::Attr {
+            name,
+            namespace,
             ty,
             fallback: Some(f.pieces),
         },
@@ -1400,9 +1436,9 @@ trait Lookup {
     fn initial(&self, name: &str) -> Option<Arc<[Token]>>;
     /// The px value of the environment variable `name` (`None`: undefined).
     fn env(&self, name: &str, indices: bool) -> Option<f32>;
-    /// The value of the attribute `name` on the element being styled (`None`: missing, or no
-    /// element).
-    fn attr(&self, name: &str) -> Option<&str>;
+    /// The value of the attribute `name` in namespace `ns` on the element being styled (`None`:
+    /// missing, an undeclared prefix, or no element).
+    fn attr(&self, name: &str, ns: Option<&NsConstraint>) -> Option<&str>;
     /// The element's 1-based index among its element siblings.
     fn sibling_index(&self) -> Option<u32>;
     /// The number of the element's element siblings (including itself).
@@ -1546,8 +1582,13 @@ fn expand_pieces(
                 }
                 None => return false,
             },
-            Piece::Attr { name, ty, fallback } => {
-                let toks = match (src.attr(name), ty) {
+            Piece::Attr {
+                name,
+                namespace,
+                ty,
+                fallback,
+            } => {
+                let toks = match (src.attr(name, namespace.as_ref()), ty) {
                     // No type and no attribute: an empty string (CSS Values 5 §8.7.1).
                     (None, crate::attr::AttrType::Omitted) if fallback.is_none() => {
                         Some(vec![Token::String(String::new())])
@@ -1628,7 +1669,7 @@ pub(crate) fn container_style_holds(
         fn env(&self, _name: &str, _indices: bool) -> Option<f32> {
             None
         }
-        fn attr(&self, _name: &str) -> Option<&str> {
+        fn attr(&self, _name: &str, _ns: Option<&NsConstraint>) -> Option<&str> {
             None
         }
         fn sibling_index(&self) -> Option<u32> {
@@ -1754,11 +1795,12 @@ pub(crate) struct RegCtx<'a> {
 }
 
 impl RegCtx<'_> {
-    /// The value of the attribute `name` on the element being styled, or `None` when it is
-    /// missing or there is no element.
-    fn attr(&self, name: &str) -> Option<&str> {
+    /// The value of the attribute `name` in namespace `ns` on the element being styled, or
+    /// `None` when it is missing, its prefix was not declared, or there is no element.
+    fn attr(&self, name: &str, ns: Option<&NsConstraint>) -> Option<&str> {
         let (doc, el) = self.attrs?;
-        doc.element(el)?.attr(name)
+        let ns = ns?;
+        crate::selector::attribute_value(doc, el, name, ns)
     }
 
     fn sibling_position(&self) -> Option<(u32, u32)> {
@@ -1878,8 +1920,8 @@ impl Lookup for LocalLookup<'_, '_> {
     fn env(&self, name: &str, indices: bool) -> Option<f32> {
         self.rc.env.lookup(name, indices)
     }
-    fn attr(&self, name: &str) -> Option<&str> {
-        self.rc.attr(name)
+    fn attr(&self, name: &str, ns: Option<&NsConstraint>) -> Option<&str> {
+        self.rc.attr(name, ns)
     }
     fn sibling_index(&self) -> Option<u32> {
         self.rc.sibling_index()
@@ -2126,8 +2168,8 @@ impl Lookup for MapLookup<'_> {
     fn env(&self, name: &str, indices: bool) -> Option<f32> {
         self.rc.env.lookup(name, indices)
     }
-    fn attr(&self, name: &str) -> Option<&str> {
-        self.rc.attr(name)
+    fn attr(&self, name: &str, ns: Option<&NsConstraint>) -> Option<&str> {
+        self.rc.attr(name, ns)
     }
     fn sibling_index(&self) -> Option<u32> {
         self.rc.sibling_index()
@@ -2218,7 +2260,7 @@ fn substitute_and_parse(
                 // CSS-wide keywords must stand alone. One invalid side invalidates both.
                 if [a,b].iter().any(|side|matches!(side, [token] if crate::properties::wide_keyword(token).is_some())){return None;}
                 let (selected, other) = if end { (*b, *a) } else { (*a, *b) };
-                parse_property(&pending.property, other, &mut longhands, pending.size_axis).ok()?;
+                parse_property(&pending.property, other, &mut longhands).ok()?;
                 longhands.clear();
                 selected
             }
@@ -2227,13 +2269,7 @@ fn substitute_and_parse(
     } else {
         out.as_slice()
     };
-    parse_property(
-        &pending.property,
-        selected,
-        &mut longhands,
-        pending.size_axis,
-    )
-    .ok()?;
+    parse_property(&pending.property, selected, &mut longhands).ok()?;
     Some(longhands)
 }
 

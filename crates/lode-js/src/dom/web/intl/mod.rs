@@ -1,7 +1,7 @@
 //! `Intl`. `intl.js` reads what a page asks for, in the order the specification gives, and the
 //! formatting is here, on the locale data of CLDR ([`locales`]). Only the Gregorian calendar is
-//! supported, and the default locale and time zone are `en-US` and UTC whatever the machine's
-//! are, so that a page does not learn them.
+//! supported. The default locale is `en-US` whatever the machine's is, so that a page does not learn
+//! it. The default time zone is the machine's, as for `Date`, which tells it anyway.
 mod collate;
 mod date;
 mod locales;
@@ -63,9 +63,17 @@ fn js(s: &str) -> JsValue {
 }
 
 /// `(name)`: the usual spelling of a time zone, or undefined for an unknown one. `()`: all zones.
+/// `(offset, ms)`: the machine's zone, whose clock is `offset` seconds from UTC at `ms`.
 fn zone(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     if args.is_empty() {
         return Ok(js(&time_zones::all()));
+    }
+    if let Some(offset) = args[0].as_number() {
+        let ms = args.get_or_undefined(1).as_number().ok_or_else(illegal)?;
+        return Ok(js(&time_zones::machine(
+            offset as i64,
+            (ms / 1000.0) as i64,
+        )));
     }
     let name = string(args, 0)?;
     let found = (name.len() <= 64)
@@ -292,18 +300,23 @@ fn open_date(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     Ok(JsArray::from_iter(out, ctx).into())
 }
 
-/// `(handle, ms, what, end)`: `what` as in [`format_number`].
+/// `(handle, ms, what, end, offset, end offset)`: `what` as in [`format_number`]. The offsets are
+/// those of the machine's clock, in seconds, when its zone is the one asked for.
 fn format_date(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let object = args.get_or_undefined(0).as_object().ok_or_else(illegal)?;
-    let ms = |i: usize| args.get_or_undefined(i).as_number().map(|n| n as i64);
-    let start = ms(1).ok_or_else(illegal)?;
+    let number = |i: usize| args.get_or_undefined(i).as_number().map(|n| n as i64);
+    let moment = |i: usize, offset: usize| {
+        let offset = number(offset);
+        number(i).map(|ms| date::Moment { ms, offset })
+    };
+    let start = moment(1, 4).ok_or_else(illegal)?;
     let what = args.get_or_undefined(2).as_number().unwrap_or_default() as u8;
     let (parts, range) = {
         let handle = object.downcast_ref::<Handle>().ok_or_else(illegal)?;
         let Kind::Date(f) = &handle.0 else {
             return Err(illegal());
         };
-        match ms(3) {
+        match moment(3, 5) {
             Some(end) if what >= 4 => (Parts::new(), f.range(start, end)),
             _ => (f.parts(start), Range::new()),
         }

@@ -6,15 +6,15 @@ use std::cell::RefCell;
 use boa_engine::{
     Context, JsData, JsObject, JsResult, JsString, JsValue, NativeFunction, Script, Source,
     js_string,
-    object::{ConstructorBuilder, FunctionObjectBuilder, builtins::JsArray},
+    object::{ConstructorBuilder, builtins::JsArray},
     property::Attribute,
 };
 use boa_gc::{Finalize, Trace};
 use record::Record;
 use url::{form_urlencoded, quirks};
 
-use super::limit;
-use crate::dom::{Native, illegal, method, navigation::MAX_URL_BYTES, observer, type_error};
+use super::{attribute, limit};
+use crate::dom::{illegal, method, navigation::MAX_URL_BYTES, type_error};
 
 mod record;
 pub(in crate::dom) use record::hyperlink;
@@ -416,26 +416,6 @@ fn pair_at(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
             JsArray::from_iter([text(k), text(v)], ctx).into()
         }))
     })
-}
-
-/// Web IDL gives accessor functions their own names and arities.
-fn attribute(b: &mut ConstructorBuilder<'_>, name: &str, read: Native, write: Option<Native>) {
-    let get = FunctionObjectBuilder::new(b.context().realm(), NativeFunction::from_fn_ptr(read))
-        .name(JsString::from(format!("get {name}")))
-        .length(0)
-        .build();
-    let set = write.map(|f| {
-        FunctionObjectBuilder::new(b.context().realm(), observer::native(f))
-            .name(JsString::from(format!("set {name}")))
-            .length(1)
-            .build()
-    });
-    b.accessor(
-        JsString::from(name),
-        Some(get),
-        set,
-        Attribute::CONFIGURABLE | Attribute::ENUMERABLE,
-    );
 }
 
 pub(super) fn install(ctx: &mut Context) -> JsResult<()> {

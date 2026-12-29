@@ -202,6 +202,14 @@ impl Document {
 }
 
 impl Document {
+    /// The name of the encoding the document was read in: queries of links and the data of forms
+    /// go out in it.
+    pub fn charset(&self) -> &'static str {
+        self.charset.unwrap_or("UTF-8")
+    }
+    pub fn set_charset(&mut self, name: &'static str) {
+        self.charset = Some(name).filter(|n| *n != "UTF-8");
+    }
     pub fn design_mode(&self) -> bool {
         self.design_mode
     }

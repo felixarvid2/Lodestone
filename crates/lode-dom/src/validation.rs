@@ -361,14 +361,29 @@ impl Document {
         if let Some((_, s)) = self.validation.errors.get(&id) {
             return s.clone();
         }
+        let attr = |name| {
+            self.element(id)
+                .and_then(|e| e.attr(name))
+                .unwrap_or_default()
+        };
+        let kind = attr("type").to_ascii_lowercase();
         match self.validity_flags(id).trailing_zeros() {
+            0 if self.is_element(id, "select") => "Please select an item in the list.",
+            0 if self.is_element(id, "input") => match kind.as_str() {
+                "checkbox" => "Please check this box to continue.",
+                "radio" => "Please select one of these options.",
+                "file" => "Please select a file.",
+                _ => "Please fill out this field.",
+            },
             0 => "Please fill out this field.",
+            1 if kind == "email" => "Please enter an email address.",
+            1 if kind == "url" => "Please enter a URL.",
             1 => "Please enter a valid value.",
             2 => "Please match the requested format.",
             3 => "Please shorten this text.",
             4 => "Please lengthen this text.",
-            5 => "Value is below the minimum.",
-            6 => "Value exceeds the maximum.",
+            5 => return format!("Value must be greater than or equal to {}.", attr("min")),
+            6 => return format!("Value must be less than or equal to {}.", attr("max")),
             7 => "Please enter a valid step.",
             8 => "Please enter a number.",
             _ => "",

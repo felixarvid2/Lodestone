@@ -83,7 +83,7 @@ fn clamp_to(v: f32, min: f32, max: f32) -> f32 {
     if v.is_nan() { 0.0 } else { v.clamp(min, max) }
 }
 
-fn clamp_length(v: f32) -> f32 {
+pub(crate) fn clamp_length(v: f32) -> f32 {
     clamp_to(v, -MAX_LENGTH, MAX_LENGTH)
 }
 
@@ -151,9 +151,11 @@ pub(crate) struct IndexCore {
     after: Buckets,
     marker: Buckets,
     details_content: Buckets,
+    file_selector_button: Buckets,
     first_letter: Buckets,
     first_line: Buckets,
     selection: Buckets,
+    target_text: Buckets,
     placeholder: Buckets,
     /// By the numbers of [`RuleSets::highlights`].
     highlights: Vec<Buckets>,
@@ -176,8 +178,9 @@ pub(crate) struct IndexCore {
 }
 
 /// A style rule that matches an element: `(sheet, rule, specificity, scope proximity, rank)`.
-/// The rank orders the trees the rules come from (see [`crate::trees::OWN_RANK`]). The proximity is the number of generations to the scoping root, [`NO_SCOPE`] for a rule
-/// outside `@scope` (infinite proximity).
+/// The rank orders the trees the rules come from (see [`crate::trees::OWN_RANK`]). The proximity
+/// is the number of generations or sibling-element hops to the scoping root, [`NO_SCOPE`] for a
+/// rule outside `@scope` (infinite proximity).
 pub(crate) type Hit = (usize, usize, Specificity, u32, u8);
 pub(crate) const NO_SCOPE: u32 = u32::MAX;
 
@@ -371,6 +374,10 @@ impl IndexCore {
     pub(crate) fn has_selection(&self) -> bool {
         !self.selection.is_empty()
     }
+
+    pub(crate) fn has_target_text(&self) -> bool {
+        !self.target_text.is_empty()
+    }
 }
 
 impl<'a> RuleIndex<'a> {
@@ -392,9 +399,11 @@ impl<'a> RuleIndex<'a> {
             after: Buckets::default(),
             marker: Buckets::default(),
             details_content: Buckets::default(),
+            file_selector_button: Buckets::default(),
             first_letter: Buckets::default(),
             first_line: Buckets::default(),
             selection: Buckets::default(),
+            target_text: Buckets::default(),
             placeholder: Buckets::default(),
             highlights: vec![],
             backdrop: Buckets::default(),
@@ -457,8 +466,10 @@ impl<'a> RuleIndex<'a> {
                         Some(PseudoElement::After) => &mut ix.after,
                         Some(PseudoElement::Marker) => &mut ix.marker,
                         Some(PseudoElement::DetailsContent) => &mut ix.details_content,
+                        Some(PseudoElement::FileSelectorButton) => &mut ix.file_selector_button,
                         Some(PseudoElement::FirstLetter) => &mut ix.first_letter,
                         Some(PseudoElement::Selection) => &mut ix.selection,
+                        Some(PseudoElement::TargetText) => &mut ix.target_text,
                         Some(PseudoElement::Placeholder) => &mut ix.placeholder,
                         Some(PseudoElement::Highlight(_)) => {
                             let Some(name) = &sel.highlight_name else {
@@ -563,9 +574,11 @@ impl<'a> RuleIndex<'a> {
             Some(PseudoElement::After) => &self.after,
             Some(PseudoElement::Marker) => &self.marker,
             Some(PseudoElement::DetailsContent) => &self.details_content,
+            Some(PseudoElement::FileSelectorButton) => &self.file_selector_button,
             Some(PseudoElement::FirstLetter) => &self.first_letter,
             Some(PseudoElement::FirstLine) => &self.first_line,
             Some(PseudoElement::Selection) => &self.selection,
+            Some(PseudoElement::TargetText) => &self.target_text,
             Some(PseudoElement::Placeholder) => &self.placeholder,
             Some(PseudoElement::Highlight(i)) => match self.highlights.get(i as usize) {
                 Some(b) => b,
@@ -613,17 +626,25 @@ impl<'a> RuleIndex<'a> {
                         }
                     }
                     // A scoped rule: tried against each scoping root the element is in scope
-                    // of, nearest first; the first that matches gives the proximity.
+                    // of; the nearest root that matches gives the (smallest) proximity.
                     Some(local) => {
                         let Some(g) = view.scopes.global(si, local) else {
                             continue;
                         };
-                        for &r in view.scopes.roots(g, depth).iter().rev() {
-                            if holds(Some(path[r as usize].node)) {
-                                let near = depth as u32 - r;
-                                hits.push((si, ri, sel.specificity, near, view.rank));
+                        let mut nearest: Option<u32> = None;
+                        for r in view.scopes.roots(g, depth) {
+                            if nearest == Some(0) {
                                 break;
                             }
+                            if holds(Some(r.node)) {
+                                let near = r.proximity(depth as u32);
+                                if nearest.is_none_or(|n| near < n) {
+                                    nearest = Some(near);
+                                }
+                            }
+                        }
+                        if let Some(near) = nearest {
+                            hits.push((si, ri, sel.specificity, near, view.rank));
                         }
                     }
                 }
@@ -1125,6 +1146,7 @@ fn resolve_animations(
     left: &mut usize,
     marker: bool,
     web: &[lode_dom::WebAnimation],
+    pseudo: Option<crate::PseudoElement>,
 ) -> u32 {
     let mut inherits = 0;
     use crate::animation::{Composite, Part, Track, variables};
@@ -1145,20 +1167,24 @@ fn resolve_animations(
         vp: v.vp,
     };
     let flow = crate::logical::flow_index(style.writing_mode, style.direction);
+    let target = crate::animation::pseudo_name(pseudo);
     let web_frames: Vec<_> = web
         .iter()
-        .filter(|w| w.css.is_none() && !w.cancelled)
+        .filter(|w| w.css.is_none() && !w.cancelled && pseudo.is_none())
         .map(crate::animation::web_effect)
         .collect();
     let edited: Vec<_> = web
         .iter()
-        .filter(|w| w.css.is_some() && w.edited && !w.cancelled && !w.transition)
+        .filter(|w| {
+            w.css.is_some() && w.pseudo == target && w.edited && !w.cancelled && !w.transition
+        })
         .map(|w| (w.id, crate::animation::web_effect(w).1))
         .collect();
     let css = a.specs().filter_map(|mut e| {
         let rule = views.keyframes(&e.name)?;
         if let Some(w) = web.iter().find(|w| {
             !w.transition
+                && w.pseudo == target
                 && w.css
                     .as_ref()
                     .is_some_and(|(n, i)| *i == e.slot && n == e.name.as_ref())
@@ -1173,7 +1199,9 @@ fn resolve_animations(
         }
         Some((e, rule))
     });
+    let allow_keywords = style.interpolate_size == crate::InterpolateSize::AllowKeywords;
     for (mut spec, rule) in css.chain(web_frames.iter().map(|(e, r)| (e.clone(), r))) {
+        spec.allow_keywords = allow_keywords;
         let cost = 1 + rule
             .frames
             .iter()
@@ -1335,6 +1363,7 @@ fn resolve_animations(
         });
         for track in &mut var_tracks {
             let value = variables::value(vars, v.reg, hasher, &track.prop.0);
+            track.base = Some(Arc::new(value.clone()));
             if track.points[0].0 != 0. {
                 track.implicit_start = true;
                 track
@@ -1552,6 +1581,7 @@ fn get<T: Clone>(e: &Edges<T>, s: Side) -> T {
 }
 
 /// A `calc()` with units resolved.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Resolved {
     Px(f32),
     Percent(f32),
@@ -1587,13 +1617,18 @@ fn linear(l: &Lin, ctx: &Ctx) -> Linear {
     Linear {
         px: clamp_length(px as f32),
         percent: clamp_length(l.pct as f32),
+        anchor: std::array::from_fn(|i| clamp_length(l.anchor[i] as f32)),
     }
 }
 
 /// Drops the lines that cannot matter: for a `min` side (`keep_small`) any line that is at
 /// least as large as another in both coordinates, for a `max` side the reverse.
 fn reduce(items: &[Lin], ctx: &Ctx, keep_small: bool) -> Vec<Linear> {
-    let le = |a: &Linear, b: &Linear| a.px <= b.px && a.percent <= b.percent;
+    let le = |a: &Linear, b: &Linear| {
+        a.px <= b.px
+            && a.percent <= b.percent
+            && a.anchor.iter().zip(b.anchor.iter()).all(|(x, y)| x <= y)
+    };
     let mut kept: Vec<Linear> = Vec::new();
     for x in items.iter().map(|l| linear(l, ctx)) {
         let dominated = |a: &Linear, b: &Linear| if keep_small { le(a, b) } else { le(b, a) };
@@ -1608,6 +1643,25 @@ fn reduce(items: &[Lin], ctx: &Ctx, keep_small: bool) -> Vec<Linear> {
 
 /// The units of `c` in px; percentages stay.
 fn computed_calc(c: &SCalc, ctx: &Ctx) -> Calc {
+    let anchors: Vec<crate::AnchorTerm> = if c.has_anchor() {
+        c.anchors
+            .iter()
+            .map(|t| match t {
+                crate::properties::AnchorTermSpec::Anchor(a) => {
+                    crate::AnchorTerm::Anchor(resolve_anchor_function(a, ctx))
+                }
+                crate::properties::AnchorTermSpec::AnchorSize(a) => {
+                    crate::AnchorTerm::AnchorSize(resolve_anchor_size_fn(a, ctx))
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    computed_calc_with(c, ctx, &anchors)
+}
+
+fn computed_calc_with(c: &SCalc, ctx: &Ctx, anchors: &[crate::AnchorTerm]) -> Calc {
     let lo = reduce(&c.lo, ctx, false);
     let hi = reduce(&c.hi, ctx, true);
     let pair = |v: &[Linear]| [v.first().copied(), v.get(1).copied()];
@@ -1631,15 +1685,22 @@ fn computed_calc(c: &SCalc, ctx: &Ctx) -> Calc {
             Box::new(crate::Term {
                 op: t.op,
                 k: clamp_length(t.k as f32),
-                args: t.args.iter().map(|a| computed_calc(a, ctx)).collect(),
+                args: t
+                    .args
+                    .iter()
+                    .map(|a| computed_calc_with(a, ctx, anchors))
+                    .collect(),
             })
         }),
+        anchors: anchors.to_vec(),
     }
 }
 
 pub(crate) fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
     let calc = computed_calc(c, ctx);
-    if !c.has_percent() {
+    if c.has_anchor() {
+        Resolved::Calc(calc)
+    } else if !c.has_percent() {
         Resolved::Px(calc.resolve(0.0))
     } else if calc.is_linear() && calc.value.px == 0.0 {
         Resolved::Percent(calc.value.percent)
@@ -1657,7 +1718,7 @@ pub(crate) fn calc_px(c: &SCalc, ctx: &Ctx, base: f32) -> f32 {
     }
 }
 
-fn resolve_lp(v: &Lp, ctx: &Ctx) -> LengthPercentage {
+pub(crate) fn resolve_lp(v: &Lp, ctx: &Ctx) -> LengthPercentage {
     match v {
         Lp::Len(l) => LengthPercentage::Px(clamp_length(l.resolve(ctx))),
         Lp::Percent(p) => LengthPercentage::Percent(clamp_length(*p)),
@@ -2083,18 +2144,47 @@ fn track_list(a: Act<'_>, inherited: &[TrackSize], ctx: &Ctx) -> Vec<TrackSize> 
     }
 }
 
-fn track_size(t: &SpecTrack, ctx: &Ctx) -> TrackSize {
-    let breadth = |b: &SpecBreadth| match b {
+/// A computed grid track breadth: a simplified `calc-size()` becomes a keyword or
+/// length-percentage; a keyword basis stays a `TrackBreadth::CalcSize` for layout. A
+/// `fit-content` basis matches the `fit-content(100%)` track function (available space clamp)
+/// and a `stretch` basis an `auto` track.
+fn track_breadth(b: &SpecBreadth, ctx: &Ctx, min: bool) -> TrackBreadth {
+    match b {
         SpecBreadth::Length(lp) => TrackBreadth::Length(resolve_lp(lp, ctx)),
         SpecBreadth::FitContent(lp) => TrackBreadth::FitContent(resolve_lp(lp, ctx)),
         SpecBreadth::Fr(f) => TrackBreadth::Fr(clamp_non_negative(*f)),
         SpecBreadth::MinContent => TrackBreadth::MinContent,
         SpecBreadth::MaxContent => TrackBreadth::MaxContent,
         SpecBreadth::Auto => TrackBreadth::Auto,
-    };
+        SpecBreadth::CalcSize(cs) => match resolve_calc_size(cs, ctx) {
+            (lpa, SizeKeyword::None) => match lpa {
+                LengthPercentageAuto::Auto => TrackBreadth::Auto,
+                LengthPercentageAuto::Px(p) => TrackBreadth::Length(LengthPercentage::Px(p)),
+                LengthPercentageAuto::Percent(p) => {
+                    TrackBreadth::Length(LengthPercentage::Percent(p))
+                }
+                LengthPercentageAuto::Calc(c) => TrackBreadth::Length(LengthPercentage::Calc(c)),
+                LengthPercentageAuto::Anchor(_) | LengthPercentageAuto::AnchorSize(_) => {
+                    TrackBreadth::Auto
+                }
+            },
+            (_, SizeKeyword::MinContent) => TrackBreadth::MinContent,
+            (_, SizeKeyword::MaxContent) => TrackBreadth::MaxContent,
+            (_, SizeKeyword::FitContent) if min => TrackBreadth::Auto,
+            (_, SizeKeyword::FitContent) => {
+                TrackBreadth::FitContent(LengthPercentage::Percent(100.0))
+            }
+            (_, SizeKeyword::Stretch) => TrackBreadth::Auto,
+            (_, SizeKeyword::CalcSize(c)) => TrackBreadth::CalcSize(c),
+            (_, SizeKeyword::FitContentLp(_) | SizeKeyword::StretchLp(_)) => TrackBreadth::Auto,
+        },
+    }
+}
+
+fn track_size(t: &SpecTrack, ctx: &Ctx) -> TrackSize {
     TrackSize {
-        min: breadth(&t.min),
-        max: breadth(&t.max),
+        min: track_breadth(&t.min, ctx, true),
+        max: track_breadth(&t.max, ctx, false),
     }
 }
 
@@ -2294,6 +2384,7 @@ fn resolve_units_scalc(c: &SCalc, ctx: &Ctx) -> SCalc {
             px: f64::from(v.px),
             pct: f64::from(v.percent),
             sz: l.sz,
+            anchor: l.anchor,
             pct_seen: l.pct_seen,
             ..Lin::default()
         }
@@ -2323,6 +2414,7 @@ fn resolve_units_scalc(c: &SCalc, ctx: &Ctx) -> SCalc {
                 args: t.args.iter().map(|a| resolve_units_scalc(a, ctx)).collect(),
             })
         }),
+        anchors: c.anchors.clone(),
     }
 }
 
@@ -2369,6 +2461,18 @@ fn resolve_calc_size_kw(
     ctx: &Ctx,
 ) -> (LengthPercentageAuto, SizeKeyword) {
     resolve_calc_size_value(spec, basis, ctx)
+}
+
+/// A resolved `<length-percentage> | auto` as a computed `flex-basis`.
+fn flex_basis_of(v: LengthPercentageAuto) -> FlexBasis {
+    match v {
+        LengthPercentageAuto::Auto
+        | LengthPercentageAuto::Anchor(_)
+        | LengthPercentageAuto::AnchorSize(_) => FlexBasis::Auto,
+        LengthPercentageAuto::Px(px) => FlexBasis::Size(LengthPercentage::Px(px)),
+        LengthPercentageAuto::Percent(p) => FlexBasis::Size(LengthPercentage::Percent(p)),
+        LengthPercentageAuto::Calc(c) => FlexBasis::Size(LengthPercentage::Calc(c)),
+    }
 }
 
 /// Resolves a specified `calc-size()` (CSS Values 5 §10.5) to its computed value: a plain
@@ -2446,15 +2550,44 @@ fn lpa_from_lp(v: LengthPercentage) -> LengthPercentageAuto {
     }
 }
 
+/// A specified anchor-function fallback as a computed value: its units are resolved now,
+/// nested anchor functions stay for layout, and the function is resolved by layout later.
+fn resolve_anchor_fallback(v: &crate::properties::AnchorValue, ctx: &Ctx) -> LengthPercentageAuto {
+    match v {
+        crate::properties::AnchorValue::Lp(l) => lpa_from_lp(resolve_lp(l, ctx)),
+        crate::properties::AnchorValue::Anchor(a) => {
+            LengthPercentageAuto::anchor(resolve_anchor_function(a, ctx))
+        }
+        crate::properties::AnchorValue::AnchorSize(a) => resolve_anchor_size(a, ctx),
+    }
+}
+
+/// A specified `anchor()` as a computed value.
+fn resolve_anchor_function(a: &crate::properties::AnchorSpec, ctx: &Ctx) -> crate::AnchorFunction {
+    crate::AnchorFunction {
+        name: a.name.clone(),
+        side: a.side,
+        fallback: a.fallback.as_ref().map(|f| resolve_anchor_fallback(f, ctx)),
+    }
+}
+
 /// A specified `anchor-size()` as a computed value: its fallback is computed like any
-/// length-percentage, and the function is resolved by layout (CSS Anchor Positioning 1
-/// §5.1).
-fn resolve_anchor_size(a: &crate::properties::AnchorSizeSpec, ctx: &Ctx) -> LengthPercentageAuto {
-    LengthPercentageAuto::anchor_size(crate::AnchorSizeFunction {
+/// length-percentage (or nested anchor function), and the function is resolved by layout
+/// (CSS Anchor Positioning 1 §5.1).
+fn resolve_anchor_size_fn(
+    a: &crate::properties::AnchorSizeSpec,
+    ctx: &Ctx,
+) -> crate::AnchorSizeFunction {
+    crate::AnchorSizeFunction {
         name: a.name.clone(),
         size: a.size,
-        fallback: a.fallback.as_ref().map(|f| lpa_from_lp(resolve_lp(f, ctx))),
-    })
+        fallback: a.fallback.as_ref().map(|f| resolve_anchor_fallback(f, ctx)),
+    }
+}
+
+/// A specified `anchor-size()` as a computed inset or size value.
+fn resolve_anchor_size(a: &crate::properties::AnchorSizeSpec, ctx: &Ctx) -> LengthPercentageAuto {
+    LengthPercentageAuto::anchor_size(resolve_anchor_size_fn(a, ctx))
 }
 
 fn resolve_lpa(v: &Lpa, ctx: &Ctx) -> LengthPercentageAuto {
@@ -3455,7 +3588,7 @@ fn compute_element_into(
         Act::Inherit | Act::Value(_) => parent.text_combine_upright,
     };
     s.text_autospace = match act(cascaded, Prop::TextAutospace) {
-        Act::Initial => TextAutospace::Normal,
+        Act::Initial => TextAutospace::NoAutospace,
         Act::Value(Value::TextAutospace(v)) => *v,
         Act::Inherit | Act::Value(_) => parent.text_autospace,
     };
@@ -3658,6 +3791,12 @@ fn compute_element_into(
         Act::Initial => crate::TextBoxEdge::Auto,
         Act::Value(Value::TextBoxEdge(v)) => *v,
         Act::Value(_) => parent.text_box_edge,
+    };
+    s.line_fit_edge = match act(cascaded, Prop::LineFitEdge) {
+        Act::Inherit => parent.line_fit_edge,
+        Act::Initial => crate::LineFitEdge::Leading,
+        Act::Value(Value::LineFitEdge(v)) => *v,
+        Act::Value(_) => parent.line_fit_edge,
     };
     (
         s.line_clamp,
@@ -4168,15 +4307,14 @@ fn compute_element_into(
         Act::Inherit => parent.flex_basis.clone(),
         Act::Initial => FlexBasis::Auto,
         Act::Value(Value::Size(k)) => FlexBasis::Intrinsic(resolve_size_kw(k, &ctx)),
-        Act::Value(Value::FlexBasis(None)) => FlexBasis::Content,
-        Act::Value(Value::FlexBasis(Some(v))) => match resolve_lpa(v, &ctx) {
-            LengthPercentageAuto::Auto
-            | LengthPercentageAuto::Anchor(_)
-            | LengthPercentageAuto::AnchorSize(_) => FlexBasis::Auto,
-            LengthPercentageAuto::Px(px) => FlexBasis::Size(LengthPercentage::Px(px)),
-            LengthPercentageAuto::Percent(p) => FlexBasis::Size(LengthPercentage::Percent(p)),
-            LengthPercentageAuto::Calc(c) => FlexBasis::Size(LengthPercentage::Calc(c)),
+        // A `calc-size()` that simplified is a length-percentage; otherwise it stays a
+        // size keyword that layout resolves against the item's main size.
+        Act::Value(Value::CalcSize(k)) => match resolve_calc_size(k, &ctx) {
+            (lpa, SizeKeyword::None) => flex_basis_of(lpa),
+            (_, kw) => FlexBasis::Intrinsic(kw),
         },
+        Act::Value(Value::FlexBasis(None)) => FlexBasis::Content,
+        Act::Value(Value::FlexBasis(Some(v))) => flex_basis_of(resolve_lpa(v, &ctx)),
         Act::Value(_) => FlexBasis::Auto,
     };
     s.flex_wrap = match act(cascaded, Prop::FlexWrap) {
@@ -4417,15 +4555,11 @@ fn compute_element_into(
             Act::Initial => LengthPercentageAuto::Auto,
             Act::Value(Value::Lpa(v)) => resolve_lpa(v, &ctx),
             // CSS Anchor Positioning 1 §3.1: `anchor()` is kept as a function resolved by
-            // layout; its fallback is computed now like any length-percentage.
-            Act::Value(Value::Anchor(a)) => LengthPercentageAuto::anchor(crate::AnchorFunction {
-                name: a.name.clone(),
-                side: a.side,
-                fallback: a
-                    .fallback
-                    .as_ref()
-                    .map(|f| lpa_from_lp(resolve_lp(f, &ctx))),
-            }),
+            // layout; its fallback is computed now like any length-percentage (or nested
+            // anchor function).
+            Act::Value(Value::Anchor(a)) => {
+                LengthPercentageAuto::anchor(resolve_anchor_function(a, &ctx))
+            }
             // `anchor-size()` (§5.1) is likewise resolved by layout, with its fallback
             // computed now like any length-percentage.
             Act::Value(Value::AnchorSize(a)) => resolve_anchor_size(a, &ctx),
@@ -4857,6 +4991,11 @@ fn compute_element_into(
         }
         Act::Initial | Act::Value(_) => Vec::new(),
     };
+    let length = |l: &Lp| match l {
+        Lp::Len(l) => l.resolve(&ctx),
+        Lp::Percent(_) => 0.0,
+        Lp::Calc(c) => calc_px(c, &ctx, 0.0),
+    };
     s.transform = match act(cascaded, Prop::Transform) {
         Act::Inherit => parent.transform.clone(),
         Act::Value(Value::Transform(list)) => list
@@ -4871,10 +5010,10 @@ fn compute_element_into(
                 SpecFn::Skew(x, y) => TransformFunction::Skew(*x, *y),
                 SpecFn::Matrix3d(m) => TransformFunction::Matrix3d(*m),
                 SpecFn::TranslateZ(z) => TransformFunction::Matrix3d(
-                    crate::transform::translate_z_matrix(clamp_length(z.resolve(&ctx))),
+                    crate::transform::translate_z_matrix(clamp_length(length(z))),
                 ),
                 SpecFn::Perspective(d) => TransformFunction::Matrix3d(
-                    crate::transform::perspective_matrix(clamp_length(d.resolve(&ctx))),
+                    crate::transform::perspective_matrix(clamp_length(length(d))),
                 ),
             })
             .collect(),
@@ -5143,10 +5282,38 @@ fn compute_element_into(
             let items: Vec<crate::ContentItem> = items
                 .iter()
                 .map(|item| match item {
-                    crate::ContentItem::ImageSet(set) => {
+                    crate::content::SpecContentItem::Image(url) => {
+                        crate::ContentItem::Image(url.clone())
+                    }
+                    crate::content::SpecContentItem::ImageSet(set) => {
                         crate::ContentItem::ImageSet(select_image_set(set, ctx.dpr))
                     }
-                    other => other.clone(),
+                    crate::content::SpecContentItem::Gradient(g) => {
+                        crate::ContentItem::Gradient(Arc::new(g.compute(&ctx, s.color, dark)))
+                    }
+                    crate::content::SpecContentItem::Text(t) => crate::ContentItem::Text(t.clone()),
+                    crate::content::SpecContentItem::Counter { name, style } => {
+                        crate::ContentItem::Counter {
+                            name: name.clone(),
+                            style: style.clone(),
+                        }
+                    }
+                    crate::content::SpecContentItem::Counters {
+                        name,
+                        separator,
+                        style,
+                    } => crate::ContentItem::Counters {
+                        name: name.clone(),
+                        separator: separator.clone(),
+                        style: style.clone(),
+                    },
+                    crate::content::SpecContentItem::Attr(n) => crate::ContentItem::Attr(n.clone()),
+                    crate::content::SpecContentItem::OpenQuote => crate::ContentItem::OpenQuote,
+                    crate::content::SpecContentItem::CloseQuote => crate::ContentItem::CloseQuote,
+                    crate::content::SpecContentItem::NoOpenQuote => crate::ContentItem::NoOpenQuote,
+                    crate::content::SpecContentItem::NoCloseQuote => {
+                        crate::ContentItem::NoCloseQuote
+                    }
                 })
                 .collect();
             Arc::from(items)
@@ -5428,10 +5595,11 @@ fn is_block_container(d: Display) -> bool {
     )
 }
 
-/// The declarations an element's presentational attributes stand for. `<img>` and `<iframe>` `width` and
-/// `height` are mapped (an HTML dimension: digits with an optional fraction, then an optional
-/// `%`; anything else is ignored, as are a zero or negative value and a number too large to be
-/// a length), and the size of form controls: a text field's `size` (default 20)
+/// The declarations an element's presentational attributes stand for. `<img>`, `<iframe>`,
+/// `<canvas>` and `<video>` `width` and `height` are mapped (an HTML dimension: digits with an
+/// optional fraction, then an optional `%`; anything else is ignored, as are a zero or negative
+/// value and a number too large to be a length), and the size of form controls: a text field's
+/// `size` (default 20)
 /// and a `textarea`'s `cols` (default 20) and `rows` (default 2) are `contain-intrinsic-size`, in
 /// characters and lines instead of px; layout multiplies them with the measures of the font.
 /// A list box `select` (`multiple`, or `size` above 1; HTML §4.10.7) gets `line-height: 1.275`
@@ -5520,7 +5688,14 @@ fn presentational_hint_css(
                 css.push_str(&ratio_hint(data));
             }
         }
-        "video" if html => css.push_str(&ratio_hint(data)),
+        "video" if html => {
+            for name in ["width", "height"] {
+                if let Some(v) = data.attr(name).and_then(html_dimension) {
+                    css.push_str(&format!("{name}:{v};"));
+                }
+            }
+            css.push_str(&ratio_hint(data));
+        }
         "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if html => {
             // HTML rendering hints have lower priority than author declarations.
             // Only emit fixed CSS strings, never the attribute itself.
@@ -6244,6 +6419,30 @@ pub(crate) fn run_animated(
     run_with_budget(doc, sheets, vp, containers, fonts, true, anim, env, before).0
 }
 
+/// Notes the before-change values of the custom properties `style`'s transition snapshot lists,
+/// read from `el`'s stored custom property map (the cascade computes `style` before replacing
+/// them). A style change that newly declares a custom property transition has no snapshot in its
+/// before-change style.
+fn capture_before_vars(
+    out: &mut StyledDocument,
+    registry: &Registry,
+    hasher: &RandomState,
+    el: lode_dom::NodeId,
+    style: &ComputedStyle,
+) {
+    let Some(t) = style.transition.as_deref() else {
+        return;
+    };
+    if !t.has_variables() {
+        return;
+    }
+    let Some(old) = out.vars_of(el).cloned() else {
+        return;
+    };
+    let values = t.before_values(&old, registry, hasher);
+    out.set_before_vars(el, values);
+}
+
 /// The animations origin of a generated box that can transition (`::before`, `::after`,
 /// `::marker`; see `transition.rs`), as `Pass::visit` applies it to its element: the animated
 /// values of its running transitions replace their properties' values in `ps`, and the
@@ -6297,6 +6496,8 @@ fn animate_pseudo(
 /// Whether `el` generates a replaced box (HTML `img`, form controls, `canvas`, `video` or
 /// `iframe`, or an outermost SVG `svg`). These are atomic inline-level boxes when `display` is
 /// `inline`, not non-atomic inlines (CSS Display 3 §2.2), so containment applies to them.
+/// A `<canvas>` keeps this flag also while scripting is disabled (its layout then lays out the
+/// fallback children; containment follows this flag, as before fallback support).
 fn is_replaced_element(doc: &Document, el: lode_dom::NodeId, inside_svg: bool) -> bool {
     let Some(e) = doc.element(el) else {
         return false;
@@ -6323,7 +6524,8 @@ fn is_replaced_element(doc: &Document, el: lode_dom::NodeId, inside_svg: bool) -
 /// `d` as it is computed for elements that have no choice of an inner display type. A form control
 /// is a block or an atomic inline whatever table part or list item its style makes it, as in
 /// browsers, and what has no contents to show has no box with `contents` (CSS Display 3 §2.5.1).
-fn own_display(doc: &Document, el: lode_dom::NodeId, d: Display) -> Display {
+/// A `<canvas>` is replaced only while scripting is enabled (HTML §4.12.5).
+fn own_display(doc: &Document, el: lode_dom::NodeId, d: Display, scripting: bool) -> Display {
     let part = d.is_table_internal();
     if !part
         && !matches!(
@@ -6347,10 +6549,8 @@ fn own_display(doc: &Document, el: lode_dom::NodeId, d: Display) -> Display {
     match d {
         Display::Contents
             if control && !button
-                || matches!(
-                    name,
-                    "img" | "br" | "video" | "canvas" | "iframe" | "object"
-                ) =>
+                || matches!(name, "img" | "br" | "video" | "iframe" | "object")
+                || (name == "canvas" && scripting) =>
         {
             Display::None
         }
@@ -6690,6 +6890,13 @@ impl HitHasher {
     }
 }
 
+/// Whether `el` is an HTML `<input type=file>`, the only element whose
+/// `::file-selector-button` pseudo-element exists (CSS Pseudo-Elements 4 §3.5).
+fn is_file_input(doc: &lode_dom::Document, el: lode_dom::NodeId) -> bool {
+    doc.element(el)
+        .is_some_and(|d| lode_dom::forms::input_type(d) == Some(lode_dom::forms::InputType::File))
+}
+
 /// Whether a `::first-letter` applies to a box with this `display` (CSS Pseudo-Elements 4 §2.2).
 fn has_first_letter(display: Display) -> bool {
     matches!(
@@ -6714,6 +6921,8 @@ const PART_FIRST_LETTER: u8 = 5;
 const PART_HIGHLIGHT: u8 = 6;
 const PART_SELECTION: u8 = 7;
 const PART_DETAILS_CONTENT: u8 = 8;
+const PART_FILE_SELECTOR_BUTTON: u8 = 9;
+const PART_TARGET_TEXT: u8 = 10;
 
 /// What a later incremental restyle needs to know about the walk that built a
 /// [`StyledDocument`] (see [`crate::restyle`]).
@@ -7217,6 +7426,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             self.out.note_restyled(el);
             self.out.note_transitions();
             self.out.set_before_change(el, prev.clone());
+            capture_before_vars(self.out, &self.registry, &self.hasher, el, &style);
         }
         let hidden = style.display == crate::Display::None;
         let same = *prev == *style;
@@ -7425,6 +7635,9 @@ impl<'a, 'o> Pass<'a, 'o> {
             if doc.is_details(el) {
                 add(PART_DETAILS_CONTENT, PseudoElement::DetailsContent);
             }
+            if is_file_input(doc, el) {
+                add(PART_FILE_SELECTOR_BUTTON, PseudoElement::FileSelectorButton);
+            }
             if lode_dom::forms::text_control(doc, el).is_some() {
                 add(PART_PLACEHOLDER, PseudoElement::Placeholder);
             }
@@ -7437,10 +7650,14 @@ impl<'a, 'o> Pass<'a, 'o> {
             if sets.has_selection {
                 add(PART_SELECTION, PseudoElement::Selection);
             }
+            if sets.has_target_text {
+                add(PART_TARGET_TEXT, PseudoElement::TargetText);
+            }
             if h.finish() == before.parts {
                 let hidden = style.display == Display::None;
                 let mut moves = style.has_motion();
                 if moves {
+                    capture_before_vars(out, registry, hasher, el, &style);
                     out.set_before_change(el, style);
                 }
                 for which in [PseudoElement::Before, PseudoElement::After] {
@@ -7643,6 +7860,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                         animation_left,
                         false,
                         web,
+                        None,
                     );
                 }
                 *next_id += 1;
@@ -7660,7 +7878,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         }))
         .then(|| parent.clone());
         // Most have the one that was computed. Writing it would copy a shared style.
-        let display = own_display(doc, el, style.display);
+        let display = own_display(doc, el, style.display, env.scripting);
         if display != style.display {
             style.display = display;
             // It follows from the name of the element, which others with its rules need not have.
@@ -7900,7 +8118,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 );
                 // The root's box is blockified in its starting style too (the other display
                 // fix-ups, of floats and out-of-flow boxes, are in `compute_element_into`).
-                ss.display = own_display(doc, el, ss.display);
+                ss.display = own_display(doc, el, ss.display, env.scripting);
                 ss.replaced = is_replaced_element(doc, el, inside_svg);
                 if Some(el) == *root_el {
                     ss.display = root_display(ss.display);
@@ -7933,6 +8151,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 let prev = prev.clone();
                 out.set_before_change(el, prev);
             }
+            capture_before_vars(out, registry, hasher, el, &style);
         }
         if animated.is_none() && parent_anim.is_none() {
             out.clear_anim_base(el);
@@ -8186,7 +8405,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                     var_budget,
                     animation_left,
                     false,
-                    &[],
+                    web,
+                    Some(which),
                 );
             }
 
@@ -8349,6 +8569,60 @@ impl<'a, 'o> Pass<'a, 'o> {
                 );
             }
         }
+        // `::file-selector-button` of a file input (CSS Pseudo-Elements 4 §3.5): the button
+        // inside the input's box. It inherits from the input and every supported property
+        // applies; the UA sheet supplies the default button look and its disabled state.
+        if is_file_input(doc, el) {
+            let mut matched = views.matching(&mut *budget, Some(PseudoElement::FileSelectorButton));
+            cq.filter(sheets, &mut matched, vp, rem, &*registry, &*hasher);
+            parts.add(PART_FILE_SELECTOR_BUTTON, &matched, &sets.sheet_ids);
+            plain &= !read_element_data(&matched);
+            if !matched.is_empty() {
+                let (pc, _, _) = cascade_declarations(
+                    sheets,
+                    &matched,
+                    &sets.layer_keys,
+                    (&[], &[]),
+                    false,
+                    &VarEnv {
+                        samples: None,
+                        vars: &vars,
+                        reg: &*registry,
+                        parent: &style,
+                        rem,
+                        vp,
+                        cq: cq.units(vp),
+                        fonts,
+                        env,
+                        doc,
+                        el,
+                        sibling_index,
+                    },
+                    &*hasher,
+                    &mut *var_budget,
+                    &mut *spare,
+                );
+                out.pseudo_inherits |= inherited_loners(&pc);
+                let (ps, _) = compute_element(
+                    &pc,
+                    &style,
+                    &extra,
+                    rem,
+                    vp,
+                    cq.units(vp),
+                    fonts,
+                    palette_rules,
+                );
+                spare.give(pc);
+                plain &= !ps.has_motion() && ps.animation.is_none();
+                out.keep_pseudo(
+                    el,
+                    PseudoElement::FileSelectorButton,
+                    ps,
+                    pseudos_before.get(PseudoElement::FileSelectorButton),
+                );
+            }
+        }
         // The marker of a list item (CSS Lists 3 §3.1): only the properties that apply to
         // `::marker` are cascaded; it inherits from the list item.
         if style.display.is_list_item() {
@@ -8430,7 +8704,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                         var_budget,
                         animation_left,
                         true,
-                        &[],
+                        web,
+                        Some(PseudoElement::Marker),
                     );
                 }
 
@@ -8749,6 +9024,78 @@ impl<'a, 'o> Pass<'a, 'o> {
                 );
             }
         }
+        // `::target-text`: the highlight pseudo-element of a `#:~:text=` passage. The same
+        // highlight properties as a named highlight apply; the engine inherits them down the
+        // tree and falls back to the default passage colours.
+        if sets.has_target_text {
+            let mut matched = views.matching(&mut *budget, Some(PseudoElement::TargetText));
+            cq.filter(sheets, &mut matched, vp, rem, &*registry, &*hasher);
+            parts.add(PART_TARGET_TEXT, &matched, &sets.sheet_ids);
+            plain &= !read_element_data(&matched);
+            if !matched.is_empty() {
+                let (mut pc, _, _) = cascade_declarations(
+                    sheets,
+                    &matched,
+                    &sets.layer_keys,
+                    (&[], &[]),
+                    false,
+                    &VarEnv {
+                        samples: None,
+                        vars: &vars,
+                        reg: &*registry,
+                        parent: &style,
+                        rem,
+                        vp,
+                        cq: cq.units(vp),
+                        fonts,
+                        env,
+                        doc,
+                        el,
+                        sibling_index,
+                    },
+                    &*hasher,
+                    &mut *var_budget,
+                    &mut *spare,
+                );
+                let mut allowed = spare.take();
+                for prop in [
+                    Prop::Color,
+                    Prop::BackgroundColor,
+                    Prop::TextDecorationLine,
+                    Prop::TextDecorationStyle,
+                    Prop::TextDecorationColor,
+                    Prop::TextDecorationThickness,
+                    Prop::TextShadow,
+                ] {
+                    allowed[prop as usize] = pc[prop as usize].take();
+                }
+                spare.give(pc);
+                let (ps, _) = compute_element(
+                    &allowed,
+                    &style,
+                    &extra,
+                    rem,
+                    vp,
+                    cq.units(vp),
+                    fonts,
+                    palette_rules,
+                );
+                let has = |p: Prop| allowed[p as usize].is_some();
+                let mark = crate::HighlightStyle {
+                    color: has(Prop::Color).then_some(ps.color),
+                    background: has(Prop::BackgroundColor).then_some(ps.background_color),
+                    decoration: has(Prop::TextDecorationLine).then_some((
+                        ps.text_decoration_line,
+                        ps.text_decoration_color,
+                        ps.text_decoration_style,
+                        ps.text_decoration_thickness,
+                    )),
+                    shadows: has(Prop::TextShadow).then_some(ps.text_shadow),
+                };
+                spare.give(allowed);
+                out.set_target_text(el, std::sync::Arc::new(mark));
+            }
+        }
         if pseudo_noted && !noted {
             out.note_restyled(el);
         }
@@ -8905,6 +9252,7 @@ fn run_with_budget(
     let vp = sane_viewport(vp);
     let env = env.sane();
     let mut out = StyledDocument::new(doc.len());
+    out.set_scripting(env.scripting);
     let list = SheetList::new(doc, sheets);
     out.set_counter_styles(crate::CounterStyles::from_sheets_with_environment(
         list.document(),
@@ -8968,6 +9316,33 @@ fn run_with_budget(
     let scope_tests = pass.scope_tests();
     let (var_budget, capped, rem, generated_bytes, hasher) = pass.finish();
     let ok = !capped && !has_first_line && crate::scope::incremental(sheets);
+    // A full restyle: the before-change custom property values come from the document this
+    // restyle replaces (the stored maps keep the hash key they were computed with).
+    if out.has_transitions()
+        && let Some(old) = before
+        && let Some(old_inc) = old.inc()
+    {
+        let old_hasher = old_inc.hasher.clone();
+        let mut updates = Vec::new();
+        for n in doc.descendants(doc.root()) {
+            let Some(t) = out.shared(n).and_then(|s| s.transition.as_deref()) else {
+                continue;
+            };
+            if !t.has_variables() {
+                continue;
+            }
+            let Some(vars) = old.vars_of(n) else {
+                continue;
+            };
+            let values = t.before_values(vars, &registry, &old_hasher);
+            if !values.is_empty() {
+                updates.push((n, values));
+            }
+        }
+        for (n, values) in updates {
+            out.set_before_vars(n, values);
+        }
+    }
     out.set_inc(IncState {
         registry,
         hasher,

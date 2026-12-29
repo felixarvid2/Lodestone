@@ -106,6 +106,19 @@ impl Texts {
     }
 }
 
+/// `Node.textContent`.
+pub(super) fn get_text_content(
+    this: &JsValue,
+    _: &[JsValue],
+    _: &mut Context,
+) -> JsResult<JsValue> {
+    if let Some(attr) = AttrNode::from_value(this) {
+        return Ok(JsString::from(attr.value()?).into());
+    }
+    let (id, shared) = this_wrapper(this)?;
+    shared.texts.get(&shared, id)
+}
+
 pub(super) fn text_content(doc: &Document, id: NodeId) -> Option<String> {
     match doc.data(id) {
         NodeData::Document | NodeData::Doctype { .. } => None,
@@ -267,24 +280,13 @@ pub(super) fn node_members(b: &mut Builder<'_>) {
     link_getter(b, "nextSibling", node_link, |d, id| {
         parent(d, id).and_then(|_| d.node(id).next_sibling())
     });
-    super::accessor(
-        b,
-        "textContent",
-        |this, _, _| {
-            if let Some(attr) = AttrNode::from_value(this) {
-                return Ok(JsString::from(attr.value()?).into());
-            }
-            let (id, shared) = this_wrapper(this)?;
-            shared.texts.get(&shared, id)
-        },
-        tree::set_text_content,
-    );
+    super::accessor(b, "textContent", get_text_content, tree::set_text_content);
     relation::members(b);
     tree::node_members(b);
 }
 
-/// A name that cannot start an attribute in markup: empty, too long, or with a character that
-/// ends or splits names (a deliberate subset of the DOM "valid name" check).
+/// DOM "valid attribute local name": what markup can have as the name of an attribute, and no
+/// longer than the engine keeps.
 pub(super) fn valid_attr_name(name: &str) -> Result<(), &'static str> {
     if name.is_empty() {
         return Err("the attribute name is empty");
@@ -292,14 +294,9 @@ pub(super) fn valid_attr_name(name: &str) -> Result<(), &'static str> {
     if name.len() > MAX_ATTR_NAME_BYTES {
         return Err("the attribute name is too long");
     }
-    let bad = |c: char| {
-        c.is_ascii_whitespace() || c.is_control() || matches!(c, '/' | '>' | '<' | '=' | '"' | '\'')
-    };
+    let bad = |c: char| c.is_ascii_whitespace() || matches!(c, '\0' | '/' | '=' | '>');
     if name.chars().any(bad) {
         return Err("the attribute name contains a forbidden character");
-    }
-    if name.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '.')) {
-        return Err("the attribute name starts with a forbidden character");
     }
     Ok(())
 }

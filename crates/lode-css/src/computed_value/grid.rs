@@ -12,6 +12,7 @@ fn breadth(b: &TrackBreadth) -> String {
         TrackBreadth::FitContent(v) => format!("fit-content({})", lp(v.clone())),
         TrackBreadth::Auto => "auto".into(),
         TrackBreadth::Length(v) => lp(v.clone()),
+        TrackBreadth::CalcSize(c) => super::calc_size_text(c),
         TrackBreadth::Fr(f) => format!("{}fr", scalar(*f)),
         TrackBreadth::MaxContent => "max-content".into(),
         TrackBreadth::MinContent => "min-content".into(),

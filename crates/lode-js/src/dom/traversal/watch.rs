@@ -44,7 +44,7 @@ pub(in crate::dom) struct AttrNode {
     pub serial: u64,
     pub name: Rc<str>,
     element: NodeId,
-    start: usize,
+    pub start: usize,
     handle: Value,
 }
 

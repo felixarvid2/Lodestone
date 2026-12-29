@@ -1,7 +1,8 @@
 //! The specified declarations of a style attribute, before layout or var()
-//! substitution. Use the same parser as the cascade for acceptance. Retain
-//! spelling from the token boundaries so strings, URLs and escapes round-trip.
+//! substitution. Use the same parser as the cascade for acceptance. The text
+//! of a value is the one that `specified` gives it, whatever its spelling was.
 use crate::{
+    MAX_RULE_LIST_BYTES,
     custom::trim_whitespace,
     parser,
     properties::Prop,
@@ -13,6 +14,7 @@ use std::sync::OnceLock;
 
 mod cssom;
 mod shorthand;
+pub(crate) mod specified;
 pub use cssom::{CssomBlock, cssom_prelude};
 pub(crate) use cssom::{nested_selector_text, selector_text};
 
@@ -36,6 +38,19 @@ impl Entry {
     }
 }
 
+/// A token of a value, see [`InlineStyle::value_tokens`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ValueToken {
+    /// `ident`, `function`, `number`, `percent`, `dimension`, `delim`, `space`, `other`, or a comma
+    /// or bracket itself.
+    pub kind: &'static str,
+    /// The name, the unit or the delimiter, in lower case.
+    pub name: String,
+    pub value: f64,
+    /// Its spelling, with the comments before it.
+    pub text: String,
+}
+
 /// An editable, ordered list of specified declarations, and whether they are those of a document
 /// in quirks mode.
 #[derive(Clone, Debug, Default)]
@@ -44,8 +59,10 @@ pub struct InlineStyle(Vec<Entry>, bool);
 fn canonical(name: &str) -> String {
     if name.starts_with("--") {
         name.to_owned()
-    } else {
+    } else if name.bytes().any(|b| b.is_ascii_uppercase()) {
         crate::standard_name(&name.to_ascii_lowercase()).to_owned()
+    } else {
+        crate::standard_name(name).to_owned()
     }
 }
 
@@ -62,6 +79,7 @@ fn parse_entry(tokens: &[Token], ends: &[usize], chars: &[char], quirks: bool) -
     if important {
         end = tokens.iter().rposition(|t| *t == Token::Delim('!'))?;
     }
+    let name = canonical(name);
     let body = &tokens[colon + 1..end];
     let trimmed = trim_whitespace(body);
     let value = if trimmed.is_empty() {
@@ -73,13 +91,13 @@ fn parse_entry(tokens: &[Token], ends: &[usize], chars: &[char], quirks: bool) -
             .iter()
             .collect::<String>();
         let raw = raw.trim_matches(|c: char| c.is_ascii_whitespace());
-        if parsed.iter().any(|d| d.quirk) {
-            crate::quirks::plain_text(&canonical(name), body).unwrap_or_else(|| raw.to_owned())
-        } else {
-            raw.to_owned()
-        }
+        let quirk = parsed.iter().any(|d| d.quirk);
+        let text = match quirk.then(|| crate::quirks::plain_text(&name, body)) {
+            Some(Some(plain)) => specified::text(&name, &plain, MAX_RULE_LIST_BYTES),
+            _ => specified::value(&name, raw, trimmed, MAX_RULE_LIST_BYTES),
+        };
+        text.unwrap_or_else(|| raw.to_owned())
     };
-    let name = canonical(name);
     Some(Entry {
         // `display` sets a second one that has no name.
         wide: parsed.len() > 1 && name != "display",
@@ -154,6 +172,52 @@ impl InlineStyle {
             add(start, chars.len())?;
         }
         Some(parts)
+    }
+
+    /// The tokens of an already accepted value, for Typed OM.
+    pub fn value_tokens(source: &str) -> Vec<ValueToken> {
+        let mut ends = Vec::new();
+        let (tokens, chars) = tokenizer::tokenize_with_ends(source, |end| ends.push(end));
+        let mut start = 0;
+        let mut out = Vec::with_capacity(tokens.len());
+        for (token, end) in tokens.into_iter().zip(ends) {
+            let text = chars.get(start..end).unwrap_or_default().iter().collect();
+            start = end;
+            let (kind, name, value) = match token {
+                Token::Ident(name) => ("ident", name, 0.0),
+                Token::Function(name) => ("function", name, 0.0),
+                Token::Number { value, .. } => ("number", String::new(), value),
+                Token::Percentage(value) => ("percent", String::new(), value),
+                Token::Dimension { value, unit, .. } => ("dimension", unit, value),
+                Token::Delim(c) => ("delim", c.into(), 0.0),
+                Token::Whitespace => ("space", String::new(), 0.0),
+                Token::Comma => (",", String::new(), 0.0),
+                Token::LParen => ("(", String::new(), 0.0),
+                Token::RParen => (")", String::new(), 0.0),
+                Token::LBracket => ("[", String::new(), 0.0),
+                Token::RBracket => ("]", String::new(), 0.0),
+                Token::LBrace => ("{", String::new(), 0.0),
+                Token::RBrace => ("}", String::new(), 0.0),
+                _ => ("other", String::new(), 0.0),
+            };
+            out.push(ValueToken {
+                kind,
+                name: name.to_ascii_lowercase(),
+                value,
+                text,
+            });
+        }
+        out
+    }
+
+    /// How many properties a declaration of `name` sets.
+    pub fn longhands(name: &str) -> usize {
+        let name = canonical(name);
+        // The style has some longhands, such as `display`, in more than one part.
+        if (crate::COMPUTED_PROPERTIES.iter()).any(|(longhand, _)| *longhand == name) {
+            return 1;
+        }
+        shorthand::properties(&name).len()
     }
 
     /// Ignore invalid declarations and keep the last declaration of a name
@@ -384,12 +448,12 @@ impl InlineStyle {
         if !priority.is_empty() && !priority.eq_ignore_ascii_case("important") {
             return false;
         }
-        let mut text = String::new();
+        let mut text = String::with_capacity(name.len() + value.len() + 1);
         write_name(&mut text, name);
         text.push(':');
         // What the value leaves open is closed, so that no declaration after it becomes part of it.
         text.push_str(value);
-        let mut ends = Vec::new();
+        let mut ends = Vec::with_capacity(16);
         let (tokens, chars) = tokenizer::tokenize_with_ends(&text, |n| ends.push(n));
         if parser::find_semicolon(&tokens, 0) != tokens.len() {
             return false;
@@ -531,7 +595,7 @@ mod tests {
             ),
             (
                 &["flex: 1", "flex-basis: 10px"],
-                "flex: 1; flex-basis: 10px;",
+                "flex: 1 1 0%; flex-basis: 10px;",
             ),
             (&["margin: var(--x)", "margin-left"], "margin: var(--x);"),
             (&["display: flex", "display"], ""),
@@ -632,7 +696,7 @@ mod tests {
         assert!(s.set("--x", "a\\", "") && s.value("--x") == "a\\\u{FFFD}");
         assert!(s.remove("--x").is_some());
         assert!(s.set("width", "calc(100% - (4px", ""));
-        assert_eq!(s.value("width"), "calc(100% - (4px))");
+        assert_eq!(s.value("width"), "calc(100% - 4px)");
         assert!(s.remove("width").is_some());
         assert!(s.set("color", "blue", ""));
         assert_eq!(

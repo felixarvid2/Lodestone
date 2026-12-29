@@ -36,7 +36,7 @@ const IN_DEJAVU: [&str; 9] = [
 const DEJAVU: &str = ":where(html){font-family:DejaVu Sans}";
 
 /// Non-regression floor: the number of vendored tests that pass today. Only ever raised.
-const BASELINE: usize = 910;
+const BASELINE: usize = 925;
 
 /// Worker threads (each has its own engine).
 const THREADS: usize = 4;

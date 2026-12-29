@@ -124,6 +124,9 @@ use super::{
 pub enum Pseudo {
     /// The element itself.
     None,
+    /// The element itself, and its computed values where script otherwise gets the used ones
+    /// (`computedStyleMap()`).
+    Computed,
     Before,
     After,
     Marker,
@@ -131,6 +134,8 @@ pub enum Pseudo {
     Placeholder,
     /// `::details-content` on a `details` element.
     DetailsContent,
+    /// `::file-selector-button` on a file input.
+    FileSelectorButton,
     /// `::first-line`, `::first-letter`: parsed, but the page does not expose their style.
     FirstLine,
     FirstLetter,
@@ -149,6 +154,7 @@ impl Pseudo {
             "::marker" => Pseudo::Marker,
             "::placeholder" => Pseudo::Placeholder,
             "::details-content" => Pseudo::DetailsContent,
+            "::file-selector-button" => Pseudo::FileSelectorButton,
             "::first-line" | ":first-line" => Pseudo::FirstLine,
             "::first-letter" | ":first-letter" => Pseudo::FirstLetter,
             _ => Pseudo::Invalid,
@@ -310,13 +316,15 @@ pub trait LayoutHost {
         Ok(None)
     }
 
-    /// Scroll the viewport or a scrolling box to an absolute position in CSS pixels.
+    /// Scroll the viewport or a scrolling box to an absolute position in CSS pixels; `relative`
+    /// is set for `scrollBy`, whose scroll counts as a relative scroll.
     fn scroll_to(
         &mut self,
         _: &mut Document,
         _: Option<NodeId>,
         _: [f32; 2],
         _: Option<bool>,
+        _: bool,
     ) -> Result<(), LayoutError> {
         Ok(())
     }
@@ -331,6 +339,16 @@ pub trait LayoutHost {
         pseudo: Pseudo,
         property: &str,
     ) -> Result<Option<String>, LayoutError>;
+
+    /// The `@property` registrations of the document's style sheets for `name`, for
+    /// `CSS.registerProperty()` duplicate and cap checks. The default registers nothing.
+    fn property_registration(
+        &mut self,
+        _: &mut Document,
+        _: &str,
+    ) -> Result<lode_css::PropertyRegistrations, LayoutError> {
+        Ok(lode_css::PropertyRegistrations::default())
+    }
 }
 
 /// What [`LayoutHost::focus_shown`] answers without styles: no `hidden` attribute in the way.
@@ -387,6 +405,26 @@ pub(super) fn query<R>(
     let host = guard.as_mut().ok_or_else(|| unavailable(shared))?;
     let mut doc = shared.doc_mut()?;
     f(&mut **host, &mut doc).map_err(|e| match e {
+        LayoutError::Unavailable(m) => shared.exc("InvalidStateError", m),
+        LayoutError::Quota(m) => shared.exc("QuotaExceededError", m),
+    })
+}
+
+/// Runs `f` with the host and the real document when a host is in the slot and not busy;
+/// `None` when no host is attached (a document without styles or layout).
+pub(super) fn try_query<R>(
+    shared: &Rc<Shared>,
+    f: impl FnOnce(&mut dyn LayoutHost, &mut Document) -> Result<R, LayoutError>,
+) -> JsResult<Option<R>> {
+    let Some(slot) = shared.layout.borrow().clone() else {
+        return Ok(None);
+    };
+    let mut guard = slot.try_borrow_mut().map_err(|_| shared.busy())?;
+    let Some(host) = guard.as_mut() else {
+        return Ok(None);
+    };
+    let mut doc = shared.doc_mut()?;
+    f(&mut **host, &mut doc).map(Some).map_err(|e| match e {
         LayoutError::Unavailable(m) => shared.exc("InvalidStateError", m),
         LayoutError::Quota(m) => shared.exc("QuotaExceededError", m),
     })
@@ -739,6 +777,13 @@ fn read_property(
         }
         host.computed_value(doc, id, pseudo, property)
     })
+}
+
+/// The computed value of `property` of the element `element`; empty when it has none.
+pub(super) fn computed_text(element: &JsValue, property: &str) -> JsResult<String> {
+    let (id, shared) = this_element(element)?;
+    let name = lode_css::standard_name(property);
+    Ok(read_property(id, &shared, Pseudo::Computed, name)?.unwrap_or_default())
 }
 
 fn js_str(s: &str) -> JsValue {

@@ -58,6 +58,8 @@ class SitesTest(unittest.TestCase):
     def test_the_sandboxed_command_isolates_and_the_other_does_not(self):
         sandboxed = run.command("shell", "https://a.test/", "a.png", False)
         self.assertIn("--isolated", sandboxed)
+        # As the released program starts.
+        self.assertIn("--system-fonts", sandboxed)
         self.assertNotIn("--isolated", run.command("shell", "https://a.test/", "a.png", True))
         self.assertEqual(sandboxed[-1], "https://a.test/")
         self.assertIn("1280", sandboxed)

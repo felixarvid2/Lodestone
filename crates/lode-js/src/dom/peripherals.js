@@ -10,10 +10,11 @@
     class GamepadButton{
         constructor(k,n){
             assert(k);
-            put(this,"value",clamp(n));put(this,"pressed",n>=500);put(this,"touched",n>0);
+            presses(this,{__proto__:null,value:clamp(n),pressed:n>=500,touched:n>0});
             freeze(this);
         }
     }
+    const presses=P.fields(GamepadButton.prototype,["value","pressed","touched"]);
     let prior=arr(),actuators=arr(),reading=false;
     async function pulse(controller,type,options){
         const index=read(controllers,controller);
@@ -25,28 +26,29 @@
         return "complete";
     }
     class GamepadHapticActuator{
-        constructor(k,i){assert(k);save(controllers,this,i);put(this,"type","dual-rumble");freeze(this)}
+        constructor(k,i){assert(k);save(controllers,this,i);freeze(this)}
+        get type(){if(read(controllers,this)===undefined)illegal();return "dual-rumble"}
         playEffect(type,options={__proto__:null}){return pulse(this,type,options)}
         reset(){return pulse(this,"dual-rumble",{__proto__:null,duration:0})}
     }
-    const pads=new P.WeakMap(),eventPads=new P.WeakMap();
+    const eventPads=new P.WeakMap();
     class Gamepad{
         constructor(k,row,connected,actuator){
             assert(k);
-            put(this,"index",row[0]);put(this,"id",row[1]);put(this,"mapping",row[2]?"standard":"");
-            put(this,"timestamp",row[3]);put(this,"connected",connected);
             const axes=[],buttons=[];
             for(let i=0;i<row[4].length;i++)put(axes,i,clamp(row[4][i]));
             for(let i=0;i<row[5].length;i++)put(buttons,i,new GamepadButton(key,row[5][i]));
-            put(this,"axes",freeze(axes));put(this,"buttons",freeze(buttons));
-            put(this,"vibrationActuator",actuator);save(pads,this,true);freeze(this);
+            pads(this,{__proto__:null,index:row[0],id:row[1],mapping:row[2]?"standard":"",timestamp:row[3],connected,
+                axes:freeze(axes),buttons:freeze(buttons),vibrationActuator:actuator});
+            freeze(this);
         }
     }
+    const pads=P.fields(Gamepad.prototype,["index","id","mapping","timestamp","connected","axes","buttons","vibrationActuator"]);
     class GamepadEvent extends P.Event{
         constructor(type,init){
             super(type,init);
             const pad=init?.gamepad;
-            if(!read(pads,pad))illegal();
+            if(!pads(pad))illegal();
             save(eventPads,this,pad);
         }
         get gamepad(){return read(eventPads,this)??illegal()}
@@ -56,7 +58,8 @@
         save(eventPads,event,pad);
         P.sendWindow(event);
     }
-    function getGamepads(){
+    function getGamepads(){if(this!==P.navigator)illegal();return poll()}
+    function poll(){
         if(reading)return freeze([]);
         reading=true;
         try{
@@ -85,13 +88,13 @@
     class SpeechSynthesisVoice{
         constructor(k,v){
             assert(k);
-            put(this,"name",v[0]);put(this,"lang",v[1]);put(this,"voiceURI",v[2]);
-            put(this,"localService",v[3]);put(this,"default",v[4]);freeze(this);
+            speakers(this,{__proto__:null,name:v[0],lang:v[1],voiceURI:v[2],localService:v[3],default:v[4]});
+            freeze(this);
         }
     }
+    const speakers=P.fields(SpeechSynthesisVoice.prototype,["name","lang","voiceURI","localService","default"]);
     function fillSpeech(event,u,index,length,time,name){
-        put(event,"utterance",u);put(event,"charIndex",index);put(event,"charLength",length);
-        put(event,"elapsedTime",time);put(event,"name",name);
+        spoken(event,{__proto__:null,utterance:u,charIndex:index,charLength:length,elapsedTime:time,name});
     }
     class SpeechSynthesisEvent extends P.Event{
         constructor(type,init){
@@ -106,34 +109,47 @@
             fillSpeech(this,u,index,length,elapsed,name);
         }
     }
+    const spoken=P.fields(SpeechSynthesisEvent.prototype,["utterance","charIndex","charLength","elapsedTime","name"]);
     class SpeechSynthesisErrorEvent extends SpeechSynthesisEvent{
         constructor(type,init){
             super(type,init);
             const code=str(init.error);
             if(!P.regexpExec(/^(canceled|interrupted|audio-busy|audio-hardware|network|synthesis-unavailable|synthesis-failed|language-unavailable|voice-unavailable|text-too-long|invalid-argument|not-allowed)$/,code))illegal();
-            put(this,"error",code);
+            failures(this,{__proto__:null,error:code});
         }
     }
+    const failures=P.fields(SpeechSynthesisErrorEvent.prototype,["error"]);
     class SpeechSynthesisUtterance extends P.EventTarget{
         constructor(text=""){
-            super();save(utterances,this,true);
-            put(this,"text",str(text));put(this,"lang","");put(this,"voice",null);
-            put(this,"volume",1);put(this,"rate",1);put(this,"pitch",1);
-            const events=["start","end","error","pause","resume","mark","boundary"];
-            for(let i=0;i<events.length;i++)put(this,"on"+events[i],null);
+            super();
+            const s={__proto__:null,text:str(text),lang:"",voice:null,volume:1,rate:1,pitch:1};
+            for(let i=0;i<heard.length;i++)s["on"+heard[i]]=null;
+            save(utterances,this,s);
         }
     }
+    const heard=P.setPrototypeOf(["start","end","error","pause","resume","mark","boundary"],null);
+    const uttered=o=>read(utterances,o)??illegal();
+    function setting(name,convert){
+        P.defineProperty(SpeechSynthesisUtterance.prototype,name,
+            P.accessor(name,o=>uttered(o)[name],(o,v)=>{const s=uttered(o);s[name]=convert(v)}));
+    }
+    const number=v=>{v=+v;if(!P.isFinite(v))throw new P.TypeError("Expected a finite number");return v};
+    const handler=v=>typeof v==="function"?v:null;
+    setting("text",v=>str(v));setting("lang",v=>str(v));
+    setting("voice",v=>{if(v==null)return null;if(!speakers(v))throw new P.TypeError("Expected a voice");return v});
+    setting("volume",number);setting("rate",number);setting("pitch",number);
+    for(let i=0;i<heard.length;i++)setting("on"+heard[i],handler);
     const queue=arr();
-    let paused=false,running=null,voices="[]",busy=false;
+    let changed=null,paused=false,running=null,voices="[]",busy=false;
     function fire(item,type,error){
         const u=item.utterance,proto=error?SpeechSynthesisErrorEvent.prototype:SpeechSynthesisEvent.prototype;
         const event=P.setPrototypeOf(new P.Event(type),proto);
         fillSpeech(event,u,type==="end"?item.length:0,0,0,"");
-        if(error)put(event,"error",error);
+        if(error)failures(event,{__proto__:null,error});
         P.dispatchEvent(u,event);
         try{
-            const h=u["on"+type];
-            if(typeof h==="function")P.reflectApply(h,u,[event]);
+            const h=uttered(u)["on"+type];
+            if(h)P.reflectApply(h,u,[event]);
         }catch{}
     }
     function finish(item){
@@ -153,28 +169,30 @@
         if(text!==voices){
             voices=text;later(()=>{
                 const event=new P.Event("voiceschanged");P.dispatchEvent(synthesis,event);
-                const h=synthesis.onvoiceschanged;
-                if(typeof h==="function")P.reflectApply(h,synthesis,[event]);
+                const h=changed;
+                if(h)P.reflectApply(h,synthesis,[event]);
             });
         }
         return out;
     }
     function check(s){if(s!==synthesis)illegal()}
     class SpeechSynthesis extends P.EventTarget{
-        constructor(k){super();assert(k);put(this,"onvoiceschanged",null)}
+        constructor(k){super();assert(k)}
+        get onvoiceschanged(){check(this);return changed}
+        set onvoiceschanged(f){check(this);changed=handler(f)}
         get speaking(){check(this);return !!running}
         get pending(){check(this);return queue.length>(running?1:0)}
         get paused(){check(this);return paused}
         getVoices(){check(this);return getVoices()}
         speak(u){
             check(this);
-            if(!read(utterances,u))illegal();
+            const s=uttered(u);
             if(busy||queue.length>=16)throw new P.DOMException("Speech limit","QuotaExceededError");
             busy=true;
             let accepted,text;
             try{
-                text=str(u.text);
-                accepted=host("speak",text,str(u.lang),str(u.voice?.voiceURI??""),u.rate*1000,u.pitch*1000,u.volume*1000);
+                text=s.text;
+                accepted=host("speak",text,s.lang,s.voice?speakers(s.voice).voiceURI:"",s.rate*1000,s.pitch*1000,s.volume*1000);
             }finally{busy=false}
             const item={__proto__:null,utterance:u,length:text.length};
             if(!accepted){later(()=>fire(item,"error","not-allowed"));return}
@@ -208,5 +226,5 @@
     if(nav)expose(nav,"getGamepads",getGamepads);
     share(P.global,"speechSynthesis",{__proto__:null,value:synthesis,configurable:true});
     expose(P.DocumentPrototype,"ariaNotify",ariaNotify);expose(P.ElementPrototype,"ariaNotify",ariaNotify);
-    return voices=>{if(voices)getVoices();else if(nav)getGamepads()};
+    return voices=>{if(voices)getVoices();else if(nav)poll()};
 })

@@ -2153,10 +2153,18 @@ fn font_shorthand_css_wide_keywords() {
 #[test]
 fn font_shorthand_invalid_forms_are_dropped() {
     for bad in [
-        "font: caption",
-        "font: menu",
-        "font: small-caption",
-        "font: status-bar",
+        "font: bold caption",
+        "font: italic menu",
+        "font: caption 12px serif",
+        "font: caption 12px",
+        "font: caption serif",
+        "font: caption/1.5",
+        "font: caption small-caption",
+        "font: menu 12px",
+        "font: message-box 12px",
+        "font: small-caption bold",
+        "font: status-bar icon",
+        "font: caption caption",
         "font: 12px",
         "font: serif",
         "font: bold",
@@ -2179,8 +2187,74 @@ fn font_shorthand_invalid_forms_are_dropped() {
         assert_eq!(b.diagnostics.len(), 1, "`{bad}`");
     }
     // a dropped declaration leaves earlier values alone
-    let s = font_of("font-weight: bold; font: caption");
+    let s = font_of("font-weight: bold; font: bold caption");
     assert_eq!(s.font_weight, 700);
+}
+
+#[test]
+fn font_shorthand_system_keywords_map_to_fixed_longhands() {
+    // The fixed mapping is documented in the roadmap and does not depend on the host.
+    for (keyword, size) in [
+        ("caption", 13.0),
+        ("icon", 12.0),
+        ("menu", 13.0),
+        ("message-box", 13.0),
+        ("small-caption", 10.0),
+        ("status-bar", 12.0),
+    ] {
+        let s = font_of(&format!("font: {keyword}"));
+        assert_eq!(s.font_size, size, "{keyword}");
+        assert_eq!(s.font_family, GenericFamily::SansSerif, "{keyword}");
+        assert_eq!(s.font_weight, 400, "{keyword}");
+        assert_eq!(s.font_style, FontStyle::Normal, "{keyword}");
+        assert_eq!(s.line_height, LineHeight::Normal, "{keyword}");
+        assert_eq!(s.font_variant_caps, FontVariantCaps::Normal, "{keyword}");
+        assert_eq!(s.font_stretch, 100.0, "{keyword}");
+        // Case-insensitive keywords are the same value.
+        let upper = keyword.to_ascii_uppercase();
+        let s = font_of(&format!("font: {upper}"));
+        assert_eq!(s.font_size, size, "{upper}");
+        assert_eq!(s.font_family, GenericFamily::SansSerif, "{upper}");
+    }
+    // Earlier longhands are reset; a later longhand still wins.
+    let s = font_of(
+        "font-style: italic; font-weight: bold; line-height: 40px; \
+         font-variant-caps: small-caps; font-variant-ligatures: none; \
+         font-variant-numeric: ordinal; font-feature-settings: 'liga'; \
+         font-kerning: none; font-size-adjust: .5; font-stretch: expanded; \
+         font: menu; font-weight: 700",
+    );
+    assert_eq!(s.font_size, 13.0);
+    assert_eq!(s.font_weight, 700);
+    assert_eq!(s.font_style, FontStyle::Normal);
+    assert_eq!(s.line_height, LineHeight::Normal);
+    assert_eq!(s.font_variant_caps, FontVariantCaps::Normal);
+    assert_eq!(s.font_variant_ligatures, FontVariantLigatures::default());
+    assert_eq!(s.font_variant_numeric, FontVariantNumeric::default());
+    assert!(s.font_feature_settings.is_empty());
+    assert_eq!(s.font_kerning, FontKerning::Auto);
+    assert_eq!(s.font_size_adjust, FontSizeAdjust::None);
+    assert_eq!(s.font_stretch, 100.0);
+}
+
+#[test]
+fn font_shorthand_system_keyword_inputs_are_bounded() {
+    // CSS escapes decode to the keyword; hostile inputs stay bounded and invalid.
+    let s = font_of("font: \\63 aption");
+    assert_eq!(s.font_size, 13.0);
+    assert_eq!(s.font_family, GenericFamily::SansSerif);
+    for bad in [
+        format!("font: {}", "a".repeat(100_000)),
+        format!("font: {}", "caption ".repeat(1_000)),
+        format!("font: bold {}", "menu ".repeat(500)),
+        "font: \\110000 caption".to_string(),
+    ] {
+        assert!(
+            parse_declaration_list(&bad).declarations.is_empty(),
+            "{:?}",
+            &bad[..bad.len().min(80)]
+        );
+    }
 }
 
 // ---------- border-radius ----------
@@ -2662,6 +2736,146 @@ fn list_style_shorthand() {
         list_style_of("list-style: square; list-style: none none none"),
         (Square, Outside)
     );
+}
+
+#[test]
+fn list_style_symbols_function() {
+    use lode_css::SymbolsSystem;
+    use std::sync::Arc;
+    let styles = CounterStyles::default();
+    let style = |decl: &str| one_div_style(&format!("div {{ {decl} }}"));
+    let s = style("list-style-type: symbols(cyclic '*' '†' '‡')");
+    assert_eq!(
+        computed_property_value(&s, "list-style-type", None).unwrap(),
+        "symbols(cyclic \"*\" \"†\" \"‡\")"
+    );
+    let ListStyleType::Symbols(sym) = &s.list_style_type else {
+        panic!("not a symbols() style");
+    };
+    assert_eq!(sym.system, Some(SymbolsSystem::Cyclic));
+    assert_eq!(
+        sym.symbols.as_ref(),
+        [Arc::from("*"), Arc::from("†"), Arc::from("‡")]
+    );
+    // Cyclic repeats, also for zero and negative values; markers add the " " suffix.
+    let c = |n| styles.counter_text(&s.list_style_type, n);
+    let m = |n| styles.marker_text(&s.list_style_type, n);
+    assert_eq!(c(1), "*");
+    assert_eq!(c(3), "‡");
+    assert_eq!(c(4), "*");
+    assert_eq!(c(0), "‡");
+    assert_eq!(c(-1), "†");
+    assert_eq!(m(2), "† ");
+
+    // The default system is symbolic: 1..n repeated by length; 0 falls back to decimal.
+    let s = style("list-style-type: symbols('*' '†')");
+    assert_eq!(
+        computed_property_value(&s, "list-style-type", None).unwrap(),
+        "symbols(\"*\" \"†\")"
+    );
+    assert_eq!(styles.counter_text(&s.list_style_type, 1), "*");
+    assert_eq!(styles.counter_text(&s.list_style_type, 2), "†");
+    assert_eq!(styles.counter_text(&s.list_style_type, 3), "**");
+    assert_eq!(styles.counter_text(&s.list_style_type, 4), "††");
+    assert_eq!(styles.counter_text(&s.list_style_type, 0), "0");
+    assert_eq!(styles.marker_text(&s.list_style_type, 3), "** ");
+
+    // Numeric, alphabetic and fixed systems.
+    let s = style("list-style-type: symbols(numeric '0' '1')");
+    assert_eq!(styles.counter_text(&s.list_style_type, 2), "10");
+    let s = style("list-style-type: symbols(alphabetic 'a' 'b')");
+    assert_eq!(styles.counter_text(&s.list_style_type, 3), "aa");
+    let s = style("list-style-type: symbols(fixed 'x' 'y')");
+    assert_eq!(
+        computed_property_value(&s, "list-style-type", None).unwrap(),
+        "symbols(fixed \"x\" \"y\")"
+    );
+    assert_eq!(styles.counter_text(&s.list_style_type, 1), "x");
+    assert_eq!(styles.counter_text(&s.list_style_type, 2), "y");
+    // Out of range: the decimal fallback.
+    assert_eq!(styles.counter_text(&s.list_style_type, 3), "3");
+    // The keyword is case-insensitive; strings serialize escaped.
+    let s = style("list-style-type: SYMBOLS(SYMBOLIC '\\2020')");
+    assert_eq!(
+        computed_property_value(&s, "list-style-type", None).unwrap(),
+        "symbols(symbolic \"†\")"
+    );
+    // The shorthand takes it with the other parts in any order.
+    let (ty, pos) = list_style_of("list-style: symbols(cyclic '*') inside");
+    assert!(matches!(ty, ListStyleType::Symbols(_)));
+    assert_eq!(pos, ListStylePosition::Inside);
+    let (ty, pos) = list_style_of("list-style: inside symbols(cyclic '*')");
+    assert!(matches!(ty, ListStyleType::Symbols(_)));
+    assert_eq!(pos, ListStylePosition::Inside);
+    let s = style("list-style: symbols(cyclic '*') inside");
+    assert_eq!(
+        computed_property_value(&s, "list-style", None).unwrap(),
+        "inside none symbols(cyclic \"*\")"
+    );
+    // Invalid values leave the initial value.
+    for bad in [
+        "symbols()",
+        "symbols(cyclic)",
+        "symbols(bogus '*')",
+        "symbols(cyclic *)",
+        "symbols(numeric '1')",
+        "symbols(alphabetic 'a')",
+        "symbols(cyclic 'a' 'b'",
+        "symbols(cyclic 'a') extra",
+        "symbols(cyclic url(a.png))",
+        "symbols(cyclic 'a' 'b') symbols(cyclic 'c')",
+    ] {
+        assert_eq!(
+            list_style_of(&format!("list-style-type: {bad}")).0,
+            ListStyleType::Disc,
+            "{bad}"
+        );
+    }
+    // Caps: at most MAX_COUNTER_SYMBOLS of at most MAX_SYMBOL_BYTES bytes.
+    let many = "'x' ".repeat(MAX_COUNTER_SYMBOLS);
+    assert!(matches!(
+        list_style_of(&format!("list-style-type: symbols(cyclic {many})")).0,
+        ListStyleType::Symbols(_)
+    ));
+    let too_many = "'x' ".repeat(MAX_COUNTER_SYMBOLS + 1);
+    assert_eq!(
+        list_style_of(&format!("list-style-type: symbols(cyclic {too_many})")).0,
+        ListStyleType::Disc
+    );
+    let long = "y".repeat(MAX_SYMBOL_BYTES);
+    assert!(matches!(
+        list_style_of(&format!("list-style-type: symbols(cyclic '{long}')")).0,
+        ListStyleType::Symbols(_)
+    ));
+    let too_long = "y".repeat(MAX_SYMBOL_BYTES + 1);
+    assert_eq!(
+        list_style_of(&format!("list-style-type: symbols(cyclic '{too_long}')")).0,
+        ListStyleType::Disc
+    );
+}
+
+#[test]
+fn symbols_function_robustness() {
+    // Deeply nested, unclosed and oversized inputs are rejected without a panic or recursion.
+    let many = "'x' ".repeat(4000);
+    for bad in [
+        "symbols(".to_string(),
+        "symbols(cyclic 'x'".to_string(),
+        format!("symbols(cyclic {many})"),
+        format!("symbols(cyclic {}'x'{})", "(".repeat(256), ")".repeat(256)),
+        format!("symbols(cyclic {}'x')", "symbols(".repeat(256)),
+    ] {
+        assert_eq!(
+            list_style_of(&format!("list-style-type: {bad}")).0,
+            ListStyleType::Disc,
+            "{bad}"
+        );
+        assert_eq!(
+            list_style_of(&format!("list-style: {bad} inside")).0,
+            ListStyleType::Disc,
+            "{bad}"
+        );
+    }
 }
 
 #[test]
@@ -6546,27 +6760,45 @@ fn stretch_parses_on_the_block_axis() {
 }
 
 #[test]
-fn stretch_on_the_inline_axis_and_its_invalid_forms() {
-    assert_eq!(
-        one("width: stretch").size_keywords.width,
-        SizeKeyword::Stretch
-    );
-    // The inline axis has no `stretch()`.
-    for p in ["width", "min-width", "max-width", "inline-size"] {
-        for v in ["stretch(10px)", "stretch(25%)"] {
-            let s = one(&format!("{p}: 7px; {p}: {v}"));
-            let stored = match p {
-                "width" | "inline-size" => (s.width, s.size_keywords.width.clone()),
-                "min-width" => (s.min_width, s.size_keywords.min_width.clone()),
-                _ => (s.max_width, s.size_keywords.max_width.clone()),
-            };
-            assert_eq!(
-                stored,
-                (LengthPercentageAuto::Px(7.0), SizeKeyword::None),
-                "{p}: {v}"
-            );
+fn stretch_parses_on_the_inline_axis_and_its_invalid_forms() {
+    let k = |p: &str, v: &str| {
+        let s = one(&format!("{p}: {v}"));
+        match p {
+            "width" | "inline-size" => (s.width, s.size_keywords.width.clone()),
+            "min-width" | "min-inline-size" => (s.min_width, s.size_keywords.min_width.clone()),
+            _ => (s.max_width, s.size_keywords.max_width.clone()),
         }
+    };
+    for p in [
+        "width",
+        "min-width",
+        "max-width",
+        "inline-size",
+        "min-inline-size",
+        "max-inline-size",
+    ] {
+        assert_eq!(
+            k(p, "stretch"),
+            (LengthPercentageAuto::Auto, SizeKeyword::Stretch),
+            "{p}"
+        );
+        assert_eq!(
+            k(p, "STRETCH( 25% )"),
+            (
+                LengthPercentageAuto::Auto,
+                SizeKeyword::StretchLp(LengthPercentage::Percent(25.0))
+            ),
+            "{p}"
+        );
+        assert!(matches!(
+            k(p, "stretch(calc(10px + 5%))").1,
+            SizeKeyword::StretchLp(LengthPercentage::Calc(_))
+        ));
     }
+    // A later value replaces the keyword.
+    let s = one("width: stretch; width: 10px");
+    assert_eq!(s.size_keywords.width, SizeKeyword::None);
+    assert_eq!(s.width, LengthPercentageAuto::Px(10.0));
     for bad in [
         "stretch()",
         "stretch(auto)",
@@ -6576,13 +6808,12 @@ fn stretch_on_the_inline_axis_and_its_invalid_forms() {
         "stretch(1px, 2px)",
         "stretch, 10px",
         "-webkit-stretch",
-        "stretch()",
     ] {
-        assert_eq!(
-            one(&format!("height: 3px; height: {bad}")).height,
-            LengthPercentageAuto::Px(3.0),
-            "{bad}"
-        );
+        let s = one(&format!(
+            "height: 3px; width: 4px; height: {bad}; width: {bad}"
+        ));
+        assert_eq!(s.height, LengthPercentageAuto::Px(3.0), "{bad}");
+        assert_eq!(s.width, LengthPercentageAuto::Px(4.0), "{bad}");
     }
 }
 
@@ -6593,6 +6824,11 @@ fn stretch_serializes_as_computed() {
     assert_eq!(get("height"), "stretch");
     assert_eq!(get("min-height"), "stretch(32px)");
     assert_eq!(get("max-height"), "stretch(10%)");
+    let s = one("width: stretch; min-width: stretch(2em); max-width: stretch(10%)");
+    let get = |name| computed_property_value(&s, name, None).unwrap();
+    assert_eq!(get("width"), "stretch");
+    assert_eq!(get("min-width"), "stretch(32px)");
+    assert_eq!(get("max-width"), "stretch(10%)");
 }
 
 #[test]
@@ -6705,6 +6941,8 @@ fn clip_path_is_reported_by_supports() {
         "border-box",
         "circle(5px) content-box",
         "path('M0 0')",
+        "path('M0 0 L10 10 h5 v-5 z')",
+        "path(evenodd, 'M0 0 L10 10')",
         "fill-box",
         "view-box",
     ] {
@@ -6713,6 +6951,9 @@ fn clip_path_is_reported_by_supports() {
     for f in [
         "url(#a)",
         "path('L0 0')",
+        "path('M0 0 X')",
+        "path(odd, 'M0 0')",
+        "path()",
         "polygon()",
         "shape(from 0 0)",
         "shape(from 0 0, line 1px 1px)",
@@ -6777,6 +7018,69 @@ fn shape_outside_serializes_shape_commands() {
         lode_css::computed_property_value(&s, "shape-outside", None).unwrap(),
         "shape(from 0px 0px, line by 16px 1px, close) content-box"
     );
+}
+
+#[test]
+fn path_computes_and_serializes_as_shape_commands() {
+    let c = clip("path('M0 0 L10 10h5v-5Z')").unwrap();
+    let Some(BasicShape::Shape {
+        evenodd,
+        from,
+        commands,
+    }) = c.shape
+    else {
+        panic!("not a shape");
+    };
+    assert!(!evenodd);
+    assert_eq!(from, (LengthPercentage::Px(0.0), LengthPercentage::Px(0.0)));
+    assert_eq!(commands.len(), 4);
+    let s = one("clip-path: path('M0 0 L10 10h5v-5Z')");
+    assert_eq!(
+        computed_property_value(&s, "clip-path", None).unwrap(),
+        "shape(from 0px 0px, line to 10px 10px, hline by 5px, vline by -5px, close)"
+    );
+    let s = one("clip-path: path(evenodd, 'M0 0h100v80h-100zM20 20h40v40h-40z') content-box");
+    assert_eq!(
+        computed_property_value(&s, "clip-path", None).unwrap(),
+        "shape(evenodd from 0px 0px, hline by 100px, vline by 80px, hline by -100px, close, \
+         move to 20px 20px, hline by 40px, vline by 40px, hline by -40px, close) content-box"
+    );
+    let s = one("shape-outside: path('M0 0 L10 10')");
+    assert_eq!(
+        computed_property_value(&s, "shape-outside", None).unwrap(),
+        "shape(from 0px 0px, line to 10px 10px)"
+    );
+    let s = one("shape-outside: path('M0 0 L10 10') content-box");
+    assert_eq!(
+        computed_property_value(&s, "shape-outside", None).unwrap(),
+        "shape(from 0px 0px, line to 10px 10px) content-box"
+    );
+    for (decl, ok) in [
+        ("clip-path: path('M0 0 L10 10')", true),
+        ("clip-path: path(evenodd, 'M0 0 L10 10')", true),
+        ("clip-path: path('M0 0 A5 5 0 0 1 10 10')", true),
+        ("clip-path: path('L0 0')", false),
+        ("clip-path: path('M0 0 X')", false),
+        ("clip-path: path(odd, 'M0 0')", false),
+        ("clip-path: path()", false),
+        ("shape-outside: path('M0 0 L10 10')", true),
+        (
+            "shape-outside: path(evenodd, 'M0 0 L10 10') content-box",
+            true,
+        ),
+        ("shape-outside: path('M0 0 A5 5 0 0 1 10 10')", true),
+        ("shape-outside: path('L0 0')", false),
+        ("shape-outside: path('M0 0 L1em 2em')", false),
+        ("shape-outside: path('M0 0 L10 10') fill-box", false),
+    ] {
+        let s = one(decl);
+        let got = if decl.starts_with("clip-path") {
+            s.clip_path.is_some()
+        } else {
+            s.shape_outside.is_some()
+        };
+        assert_eq!(got, ok, "{decl}");
+    }
 }
 
 // ------------------------------------------------------------------------ shape-outside
@@ -6890,6 +7194,8 @@ fn shape_outside_invalid_declarations_are_dropped() {
         "circle(5px) padding-box",
         "polygon(0 0, 10px 0, 5px 10px)",
         "polygon(evenodd, 0 0, 100% 0, 50% 100%) content-box",
+        "path('M0 0 L10 10')",
+        "path(evenodd, 'M0 0h10v10h-10z') content-box",
         "url(#x)",
         "url(\"a.png\")",
         // An empty URL is valid and never loads (CSS Values 4 §4.5.1).
@@ -6904,6 +7210,9 @@ fn shape_outside_invalid_declarations_are_dropped() {
         "url(#a) url(b.png)",
         "polygon()",
         "polygon(0 0, 1px)",
+        "path()",
+        "path('L0 0')",
+        "path('M0 0 L10')",
         "fill-box",
         "none border-box",
         "circle(5px) fill-box",
@@ -7087,6 +7396,8 @@ fn shape_outside_and_margin_are_reported_by_supports() {
         "shape-outside: polygon(evenodd, 0 0, 10px 0, 5px 10px)",
         "shape-outside: polygon(nonzero, 0 0, 10px 0, 5px 10px) content-box",
         "shape-outside: url(#a)",
+        "shape-outside: path('M0 0 L10 10')",
+        "shape-outside: path(evenodd, 'M0 0 L10 10') content-box",
         "shape-outside: linear-gradient(to right, red 50%, transparent 50%)",
         "shape-image-threshold: 0.5",
         "shape-image-threshold: 50%",
@@ -7099,6 +7410,8 @@ fn shape_outside_and_margin_are_reported_by_supports() {
     for f in [
         "shape-outside: url(#a) content-box",
         "shape-outside: polygon()",
+        "shape-outside: path('L0 0')",
+        "shape-outside: path()",
         "shape-outside: fill-box",
         "shape-image-threshold: auto",
         "shape-image-threshold: 1px",
@@ -8799,20 +9112,30 @@ fn stretch_robustness() {
         "stretch(calc(1px +",
         "stretch(\u{0})",
     ] {
-        let s = one(&format!("height: 3px; height: {bad}"));
+        let s = one(&format!(
+            "height: 3px; width: 4px; height: {bad}; width: {bad}"
+        ));
         assert_eq!(s.height, LengthPercentageAuto::Px(3.0), "{bad:?}");
+        assert_eq!(s.width, LengthPercentageAuto::Px(4.0), "{bad:?}");
     }
     // Deeply nested `calc()` is bounded, not a stack overflow.
-    let deep = format!(
-        "height: stretch({}1px{})",
-        "calc(".repeat(10_000),
-        ")".repeat(10_000)
-    );
-    let s = one(&deep);
-    if let SizeKeyword::StretchLp(LengthPercentage::Px(px)) = s.size_keywords.height {
-        assert!(px.is_finite());
+    for p in ["height", "width"] {
+        let deep = format!(
+            "{p}: stretch({}1px{})",
+            "calc(".repeat(10_000),
+            ")".repeat(10_000)
+        );
+        let s = one(&deep);
+        let got = match p {
+            "height" => s.size_keywords.height.clone(),
+            _ => s.size_keywords.width.clone(),
+        };
+        if let SizeKeyword::StretchLp(LengthPercentage::Px(px)) = got {
+            assert!(px.is_finite());
+        }
+        assert!(matches!(s.height, LengthPercentageAuto::Auto));
+        assert!(matches!(s.width, LengthPercentageAuto::Auto));
     }
-    assert!(matches!(s.height, LengthPercentageAuto::Auto));
 }
 
 // ---------- hanging-punctuation ----------
@@ -9675,6 +9998,9 @@ fn alignment_baseline_parses_computes_and_is_not_inherited() {
         ("mathematical", AB::Mathematical),
         ("hanging", AB::Hanging),
         ("text-top", AB::TextTop),
+        ("text-before-edge", AB::TextTop),
+        ("text-after-edge", AB::TextBottom),
+        ("TEXT-BEFORE-EDGE", AB::TextTop),
         ("TEXT-TOP", AB::TextTop),
         ("Middle", AB::Middle),
     ] {
@@ -9692,6 +10018,10 @@ fn alignment_baseline_parses_computes_and_is_not_inherited() {
         one("--b: central; alignment-baseline: var(--b)").alignment_baseline,
         AB::Central
     );
+    assert_eq!(
+        one("--b: text-after-edge; alignment-baseline: var(--b)").alignment_baseline,
+        AB::TextBottom
+    );
     for bad in [
         "",
         "auto",
@@ -9700,8 +10030,8 @@ fn alignment_baseline_parses_computes_and_is_not_inherited() {
         "top",
         "center",
         "bottom",
-        "text-before-edge",
-        "text-after-edge",
+        "before-edge",
+        "after-edge",
         "baseline text-bottom",
         "middle central",
         "1",
@@ -9760,6 +10090,25 @@ fn alignment_baseline_parses_computes_and_is_not_inherited() {
         .as_deref(),
         Some("central")
     );
+    // The legacy SVG 1.1 aliases serialize as their CSS keywords.
+    assert_eq!(
+        computed_property_value(
+            &one("alignment-baseline: text-before-edge"),
+            "alignment-baseline",
+            None
+        )
+        .as_deref(),
+        Some("text-top")
+    );
+    assert_eq!(
+        computed_property_value(
+            &one("alignment-baseline: text-after-edge"),
+            "alignment-baseline",
+            None
+        )
+        .as_deref(),
+        Some("text-bottom")
+    );
     assert_eq!(
         computed_property_value(&one("color: red"), "alignment-baseline", None).as_deref(),
         Some("baseline")
@@ -9785,6 +10134,9 @@ fn dominant_baseline_parses_computes_and_is_inherited() {
         ("mathematical", DB::Mathematical),
         ("hanging", DB::Hanging),
         ("text-top", DB::TextTop),
+        ("text-before-edge", DB::TextTop),
+        ("text-after-edge", DB::TextBottom),
+        ("TEXT-AFTER-EDGE", DB::TextBottom),
         ("TEXT-TOP", DB::TextTop),
         ("Auto", DB::Auto),
     ] {
@@ -9802,6 +10154,10 @@ fn dominant_baseline_parses_computes_and_is_inherited() {
         one("--b: hanging; dominant-baseline: var(--b)").dominant_baseline,
         DB::Hanging
     );
+    assert_eq!(
+        one("--b: text-before-edge; dominant-baseline: var(--b)").dominant_baseline,
+        DB::TextTop
+    );
     for bad in [
         "",
         "baseline",
@@ -9810,8 +10166,8 @@ fn dominant_baseline_parses_computes_and_is_inherited() {
         "top",
         "center",
         "bottom",
-        "text-before-edge",
-        "text-after-edge",
+        "before-edge",
+        "after-edge",
         "alphabetic, ideographic",
         "middle central",
         "1",
@@ -9870,6 +10226,25 @@ fn dominant_baseline_parses_computes_and_is_inherited() {
         .as_deref(),
         Some("hanging")
     );
+    // The legacy SVG 1.1 aliases serialize as their CSS keywords.
+    assert_eq!(
+        computed_property_value(
+            &one("dominant-baseline: text-before-edge"),
+            "dominant-baseline",
+            None
+        )
+        .as_deref(),
+        Some("text-top")
+    );
+    assert_eq!(
+        computed_property_value(
+            &one("dominant-baseline: text-after-edge"),
+            "dominant-baseline",
+            None
+        )
+        .as_deref(),
+        Some("text-bottom")
+    );
     assert_eq!(
         computed_property_value(&one("color: red"), "dominant-baseline", None).as_deref(),
         Some("auto")
@@ -9893,13 +10268,16 @@ fn alignment_and_dominant_baseline_are_reported_by_supports() {
     assert!(red("(alignment-baseline: text-bottom)"));
     assert!(red("(alignment-baseline: hanging)"));
     assert!(red("(alignment-baseline: text-top)"));
+    assert!(red("(alignment-baseline: text-before-edge)"));
+    assert!(red("(alignment-baseline: text-after-edge)"));
     assert!(!red("(alignment-baseline: auto)"));
     assert!(!red("(alignment-baseline: top)"));
-    assert!(!red("(alignment-baseline: text-before-edge)"));
     assert!(red("(dominant-baseline: auto)"));
     assert!(red("(dominant-baseline: alphabetic)"));
     assert!(red("(dominant-baseline: central)"));
     assert!(red("(dominant-baseline: text-top)"));
+    assert!(red("(dominant-baseline: text-before-edge)"));
+    assert!(red("(dominant-baseline: text-after-edge)"));
     assert!(!red("(dominant-baseline: baseline)"));
     assert!(!red("(dominant-baseline: normal)"));
 }

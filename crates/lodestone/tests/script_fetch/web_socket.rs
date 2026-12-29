@@ -405,3 +405,140 @@ fn a_page_that_is_left_closes_its_connections() {
         assert_eq!(v.url().unwrap().as_str(), next);
     });
 }
+
+#[test]
+fn a_worker_has_sockets_of_its_own() {
+    big_stack(|| {
+        let (mut v, net) = page(PAGE, "<!doctype html>", None);
+        let lines = run(
+            &mut v,
+            r#"
+            const code = `const s = new WebSocket("wss://b.test/chat", "v1"), left = new WebSocket("wss://c.test/");
+                s.binaryType = "arraybuffer";
+                for (const t of ["open", "message", "error", "close"])
+                    s.addEventListener(t, e => postMessage([t, s.readyState, s.protocol, t === "message" ? e.origin + " " +
+                        (typeof e.data === "string" ? e.data : e.data.byteLength) : e.code ?? "", s.bufferedAmount].join()));
+                onmessage = e => { s.send(e.data); s.close(4000, "done") };
+                postMessage("made " + s.url + s.readyState);`;
+            var w = new Worker(URL.createObjectURL(new Blob([code], {type: "text/javascript"})));
+            w.onmessage = e => console.log(e.data);
+            w.onerror = e => console.log(e.message);
+        "#,
+        );
+        assert_eq!(lines, ["made wss://b.test/chat0"]);
+        quiet(&mut v);
+        let link = net.link(0);
+        assert_eq!(link.req.url.as_str(), "https://b.test/chat");
+        let initiator = link.req.initiator.as_ref().unwrap();
+        assert_eq!(initiator.ascii_serialization(), "https://a.test");
+        assert_eq!(link.protocols, ["v1"]);
+        link.open("v1");
+        link.text("hello");
+        link.event(SocketEvent::Message(SocketMessage::Binary(vec![1, 2, 3])));
+        assert_eq!(
+            wait(&mut v, 3),
+            [
+                "open,1,v1,,0",
+                "message,1,v1,wss://b.test hello,0",
+                "message,1,v1,wss://b.test 3,0"
+            ]
+        );
+        assert!(v.evaluate_script("w.postMessage('bye')"));
+        quiet(&mut v);
+        assert_eq!(
+            link.log.lock().unwrap().sent,
+            [SocketMessage::Text("bye".into())]
+        );
+        assert_eq!(
+            link.log.lock().unwrap().closed,
+            [Some((4000, "done".into()))]
+        );
+        link.close(4000, "done", true);
+        assert_eq!(wait(&mut v, 1), ["close,3,v1,4000,3"]);
+        // The other one is still open when the worker ends.
+        let other = net.link(1);
+        other.open("");
+        assert!(v.evaluate_script("w.terminate()"));
+        quiet(&mut v);
+        assert_eq!(other.log.lock().unwrap().closed.len(), 1);
+    });
+}
+
+#[test]
+fn a_busy_worker_holds_its_socket_back_and_loses_nothing() {
+    big_stack(|| {
+        let (mut v, net) = page(PAGE, "<!doctype html>", None);
+        let lines = run(
+            &mut v,
+            r#"
+            const code = `const s = new WebSocket("wss://b.test/"); let bytes = 0, next = 0, inOrder = true;
+                s.binaryType = "arraybuffer";
+                s.onopen = () => { postMessage("busy"); const end = performance.now() + 300; while (performance.now() < end); };
+                s.onmessage = e => { bytes += e.data.byteLength; inOrder &&= new Uint8Array(e.data)[0] === next++ };
+                s.onclose = e => postMessage([bytes / 1048576, inOrder, e.code].join());
+                postMessage("made")`;
+            var w = new Worker(URL.createObjectURL(new Blob([code], {type: "text/javascript"})));
+            w.onmessage = e => console.log(e.data);
+            w.onerror = e => console.log(e.message);
+        "#,
+        );
+        assert_eq!(lines, ["made"]);
+        quiet(&mut v);
+        let link = net.link(0);
+        link.open("");
+        assert_eq!(wait(&mut v, 1), ["busy"]);
+        for i in 0..12 {
+            let data = vec![i; 8 << 20];
+            link.event(SocketEvent::Message(SocketMessage::Binary(data)));
+        }
+        link.close(1000, "", true);
+        assert_eq!(wait(&mut v, 1), ["96,true,1000"]);
+    });
+}
+
+#[test]
+fn a_worker_cannot_queue_more_to_send_than_its_messages_may_hold() {
+    big_stack(|| {
+        let (mut v, net) = page(PAGE, "<!doctype html>", None);
+        run(
+            &mut v,
+            r#"
+            const code = `const s = new WebSocket("wss://b.test/"), data = new ArrayBuffer(16 << 20);
+                s.onopen = () => { for (let i = 0; i < 40; i++) s.send(data) };
+                s.onclose = e => postMessage([e.code, e.wasClean].join());
+                postMessage("made")`;
+            var w = new Worker(URL.createObjectURL(new Blob([code], {type: "text/javascript"})));
+            w.onmessage = e => console.log(e.data);
+            w.onerror = e => console.log(e.message);
+        "#,
+        );
+        quiet(&mut v);
+        net.link(0).open("");
+        assert_eq!(wait(&mut v, 1), ["1006,false"]);
+    });
+}
+
+#[test]
+fn a_workers_socket_is_under_the_pages_policy() {
+    big_stack(|| {
+        let html = r#"<!doctype html>
+            <meta http-equiv=Content-Security-Policy content="connect-src https://a.test">
+            <script>const code = `const s = new WebSocket("wss://b.test/");
+                s.onerror = () => postMessage("error");
+                s.onclose = e => postMessage([e.code, e.wasClean].join())`;
+            const w = new Worker(URL.createObjectURL(new Blob([code], {type: "text/javascript"})));
+            w.onmessage = e => console.log(e.data);</script>"#;
+        let (mut v, net) = page(PAGE, html, None);
+        v.load_url(PAGE);
+        let mut lines = vec![];
+        for _ in 0..200 {
+            lines.extend(quiet(&mut v));
+            if lines.iter().any(|l| l == "1006,false") {
+                break;
+            }
+        }
+        lines.retain(|l| l == "error" || l.starts_with("1006"));
+        assert_eq!(lines, ["error", "1006,false"]);
+        assert_eq!(net.count(), 0);
+    });
+}

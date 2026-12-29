@@ -4,15 +4,15 @@
 //! are parsed as flat declaration lists unless they contain a `{` block (CSS Nesting 1, see
 //! [`RuleParser::nested_body`]), so arbitrarily deep `{[(` nesting cannot overflow the call
 //! stack. `@media`, `@container`, `@supports`, `@layer` and `@scope` nest rule lists, and style
-//! rules nest style rules and the first four, with recursion bounded by `MAX_MEDIA_DEPTH` (they share one depth
-//! counter).
+//! rules nest style rules, those at-rules, `@starting-style` and `@scope`, with recursion bounded
+//! by `MAX_MEDIA_DEPTH` (they share one depth counter).
 
 use std::sync::Arc;
 
 use crate::counter_style::{MAX_COUNTER_STYLE_RULES, SheetCounterStyle, parse_counter_style_rule};
 use crate::custom::{
-    PendingValue, contains_substitution, contains_var_env, is_custom_property_name,
-    parse_custom_value, parse_template_with, trim_whitespace,
+    PendingValue, contains_if, contains_substitution, contains_var_env, is_custom_property_name,
+    parse_custom_value_with, parse_template_with, trim_whitespace,
 };
 use crate::font_face::{MAX_FONT_FACE_RULES, SheetFontFace, parse_font_face_rule};
 use crate::font_feature_values::{MAX_FONT_FEATURE_VALUES_RULES, parse_font_feature_values_rule};
@@ -22,7 +22,8 @@ use crate::media::{
 use crate::properties::{DeclKind, Declaration, longhands_of, parse_property};
 use crate::registered::{MAX_PROPERTY_RULES, SheetProperty, parse_property_rule};
 use crate::selector::{
-    Namespaces, NestParent, Selector, parse_relative_selector_list_with, parse_selector_list_with,
+    Namespaces, NestParent, Selector, parse_nested_selector_list_syntax,
+    parse_relative_selector_list_with, parse_selector_list_with, scope_declaration_selector,
 };
 use crate::tokenizer::{Token, tokenize};
 
@@ -239,29 +240,42 @@ pub(crate) fn find_semicolon(toks: &[Token], mut i: usize) -> usize {
 }
 
 /// Appends the declarations of the one declaration `toks`, without the quirks of quirks mode.
-pub(crate) fn parse_one_declaration(
+/// Appends the declarations of the one declaration `toks`, without the quirks of quirks mode,
+/// with the stylesheet's `@namespace` map for `attr()` names.
+pub(crate) fn parse_one_declaration_with(
     toks: &[Token],
     diags: &mut Vec<String>,
     out: &mut Vec<Declaration>,
+    ns: &Namespaces,
 ) {
     let first = out.len();
-    parse_with_quirks(toks, diags, out);
+    parse_with_quirks_with(toks, diags, out, ns);
     if out[first..].iter().any(|d| d.quirk) {
         out.truncate(first);
     }
 }
 
-/// [`parse_one_declaration`] that keeps a declaration valid in quirks mode only, marked.
+/// [`parse_with_quirks_with`] with no namespace map.
 pub(crate) fn parse_with_quirks(
     toks: &[Token],
     diags: &mut Vec<String>,
     out: &mut Vec<Declaration>,
 ) {
+    parse_with_quirks_with(toks, diags, out, &Namespaces::default());
+}
+
+/// [`parse_one_declaration_with`] that keeps a declaration valid in quirks mode only, marked.
+pub(crate) fn parse_with_quirks_with(
+    toks: &[Token],
+    diags: &mut Vec<String>,
+    out: &mut Vec<Declaration>,
+    ns: &Namespaces,
+) {
     let Some(Token::Ident(raw_name)) = toks.first() else {
         return;
     };
     if raw_name.starts_with("--") {
-        parse_custom_declaration(raw_name, &toks[1..], diags, out);
+        parse_custom_declaration(raw_name, &toks[1..], diags, out, ns);
         return;
     }
     let written = raw_name.to_ascii_lowercase();
@@ -270,16 +284,13 @@ pub(crate) fn parse_with_quirks(
         None => (written, false),
     };
     let name = crate::standard_name(&written);
-    let mut rest: Vec<Token> = toks[1..]
-        .iter()
-        .filter(|t| **t != Token::Whitespace)
-        .cloned()
-        .collect();
-    if rest.first() != Some(&Token::Colon) {
+    let mut tokens = toks[1..].iter().filter(|t| **t != Token::Whitespace);
+    if tokens.next() != Some(&Token::Colon) {
         diags.push(format!("declaration `{name}`: expected `:`"));
         return;
     }
-    rest.remove(0);
+    let mut rest = Vec::with_capacity(toks.len());
+    rest.extend(tokens.cloned());
     let mut important = false;
     if let [.., Token::Delim('!'), Token::Ident(i)] = rest.as_slice()
         && i.eq_ignore_ascii_case("important")
@@ -293,10 +304,10 @@ pub(crate) fn parse_with_quirks(
     match crate::logical::expand(name, &rest) {
         Some(_) if quirk => diags.push(format!("declaration `{written}`: unknown property")),
         None => {
-            let mut parsed = physical_declarations(name, &rest, important, None);
+            let mut parsed = physical_declarations(name, &rest, important, ns);
             if parsed.is_err()
                 && let Some(plain) = crate::quirks::plain_value(name, &rest)
-                && let Ok(decls) = physical_declarations(name, &plain, important, None)
+                && let Ok(decls) = physical_declarations(name, &plain, important, ns)
             {
                 diags.push(format!("declaration `{name}`: valid in quirks mode only"));
                 quirk = true;
@@ -308,20 +319,19 @@ pub(crate) fn parse_with_quirks(
             }
         }
         Some(Err(e)) => diags.push(e),
-        Some(Ok(subs)) => match logical_declarations(&subs, important) {
+        Some(Ok(subs)) => match logical_declarations(&subs, important, ns) {
             Ok(decls) => out.extend(decls),
             Err(e) => diags.push(format!("{name}: {e}")),
         },
     }
 }
 
-/// The declarations of the physical (or shorthand) property `name`. `size_axis` is the
-/// logical axis for a logical size (see [`parse_property`]).
+/// The declarations of the physical (or shorthand) property `name`.
 fn physical_declarations(
     name: &str,
     rest: &[Token],
     important: bool,
-    size_axis: Option<bool>,
+    ns: &Namespaces,
 ) -> Result<Vec<Declaration>, String> {
     // Preserve lazy generated-content attribute reads for simple attr(name).
     // For a type or fallback expand the entire value at computed-value time,
@@ -332,7 +342,9 @@ fn physical_declarations(
                 && !matches!(&rest[i + 1..], [Token::Ident(_), Token::RParen, ..])
         });
     let subst = if is_content {
-        contains_var_env(rest)
+        // `content` keeps untyped `attr(name)` for box generation, so only the substitution
+        // functions that must run at computed-value time trigger a template here.
+        contains_var_env(rest) || contains_if(rest)
     } else {
         contains_substitution(rest)
     };
@@ -342,12 +354,11 @@ fn physical_declarations(
         let Some(props) = longhands_of(name) else {
             return Err(format!("unsupported property `{name}`"));
         };
-        return match parse_template_with(rest, !is_content) {
+        return match parse_template_with(rest, !is_content, ns) {
             Ok(Some(template)) => {
                 let pending = Arc::new(PendingValue {
                     property: name.into(),
                     pair_end: None,
-                    size_axis,
                     template,
                 });
                 Ok(props
@@ -364,7 +375,7 @@ fn physical_declarations(
         };
     }
     let mut longhands = Vec::new();
-    parse_property(name, rest, &mut longhands, size_axis)?;
+    parse_property(name, rest, &mut longhands)?;
     Ok(longhands
         .into_iter()
         .map(|(prop, value)| Declaration {
@@ -380,6 +391,7 @@ fn physical_declarations(
 fn logical_declarations(
     subs: &[crate::logical::Sub],
     important: bool,
+    ns: &Namespaces,
 ) -> Result<Vec<Declaration>, String> {
     let mut all = Vec::new();
     for sub in subs {
@@ -391,7 +403,7 @@ fn logical_declarations(
                 parsed[i] = parsed[j].clone();
                 continue;
             }
-            let mut decls = physical_declarations(name, &sub.toks, important, sub.size_axis)?;
+            let mut decls = physical_declarations(name, &sub.toks, important, ns)?;
             if let Some(end) = sub.pair_end {
                 for decl in &mut decls {
                     if let DeclKind::Pending(_, value) = &mut decl.kind {
@@ -435,6 +447,7 @@ fn parse_custom_declaration(
     toks: &[Token],
     diags: &mut Vec<String>,
     out: &mut Vec<Declaration>,
+    ns: &Namespaces,
 ) {
     if !is_custom_property_name(name) {
         diags.push(format!("invalid custom property name `{name}`"));
@@ -454,7 +467,7 @@ fn parse_custom_declaration(
         important = true;
         value = head;
     }
-    match parse_custom_value(value) {
+    match parse_custom_value_with(value, ns) {
         Ok(v) => out.push(Declaration {
             kind: DeclKind::Custom(Arc::from(name), v),
             important,
@@ -466,6 +479,15 @@ fn parse_custom_declaration(
 
 /// Parses a declaration-list body (rule block contents or a `style` attribute).
 pub(crate) fn parse_declarations(toks: &[Token], diags: &mut Vec<String>) -> Vec<Declaration> {
+    parse_declarations_with(toks, diags, &Namespaces::default())
+}
+
+/// [`parse_declarations`] with the stylesheet's `@namespace` map for namespaced `attr()` names.
+pub(crate) fn parse_declarations_with(
+    toks: &[Token],
+    diags: &mut Vec<String>,
+    ns: &Namespaces,
+) -> Vec<Declaration> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < toks.len() {
@@ -477,7 +499,7 @@ pub(crate) fn parse_declarations(toks: &[Token], diags: &mut Vec<String>) -> Vec
             }
             Token::Ident(_) => {
                 let end = find_semicolon(toks, i);
-                parse_with_quirks(&toks[i..end], diags, &mut out);
+                parse_with_quirks_with(&toks[i..end], diags, &mut out, ns);
                 i = end + 1;
             }
             _ => {
@@ -505,11 +527,43 @@ pub(crate) struct MediaBlock {
 
 /// The condition of a [`MediaBlock`].
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum BlockCond {
     /// `@media`: static for a viewport.
     Media(MediaQueryList),
     /// `@container`: depends on the element's query container (see the cascade).
     Container(ContainerQuery),
+}
+
+/// The nesting context of a style-rule body being parsed: the parent style rule (`&` expands
+/// to its selector list) or the scoping root of an enclosing `@scope` (declarations match
+/// `:where(:scope)` and nested rules are relative to the scoping root).
+#[derive(Clone)]
+enum NestFrame {
+    Style(Arc<NestParent>),
+    Scope,
+}
+
+impl NestFrame {
+    fn parse_list(
+        &self,
+        prelude: &[Token],
+        ns: &Namespaces,
+    ) -> Result<(Vec<Selector>, usize), String> {
+        match self {
+            NestFrame::Style(parent) => parent.parse_list(prelude, ns),
+            NestFrame::Scope => {
+                parse_relative_selector_list_with(prelude, ns).map(|selectors| (selectors, 0))
+            }
+        }
+    }
+
+    fn declaration_selectors(&self) -> Vec<Selector> {
+        match self {
+            NestFrame::Style(parent) => parent.declaration_selectors(),
+            NestFrame::Scope => vec![scope_declaration_selector()],
+        }
+    }
 }
 
 struct RuleParser<'a> {
@@ -549,9 +603,9 @@ struct RuleParser<'a> {
     /// Compounds added by `&` expansion so far (see [`MAX_NESTING_NODES`]).
     nesting_nodes: usize,
     nesting_dropped: usize,
-    /// Enclosing style rules while their bodies are parsed; while non-empty, rule lists are
-    /// nested bodies.
-    nest: Vec<Arc<NestParent>>,
+    /// Enclosing style rules or `@scope` blocks while their bodies are parsed; while
+    /// non-empty, rule lists are nested bodies.
+    nest: Vec<NestFrame>,
     over_budget: usize,
     media_dropped: usize,
     diags: &'a mut Vec<String>,
@@ -667,6 +721,7 @@ impl RuleParser<'_> {
                             &toks[i + 1..end - usize::from(closed)],
                             parent,
                             self.layer,
+                            &self.namespaces,
                             self.diags,
                         )
                     {
@@ -779,7 +834,8 @@ impl RuleParser<'_> {
 
     /// Handles the `@scope` at `toks[i]`; returns the index after it. The prelude is
     /// `[(<scope-start>)] [to (<scope-end>)]`; the style rules of the block are kept with the
-    /// block as their innermost scope.
+    /// block as their innermost scope. Inside a style rule the start is parent-relative and the
+    /// body holds scoped rules and scoped declarations.
     fn parse_scope(
         &mut self,
         toks: &[Token],
@@ -823,14 +879,26 @@ impl RuleParser<'_> {
             self.scopes_dropped += 1;
             return end;
         }
-        let (start, limit) =
-            match parse_scope_prelude(&toks[i + 1..j], self.scope.is_some(), &self.namespaces) {
+        let frame = self.nest.last().cloned();
+        let start_mode = match &frame {
+            Some(NestFrame::Style(parent)) => ScopeStartMode::Style(parent),
+            Some(NestFrame::Scope) => ScopeStartMode::Relative,
+            None if self.scope.is_some() => ScopeStartMode::Relative,
+            None => ScopeStartMode::Top,
+        };
+        let (start, limit, added) =
+            match parse_scope_prelude(&toks[i + 1..j], start_mode, &self.namespaces) {
                 Ok(p) => p,
                 Err(e) => {
                     self.diags.push(format!("@scope rule dropped: {e}"));
                     return end;
                 }
             };
+        if self.nesting_nodes.saturating_add(added) > MAX_NESTING_NODES {
+            self.nesting_dropped += 1;
+            return end;
+        }
+        self.nesting_nodes += added;
         self.scopes.push(ScopeBlock {
             parent: self.scope,
             start,
@@ -839,7 +907,16 @@ impl RuleParser<'_> {
         let id = self.scopes.len() - 1;
         let saved = self.scope.replace(id);
         let body = &toks[j + 1..if closed { end - 1 } else { end }];
+        // A nested `@scope` inside a style rule parses its block contents as scoped rules and
+        // declarations (not as nested style rules of the parent style rule).
+        let scoped_body = !self.nest.is_empty();
+        if scoped_body {
+            self.nest.push(NestFrame::Scope);
+        }
         self.parse_list(body, depth + 1, parent);
+        if scoped_body {
+            self.nest.pop();
+        }
         self.scope = saved;
         end
     }
@@ -854,7 +931,7 @@ impl RuleParser<'_> {
         media: Option<usize>,
     ) {
         if !has_block(body) {
-            let declarations = parse_declarations(body, self.diags);
+            let declarations = parse_declarations_with(body, self.diags, &self.namespaces);
             self.rules.push(Rule {
                 selectors,
                 declarations,
@@ -865,7 +942,7 @@ impl RuleParser<'_> {
             });
             return;
         }
-        let frame = Arc::new(NestParent::new(&selectors));
+        let frame = NestFrame::Style(Arc::new(NestParent::new(&selectors)));
         let idx = self.rules.len();
         self.rules.push(Rule {
             selectors,
@@ -880,10 +957,11 @@ impl RuleParser<'_> {
         self.nest.pop();
     }
 
-    /// Parses the contents of a style rule's block (CSS Nesting 1) or of a conditional group
-    /// rule inside one: declarations, nested style rules and nested `@media`, `@container`,
-    /// `@supports` and `@layer` blocks; any other at-rule is invalid there and dropped. The
-    /// innermost entry of `self.nest` is the style rule.
+    /// Parses the contents of a style rule's block (CSS Nesting 1), of a conditional group
+    /// rule inside one, or of a scoped block: declarations, nested style rules and nested
+    /// `@media`, `@container`, `@supports`, `@layer`, `@starting-style` and `@scope` blocks;
+    /// any other at-rule is invalid there and dropped. The innermost entry of `self.nest` is
+    /// the style rule or scoping frame.
     ///
     /// Everything is flattened into `self.rules` in source order, so the cascade needs no
     /// support: the declarations before the first nested rule go to the rule `first` (already
@@ -910,7 +988,7 @@ impl RuleParser<'_> {
                     let n = name.to_ascii_lowercase();
                     if matches!(
                         n.as_str(),
-                        "media" | "container" | "supports" | "layer" | "starting-style"
+                        "media" | "container" | "supports" | "layer" | "starting-style" | "scope"
                     ) {
                         self.flush_nested(&frame, &mut cur, &mut first, media);
                         i = match n.as_str() {
@@ -918,6 +996,7 @@ impl RuleParser<'_> {
                             "container" => self.parse_container(toks, i, depth, media),
                             "supports" => self.parse_supports(toks, i, depth, media),
                             "starting-style" => self.parse_starting_style(toks, i, depth, media),
+                            "scope" => self.parse_scope(toks, i, depth, media),
                             _ => self.parse_layer(toks, i, depth, media),
                         };
                     } else {
@@ -950,7 +1029,12 @@ impl RuleParser<'_> {
                     } else {
                         let end = find_semicolon(toks, i);
                         if matches!(t, Token::Ident(_)) {
-                            parse_with_quirks(&toks[i..end], self.diags, &mut cur);
+                            parse_with_quirks_with(
+                                &toks[i..end],
+                                self.diags,
+                                &mut cur,
+                                &self.namespaces,
+                            );
                         } else {
                             self.diags.push("invalid declaration dropped".into());
                         }
@@ -965,7 +1049,7 @@ impl RuleParser<'_> {
     /// Ends a run of declarations of a nested body (see [`Self::nested_body`]).
     fn flush_nested(
         &mut self,
-        frame: &NestParent,
+        frame: &NestFrame,
         cur: &mut Vec<Declaration>,
         first: &mut Option<usize>,
         media: Option<usize>,
@@ -1003,7 +1087,7 @@ impl RuleParser<'_> {
         brace: usize,
         depth: usize,
         media: Option<usize>,
-        frame: &NestParent,
+        frame: &NestFrame,
     ) -> usize {
         let (end, closed) = skip_block(toks, brace);
         if depth >= MAX_MEDIA_DEPTH {
@@ -1233,7 +1317,8 @@ impl RuleParser<'_> {
         if !self.in_container(parent) {
             if page
                 && self.pages.len() < crate::MAX_PAGE_RULES
-                && let Some(rule) = crate::page::parse(prelude, body, parent, self.diags)
+                && let Some(rule) =
+                    crate::page::parse(prelude, body, parent, &self.namespaces, self.diags)
             {
                 self.pages.push(rule);
                 return end;
@@ -1371,7 +1456,7 @@ impl RuleParser<'_> {
             return end;
         }
         let body = &toks[j + 1..if closed { end - 1 } else { end }];
-        let mut declarations = parse_declarations(body, self.diags);
+        let mut declarations = parse_declarations_with(body, self.diags, &self.namespaces);
         declarations.retain(|d| !d.quirk);
         self.position_tries.push(SheetPositionTry {
             name,
@@ -2023,19 +2108,31 @@ pub(crate) fn parse_rules(
     }
 }
 
+/// Where the `<scope-start>` selector list of an `@scope` rule is parsed: at the sheet top
+/// level, relative to an enclosing `@scope` root, or relative to the nearest ancestor style
+/// rule (CSS Nesting 1 §3.3.1), where `&` refers to the parent style rule's elements.
+#[derive(Clone, Copy)]
+pub(crate) enum ScopeStartMode<'a> {
+    Top,
+    Relative,
+    Style(&'a NestParent),
+    /// The nested style-rule syntax with an unknown parent (CSSOM validation only).
+    StyleSyntax,
+}
+
 /// Parses the prelude of an `@scope`: `[(<scope-start>)] [to (<scope-end>)]`. Returns the start
-/// selectors (`None` when omitted) and the end selectors (empty when omitted). Neither list may
-/// contain a pseudo-element. The scope-end is always relative to the scoping root; the
-/// scope-start is when `nested` (the `@scope` sits in another one).
+/// selectors (`None` when omitted), the end selectors (empty when omitted) and the compounds
+/// added by nesting expansion in `<scope-start>`. Neither list may contain a pseudo-element.
+/// The scope-end is always relative to the scoping root.
 #[allow(clippy::type_complexity)]
 pub(crate) fn parse_scope_prelude(
     prelude: &[Token],
-    nested: bool,
+    mode: ScopeStartMode<'_>,
     ns: &Namespaces,
-) -> Result<(Option<Vec<Selector>>, Vec<Selector>), String> {
+) -> Result<(Option<Vec<Selector>>, Vec<Selector>, usize), String> {
     let toks = trim_whitespace(prelude);
     if toks.is_empty() {
-        return Ok((None, Vec::new()));
+        return Ok((None, Vec::new(), 0));
     }
     // The inside of the block that opens at `toks[0]`, and what follows it.
     fn group(toks: &[Token]) -> Result<(&[Token], &[Token]), String> {
@@ -2064,9 +2161,32 @@ pub(crate) fn parse_scope_prelude(
     }
     let mut rest = toks;
     let mut start = None;
+    let mut added = 0;
     if rest.first() == Some(&Token::LParen) {
         let (inner, after) = group(rest)?;
-        start = Some(selectors(inner, nested, "<scope-start>", ns)?);
+        let (list, compounds) = match mode {
+            ScopeStartMode::Top => (selectors(inner, false, "<scope-start>", ns)?, 0),
+            ScopeStartMode::Relative => (selectors(inner, true, "<scope-start>", ns)?, 0),
+            ScopeStartMode::Style(parent) => {
+                let (list, compounds) = parent
+                    .parse_list(inner, ns)
+                    .map_err(|e| format!("invalid <scope-start> ({e})"))?;
+                if list.iter().any(|s| s.pseudo_element.is_some()) {
+                    return Err("pseudo-elements are not allowed in the <scope-start>".into());
+                }
+                (list, compounds)
+            }
+            ScopeStartMode::StyleSyntax => {
+                let list = parse_nested_selector_list_syntax(inner, ns)
+                    .map_err(|e| format!("invalid <scope-start> ({e})"))?;
+                if list.iter().any(|s| s.pseudo_element.is_some()) {
+                    return Err("pseudo-elements are not allowed in the <scope-start>".into());
+                }
+                (list, 0)
+            }
+        };
+        start = Some(list);
+        added = compounds;
         rest = after;
     }
     let mut limit = Vec::new();
@@ -2089,7 +2209,7 @@ pub(crate) fn parse_scope_prelude(
         }
         limit = selectors(inner, true, "<scope-end>", ns)?;
     }
-    Ok((start, limit))
+    Ok((start, limit, added))
 }
 
 /// Parses an `@namespace` prelude: `<namespace-prefix>? <url>`, where `<url>` is a string,

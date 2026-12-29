@@ -64,6 +64,7 @@ mod animations;
 mod base_url;
 mod boundary;
 mod boxes;
+mod charset;
 mod context;
 mod crossorigin;
 mod csp;
@@ -113,6 +114,8 @@ mod sheet_events;
 mod storage;
 mod stylesheets;
 mod submit;
+mod text_fragment;
+mod theme_color;
 mod transitions;
 mod visible;
 mod wheel_blockers;
@@ -141,6 +144,7 @@ pub use lode_net::{
     CancelToken, CredentialsMode, Destination, FetchError, FetchRequest, FetchResponse, Fetcher,
     Origin, RequestMode,
 };
+pub use lode_text::MAX_FONT_DATA_BYTES;
 use net::{NetState, WorkerPool};
 pub use net::{ResourceDecision, ResourcePolicy, ResourceRequest, ViewServices};
 pub use storage::{StorageBackend, StorageConfig, StorageEntry};
@@ -155,6 +159,7 @@ pub use frame_script::MAX_SCRIPTED_FRAMES;
 pub use frames::FrameHit;
 pub use images::ImageStats;
 pub use keyboard::{Key, LINE_PX as KEY_LINE_PX, ScrollKeys};
+pub use lode_css::Color;
 pub use lode_html::Encoding;
 pub use lode_js::ConsoleLevel;
 pub use lode_layout::LayoutTimings;
@@ -167,6 +172,7 @@ pub use stylesheets::StylesheetStats;
 pub use submit::SubmissionBlocked;
 pub use url::Url;
 pub use visible::{MAX_READ_CONTROLS, MAX_READ_TEXT, PageContent, PageControl};
+pub use windows::{MAX_PERMISSION_DECISION_BYTES, MAX_PERMISSION_DECISIONS};
 
 /// Engine-wide configuration.
 #[derive(Clone, Debug)]
@@ -302,12 +308,13 @@ impl Engine {
             fetcher,
             policy,
         } = services;
+        let delegate: Rc<dyn EmbedderDelegate> = Rc::from(delegate);
         View {
             engine_config: self.config.clone(),
             anim_now: None,
             updating: None,
             last_update: None,
-            windows: windows::WindowTree::new_tree(),
+            windows: windows::WindowTree::new_tree(Rc::clone(&delegate)),
             frame_turn: 0,
             outer_origins: None,
             outer_referrer: None,
@@ -345,6 +352,7 @@ impl Engine {
             load_finished_waiting: None,
             counters: DebugCounters::default(),
             header_refresh: None,
+            text_directive: None,
             header_modified: None,
             document_referrer: None,
             header_referrer_policy: lode_net::ReferrerPolicy::Default,
@@ -356,6 +364,7 @@ impl Engine {
             image_seed: None,
             refresh_streak: 0,
             shown_favicon: None,
+            shown_theme_color: None,
             pointer: pointer::PointerState::default(),
             sel_input: selection::InputState::default(),
             _not_send: PhantomData,
@@ -661,16 +670,55 @@ pub enum NavigationDecision {
     Deny,
 }
 
+/// How [`EmbedderDelegate::permission_request`] answers a permission request.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PermissionDecision {
+    Allow,
+    Deny,
+}
+
+/// One permission decision the view's delegate made, kept in a bounded record (see
+/// [`View::permission_decisions`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermissionDecisionRecord {
+    /// The requesting origin, ASCII serialization (never `"null"`: opaque origins are refused
+    /// without asking).
+    pub origin: String,
+    /// What the document asked for.
+    pub request: WebRequest,
+    /// What the delegate answered.
+    pub decision: PermissionDecision,
+}
+
 /// Decisions the engine asks the embedder for. Implementations must not call
-/// back into the [`View`]. Resource and permission decisions will be added
-/// when subresource loading and permission-gated APIs exist.
+/// back into the [`View`].
 pub trait EmbedderDelegate {
     fn navigation_request(&self, _request: &NavigationRequest) -> NavigationDecision {
         NavigationDecision::Allow
     }
+
+    /// Answers a permission request ([`WebRequest`]) from a document of `origin` (its ASCII
+    /// serialization, never `"null"`) before the page's script sees a result. `Allow` lets the
+    /// request reach the permission handler installed with [`View::set_permission_handler`]
+    /// (whose detailed answer is used) or, without one, grants it; `Deny` refuses it without
+    /// using the handler's answer. A denied [`WebRequest::BeforeUnload`] means no prompt, so
+    /// the document may still leave. Every non-opaque request is answered here and recorded in
+    /// a bounded list ([`View::permission_decisions`]). Denies by default, so a delegate that
+    /// only allows navigations ([`AllowAll`]) denies every permission request.
+    ///
+    /// `document.fullscreenEnabled` and the fullscreen request need a handler installed with
+    /// [`View::set_permission_handler`]; without one they stay disabled even if this allows
+    /// [`WebRequest::Fullscreen`].
+    fn permission_request(&self, _origin: &str, _request: &WebRequest) -> PermissionDecision {
+        PermissionDecision::Deny
+    }
 }
 
 /// A delegate that allows every navigation the engine configuration permits.
+///
+/// It keeps the trait's default permission answer (deny), so headless embedders using it deny
+/// every permission request unless they wrap it in a delegate that overrides
+/// [`EmbedderDelegate::permission_request`].
 #[derive(Debug, Default)]
 pub struct AllowAll;
 
@@ -755,7 +803,8 @@ impl NavigationId {
 /// output emits `FrameInvalidated`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ViewEvent {
-    /// Synchronously presented to the permission handler, then queued for the embedder.
+    /// Answered first by the delegate's `permission_request`; with a permission handler
+    /// installed, synchronously presented to the handler and then queued for the embedder.
     WebPermission {
         origin: String,
         request: WebRequest,
@@ -833,6 +882,18 @@ pub enum ViewEvent {
     FaviconChanged {
         nav: NavigationId,
         url: Option<Url>,
+    },
+    /// The page's theme colour changed: the colour of the first valid `<meta
+    /// name="theme-color">` in the page document (see the `theme_color` module), or `None` when
+    /// there is none. Sent at a commit, after `FaviconChanged`, when the pick differs from the
+    /// one last reported (so a view that never had a theme colour gets no event for a page
+    /// without one, and `None` follows a page that had one); again when a document mutation
+    /// changes the pick; and when a viewport, zoom or safe-area change makes a `media` query
+    /// match or stop matching. `nav` is the navigation that created the page. Read the current
+    /// colour with [`View::theme_color`].
+    ThemeColorChanged {
+        nav: NavigationId,
+        color: Option<Color>,
     },
     /// The rendered output changed; call [`View::render`].
     FrameInvalidated,
@@ -1215,6 +1276,10 @@ struct Page {
     /// The scroll offset of each scrolled container (never zero, never past its maximum), kept
     /// across restyles and relayouts and dropped with the page on navigation.
     offsets: lode_dom::NodeMap<(f32, f32)>,
+    /// The physical direction bits (`lode_css::ScrollState` edge bits) of the most recent
+    /// relative scroll per scroll container, and the viewport's under the root element, for
+    /// `scroll-state(scrolled)` queries.
+    scroll_dirs: lode_dom::NodeMap<u8>,
     /// An author sheet has a rule that mentions `:hover` or `:active`: only then is the pointer's
     /// position stored in the document (and restyles the page).
     pointer_rules: bool,
@@ -1256,6 +1321,8 @@ struct Page {
     /// module), and the page's own share of it.
     find: Option<find::FindState>,
     find_local: Option<find::LocalFind>,
+    /// The text the URL's fragment directive names (see the `text_fragment` module).
+    text_fragments: text_fragment::TextFragments,
     /// Whether some fragment of `layout` carries a find mark that must be cleared.
     find_marked: bool,
     /// The form control whose fragments carry a selection highlight (see the `forms` module).
@@ -1265,6 +1332,8 @@ struct Page {
     hover_option_marked: Option<lode_dom::NodeId>,
     /// A control whose caret must be scrolled into view at the next layout (see `forms`).
     reveal: Option<lode_dom::NodeId>,
+    /// The preferred x of consecutive ArrowUp / ArrowDown moves in a `textarea` (see `forms`).
+    vertical_goal: Option<forms::VerticalGoal>,
     /// Whether scrollbars are on and the viewport's size (see [`scrollbar`]).
     bar_env: scrollbar::BarEnv,
     /// Horizontal viewport offset in document CSS pixels, reset on navigation.
@@ -1285,6 +1354,8 @@ struct Page {
     refresh: Option<refresh::Scheduled>,
     /// The icon last reported (see the `favicon` module).
     favicon: Option<Url>,
+    /// The page's `<meta name=theme-color>` pick (see the `theme_color` module).
+    theme_color: Option<Color>,
     /// The page's Content Security Policy at its build (see the `csp` module): its inline
     /// styles and `form-action` follow it.
     csp: Arc<lode_net::Csp>,
@@ -2074,7 +2145,8 @@ pub struct View {
     local_storage: Rc<storage::Partition>,
     session_storage: Rc<storage::Partition>,
     fonts: Arc<FontContext>,
-    delegate: Box<dyn EmbedderDelegate>,
+    /// Shared with the window tree, which asks it for permission decisions.
+    delegate: Rc<dyn EmbedderDelegate>,
     /// The viewport as layout sees it: `scale_factor` is the effective scale (the embedder's
     /// scale factor times `zoom`), so every CSS-px computation uses it unchanged.
     viewport: ViewConfig,
@@ -2090,7 +2162,7 @@ pub struct View {
     next_script_position: Option<(Url, lode_js::dom::navigation::Position)>,
     /// Source of `HistoryEntry::doc` numbers.
     next_document: u64,
-    page: Option<Page>,
+    page: Option<Box<Page>>,
     scroll_y: f32,
     events: VecDeque<ViewEvent>,
     load_mode: LoadMode,
@@ -2112,6 +2184,8 @@ pub struct View {
     counters: DebugCounters,
     /// The `Refresh` header of the document being committed, taken by `commit_page`.
     header_refresh: Option<String>,
+    /// The fragment directive of the document being committed (see `text_fragment`).
+    text_directive: Option<String>,
     header_modified: Option<i64>,
     document_referrer: Option<Url>,
     /// The `Referrer-Policy` header of the document being committed, taken by `build_page`.
@@ -2133,6 +2207,8 @@ pub struct View {
     refresh_streak: u32,
     /// The icon the embedder was last told about (none at the start).
     shown_favicon: Option<Url>,
+    /// The theme colour the embedder was last told about (none at the start).
+    shown_theme_color: Option<Color>,
     /// Hover, press, cursor and hovered link (see the `pointer` module).
     pointer: pointer::PointerState,
     /// Selection drag and click counting (see the `selection` module).
@@ -2410,6 +2486,7 @@ impl View {
         self.flush_rendering(true);
         let deferred = self.updating.take() == Some(Update::Deferred);
         if self.counters.display_list_builds != layouts {
+            self.retry_text_fragment();
             self.last_update = Some((now, now + began.elapsed()));
         }
         if let (true, Some(wake)) = (deferred, waits) {
@@ -2422,6 +2499,9 @@ impl View {
             next_wakeup = Some(now);
         }
         if let Some(wake) = self.selection_tick(now) {
+            next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
+        }
+        if let Some(wake) = self.field_drag_tick(now) {
             next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
         }
         if let Some(wake) = self.transitions_wakeup(now) {
@@ -2697,7 +2777,9 @@ impl View {
 
     /// Delivers queued messages and iframe `load` events to their windows' contexts (see the
     /// `windows` module), at most [`windows::MAX_DELIVERED_PER_PUMP`] and for at most the frame
-    /// script budget per pump (at least one). Returns whether work is left.
+    /// script budget per pump (at least one). A message that a listener sends is delivered in the
+    /// same pump: a page that divides its work with them runs one after the other. Returns whether
+    /// work is left.
     fn deliver_windows(&mut self) -> bool {
         use lode_js::dom::{HostEvent, HostTarget};
         let Some((page, window)) = self
@@ -2709,13 +2791,20 @@ impl View {
         };
         window.set_url(&page.url);
         let own = window.id();
-        let work = self.windows.borrow_mut().take_work();
+        let mut room = windows::MAX_DELIVERED_PER_PUMP;
+        let mut work: VecDeque<_> = self.windows.borrow_mut().take_work(room).into();
         // Counted from here: the page's and the frames' scripts ran before in this pump.
         let deadline = Instant::now() + frame_script::FRAME_PUMP_BUDGET;
         let mut held = Vec::new();
-        let mut work = work.into_iter();
         let mut delivered = false;
-        for item in work.by_ref() {
+        loop {
+            if work.is_empty() {
+                work = self.windows.borrow_mut().take_work(room).into();
+            }
+            let Some(item) = work.pop_front() else {
+                break;
+            };
+            room = room.saturating_sub(1);
             if delivered && Instant::now() >= deadline {
                 held.push(item);
                 break;
@@ -2960,13 +3049,14 @@ impl View {
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(page.author.iter());
         let none = lode_css::ContainerSizes::new();
-        let full = lode_css::compute_styles_animated(
+        let full = lode_css::compute_styles_with_environment(
             &page.document,
             &sheets,
             self.viewport.style_viewport(),
             page.styles.container_sizes().unwrap_or(&none),
             &fonts::FontUnits::new(&page.fonts.ctx),
             page.transitions.overrides(),
+            &self.environment,
         );
         let Some((node, what, [kept, expected])) =
             page.styles.first_difference(&full, &page.document)
@@ -3297,6 +3387,7 @@ impl View {
                     scroll_y: self.scroll_y,
                     offsets: Some(&page.offsets),
                     snaps: Some(&page.snaps),
+                    dirs: Some(&page.scroll_dirs),
                 },
                 Anim::Live {
                     transitions: &mut page.transitions,
@@ -3337,7 +3428,32 @@ impl View {
             page.rebuild_paint(scroll_y);
             self.counters.display_list_builds += 1;
         }
+        self.refresh_theme_color();
         self.invalidate_frame();
+    }
+
+    /// Recomputes the page's `<meta name=theme-color>` pick for the current viewport, zoom and
+    /// environment, and reports a change (see the `theme_color` module).
+    fn refresh_theme_color(&mut self) {
+        let Some(page) = self.page.as_ref() else {
+            return;
+        };
+        let color = theme_color::pick(
+            &page.document,
+            self.viewport.style_viewport(),
+            &self.environment,
+        );
+        let nav = page.nav;
+        if let Some(page) = self.page.as_mut() {
+            page.theme_color = color;
+        }
+        if color != self.shown_theme_color {
+            self.shown_theme_color = color;
+            if let Some(nav) = nav {
+                self.events
+                    .push_back(ViewEvent::ThemeColorChanged { nav, color });
+            }
+        }
     }
 
     /// Device pixels per CSS pixel now: the scale factor times the zoom.
@@ -3401,6 +3517,7 @@ impl View {
                     scroll_y: self.scroll_y,
                     offsets: Some(&page.offsets),
                     snaps: Some(&page.snaps),
+                    dirs: Some(&page.scroll_dirs),
                 },
                 Anim::Live {
                     transitions: &mut page.transitions,
@@ -3429,6 +3546,7 @@ impl View {
                         scroll_y: self.scroll_y,
                         offsets: Some(&page.offsets),
                         snaps: Some(&page.snaps),
+                        dirs: Some(&page.scroll_dirs),
                     },
                     Anim::Live {
                         transitions: &mut page.transitions,
@@ -3465,6 +3583,7 @@ impl View {
             page.rebuild_paint(scroll_y);
             self.counters.display_list_builds += 1;
         }
+        self.refresh_theme_color();
         self.queue_blocked_images();
         self.invalidate_frame();
     }
@@ -3495,6 +3614,7 @@ impl View {
             self.hidden = !visible;
             if self.hidden {
                 self.sel_input.pause_scroll();
+                self.pointer.pause_field_scroll();
             }
             let max = self.max_touch;
             self.run_in_page(|host, doc| {
@@ -3556,9 +3676,16 @@ impl View {
         }
     }
 
-    /// Scrolls the page by `delta_y` (ignored unless finite), clamped to the document.
+    /// Scrolls the page by `delta_y` (ignored unless finite), clamped to the document. An
+    /// absolute scroll (a focus reveal, a fragment or `scrollIntoView`).
     pub(crate) fn scroll_page_by(&mut self, delta_y: f32) {
-        self.scroll_viewport_by(0., delta_y);
+        self.scroll_viewport_by_kind(0., delta_y, false);
+    }
+
+    /// Scrolls the page by `delta_y` as a relative scroll (a wheel, key or scrollbar move), so
+    /// `scroll-state(scrolled)` records its direction.
+    pub(crate) fn scroll_page_by_relative(&mut self, delta_y: f32) {
+        self.scroll_viewport_by_kind(0., delta_y, true);
     }
 
     /// The horizontal page offset, in CSS pixels.
@@ -3566,18 +3693,23 @@ impl View {
         self.page.as_ref().map_or(0., |p| p.scroll_x)
     }
 
-    pub(crate) fn scroll_viewport_by(&mut self, delta_x: f32, delta_y: f32) {
+    /// Scrolls the page by `(delta_x, delta_y)`. `relative` marks it as a relative scroll for
+    /// `scroll-state(scrolled)` queries.
+    pub(crate) fn scroll_viewport_by_kind(&mut self, delta_x: f32, delta_y: f32, relative: bool) {
         if !delta_x.is_finite() || !delta_y.is_finite() {
             return;
         }
-        let before = self.scroll_y;
-        let before_x = self.scroll_x();
+        let before = (self.scroll_x(), self.scroll_y);
         if let Some(page) = self.page.as_mut() {
-            page.scroll_x = (before_x + delta_x).clamp(0., page.max_scroll_x());
+            page.scroll_x = (before.0 + delta_x).clamp(0., page.max_scroll_x());
         }
         self.scroll_y += delta_y;
         self.clamp_scroll();
-        if self.scroll_y != before || self.scroll_x() != before_x {
+        let after = (self.scroll_x(), self.scroll_y);
+        if after != before {
+            if relative {
+                self.note_viewport_scroll(before, after);
+            }
             let scroll_y = self.scroll_y;
             let size = self.viewport.css_size();
             let mut anim_changed = false;
@@ -3602,6 +3734,11 @@ impl View {
         }
     }
 
+    /// Kept for the internal callers of [`View::scroll_viewport_by_kind`] that are absolute.
+    pub(crate) fn scroll_viewport_by(&mut self, delta_x: f32, delta_y: f32) {
+        self.scroll_viewport_by_kind(delta_x, delta_y, false);
+    }
+
     /// Dispatches the `wheel` event of a wheel at `(x, y)` (viewport CSS px) that a compositor
     /// already scrolled the page for ([`PaintSnapshot::scroll_limit`]), without scrolling: only
     /// passive listeners were registered when it did, so the event cannot hold the scroll back.
@@ -3621,7 +3758,13 @@ impl View {
     /// Scrolls the page to `scroll_y` CSS px (clamped to the document; ignored unless finite)
     /// as a wheel over the page would, without dispatching `wheel`: for a compositor that
     /// scrolled a page by itself ([`PaintSnapshot::scroll_limit`]). Viewport snapping applies.
+    /// This is a relative scroll for `scroll-state(scrolled)` queries.
     pub fn scroll_page_to(&mut self, scroll_y: f32) {
+        self.scroll_page_to_kind(scroll_y, true);
+    }
+
+    /// [`View::scroll_page_to`], an absolute scroll when `relative` is false.
+    pub(crate) fn scroll_page_to_kind(&mut self, scroll_y: f32, relative: bool) {
         if !scroll_y.is_finite() {
             return;
         }
@@ -3634,7 +3777,11 @@ impl View {
             .map(|p| p.offsets.clone())
             .unwrap_or_default();
         let before_y = self.scroll_y;
-        self.scroll_page_by(scroll_y - self.scroll_y);
+        if relative {
+            self.scroll_page_by_relative(scroll_y - self.scroll_y);
+        } else {
+            self.scroll_page_by(scroll_y - self.scroll_y);
+        }
         self.snap_after_scroll(&before, before_y);
     }
 
@@ -3755,6 +3902,15 @@ impl View {
 
     pub fn title(&self) -> Option<String> {
         self.page.as_ref().and_then(|p| p.document.title())
+    }
+
+    /// The page document's theme colour: the colour of the first valid `<meta
+    /// name="theme-color">` for the current viewport and environment (see the `theme_color`
+    /// module), or `None` when there is none or no document is loaded. Shows the state of the
+    /// last navigation or rendering update; a change is reported by
+    /// [`ViewEvent::ThemeColorChanged`].
+    pub fn theme_color(&self) -> Option<Color> {
+        self.page.as_ref().and_then(|p| p.theme_color)
     }
 
     /// The encoding the current document was decoded with. `file:` documents are sniffed (BOM,
@@ -4047,7 +4203,7 @@ impl View {
 
     fn invalidate_frame(&mut self) {
         // The first paint waits for the stylesheets pending at the build: nothing to show yet.
-        if self.page.as_ref().is_some_and(Page::unpainted) {
+        if self.page.as_ref().is_some_and(|p| p.unpainted()) {
             return;
         }
         self.frame_wanted = true;
@@ -4430,6 +4586,10 @@ impl View {
     ) {
         let doc = self.next_document;
         self.next_document += 1;
+        let final_url = final_url.map(|mut url| {
+            text_fragment::take_directive(&mut url);
+            url
+        });
         let restore = match target {
             NavTarget::Push(mut entry) => {
                 if let Some(url) = final_url {
@@ -4494,7 +4654,9 @@ impl View {
             }
             NavTarget::Invalid { .. } => return,
         };
-        if let Some(y) = restore {
+        let text = self.text_directive.take();
+        let shown = self.show_text_fragment(text.as_deref());
+        if let Some(y) = restore.or(shown) {
             self.set_scroll(y);
         } else if self
             .page
@@ -4503,6 +4665,9 @@ impl View {
         {
             let y = self.fragment_scroll_y();
             self.set_scroll(y);
+        }
+        if restore.is_none() {
+            self.await_text_fragment();
         }
         self.activate_script_history();
     }
@@ -4513,7 +4678,13 @@ impl View {
     }
 
     /// Queues a navigation; in [`LoadMode::Immediate`] runs it right away.
-    fn request(&mut self, cause: NavigationCause, target: NavTarget) -> NavigationId {
+    fn request(&mut self, cause: NavigationCause, mut target: NavTarget) -> NavigationId {
+        if let NavTarget::Push(e) | NavTarget::Replace(e) = &mut target
+            && !text_fragment::by_user(cause)
+            && (self.page.as_ref()).is_none_or(|p| p.origin != Origin::of(&e.url))
+        {
+            text_fragment::take_directive(&mut e.url);
+        }
         let id = NavigationId(self.next_navigation);
         self.next_navigation += 1;
         self.cancel_script_request();
@@ -4801,7 +4972,7 @@ impl View {
         redirect: Option<NavigationDecision>,
         outcome: Result<net::FetchedDocument, LoadError>,
     ) -> LoadOutcome {
-        let doc = match outcome {
+        let mut doc = match outcome {
             Ok(doc) => doc,
             Err(e) => return LoadOutcome::Failed(e),
         };
@@ -4824,6 +4995,12 @@ impl View {
                 download::suggest_filename(meta.disposition.as_deref(), download_hint, &doc.url);
             self.finish_download(nav, doc.url.clone(), suggested_filename, meta.mime.clone());
             return LoadOutcome::Download;
+        }
+        // Who may learn from the scroll position whether a page has some text: see the module.
+        if !text_fragment::by_user(cause)
+            && (self.page.as_ref()).is_none_or(|p| p.origin != Origin::of(&doc.url))
+        {
+            text_fragment::take_directive(&mut doc.url);
         }
         // An image response is an image document: the body is the image, not fetched again.
         if let Some(image_doc) = image_document::build(&doc) {
@@ -4960,7 +5137,8 @@ impl View {
 
     /// Builds and installs the page for `nav` and queues the commit events, ending with
     /// `LoadFinished`.
-    fn commit_load(&mut self, nav: NavigationId, url: Url, html: Rc<str>, encoding: Encoding) {
+    fn commit_load(&mut self, nav: NavigationId, mut url: Url, html: Rc<str>, encoding: Encoding) {
+        self.text_directive = text_fragment::take_directive(&mut url);
         let origin = Origin::of(&url);
         self.commit_page(nav, url, html, encoding, origin, true);
     }
@@ -5007,6 +5185,12 @@ impl View {
         page.accepts_refresh = page.refresh.is_none();
         let icon = pick_favicon(&page);
         page.favicon = icon.clone();
+        let color = theme_color::pick(
+            &page.document,
+            self.viewport.style_viewport(),
+            &self.environment,
+        );
+        page.theme_color = color;
         let blocked = std::mem::take(&mut page.blocked_at_build);
         let script_events = std::mem::take(&mut page.script_events);
         // Browsers create about:blank without running the HTML parser, so the
@@ -5015,7 +5199,7 @@ impl View {
             html_errors = 0;
         }
         let started = std::mem::take(&mut page.started_at_build);
-        self.page = Some(page);
+        self.page = Some(Box::new(page));
         self.pointer.reset();
         self.touches = Default::default();
         self.sel_input.reset();
@@ -5058,6 +5242,11 @@ impl View {
             self.shown_favicon = icon.clone();
             self.events
                 .push_back(ViewEvent::FaviconChanged { nav, url: icon });
+        }
+        if color != self.shown_theme_color {
+            self.shown_theme_color = color;
+            self.events
+                .push_back(ViewEvent::ThemeColorChanged { nav, color });
         }
         self.queue_blocked(nav, blocked);
         self.queue_blocked_images();
@@ -5226,6 +5415,10 @@ impl View {
             .unzip();
         let mut script = (self.engine_config.scripting && !xml)
             .then(|| ahead.unwrap_or_else(|| script::ScriptHost::new(header_csp.clone())));
+        if let Some(host) = &script {
+            // For the text of a canvas until the page has fonts of its own.
+            host.fonts.set_context(self.fonts.clone());
+        }
         self.environment.scripting = script.is_some();
         let window = script.is_some().then(|| {
             windows::WindowTree::register(&self.windows, None, (origin.clone(), url.clone()))
@@ -5361,6 +5554,7 @@ impl View {
         };
         let script_events = script.as_ref().map(|h| h.take_events()).unwrap_or_default();
         let mut document = parsed.document;
+        document.set_charset(encoding.name());
         details::ensure_exclusivity(&mut document);
         let mut csp = csp::document_csp(&document, header_csp);
         if let Some(host) = &script {
@@ -5520,16 +5714,21 @@ impl View {
         fonts.preloads = early_fonts.unwrap_or_default();
         // A new document starts with an empty cache: nothing is kept across a rebuild.
         let mut layout_cache = lode_layout::LayoutCache::with_block_reuse();
+        let mut parse_transitions = lode_css::Transitions::new();
+        let mut reused_styles = false;
         let early = parse_styles.and_then(|early| {
             let inline_styles = csp.allows_inline(lode_net::InlineStyle::Attribute);
-            let styles = early.update(
+            let (styles, transitions) = early.update(
                 &document,
                 &sheets,
                 self.viewport,
                 &fonts.ctx,
                 &self.environment,
                 inline_styles,
-            )?;
+            );
+            parse_transitions = transitions;
+            let styles = styles?;
+            reused_styles = true;
             let (layout, _) = lode_layout::layout_with_images(
                 &document,
                 &styles,
@@ -5542,7 +5741,7 @@ impl View {
                 .then_some((styles, layout))
         });
         let (mut styles, mut layout) = early.unwrap_or_else(|| {
-            let (styles, layout, _, _) = style_and_layout(
+            let (styles, layout, _, _) = style_and_layout_animated(
                 &document,
                 &sheets,
                 &fonts.ctx,
@@ -5552,6 +5751,7 @@ impl View {
                 None,
                 (&layout_cache, &images.by_node),
                 ScrollView::none(),
+                Anim::Fixed(parse_transitions.overrides()),
             );
             (styles, layout)
         });
@@ -5559,7 +5759,7 @@ impl View {
         // first layout, `http(s)` ones arrive later (see [`fonts`]).
         if fonts.update(&sheets, self.viewport.style_viewport(), &self.environment) {
             layout_cache = lode_layout::LayoutCache::with_block_reuse();
-            (styles, layout, _, _) = style_and_layout(
+            let (s, l, _, _) = style_and_layout_animated(
                 &document,
                 &sheets,
                 &fonts.ctx,
@@ -5569,7 +5769,9 @@ impl View {
                 None,
                 (&layout_cache, &images.by_node),
                 ScrollView::none(),
+                Anim::Fixed(parse_transitions.overrides()),
             );
+            (styles, layout) = (s, l);
         }
         images.touch_inline();
         images::load_backgrounds(&mut images, &document, &layout);
@@ -5654,7 +5856,7 @@ impl View {
             blocked_at_build: Vec::new(),
             started_at_build: false,
             layout_cache,
-            transitions: lode_css::Transitions::new(),
+            transitions: parse_transitions,
             animations: animations::ImageAnimations::default(),
             anim_now: None,
             display_list: Arc::new(lode_paint::DisplayList {
@@ -5674,6 +5876,7 @@ impl View {
             snaps: Default::default(),
             smooth: Default::default(),
             offsets: Default::default(),
+            scroll_dirs: Default::default(),
             pointer_rules,
             target_rules,
             paint_stale: false,
@@ -5694,11 +5897,13 @@ impl View {
             custom_marked: false,
             find: None,
             find_local: None,
+            text_fragments: Default::default(),
             find_marked: false,
             field_marked: None,
             hover_option: None,
             hover_option_marked: None,
             reveal: None,
+            vertical_goal: None,
             scroll_x: 0.,
             bar_env: scrollbar::BarEnv {
                 on: self.engine_config.show_scrollbars,
@@ -5715,6 +5920,7 @@ impl View {
             accepts_refresh: false,
             refresh: None,
             favicon: None,
+            theme_color: None,
             in_force: csp::InForce::new(Arc::clone(&csp), live_csp),
             csp,
             style_reports,
@@ -5747,6 +5953,11 @@ impl View {
             page.offsets = std::mem::take(&mut host.initial_scroll.borrow_mut().offsets);
         }
         page.blocked_at_build = loaded.newly_blocked;
+        // The styles from the partial document have been looked at only for what the script
+        // asked; every element with motion is examined once more for the page.
+        if reused_styles {
+            page.styles.note_all_restyled();
+        }
         // The first styles: what later style changes transition from, and the transitions of
         // the elements with a starting style.
         page.started_at_build = transitions::first_styles(&mut page);
@@ -5794,7 +6005,10 @@ impl View {
                 p.details_press,
                 p.image_press,
                 p.range_drag,
-                p.field_drag,
+                p.field_drag
+                    .as_ref()
+                    .filter(|d| d.path.is_empty())
+                    .map(|d| d.node),
                 p.bar_drag.as_ref().and_then(|d| d.owner()),
                 page.image_doc,
                 page.field_marked,
@@ -5804,13 +6018,17 @@ impl View {
             .flatten(),
         );
         // A frame bar drag names its outermost `<iframe>` of the page's document; the frames
-        // below it are held by the frames themselves.
+        // below it are held by the frames themselves. A frame field drag holds its iframes too.
         if let Some(d) = &p.bar_drag {
             keep.extend(d.path().first().copied());
+        }
+        if let Some(d) = &p.field_drag {
+            keep.extend(d.path.first().copied());
         }
         if let Some(s) = &page.selection {
             keep.extend([s.anchor.node, s.focus.node]);
         }
+        keep.extend(text_fragment::nodes(&page.text_fragments));
         if let Some(f) = &page.find_local {
             keep.extend(f.nodes());
         }
@@ -5902,6 +6120,7 @@ impl View {
             counters: self.counters,
             events: std::mem::take(&mut self.events),
             shown_favicon: self.shown_favicon.clone(),
+            shown_theme_color: self.shown_theme_color,
             frame_wanted: false,
             anim_now: self.anim_now,
             updating: self.updating,
@@ -5916,6 +6135,7 @@ impl View {
         self.scroll_y = env.scroll_y;
         self.counters = env.counters;
         self.shown_favicon = env.shown_favicon;
+        self.shown_theme_color = env.shown_theme_color;
         self.frame_wanted |= env.frame_wanted;
         self.updating = env.updating;
         // The events the view had (they went into the environment) come first.
@@ -5941,6 +6161,7 @@ pub(crate) struct FlushEnv {
     pub(crate) counters: DebugCounters,
     pub(crate) events: VecDeque<ViewEvent>,
     shown_favicon: Option<Url>,
+    shown_theme_color: Option<Color>,
     pub(crate) frame_wanted: bool,
     /// See [`View::anim_now`].
     anim_now: Option<Instant>,
@@ -5992,7 +6213,8 @@ impl FlushEnv {
 
     /// [`View::clamp_scroll`].
     fn clamp_scroll(&mut self, page: &Page) {
-        let max = (page.layout.document_height - self.viewport.css_size().height).max(0.0);
+        let max =
+            lode_layout::scroll_range(page.layout.document_height, self.viewport.css_size().height);
         self.scroll_y = self.scroll_y.clamp(0.0, max);
     }
 }
@@ -6009,6 +6231,11 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             (&mut page.script, &page.window, &page.frame_env.windows)
     {
         page.paint_stale |= script.write_frames(window.id(), tree);
+    }
+    // A script read sees the animations' effect values at the document timeline's current time
+    // (the frame's time within a task), before any styles are computed from them.
+    if env.for_script {
+        transitions::sample_at(page, env.anim_now);
     }
     // Scroll-driven animations can change the styles, which can change layout and with it the
     // scroll ranges: run a few style/layout passes until the animated values settle.
@@ -6099,6 +6326,21 @@ fn take_in_changes(page: &mut Page, env: &mut FlushEnv) {
                 }
             }
         }
+        if theme_color::affects(&batch) {
+            let color = theme_color::pick(
+                &page.document,
+                env.viewport.style_viewport(),
+                &env.environment,
+            );
+            if color != page.theme_color {
+                page.theme_color = color;
+                env.shown_theme_color = color;
+                if let Some(nav) = page.nav {
+                    env.events
+                        .push_back(ViewEvent::ThemeColorChanged { nav, color });
+                }
+            }
+        }
     }
 }
 
@@ -6117,7 +6359,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
         return;
     }
     page.layout_waits = false;
-    page.boxes = boxes::Boxes::default();
+    let boxes_before = std::mem::take(&mut page.boxes);
     page.layout_cache.forget_nodes(&page.dirty.take_text());
     let mut blocked = Vec::new();
     let sheets_dirty = page.dirty.sheets_dirty();
@@ -6280,6 +6522,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                 scroll_y: env.scroll_y,
                 offsets: Some(&page.offsets),
                 snaps: Some(&page.snaps),
+                dirs: Some(&page.scroll_dirs),
             },
             (&mut page.styles, &mut page.layout, o),
             |styles| {
@@ -6369,9 +6612,11 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
             let repaint = o.kind != lode_css::ChangeKind::None;
             if !repaint && !shown && !redraw {
                 // The styles came out as they were: nothing to lay out or paint.
+                page.boxes = boxes_before.repainted();
                 page.place_new_scroll_animations(env);
                 return;
             }
+            let size_before = (page.layout.document_width, page.layout.document_height);
             let restyled = if repaint {
                 lode_layout::repaint_styles(
                     &mut page.layout,
@@ -6383,7 +6628,31 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                 Some(Vec::new())
             };
             if let Some(restyled) = restyled {
+                // The canvas background images of the root box are sized to the document
+                // (CSS Backgrounds 3 §2.11.2), and painting only the boxes whose styles
+                // changed would leave them at the old size.
+                if size_before != (page.layout.document_width, page.layout.document_height)
+                    && page
+                        .layout
+                        .root
+                        .as_ref()
+                        .is_some_and(|b| lode_css::paints_background_image(&b.style))
+                {
+                    page.paint_stale = true;
+                }
+                page.boxes = boxes_before.repainted();
                 env.counters.paint_only_updates += 1;
+                // A field that is to be revealed, and what is found, are looked for again.
+                let more = page.reveal.is_some() || page.find.is_some();
+                if !scroll::refresh_moved(
+                    &page.layout,
+                    &restyled,
+                    &mut page.scrollers,
+                    &mut page.offsets,
+                    (&page.snaps, &page.author, more),
+                ) {
+                    page.refresh_scroll(env.scroll_y);
+                }
                 boxes.extend(restyled);
                 page.boxes_changed(boxes);
                 let mut moved = false;
@@ -6396,6 +6665,10 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                     page.paint_stale |= !new.is_some_and(|new| lode_paint::same_effects(old, new));
                 }
                 page.moves += u64::from(shown || redraw || moved);
+                if moved {
+                    page.scroll_x = page.scroll_x.clamp(0.0, page.max_scroll_x());
+                    env.clamp_scroll(page);
+                }
                 page.place_new_scroll_animations(env);
                 return;
             }
@@ -6433,6 +6706,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                 scroll_y: env.scroll_y,
                 offsets: Some(&page.offsets),
                 snaps: Some(&page.snaps),
+                dirs: Some(&page.scroll_dirs),
             },
         );
     }
@@ -6458,6 +6732,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                 scroll_y: env.scroll_y,
                 offsets: Some(&page.offsets),
                 snaps: Some(&page.snaps),
+                dirs: Some(&page.scroll_dirs),
             },
             Anim::Live {
                 transitions: &mut page.transitions,
@@ -6492,6 +6767,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                     scroll_y: env.scroll_y,
                     offsets: Some(&page.offsets),
                     snaps: Some(&page.snaps),
+                    dirs: Some(&page.scroll_dirs),
                 },
                 Anim::Live {
                     transitions: &mut page.transitions,
@@ -6564,9 +6840,9 @@ impl Page {
 
     /// [`Page::outside_containers`] for `n` and the boxes generated in it.
     fn boxes_outside_containers(&self, n: lode_dom::NodeId) -> bool {
-        use lode_css::PseudoElement::{After, Before, DetailsContent, Marker};
+        use lode_css::PseudoElement::{After, Before, DetailsContent, FileSelectorButton, Marker};
         let holds_none = || {
-            let generated = [Before, After, Marker, DetailsContent];
+            let generated = [Before, After, Marker, DetailsContent, FileSelectorButton];
             let mut styles = generated.iter().map(|&p| self.styles.pseudo(n, p));
             styles.all(|s| s.is_none())
         };
@@ -6650,6 +6926,9 @@ pub(crate) struct ScrollView<'a> {
     pub(crate) scroll_y: f32,
     pub(crate) offsets: Option<&'a lode_dom::NodeMap<(f32, f32)>>,
     pub(crate) snaps: Option<&'a crate::scroll::SnapData>,
+    /// The physical direction of the most recent relative scroll per container (and of the
+    /// viewport under the root element).
+    pub(crate) dirs: Option<&'a lode_dom::NodeMap<u8>>,
 }
 
 impl ScrollView<'static> {
@@ -6659,6 +6938,7 @@ impl ScrollView<'static> {
             scroll_y: 0.0,
             offsets: None,
             snaps: None,
+            dirs: None,
         }
     }
 }
@@ -6700,8 +6980,8 @@ fn container_sizes(
         s.snapped_states((view.scroll_x, view.scroll_y), offsets)
     });
     let root_el = doc.document_element();
-    let max_x = (layout.document_width - layout.viewport.width).max(0.0);
-    let max_y = (layout.document_height - layout.viewport.height).max(0.0);
+    let max_x = lode_layout::scroll_range(layout.document_width, layout.viewport.width);
+    let max_y = lode_layout::scroll_range(layout.document_height, layout.viewport.height);
     for n in doc.descendants(doc.root()) {
         let Some(st) = styles.get(n) else {
             continue;
@@ -6747,6 +7027,14 @@ fn container_sizes(
         }
         state.stuck = stuck.get(&n).copied().unwrap_or(0);
         state.snapped = snapped.get(&n).copied().unwrap_or(0);
+        let is_scroll_container = Some(n) == root_el || scrollers.contains_key(&n);
+        if is_scroll_container {
+            state.scrolled = view
+                .dirs
+                .and_then(|d| d.get(&n).copied())
+                .filter(|&d| d != 0)
+                .unwrap_or(ScrollState::SCROLLED_NONE);
+        }
         sizes.insert_scroll(n, state);
     }
     sizes
@@ -6814,7 +7102,7 @@ fn container_sizes_hold(
 /// sizes of the pass before and lays out again. The loop stops as soon as the sizes stop
 /// changing; when they still change after the last pass (queries that resize their own
 /// containers' ancestors can oscillate) the final pass wins: its styles and layout are used as
-/// they are. A document without `@container` rules or `cq` units (see
+/// they are. A further pass restyles only what the new sizes change, if the styles allow it. A document without `@container` rules or `cq` units (see
 /// [`lode_css::needs_container_pass`]) always takes exactly one pass.
 pub const MAX_STYLE_LAYOUT_PASSES: usize = 4;
 
@@ -6899,6 +7187,8 @@ fn style_and_layout_animated(
     };
     let mut pass = 0;
     let mut previous = lode_css::StyledDocument::new(0);
+    // The styles for `sizes`, when they came from those of the pass before.
+    let mut kept = None;
     // Decides the transitions of `styles` (see `transitions::settle`); whether any animated
     // value changed.
     let settle = |anim: &mut Anim<'_>,
@@ -6950,18 +7240,20 @@ fn style_and_layout_animated(
             Anim::Live { old, .. } if pass == 1 => &**old,
             _ => &previous,
         };
-        let mut styles = lode_css::compute_styles_again(
-            document,
-            sheets,
-            viewport,
-            &sizes,
-            &units,
-            overrides,
-            &environment,
-            before,
-        );
+        let mut styles = kept.take().unwrap_or_else(|| {
+            lode_css::compute_styles_again(
+                document,
+                sheets,
+                viewport,
+                &sizes,
+                &units,
+                overrides,
+                &environment,
+                before,
+            )
+        });
         if let Anim::Live { old, .. } = &anim {
-            styles.share_equal(old);
+            styles.share_equal(old, document);
         }
         let last = !queries || pass >= MAX_STYLE_LAYOUT_PASSES;
         if last {
@@ -6979,7 +7271,37 @@ fn style_and_layout_animated(
             return (styles, layout, style_time, layout_time);
         }
         let mut next = container_sizes(document, &styles, &layout, view);
-        if next == sizes {
+        let mut holds = next == sizes;
+        if !holds {
+            // Only what asks for the sizes that changed.
+            let t = Instant::now();
+            let overrides = match &anim {
+                Anim::Fixed(o) => *o,
+                Anim::Live { transitions, .. } => transitions.overrides(),
+            };
+            let changed = lode_css::restyle_for_container_sizes(
+                document,
+                sheets,
+                viewport,
+                &mut styles,
+                next.clone(),
+                &units,
+                overrides,
+                &environment,
+            );
+            style_time += t.elapsed();
+            if let Some(outcome) = changed {
+                styles.forget_changes();
+                sizes = next.clone();
+                // A layout of the same styles is the same.
+                holds = outcome.kind == lode_css::ChangeKind::None;
+                if !holds {
+                    kept = Some(styles);
+                    continue;
+                }
+            }
+        }
+        if holds {
             if !settle(&mut anim, &mut styles, &sizes) {
                 return (styles, layout, style_time, layout_time);
             }

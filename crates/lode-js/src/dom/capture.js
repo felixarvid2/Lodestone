@@ -7,8 +7,9 @@
     method(proto,"setPointerCapture",function(id){pointer(0,this,id|0)});
     method(proto,"releasePointerCapture",function(id){pointer(1,this,id|0)});
     method(proto,"hasPointerCapture",function(id){return pointer(2,this,id|0)});
-    expose(doc,"pointerLockElement",{__proto__:null,configurable:true,get(){return pointer(3)}});
-    method(doc,"exitPointerLock",function(){if(pointer(4))signal("pointerlockchange")});
+    const mine=o=>{P.ownerDocument(o);return o===doc};
+    expose(P.DocumentPrototype,"pointerLockElement",P.accessor("pointerLockElement",o=>mine(o)?pointer(3):null));
+    method(P.DocumentPrototype,"exitPointerLock",function exitPointerLock(){if(mine(this)&&pointer(4))signal("pointerlockchange")});
     method(proto,"requestPointerLock",async function(){
         if(!pointer(5,this)){
             signal("pointerlockerror");throw new Exception("Pointer lock refused","NotAllowedError");

@@ -19,6 +19,7 @@ use std::{
 const MAX_LABELS: usize = 128;
 const MAX_GROUPS: usize = 32;
 const MAX_PREVIEW: usize = 16;
+const MAX_TABLE_ROWS: usize = 32;
 
 /// Longest console message, in bytes of UTF-8 (the cut-off marker `...` included).
 pub const MAX_MESSAGE_BYTES: usize = 4096;
@@ -93,6 +94,21 @@ fn string(arg: &JsValue, ctx: &mut Context) -> JsResult<String> {
         Err(e) if e.as_engine().is_some() => Err(e),
         Err(_) => Ok("[unprintable]".into()),
     }
+}
+
+/// What the console shows for `arg` where no format asks for something else: an error with where it
+/// was made, a plain object or an array with what is in it.
+fn shown(arg: &JsValue, ctx: &mut Context) -> JsResult<String> {
+    let Some(o) = arg.as_object() else {
+        return string(arg, ctx);
+    };
+    if let Some(text) = ctx.error_text(arg) {
+        return Ok(text.to_string());
+    }
+    if o.is_ordinary() || o.is_array() {
+        return preview(arg, ctx);
+    }
+    string(arg, ctx)
 }
 
 fn preview(arg: &JsValue, ctx: &mut Context) -> JsResult<String> {
@@ -218,7 +234,7 @@ fn format_args(args: &[JsValue], ctx: &mut Context) -> JsResult<String> {
         if n > 0 || i > 0 {
             out.push(' ')
         }
-        out.push_str(&string(v, ctx)?);
+        out.push_str(&shown(v, ctx)?);
     }
     truncate_message(&mut out, MAX_MESSAGE_BYTES);
     Ok(out)
@@ -271,6 +287,22 @@ fn labelled(op: &str, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
                 timers.insert(label, Instant::now());
             }
         }
+        "timeLog" => {
+            let elapsed = c.timers.borrow().get(&label).map(Instant::elapsed);
+            let Some(elapsed) = elapsed else {
+                warn(&format!("No timer named {label}"));
+                return Ok(JsValue::undefined());
+            };
+            let mut text = format!("{label}: {:.3} ms", elapsed.as_secs_f64() * 1000.0);
+            if args.len() > 1 {
+                text.push(' ');
+                text.push_str(&format_args(&args[1..], ctx)?);
+            }
+            // Formatting ran the page's code: the borrow of the console ended before it.
+            if let Some(c) = ctx.get_data::<Console>() {
+                c.emit(ConsoleLevel::Log, &text)
+            }
+        }
         "timeEnd" => {
             if let Some(start) = c.timers.borrow_mut().remove(&label) {
                 c.emit(
@@ -296,6 +328,85 @@ fn assertion(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
         if let Some(c) = ctx.get_data::<Console>() {
             c.emit(ConsoleLevel::Error, &text)
         }
+    }
+    Ok(JsValue::undefined())
+}
+
+/// `console.table(data)`: a line for each row. Data without rows is logged as it is.
+fn table(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let args = &args[..args.len().min(1)];
+    let Some(data) = args.first().and_then(JsValue::as_object) else {
+        return call(ConsoleLevel::Log, args, ctx);
+    };
+    if !data.is_ordinary() && !data.is_array() {
+        return call(ConsoleLevel::Log, args, ctx);
+    }
+    let mut rows = data.element_indices(MAX_TABLE_ROWS + 1, ctx)?;
+    if rows.len() <= MAX_TABLE_ROWS {
+        rows = data.own_property_keys(ctx)?;
+    }
+    let mut text = String::new();
+    let mut count = 0;
+    for key in rows {
+        let name = match &key {
+            PropertyKey::Symbol(_) => continue,
+            PropertyKey::String(name) => bounded(name),
+            _ => key.to_string(),
+        };
+        let Some(desc) = data.get_own_property(key, ctx)? else {
+            continue;
+        };
+        let (Some(true), Some(value)) = (desc.enumerable(), desc.value()) else {
+            continue;
+        };
+        if count > 0 {
+            text.push('\n');
+        }
+        if count == MAX_TABLE_ROWS || text.len() > MAX_MESSAGE_BYTES {
+            text.push_str("...");
+            break;
+        }
+        text.push_str(&format!("{name}: {}", preview(value, ctx)?));
+        count += 1;
+    }
+    if count == 0 {
+        return call(ConsoleLevel::Log, args, ctx);
+    }
+    if let Some(c) = ctx.get_data::<Console>() {
+        c.emit(ConsoleLevel::Log, &text)
+    }
+    Ok(JsValue::undefined())
+}
+
+/// `console.dir(item)`: what is in the object. The options say how a browser's tools show it.
+fn dir(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let text = match args.first() {
+        Some(item) => preview(item, ctx)?,
+        None => "undefined".into(),
+    };
+    if let Some(c) = ctx.get_data::<Console>() {
+        c.emit(ConsoleLevel::Log, &text)
+    }
+    Ok(JsValue::undefined())
+}
+
+/// `console.trace(...data)`: the data under the label `Trace`.
+fn trace(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let mut text = "Trace".to_owned();
+    if !args.is_empty() {
+        text.push_str(": ");
+        text.push_str(&format_args(args, ctx)?);
+    }
+    if let Some(c) = ctx.get_data::<Console>() {
+        c.emit(ConsoleLevel::Log, &text)
+    }
+    Ok(JsValue::undefined())
+}
+
+/// `console.clear()`: empties the group stack. The host keeps what it was given.
+fn clear(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    if let Some(c) = ctx.get_data::<Console>() {
+        c.groups.set(0);
     }
     Ok(JsValue::undefined())
 }
@@ -333,8 +444,16 @@ impl JsCtx<'_> {
             timers: RefCell::default(),
         });
         type Native = fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>;
-        let methods: [(_, Native); 13] = [
+        let methods: [(_, Native); 19] = [
             (js_string!("assert"), assertion),
+            (js_string!("clear"), clear),
+            (js_string!("dir"), dir),
+            (js_string!("dirxml"), |_, a, c| {
+                call(ConsoleLevel::Log, a, c)
+            }),
+            (js_string!("table"), table),
+            (js_string!("trace"), trace),
+            (js_string!("timeLog"), |_, a, c| labelled("timeLog", a, c)),
             (js_string!("count"), |_, a, c| labelled("count", a, c)),
             (js_string!("countReset"), |_, a, c| {
                 labelled("countReset", a, c)
@@ -400,7 +519,7 @@ mod tests {
             [
                 (
                     ConsoleLevel::Log,
-                    "a 1 true null undefined 1,2 [object Object]".to_string()
+                    "a 1 true null undefined [1, 2] {}".to_string()
                 ),
                 (ConsoleLevel::Info, "i".to_string()),
                 (ConsoleLevel::Warn, "w".to_string()),
@@ -408,6 +527,28 @@ mod tests {
                 (ConsoleLevel::Debug, "d".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn errors_are_shown_with_where_they_were_made_and_objects_with_what_is_in_them() {
+        let (mut js, log) = with_console();
+        js.eval(
+            "function f() { return new TypeError('no'); }
+             console.error(f());
+             console.error('failed:', f());
+             console.log({ a: 1, b: 'x', c: {}, get d() { throw 1; } });
+             console.log(new Map());",
+        )
+        .unwrap();
+        let got: Vec<String> = log.borrow().iter().map(|(_, m)| m.clone()).collect();
+        assert!(
+            got[0].starts_with("TypeError: no\n    at f ("),
+            "{}",
+            got[0]
+        );
+        assert!(got[1].starts_with("failed: TypeError: no\n    at f ("));
+        assert_eq!(got[2], "{a: 1, b: \"x\", c: [object], d: [Getter]}");
+        assert_eq!(got[3], "[object Map]");
     }
 
     #[test]
@@ -480,7 +621,7 @@ mod tests {
     fn optional_console_members() {
         let (mut js, _) = with_console();
         assert_eq!(
-            js.eval("typeof console.table + typeof console.assert + typeof console.group")
+            js.eval("typeof console.profile + typeof console.table + typeof console.group")
                 .unwrap(),
             crate::Value::String("undefinedfunctionfunction".into())
         );
@@ -539,6 +680,38 @@ mod tests {
         );
         assert!(got[6].1.starts_with("cost: ") && got[6].1.ends_with(" ms"));
         assert_eq!(got[7].0, ConsoleLevel::Warn);
+    }
+
+    #[test]
+    fn tables_objects_traces_and_running_timers_are_logged() {
+        let (mut js, log) = with_console();
+        js.eval(
+            r#"
+            console.group('g'); console.clear();
+            console.table([{a:1},{a:2}]); console.table({x:1}); console.table([]); console.table('t');
+            console.dir({a:1},{depth:0}); console.dirxml('d',1); console.trace(); console.trace('at %s','x');
+            console.time('t'); console.timeLog('t','on %d',2); console.timeLog('none');
+            console.timeLog('t',{toString(){console.timeEnd('t');return 'x'}});
+        "#,
+        )
+        .unwrap();
+        let got: Vec<_> = log.borrow().iter().map(|(_, m)| m.clone()).collect();
+        assert_eq!(
+            got[..9],
+            [
+                "g",
+                "0: {a: 1}\n1: {a: 2}",
+                "x: 1",
+                "[]",
+                "t",
+                "{a: 1}",
+                "d 1",
+                "Trace",
+                "Trace: at x"
+            ]
+        );
+        assert!(got[9].starts_with("t: ") && got[9].ends_with(" ms on 2"));
+        assert_eq!(got[10], "No timer named none");
     }
 
     #[test]

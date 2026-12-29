@@ -1,7 +1,7 @@
 //! Source-preserving CSSOM rule boundaries. Use the tokenizer so braces
 //! inside strings, comments, escaped identifiers and functions are inert.
 use crate::{
-    parser::{find_semicolon, opens_block, parse_scope_prelude, skip_block},
+    parser::{ScopeStartMode, find_semicolon, opens_block, parse_scope_prelude, skip_block},
     selector::Namespaces,
     tokenizer::{Token, tokenize_with_ends},
 };
@@ -351,7 +351,17 @@ impl RuleNamespaces {
         text: &str,
         nested: bool,
     ) -> Option<(Option<String>, Option<String>)> {
-        scope_parts_with(text, nested, &self.bindings)
+        let mode = if nested {
+            ScopeStartMode::Relative
+        } else {
+            ScopeStartMode::Top
+        };
+        scope_parts_with(text, mode, &self.bindings)
+    }
+
+    /// Like scope_parts for an `@scope` nested inside a style rule (CSS Nesting 1 §3.3.1).
+    pub fn scope_parts_in_style(&self, text: &str) -> Option<(Option<String>, Option<String>)> {
+        scope_parts_with(text, ScopeStartMode::StyleSyntax, &self.bindings)
     }
 }
 
@@ -368,14 +378,26 @@ pub fn nested_selector_text(text: &str) -> Option<String> {
 /// Splits and validates an `@scope` prelude: `[(<scope-start>)] [to (<scope-end>)]`. Returns
 /// the `<scope-start>` and `<scope-end>` text as written without the parentheses (`None` when
 /// omitted), or `None` for a malformed prelude. `nested` is true when the rule is inside another
-/// `@scope`, whose `<scope-start>` is relative to the enclosing scoping root.
+/// `@scope`, whose `<scope-start>` is relative to the enclosing scoping root; an `@scope` inside
+/// a style rule uses [`scope_parts_in_style`].
 pub fn scope_parts(prelude: &str, nested: bool) -> Option<(Option<String>, Option<String>)> {
-    scope_parts_with(prelude, nested, &Namespaces::default())
+    let mode = if nested {
+        ScopeStartMode::Relative
+    } else {
+        ScopeStartMode::Top
+    };
+    scope_parts_with(prelude, mode, &Namespaces::default())
+}
+
+/// Like [`scope_parts`] for an `@scope` nested inside a style rule, whose `<scope-start>` is
+/// relative to the parent style rule.
+pub fn scope_parts_in_style(prelude: &str) -> Option<(Option<String>, Option<String>)> {
+    scope_parts_with(prelude, ScopeStartMode::StyleSyntax, &Namespaces::default())
 }
 
 fn scope_parts_with(
     prelude: &str,
-    nested: bool,
+    mode: ScopeStartMode<'_>,
     ns: &Namespaces,
 ) -> Option<(Option<String>, Option<String>)> {
     if prelude.len() > 262144 {
@@ -391,7 +413,7 @@ fn scope_parts_with(
     while last > first && matches!(t[last - 1], Token::Whitespace) {
         last -= 1;
     }
-    parse_scope_prelude(&t[first..last], nested, ns).ok()?;
+    parse_scope_prelude(&t[first..last], mode, ns).ok()?;
     if first == last {
         return Some((None, None));
     }
