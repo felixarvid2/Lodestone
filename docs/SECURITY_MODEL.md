@@ -2515,7 +2515,13 @@ box's transitions are recorded under its element (an element has at most three
 such boxes) and restyle that element; a box that is no longer generated
 cancels its transitions. A `transition-*` list holds at most 256
 items, a `linear()` easing at most 256 stops, durations and delays are clamped
-to 10^7 s and `steps()` to 10^6 steps. Time comes only from `View::pump(now)`:
+to 10^7 s and `steps()` to 10^6 steps. A transition style snapshots at most 32
+custom properties for transitions (`MAX_SNAPSHOT`, explicitly named ones first,
+then registered ones and, for `all`, entries of the element's custom property map
+visited without recursing past the trie's 17 levels); the before-change values of
+a newly declared custom property transition are kept only for the elements whose
+new style has a transition style (one vector of at most 32 values per element).
+Time comes only from `View::pump(now)`:
 while transitions run, `next_wakeup` is one frame (1/60 s) after `now`, never
 `now` itself, so a page cannot make the embedder busy-loop with transitions.
 Each frame restyles only the elements with running transitions (and what

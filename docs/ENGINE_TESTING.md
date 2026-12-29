@@ -228,6 +228,14 @@ that inserted or reinserted elements start none without `@starting-style`, and g
 flush-started transitions: run/start before a same-change cancel, the active time for negative
 delays and removal, `display: none` or a cleared timeline, the paused-seek and `finish()` phase
 events, and one event per longhand for `all` and repeated lists.
+`registered_custom_property_transitions_use_named_and_all_lists` checks named and `all` custom
+property transitions from a script flush with negative delays and `transitionProperty`;
+`unregistered_custom_properties_transition_discretely_with_allow_discrete` checks the discrete
+rule, newly declared transitions, keyframes and `finish()`, and
+`a_custom_property_transition_overrides_important_and_its_var_uses_follow` checks the cascade
+order of a transitioned custom property over an `!important` declaration and in `var()` uses
+(its element and a child); `lode-css` covers that `<transform-function>` and `<transform-list>`
+do not interpolate across types.
 `crates/lodestone/tests/transitions.rs` renders frames at chosen
 times and checks pixels (the colour half way through a 1 s transition, a reversed transition,
 delays and `steps()`, opacity and width), the wakeup of one frame, and with scripting the order
