@@ -21,11 +21,12 @@
 use std::{ops::Range, rc::Rc};
 
 use boa_engine::{
-    Context, JsObject, JsResult, JsString, JsSymbol, JsValue, NativeFunction, js_string,
+    Context, JsData, JsObject, JsResult, JsString, JsSymbol, JsValue, NativeFunction, js_string,
     object::builtins::{JsArray, JsFunction},
     property::{PropertyDescriptor, PropertyKey},
     traps::{Answer, HostTraps, Target},
 };
+use boa_gc::{Finalize, Trace};
 use url::{Position, Url};
 
 use super::{WindowId, blank, connected, events, host_of, post_message, window_value};
@@ -301,13 +302,24 @@ fn refuse_quietly(_: Asked<'_>, _: &mut Context) -> JsResult<JsValue> {
 }
 
 /// The object that script gets, with `members` that are functions or accessors.
+/// The native data of a stub's target, so that trusted code can tell a window stub from any
+/// other host proxy.
+#[derive(JsData, Trace, Finalize)]
+pub(super) struct WindowStub;
+
+/// Whether `object` is a cross-origin window stub.
+pub(super) fn is_window(object: &JsObject, ctx: &mut Context) -> bool {
+    ctx.host_target(object)
+        .is_some_and(|target| target.downcast_ref::<WindowStub>().is_some())
+}
+
 fn made(
     kind: Kind,
     id: WindowId,
     members: Vec<(&'static str, PropertyDescriptor)>,
     ctx: &mut Context,
 ) -> JsResult<JsObject> {
-    let target = JsObject::with_null_proto();
+    let target = JsObject::from_proto_and_data(None::<JsObject>, WindowStub);
     for (name, member) in members {
         target.define_property_or_throw(JsString::from(name), member, ctx)?;
     }

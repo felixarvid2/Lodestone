@@ -1,10 +1,11 @@
 // A stream stays rooted until close() or a terminal error. Neither a forged
 // receiver nor a stale task can close another source or restart a closed one.
-(function (P, expose, open, close, take, handler) {
+(function (P, expose, open, close, take, handler, isPort, isWindow) {
     "use strict";
     const active = new P.Map(), sources = new P.WeakMap(), messages = new P.WeakMap();
     const define = P.defineProperty, str = P.String, set = P.weakMapSet;
     const dispatch = P.dispatchEvent;
+    const MAX_PORTS = 65536;
     function slot(map, receiver) {
         const value = P.weakMapGet(map, receiver);
         if (!value) throw new P.TypeError("Illegal invocation");
@@ -16,6 +17,29 @@
         if (value === undefined) return "";
         if (typeof value === "symbol") throw new P.TypeError("Expected string");
         return str(value);
+    }
+    function sourceValue(value) {
+        if (value === null || value === undefined) return null;
+        if ((typeof value !== "object" && typeof value !== "function") ||
+            (!isWindow(value) && !isPort(value)))
+            throw new P.TypeError("Failed to execute 'initMessageEvent' on 'MessageEvent': " +
+                "member source is not of type 'MessageEventSource'.");
+        return value;
+    }
+    function portsValue(value) {
+        if (value === undefined) return P.freeze([]);
+        const ports = [];
+        let count = 0;
+        for (const port of value) {
+            if (count >= MAX_PORTS)
+                throw new P.RangeError("MessagePort sequence is too long");
+            if (!isPort(port))
+                throw new P.TypeError("Failed to execute 'initMessageEvent' on 'MessageEvent': " +
+                    "member ports is not a sequence of 'MessagePort'.");
+            P.arrayPush(ports, port);
+            count++;
+        }
+        return P.freeze(ports);
     }
     class MessageEvent extends P.Event {
         constructor(type, init = null) {
@@ -32,6 +56,23 @@
         get lastEventId() { return slot(messages, this).lastEventId }
         get source() { return slot(messages, this).source }
         get ports() { return slot(messages, this).ports }
+        // Legacy order (type, bubbles, cancelable, data, origin, lastEventId, source, ports).
+        // Arguments are converted as WebIDL says even while the event is being dispatched.
+        initMessageEvent(type) {
+            slot(messages, this);
+            if (arguments.length < 1)
+                throw new P.TypeError("Failed to execute 'initMessageEvent' on 'MessageEvent': " +
+                    "1 argument required, but only 0 present.");
+            const ty = eventString(type), bubbles = !!arguments[1], cancelable = !!arguments[2];
+            const data = arguments[3] === undefined ? null : arguments[3];
+            const origin = P.wellFormed(eventString(arguments[4]));
+            const lastEventId = eventString(arguments[5]);
+            const source = sourceValue(arguments[6]);
+            const ports = portsValue(arguments[7]);
+            if (this.eventPhase !== 0) return;
+            P.initEvent(this, ty, bubbles, cancelable);
+            set(messages, this, {__proto__:null, data, origin, lastEventId, source, ports});
+        }
     }
     const messageProto = MessageEvent.prototype;
     class EventSource extends P.EventTarget {

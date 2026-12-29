@@ -77,5 +77,5 @@
     }
     for(const c of [MessagePort,MessageChannel,BroadcastChannel])
         def(globalThis,c.name,{__proto__:null,value:c,writable:true,configurable:true});
-    return MessagePort.prototype;
+    return [MessagePort.prototype, function(o){ return weakHas(ports, o); }];
 })

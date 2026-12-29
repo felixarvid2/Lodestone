@@ -226,6 +226,16 @@ pub(super) fn host_of(s: &Shared) -> Option<Rc<dyn WindowsHost>> {
     s.windows.borrow().host.clone()
 }
 
+/// Whether `object` is another window of this agent (its `WindowProxy` name).
+pub(super) fn other_window(object: &JsObject, ctx: &Context) -> bool {
+    names::other_window(object, ctx).is_some()
+}
+
+/// Whether `object` is a cross-origin window stub.
+pub(super) fn is_window_stub(object: &JsObject, ctx: &mut Context) -> bool {
+    stub::is_window(object, ctx)
+}
+
 /// `window` for this context's own id, a name or a stub for any other.
 fn window_value(s: &Shared, id: WindowId, ctx: &mut Context) -> JsResult<JsValue> {
     let Some(host) = host_of(s) else {

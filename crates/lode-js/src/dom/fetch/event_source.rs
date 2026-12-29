@@ -74,6 +74,24 @@ fn take(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(JsArray::from_iter(args, ctx).into())
 }
 
+fn is_port(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let value = args.first().cloned().unwrap_or_default();
+    Ok(crate::dom::channels::is_port_value(ctx, &value)?.into())
+}
+
+fn is_window(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let s = events::shared_of(ctx)?;
+    let ok = match args.first().and_then(JsValue::as_object) {
+        Some(o) => {
+            s.events.is_window(&o)
+                || crate::dom::windows::other_window(&o, ctx)
+                || crate::dom::windows::is_window_stub(&o, ctx)
+        }
+        None => false,
+    };
+    Ok(ok.into())
+}
+
 pub(in crate::dom) static BINDING: lazy::Binding = lazy::Binding {
     source: include_str!("event_source.js"),
     hooks: &[
@@ -81,6 +99,8 @@ pub(in crate::dom) static BINDING: lazy::Binding = lazy::Binding {
         close,
         take,
         crate::dom::event_handlers::target_handler,
+        is_port,
+        is_window,
     ],
 };
 
