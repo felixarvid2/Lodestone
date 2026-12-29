@@ -6533,7 +6533,7 @@ counts other failing pages that match the same area, not all of which need have 
   parsing; a page without animations does constant work and nothing is painted. Script effect
   easing is applied once and extrapolates outside 0..1. Tests in `transitions.rs` cover running
   reads, same-task changes, parse-time reads and easing/extrapolation.
-- [ ] `getAnimations()` and computed style see a CSS animation in the script that starts it (after: anim-sync) (tag: anim-sync-css)
+- [x] `getAnimations()` and computed style see a CSS animation in the script that starts it (after: anim-sync) (tag: anim-sync-css)
   Setting `animation-name` (or inserting an element or a `@keyframes` rule) starts the animation
   only at the next frame today: `el.getAnimations()` is empty and `getComputedStyle()` has no
   animated value in the same script, while Chromium returns the animation and, with
@@ -6545,6 +6545,18 @@ counts other failing pages that match the same area, not all of which need have 
   `css/css-animations/Element-getAnimations.tentative.html` (3 of 22 cases pass),
   `css/css-animations/CSSAnimation-canceling.tentative.html` (0 of 9 cases pass) and 9 more in the
   sample.
+  Done: the parse-time layout host (`cssom::ParseHost`) answers `getAnimations()` from its
+  settled transitions, so a script that sets `animation-name`, inserts an element or adds a
+  `@keyframes` rule sees the animation, its animated computed value and the same-flush
+  cancellation in the same script. `Transitions::css_animations()` lists `::before`, `::after`
+  and `::marker` animations in tree order (element before generated boxes, transitions before
+  animations) with the box name on `WebAnimation::pseudo`; the Web Animations binding returns
+  them with `effect.pseudoElement` for subtree/document queries and only the element itself
+  without `subtree`, gives a new CSS animation `pending` true with a microtask-resolved `ready`
+  promise, refreshes a retained `CSSAnimation`'s timing and play state from the style flush and
+  reports a style-cancelled animation as `idle`. Script control of pseudo-element animations is
+  routed by `pseudo` to that box's cascade. Tests: `transitions::css_animations_start_in_the_script_that_sets_them`
+  and `css_animation_control_from_script_clears_and_pauses_the_style`.
 - [ ] CSS transitions start at the style flush between two changes (after: anim-sync) (tag: anim-sync-tr)
   `getComputedStyle(el).left; el.style.left = '100px'; el.getAnimations().length` is 1 in Chromium
   and 0 here, and the computed value jumps to the end value: a transition only starts between two

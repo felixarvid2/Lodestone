@@ -594,6 +594,9 @@ pub struct WebAnimation {
     pub transition: bool,
     /// Readback only: a scroll or view timeline drives it, not the clock.
     pub scroll: bool,
+    /// The generated box a CSS animation targets (`"::before"` and so on), empty for the
+    /// element itself.
+    pub pseudo: String,
     /// Readback only: offset, property name, computed value, easing.
     pub computed: Vec<(f32, String, String, String)>,
 }

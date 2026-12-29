@@ -160,8 +160,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   to the underlying value. Compatible transform lists can accumulate. Other values use
   replacement. KeyframeEffect.iterationComposite can accumulate an explicit last endpoint
   over completed iterations (saturating the index at u32::MAX, at most 32 doubling steps).
-  Custom properties and implicit endpoints use one iteration. Script targeting of pseudo-elements
-  and script-created scroll timelines remain open. See [limits](SECURITY_MODEL.md#css-animations).
+  Custom properties and implicit endpoints use one iteration. `getAnimations()` and computed
+  style see CSS animations from the style flush that starts, updates or cancels them, including
+  while parsing; subtree and document queries list `::before`, `::after` and `::marker`
+  animations with `effect.pseudoElement`, while an element without `subtree` lists only its
+  own. Script creating effects on pseudo-elements and script-created scroll timelines remain open.
+  See [limits](SECURITY_MODEL.md#css-animations).
 - The [GPU compositor](design/GPU_COMPOSITOR.md) can sample eligible opacity, filter and transform
   effects independently of the view. Layout, hit testing, events and script readback use
   the document timeline. Mixed and unsupported effects stay on the normal paint path.

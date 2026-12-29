@@ -278,6 +278,25 @@ pub(crate) struct Effect {
     /// Set when a scroll or view timeline, not the clock, drives the effect.
     pub scroll: Option<Arc<ScrollDriven>>,
 }
+/// The CSS name of a generated box (`"::before"` and so on), empty for the element itself.
+pub(crate) fn pseudo_name(which: Option<crate::PseudoElement>) -> &'static str {
+    match which {
+        None => "",
+        Some(crate::PseudoElement::Before) => "::before",
+        Some(crate::PseudoElement::After) => "::after",
+        Some(crate::PseudoElement::Marker) => "::marker",
+        Some(crate::PseudoElement::DetailsContent) => "::details-content",
+        Some(crate::PseudoElement::FirstLetter) => "::first-letter",
+        Some(crate::PseudoElement::FirstLine) => "::first-line",
+        Some(crate::PseudoElement::Selection) => "::selection",
+        Some(crate::PseudoElement::TargetText) => "::target-text",
+        Some(crate::PseudoElement::Placeholder) => "::placeholder",
+        Some(crate::PseudoElement::FileSelectorButton) => "::file-selector-button",
+        Some(crate::PseudoElement::Highlight(_)) => "::highlight",
+        Some(crate::PseudoElement::Backdrop) => "::backdrop",
+    }
+}
+
 /// Where the progress of one scroll-driven animation comes from.
 #[derive(Debug, PartialEq)]
 pub(crate) struct ScrollDriven {

@@ -1146,6 +1146,7 @@ fn resolve_animations(
     left: &mut usize,
     marker: bool,
     web: &[lode_dom::WebAnimation],
+    pseudo: Option<crate::PseudoElement>,
 ) -> u32 {
     let mut inherits = 0;
     use crate::animation::{Composite, Part, Track, variables};
@@ -1166,20 +1167,24 @@ fn resolve_animations(
         vp: v.vp,
     };
     let flow = crate::logical::flow_index(style.writing_mode, style.direction);
+    let target = crate::animation::pseudo_name(pseudo);
     let web_frames: Vec<_> = web
         .iter()
-        .filter(|w| w.css.is_none() && !w.cancelled)
+        .filter(|w| w.css.is_none() && !w.cancelled && pseudo.is_none())
         .map(crate::animation::web_effect)
         .collect();
     let edited: Vec<_> = web
         .iter()
-        .filter(|w| w.css.is_some() && w.edited && !w.cancelled && !w.transition)
+        .filter(|w| {
+            w.css.is_some() && w.pseudo == target && w.edited && !w.cancelled && !w.transition
+        })
         .map(|w| (w.id, crate::animation::web_effect(w).1))
         .collect();
     let css = a.specs().filter_map(|mut e| {
         let rule = views.keyframes(&e.name)?;
         if let Some(w) = web.iter().find(|w| {
             !w.transition
+                && w.pseudo == target
                 && w.css
                     .as_ref()
                     .is_some_and(|(n, i)| *i == e.slot && n == e.name.as_ref())
@@ -7826,6 +7831,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                         animation_left,
                         false,
                         web,
+                        None,
                     );
                 }
                 *next_id += 1;
@@ -8369,7 +8375,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                     var_budget,
                     animation_left,
                     false,
-                    &[],
+                    web,
+                    Some(which),
                 );
             }
 
@@ -8667,7 +8674,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                         var_budget,
                         animation_left,
                         true,
-                        &[],
+                        web,
+                        Some(PseudoElement::Marker),
                     );
                 }
 

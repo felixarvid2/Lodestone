@@ -75,6 +75,11 @@ fn send(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             edited: a[18].to_boolean(),
             transition: a[19].to_boolean(),
             scroll: false,
+            pseudo: a
+                .get(23)
+                .and_then(JsValue::as_string)
+                .map(|s| s.to_std_string_lossy())
+                .unwrap_or_default(),
             computed: Vec::new(),
         })
     };
@@ -104,6 +109,10 @@ fn list(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let mut out = Vec::new();
     for (node, v) in rows {
         let Some((name, slot)) = v.css else { continue };
+        // Without `subtree`, an element lists only its own animation, not its generated boxes'.
+        if !v.pseudo.is_empty() && !subtree && root.is_some() {
+            continue;
+        }
         if let Some(id) = root
             && id != node
             && (!subtree || !shared.doc()?.is_inclusive_ancestor(id, node))
@@ -143,6 +152,7 @@ fn list(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
                 ctx,
             )
             .into(),
+            JsString::from(v.pseudo).into(),
         ]);
     }
     Ok(JsArray::from_iter(out, ctx).into())
