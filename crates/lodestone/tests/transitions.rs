@@ -2641,8 +2641,11 @@ fn transitions_start_at_a_script_style_flush() {
         let t = Instant::now();
         let mut log = Vec::new();
         for at in [0, 500, 750] {
-            v.pump(t + ms(at));
-            log.extend(console(&v.drain_events()));
+            // Both zero-delay callbacks must run at time zero even when
+            // the first style flush uses a whole pump's task budget.
+            let (_, messages, errors) = super::script_timers::pump_all(&mut v, t + ms(at));
+            assert!(errors.is_empty(), "{errors:?}");
+            log.extend(messages);
         }
         assert_eq!(
             log,
