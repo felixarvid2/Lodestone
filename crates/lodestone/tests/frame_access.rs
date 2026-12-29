@@ -83,6 +83,44 @@ fn a_page_and_its_frame_use_each_others_documents() {
 }
 
 #[test]
+fn location_ancestor_origins_lists_the_frame_tree() {
+    big_stack(|| {
+        let mock = page(
+            "<script>const l = location.ancestorOrigins; \
+                console.log('top', l.length, l === location.ancestorOrigins, \
+                    l instanceof DOMStringList)</script>\
+             <iframe src='https://b.test/mid'></iframe>",
+        );
+        mock.respond(
+            "https://b.test/mid",
+            200,
+            &[HTML],
+            b"<script>const l = location.ancestorOrigins; \
+                console.log('mid', [...l].join(), l[0], l.item(1), \
+                    l.contains('https://a.test'), l instanceof DOMStringList)</script>\
+              <iframe src='https://a.test/in'></iframe>",
+        );
+        mock.respond(
+            "https://a.test/in",
+            200,
+            &[HTML],
+            b"<script>const l = location.ancestorOrigins; \
+                console.log('in', [...l].join(), l.length, l === location.ancestorOrigins)</script>",
+        );
+        let (_, mut lines) = lines(mock, 3);
+        lines.sort();
+        assert_eq!(
+            lines,
+            [
+                "in https://b.test,https://a.test 2 true",
+                "mid https://a.test https://a.test null true true",
+                "top 0 true true",
+            ]
+        );
+    });
+}
+
+#[test]
 fn a_page_without_scripts_is_there_for_its_frame() {
     big_stack(|| {
         let frame = "<script>const f = parent.document.getElementById('f');

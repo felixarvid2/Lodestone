@@ -6701,8 +6701,15 @@ counts other failing pages that match the same area, not all of which need have 
   `StorageEvent.prototype.initStorageEvent()` (in `event_types.rs`, USVString `url`, `Storage`
   brand check through the storage proxy) convert all arguments in legacy order, require `type`,
   and leave a dispatched event unchanged; tests in `lode-js/tests/dom_events.rs`.
-- [ ] `DOMStringList` and `location.ancestorOrigins` (split from Legacy interfaces)
+- [x] `DOMStringList` and `location.ancestorOrigins` (split from Legacy interfaces)
   Cap 65,536 items; one cached list object per Location.
+  Done: native `DOMStringList` (`length`, `item()`, `contains()`, indexed properties and
+  `[Symbol.iterator]`, at most 65,536 items) and `location.ancestorOrigins` through a new
+  `WindowsHost::ancestor_origins` the host fills from the window tree; at most 256 ancestor
+  origins, nearest first, returned as the one cached list object per Location. Tests:
+  `lode-js/tests/dom_string_list.rs`, the `lodestone::windows` unit test
+  `ancestor_origins_are_the_parents_nearest_first_and_capped` and
+  `frame_access::location_ancestor_origins_lists_the_frame_tree`.
 - [ ] `HTMLMarqueeElement` `start()`, `stop()`, `loop` and `getSVGDocument()` (split from Legacy interfaces)
   The `loop` setter writes the attribute only when the value differs from the current loop count
   and is above zero or -1 (HTML, the marquee element); invalid, zero and other negative attribute

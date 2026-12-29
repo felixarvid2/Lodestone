@@ -142,6 +142,7 @@ mod motion;
 mod scripts;
 mod shadow;
 mod sheets;
+mod string_list;
 mod text_directive;
 pub(crate) use sheets::module_sheet;
 pub mod storage;
@@ -343,6 +344,8 @@ struct Protos {
     dom_exception: JsObject,
     html_collection: JsObject,
     node_list: JsObject,
+    /// `DOMStringList.prototype`.
+    dom_string_list: JsObject,
     dom_rect: JsObject,
     style_decl: JsObject,
     /// `EventTarget.prototype`.

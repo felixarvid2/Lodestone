@@ -169,6 +169,12 @@ pub trait WindowsHost {
     fn parent_of(&self, id: WindowId) -> Option<WindowId>;
     /// The top-level window.
     fn top(&self) -> WindowId;
+    /// The serialized origins of this window's ancestors, nearest first, up to the top-level
+    /// window. Empty for a top-level window or when the host does not track them. The getter
+    /// keeps at most `MAX_ANCESTOR_ORIGINS` entries.
+    fn ancestor_origins(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// How many frames `id` has (`window.length`).
     fn length_of(&self, id: WindowId) -> usize;
     /// The windows of the frames that `id` has, in tree order, with the `name` of each `iframe`.
