@@ -671,10 +671,14 @@ impl Transitions {
     pub fn css_animations(&self) -> Vec<(NodeId, lode_dom::WebAnimation)> {
         let mut rows = Vec::new();
         let mut budget = 1_048_576;
-        for (&(node, pseudo), stack) in &self.animations.targets {
-            if pseudo.is_some() {
+        let mut keys: Vec<Target> = self.animations.targets.keys().copied().collect();
+        keys.sort_by_key(target_order);
+        for key in keys {
+            let Some(stack) = self.animations.targets.get(&key) else {
                 continue;
-            }
+            };
+            let (node, which) = key;
+            let pseudo = crate::animation::pseudo_name(which);
             for run in &stack.runs {
                 let e = &run.effect;
                 let scroll = e.scroll.is_some();
@@ -723,13 +727,30 @@ impl Transitions {
                         transition: false,
                         edited: false,
                         end_delay: e.end_delay,
+                        pseudo: pseudo.into(),
                         computed: super::playback::points(e, &mut budget),
                     },
                 ));
             }
         }
         self.append_transitions(&mut rows, &mut budget);
-        rows.sort_by_key(|(node, _)| (node.index(), node.generation()));
+        // Tree order; an element before its generated boxes, and its transitions before its
+        // animations (Web Animations 1 §5.4).
+        rows.sort_by_key(|(node, a)| {
+            let box_rank = match a.pseudo.as_str() {
+                "" => 0,
+                "::marker" => 1,
+                "::before" => 2,
+                "::after" => 3,
+                _ => 4,
+            };
+            (
+                node.index(),
+                node.generation(),
+                box_rank,
+                u8::from(!a.transition),
+            )
+        });
         rows
     }
 }

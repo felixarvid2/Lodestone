@@ -197,7 +197,12 @@ cancellation when hidden, idle wakeups, script edits, generated boxes and frame 
 `crates/lode-css/tests/css.rs` covers list parsing, serialization and limits.
 `crates/lode-js/tests/platform.rs` exercises live keyframe lists, selector edits,
 timing, playback handles and quotas. View tests also cover registered and discrete
-variables, inheritance, priority, reversal, script controls and computed style.
+variables, inheritance, priority, reversal, script controls and computed style, and
+`transitions::css_animations_start_in_the_script_that_sets_them` checks that a script during
+parsing sees CSS animations it starts (setting `animation-name`, inserting an element or a
+`@keyframes` rule), their `pending`/`ready` state, same-flush cancellation, pseudo-element
+listing order and `effect.pseudoElement`; `css_animation_control_from_script_clears_and_pauses_the_style`
+checks cancel, seek and style-driven pause from retained objects.
 The GPU compositor test samples one scene at five instants, compares it with
 freshly pumped CPU frames and checks that tile uploads stay constant. A separate
 test covers fallback for layout changes and clipping.

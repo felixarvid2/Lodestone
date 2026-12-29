@@ -2460,3 +2460,135 @@ fn script_animation_easing_applies_once_and_extrapolates() {
         assert_eq!(console(&v.drain_events()), ["7px,13px,25px,-8px,10px"]);
     });
 }
+
+#[test]
+fn css_animations_start_in_the_script_that_sets_them() {
+    big_stack(|| {
+        let engine = Engine::new(EngineConfig {
+            scripting: true,
+            ..Default::default()
+        });
+        let mut v = engine.create_view(
+            ViewConfig {
+                width: 200,
+                height: 200,
+                scale_factor: 1.0,
+            },
+            Box::new(AllowAll),
+        );
+        v.load_html(
+            r#"<style>
+@keyframes slide{from{left:0px}to{left:100px}}
+div{position:relative;width:10px;height:10px}
+#t::before{content:'';animation:slide 10s}
+#t::after{content:'';animation:slide 10s}
+</style>
+<div id=a></div><div id=t></div><script>
+const a=document.getElementById('a');
+a.style.animation='slide 100s linear -50s';
+const first=a.getAnimations();
+const an=first[0];
+console.log([first.length,an.animationName,an.pending,an.currentTime,getComputedStyle(a).left].join('/'));
+an.ready.then(()=>console.log('ready/'+an.pending));
+a.style.animationDuration='200s';
+const again=a.getAnimations()[0];
+console.log('same/'+(again===an)+'/'+again.effect.getTiming().duration);
+
+const b=document.createElement('div');
+b.style.animation='slide 100s linear -25s';
+document.body.appendChild(b);
+const bl=b.getAnimations()[0];
+console.log('insert/'+b.getAnimations().length+'/'+bl.animationName+'/'+getComputedStyle(b).left);
+
+const c=document.createElement('div');
+document.body.appendChild(c);
+c.style.animation='later 100s linear -50s';
+console.log('before/'+c.getAnimations().length+'/'+getComputedStyle(c).left);
+document.styleSheets[0].insertRule('@keyframes later{from{left:0px}to{left:80px}}',0);
+const cl=c.getAnimations();
+console.log('rule/'+cl.length+'/'+cl[0].animationName+'/'+getComputedStyle(c).left);
+
+a.style.animationName='none';
+console.log('none/'+a.getAnimations().length+'/'+an.playState+'/'+getComputedStyle(a).left);
+b.style.display='none';
+console.log('hidden/'+b.getAnimations().length+'/'+bl.playState+'/'+getComputedStyle(b).left);
+
+const t=document.getElementById('t');
+const p=t.getAnimations({subtree:true});
+console.log('pseudo/'+t.getAnimations().length+'/'+p.length);
+console.log('pseudoeffect/'+p[0].effect.pseudoElement+'/'+p[1].effect.pseudoElement+'/'+(p[0].effect.target===t));
+</script>"#,
+            Url::parse("https://a.test/").unwrap(),
+        );
+        let log = console(&v.drain_events());
+        let expected = vec![
+            "1/slide/true/0/50px",
+            "same/true/200000",
+            "insert/1/slide/25px",
+            "before/0/0px",
+            "rule/1/later/40px",
+            "none/0/idle/0px",
+            "hidden/0/idle/auto",
+            "pseudo/0/2",
+            "pseudoeffect/::before/::after/true",
+            "ready/false",
+        ];
+        assert_eq!(log, expected);
+    });
+}
+
+#[test]
+fn css_animation_control_from_script_clears_and_pauses_the_style() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>
+@keyframes m{from{margin-left:0px}to{margin-left:100px}}
+</style><div id=a></div><script>
+setTimeout(()=>{
+  const a=document.getElementById('a');
+  a.style.animation='m 100s linear';
+  const an=a.getAnimations()[0];
+  console.log(an.animationName+'/'+an.pending);
+  an.cancel();
+  console.log(a.getAnimations().length+'/'+getComputedStyle(a).marginLeft);
+  an.currentTime=50000;
+  console.log(getComputedStyle(a).marginLeft);
+  an.cancel();
+  a.style.animationDuration='200s';
+  console.log(an.playState+'/'+getComputedStyle(a).marginLeft);
+
+  const b=document.createElement('div');
+  document.body.appendChild(b);
+  b.style.animation='m 100s linear';
+  const bn=b.getAnimations()[0];
+  b.style.animationPlayState='paused';
+  const bp=b.getAnimations()[0];
+  console.log('pause/'+(bp===bn)+'/'+bp.playState+'/'+bn.playState);
+
+  const p=document.createElement('div'), ch=document.createElement('div');
+  p.appendChild(ch);
+  document.body.appendChild(p);
+  ch.style.animation='m 100s linear';
+  const ca=ch.getAnimations()[0];
+  p.style.display='none';
+  console.log('ancestor/'+ch.getAnimations().length+'/'+ca.playState);
+},0);
+</script>"#,
+            true,
+        );
+        let t = Instant::now();
+        v.pump(t);
+        v.pump(t + ms(20));
+        assert_eq!(
+            console(&v.drain_events()),
+            [
+                "m/true",
+                "0/0px",
+                "50px",
+                "idle/0px",
+                "pause/true/paused/paused",
+                "ancestor/0/idle",
+            ]
+        );
+    });
+}

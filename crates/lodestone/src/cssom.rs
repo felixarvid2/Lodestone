@@ -2539,6 +2539,13 @@ impl LayoutHost for ParseHost {
         self.refresh_styles(doc, false)?;
         Ok(self.faces.clone())
     }
+    fn css_animations(
+        &mut self,
+        doc: &mut Document,
+    ) -> Result<Vec<(NodeId, lode_dom::WebAnimation)>, LayoutError> {
+        self.refresh_styles(doc, false)?;
+        Ok(self.transitions.css_animations())
+    }
     fn hits(&mut self, doc: &mut Document, x: f32, y: f32) -> Result<Vec<NodeId>, LayoutError> {
         self.with_snapshot(doc, |s| {
             let (_, map) = lode_paint::build_display_list_with_hits(s.layout);
