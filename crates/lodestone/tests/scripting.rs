@@ -1265,6 +1265,91 @@ fn frame_media_queries_use_the_content_box_instead_of_the_parent_size() {
 }
 
 #[test]
+fn parser_checkpoint_observes_insertions_before_preparing_the_next_script() {
+    big_stack(|| {
+        let html = r#"<body><script>
+            const observer=new MutationObserver(rs=>{
+                observer.disconnect();
+                console.log('seen',document.currentScript===null,rs.length,
+                    rs[0].addedNodes[0].id,rs[1].addedNodes[0].id,rs[2].target.id);
+                Promise.resolve().then(()=>console.log('promise'));
+            });
+            observer.observe(document,{subtree:true,childList:true});
+        </script><p id=p></p><script id=s>console.log('next',document.currentScript.id)</script>"#;
+        let (_, events) = load(true, html);
+        assert_eq!(
+            messages(&events),
+            ["seen true 3 p s s", "promise", "next s"],
+            "{events:?}"
+        );
+    });
+}
+
+#[test]
+fn parser_checkpoint_can_remove_the_script_that_just_finished_parsing() {
+    big_stack(|| {
+        let html = r#"<body><script>
+            const observer=new MutationObserver(()=>{
+                observer.disconnect();
+                document.getElementById('skip').remove();
+                console.log('removed');
+            });
+            observer.observe(document,{subtree:true,childList:true});
+        </script><script id=skip>console.log('unexpected')</script><script>console.log('next')</script>"#;
+        let (_, events) = load(true, html);
+        assert_eq!(messages(&events), ["removed", "next"], "{events:?}");
+    });
+}
+
+#[test]
+fn parser_checkpoint_obeys_policy_parsed_since_registration() {
+    big_stack(|| {
+        let html = r#"<head><script>
+            const observer=new MutationObserver(()=>{
+                observer.disconnect();
+                try { eval("console.log('unexpected')") } catch { console.log('denied') }
+            });
+            observer.observe(document,{subtree:true,childList:true});
+        </script><meta http-equiv=Content-Security-Policy content="script-src 'unsafe-inline'"><script>console.log('next')</script>"#;
+        let (_, events) = load(true, html);
+        assert_eq!(messages(&events), ["denied", "next"], "{events:?}");
+    });
+}
+
+#[test]
+fn parser_checkpoint_keeps_the_original_source_for_trusted_types() {
+    big_stack(|| {
+        let html = r#"<head><meta http-equiv=Content-Security-Policy content="require-trusted-types-for 'script'"><script>
+            const observer=new MutationObserver(()=>{
+                observer.disconnect();
+                document.getElementById('t').firstChild.data='console.log("rewritten")';
+                console.log('seen');
+            });
+            observer.observe(document,{subtree:true,childList:true});
+        </script><script id=t>console.log('original')</script><script>console.log('next')</script>"#;
+        let (_, events) = load(true, html);
+        assert_eq!(messages(&events), ["seen", "next"], "{events:?}");
+    });
+}
+
+#[test]
+fn parser_checkpoint_reports_a_callback_exception_and_continues_parsing() {
+    big_stack(|| {
+        let html = r#"<body><script>
+            window.onerror=(message,filename)=>{console.log('reported',message.includes('observer'),filename===document.URL);return true};
+            const observer=new MutationObserver(()=>{observer.disconnect();throw Error('observer')});
+            observer.observe(document,{subtree:true,childList:true});
+        </script><script>console.log('next')</script>"#;
+        let (_, events) = load(true, html);
+        assert_eq!(
+            messages(&events),
+            ["reported true true", "next"],
+            "{events:?}"
+        );
+    });
+}
+
+#[test]
 fn parser_edits_reach_subtree_observers_as_the_document_grows() {
     big_stack(|| {
         let html = r#"<body><script>

@@ -1,6 +1,6 @@
 //! The observer side of the mutation log. Consumers can drain it independently
 //! of restyling, even during parsing, when style invalidation is disabled.
-use super::{Document, Mutation, NodeId};
+use super::{Attribute, Document, Mutation, Namespace, NodeId};
 
 const MAX_RECORDS: usize = 65_536;
 const MAX_BYTES: usize = 64 << 20;
@@ -17,10 +17,44 @@ pub(super) struct ObservationLog {
 #[derive(Clone, Debug)]
 pub struct Observation {
     pub mutation: Mutation,
+    /// Captured at mutation time, including on removal. The observer's
+    /// attribute mutation carries the case-sensitive local name.
+    pub attribute_namespace: Option<String>,
     pub ancestors: Vec<NodeId>,
     pub old_value: Option<String>,
     pub previous_sibling: Option<NodeId>,
     pub next_sibling: Option<NodeId>,
+}
+
+/// Renderer invalidation uses a folded qualified name. DOM observers need
+/// the original expanded name, even if a different attribute now occupies
+/// the same slot. Only take this copy when a document has observers.
+pub(super) struct AttributeName {
+    local: String,
+    namespace: Option<String>,
+}
+
+impl AttributeName {
+    pub(super) fn capture(a: &Attribute, element: Namespace) -> Self {
+        // The HTML parser stores the adjusted foreign attributes compactly.
+        // An explicitly stored XML or script namespace takes precedence.
+        let namespace = a
+            .namespace
+            .as_deref()
+            .or_else(|| match a.prefix.as_deref() {
+                Some("xml") => Some("http://www.w3.org/XML/1998/namespace"),
+                Some("xmlns") => Some("http://www.w3.org/2000/xmlns/"),
+                Some("xlink") if element != Namespace::Xml => Some("http://www.w3.org/1999/xlink"),
+                None if a.name == "xmlns" && element != Namespace::Html => {
+                    Some("http://www.w3.org/2000/xmlns/")
+                }
+                _ => None,
+            });
+        Self {
+            local: a.name.clone(),
+            namespace: namespace.map(str::to_owned),
+        }
+    }
 }
 
 impl Observation {
@@ -123,6 +157,7 @@ impl Document {
         old: Option<&str>,
         previous: Option<NodeId>,
         next: Option<NodeId>,
+        attribute: Option<AttributeName>,
     ) {
         let Some(log) = &self.log.observations else {
             return;
@@ -131,7 +166,13 @@ impl Document {
             return;
         }
         let (target, extra) = match change {
-            Mutation::Attribute { node, name } => (*node, name.len()),
+            Mutation::Attribute { node, name } => (
+                *node,
+                attribute.as_ref().map_or_else(
+                    || name.len(),
+                    |a| a.local.len() + a.namespace.as_ref().map_or(0, String::len),
+                ),
+            ),
             Mutation::Text { node } => (*node, 0),
             Mutation::Children {
                 parent,
@@ -176,8 +217,19 @@ impl Document {
         }
         if let Some(log) = self.log.observations.as_mut() {
             log.bytes = bytes;
+            let (mutation, attribute_namespace) = match attribute {
+                Some(a) => (
+                    Mutation::Attribute {
+                        node: target,
+                        name: a.local,
+                    },
+                    a.namespace,
+                ),
+                None => (change.clone(), None),
+            };
             log.records.push(Observation {
-                mutation: change.clone(),
+                mutation,
+                attribute_namespace,
                 ancestors,
                 old_value: old.map(str::to_owned),
                 previous_sibling: previous,
