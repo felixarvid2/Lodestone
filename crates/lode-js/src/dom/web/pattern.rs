@@ -72,6 +72,12 @@ pub(super) fn canonical(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsRes
             url::quirks::set_hostname(&mut url, &value).map_err(|_| bad())?;
             url::quirks::hostname(&url).to_owned()
         }
+        // A group value is URL input, not a pattern literal. Parse with
+        // a dummy authority so URL whitespace and scheme rules apply.
+        "generated-protocol" => url::Url::parse(&format!("{value}://example.invalid"))
+            .map_err(|_| bad())?
+            .scheme()
+            .to_owned(),
         "protocol" => {
             if !value.as_bytes()[0].is_ascii_alphabetic()
                 || !value
