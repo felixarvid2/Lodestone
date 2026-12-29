@@ -108,7 +108,8 @@
         for (let i = 0; i < list.length; ++i) total += list[i][0].length + list[i][1].length;
         if (list.length > 128 || total > 65536) throw new Type("Header limit");
         if (data.guard === "request") {
-            list = copy(C.headerEntries(new RawRequest(data.raw, {__proto__:null,headers:list}).headers));
+            const raw=new RawRequest(data.raw,{__proto__:null,headers:list},xhr?"xhr":"local");
+            list=copy(C.headerEntries(raw.headers));
         }
         data.list = sort(list, byName);
     }
@@ -459,7 +460,7 @@
         s.body=null;
         if(s.controller)streamApi().finishConsumed(s.controller);
     }
-    function makeRequest(target,input,init,clone,xhrOpen=false) {
+    function makeRequest(target,input,init,clone,purpose="local") {
         const previous=get(requests,input);
         if (init == null) init={__proto__:null};
         if (typeof init !== "object") throw new Type("Invalid request options");
@@ -479,7 +480,7 @@
         const body=stream?new AB(0):item==null?previous?.body??null:upload(item,h);
         const options={__proto__:null,method:init.method,mode:init.mode,credentials:init.credentials,
             referrerPolicy:init.referrerPolicy,signal:init.signal,headers:get(headerData,h).list,body};
-        const raw=new RawRequest(previous ? previous.raw : input,options,xhrOpen);
+        const raw=new RawRequest(previous ? previous.raw : input,options,purpose);
         // Option getters and conversions can consume or lock the source.
         if(inherit&&(get(requests,input)!==previous||unavailable(previous)))throw new Type("Body already used");
         if(supplied&&(locked(stream)||streamApi().disturbed(stream)))throw new Type("Invalid request stream");
@@ -730,9 +731,16 @@
             redirected:result.redirected,headers:immutable(hostHeaders(C.headerEntries(result.headers),"response")),
             body:empty ? null : result.takeBytes(),used:false});
     }
+    // Check send eligibility before taking ownership of a stream or
+    // reading it. Native start checks the extracted request again.
+    function forSend(input,init){
+        const req=create(Request.prototype);
+        makeRequest(req,input,init,false,"send");
+        return get(requests,req);
+    }
     async function fetch(input,init=undefined) {
         if (!arguments.length) throw new Type("Expected a request or URL");
-        const req=new Request(input,init),state=get(requests,req);
+        const state=forSend(input,init);
         let raw=state.raw;
         checkAbort(raw.signal);
         if(state.streaming){
@@ -760,8 +768,8 @@
         if(this!==P.navigator)throw new Type("Illegal invocation");
         if(!arguments.length)throw new Type("Missing beacon URL");
         try{
-            const r=new Request(url,{__proto__:null,method:"POST",mode:"cors",credentials:"include",body:data,keepalive:true});
-            return beacon(get(requests,r).raw);
+            const r=forSend(url,{__proto__:null,method:"POST",mode:"cors",credentials:"include",body:data,keepalive:true});
+            return beacon(r.raw);
         }catch(e){
             if(e.name==="QuotaExceededError"||e.name==="RangeError")return false;
             throw e;
@@ -809,7 +817,7 @@
     const xhr=P.freeze({__proto__:null,
         openRequest(url,method){
             const request=create(Request.prototype);
-            makeRequest(request,url,{__proto__:null,method},false,true);
+            makeRequest(request,url,{__proto__:null,method},false,"xhr");
             return request;
         },
         readXHR,Request,Controller:C.Controller,progress:C.progress,

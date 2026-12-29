@@ -2988,6 +2988,8 @@ cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers
   generated with at most 4096 bits, which takes a few tenths of a second.
   Private key operations use constant-time arithmetic (D35).
 - URLPattern allows 4096 UTF-16 units across pattern components after canonicalization.
+  Generation accepts at most 8192 UTF-16 units across the enumerable group names
+  and values combined and produces at most 8192 units in the generated component.
   Individual URL inputs, generated expressions and match components have a limit of
   8192 units. Each expression allows 32 captures, nesting 24 and a 64 KiB compiled
   size limit in regex-lite. Local named groups are validated and converted to
@@ -3683,7 +3685,12 @@ these facts:
   metadata is capped at 16 KiB and 64 tokens.
 - **Script Fetch.** Available to HTTP(S) documents with a transport. Opaque pages have no client; an opaque
   frame of a page from the web has one that sends `Origin: null` (D29).
-  Only HTTP(S) URLs without embedded credentials are accepted. Each hop is constrained by URL
+  Local `Request` objects may represent URLs and methods that cannot be sent.
+  Their creation, cloning and header edits do not open a transport or allocate a request ID.
+  Local header values allow Fetch byte strings without NUL, CR or LF after trimming.
+  The byte limits and forbidden names still apply. The sending path checks the final URL,
+  method and printable ASCII or tab header values independently, including worker requests.
+  Only HTTP(S) URLs without embedded credentials reach the network. Each hop is constrained by URL
   policy, `connect-src` with `default-src` fallback and the embedder's resource policy.
   Removing a CSP meta element cannot revoke restrictions already seen by a script.
   The host controls framing, cookies, origin, referrer, authentication and proxy headers.

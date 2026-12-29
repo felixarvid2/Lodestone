@@ -56,6 +56,8 @@ pub enum WorkerScript {
 /// The host's checks of a request, as functions that a worker's own thread can call.
 #[derive(Clone, Copy, Debug)]
 pub struct Guards {
+    /// See [`FetchHost::normalize_local`].
+    pub normalize_local: fn(&mut Request) -> Result<(), Failure>,
     /// See [`FetchHost::normalize`].
     pub normalize: fn(&mut Request) -> Result<(), Failure>,
     /// See [`FetchHost::safelisted`].
@@ -170,7 +172,12 @@ pub enum ObjectUrlError {
 }
 
 pub trait FetchHost {
-    /// Apply method and header guards even to a Request constructed without fetching.
+    /// Construct a local Request or edit its headers. The result grants no
+    /// permission to send. Hosts that do not distinguish the two stay strict.
+    fn normalize_local(&self, request: &mut Request) -> Result<(), Failure> {
+        self.normalize(request)
+    }
+    /// Apply transport guards before sending, including to a local Request.
     fn normalize(&self, request: &mut Request) -> Result<(), Failure>;
     /// Queue the request, returning an identifier unique in this realm.
     fn start(&self, doc: &Document, source: &Url, request: Request) -> Result<u64, Failure>;
@@ -341,10 +348,16 @@ fn fields(v: &JsValue, ctx: &mut Context) -> JsResult<Fields> {
     Ok(result)
 }
 
+enum Purpose {
+    Local,
+    XhrOpen,
+    Send,
+}
+
 fn parse(
     args: &[JsValue],
     ctx: &mut Context,
-    xhr_open: bool,
+    purpose: Purpose,
 ) -> JsResult<(Request, Option<JsObject>)> {
     let input = args
         .first()
@@ -365,7 +378,7 @@ fn parse(
             // XHR.open reports the parser's DOMException. Fetch and the
             // public Request constructor report TypeError for an invalid URL.
             let url = navigation::request_url(&s, &raw).map_err(|error| {
-                if xhr_open {
+                if matches!(purpose, Purpose::XhrOpen) {
                     error
                 } else {
                     type_error("invalid request URL")
@@ -426,10 +439,12 @@ fn parse(
             });
         }
     }
-    bridge(ctx)?
-        .host
-        .normalize(&mut req)
-        .map_err(|_| type_error("invalid request"))?;
+    let bridge = bridge(ctx)?;
+    match purpose {
+        Purpose::Local => bridge.host.normalize_local(&mut req),
+        Purpose::Send | Purpose::XhrOpen => bridge.host.normalize(&mut req),
+    }
+    .map_err(|_| type_error("invalid request"))?;
     Ok((req, signal))
 }
 
@@ -445,7 +460,12 @@ fn construct(new_target: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRes
         return Err(type_error("Request requires new"));
     }
     // Only the private RawRequest constructor receives this third argument.
-    let (data, signal) = parse(args, ctx, args.get(2).is_some_and(JsValue::to_boolean))?;
+    let purpose = match args.get(2).and_then(JsValue::as_string) {
+        Some(s) if s == js_string!("local") => Purpose::Local,
+        Some(s) if s == js_string!("xhr") => Purpose::XhrOpen,
+        _ => Purpose::Send,
+    };
+    let (data, signal) = parse(args, ctx, purpose)?;
     let signal = Signals::create(ctx, signal)?;
     let headers = headers(ctx, &data.headers)?;
     Ok(JsObject::from_proto_and_data(
@@ -549,7 +569,8 @@ fn header_members(b: &mut Builder<'_>) {
 }
 
 fn start(args: &[JsValue], ctx: &mut Context, beacon: bool) -> JsResult<(u64, Option<JsObject>)> {
-    let (mut request, signal) = parse(args, ctx, false)?;
+    // Always check the final bytes and edited headers, including on clones.
+    let (mut request, signal) = parse(args, ctx, Purpose::Send)?;
     let keep = beacon || args.get(2).is_some_and(JsValue::to_boolean);
     // The internal XHR path passes its progress sink and upload listener flag after the
     // initiator flag; page script never reaches this function with its own arguments.

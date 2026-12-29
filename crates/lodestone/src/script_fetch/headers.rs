@@ -55,17 +55,31 @@ fn coalesce(out: &mut Headers, name: String, value: &str) {
 }
 
 pub(super) fn request(headers: Headers) -> Result<Headers, Failure> {
+    guarded(headers, |value| {
+        value
+            .bytes()
+            .all(|b| b == b'\t' || (0x20..=0x7e).contains(&b))
+    })
+}
+
+/// A local Fetch ByteString can contain bytes the transport will refuse.
+/// The byte budget, forbidden names and coalescing are the same in both cases.
+pub(super) fn local(headers: Headers) -> Result<Headers, Failure> {
+    guarded(headers, |value| {
+        value
+            .chars()
+            .all(|c| c <= '\u{ff}' && !matches!(c, '\0' | '\r' | '\n'))
+    })
+}
+
+fn guarded(headers: Headers, permitted: impl Fn(&str) -> bool) -> Result<Headers, Failure> {
     if !bounded(&headers) {
         return Err(Failure::Network);
     }
     let mut out = Vec::new();
     for (name, value) in headers {
         let name = name.to_ascii_lowercase();
-        if !token(&name)
-            || !value
-                .bytes()
-                .all(|b| b == b'\t' || (0x20..=0x7e).contains(&b))
-        {
+        if !token(&name) || !permitted(&value) {
             return Err(Failure::Network);
         }
         if !forbidden(&name) {

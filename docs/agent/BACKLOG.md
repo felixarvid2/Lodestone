@@ -2762,12 +2762,12 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   Remaining: per-chunk upload progress (the transport sends the at most 1 MiB body in one
   call, so upload reports only its completion, once the response is accepted).
 
-- [ ] (claude session) Separate local Request construction from permission to send.
-  The URL-encoded body cases in `/url/urlencoded-parser.any.html` construct an
-  `about:blank` Request with method `LADIDA` solely to read its form data. Define a
-  host entry point for local objects that keeps header guards and body budgets.
-  Verify that sending one still goes through every existing URL, method, CSP,
-  CORS, credentials and redirect check, including after cloning or editing headers.
+- [x] (claude session) Separate local Request construction from permission to send.
+  `FetchHost::normalize_local` lets pages and workers read their own bodies, including
+  `about:blank` with method `LADIDA`, within the existing header and body budgets.
+  Fetch checks send eligibility before taking a stream, then validates the final bytes
+  and headers at dispatch. Tests in `lodestone/tests/script_fetch/local_request.rs`
+  cover clones, header edits, credentials, CSP, CORS preflights and redirects.
 - [ ] (claude session) Decide whether XHR can expose partial responseText in LOADING.
   `/xhr/response-body-errors.any.html` can observe a progress event before the
   transport rejects malformed chunking. The security model currently permits

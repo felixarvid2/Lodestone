@@ -277,6 +277,66 @@ fn web_crypto_reads_a_dictionary_once_in_order_before_it_copies_the_data() {
 }
 
 #[test]
+fn urlpattern_order_uses_compiled_parts_and_ignores_group_names() {
+    check(
+        r#"
+        const C=URLPattern.compareComponent,p=pathname=>new URLPattern({pathname});
+        ok(C.length===3&&Object.keys(URLPattern).includes("compareComponent"),"static");
+        const sorted=["**","*?","*+","*",":x*",":x?",":x+",":x(y)", "{a}*","{a}?","{a}+","","a:v","a","aa"].map(p);
+        for(let i=0;i<sorted.length;i++)for(let j=0;j<sorted.length;j++)
+            ok(C("pathname",sorted[i],sorted[j])===Math.sign(i-j),"ordered "+i+" "+j);
+        for(const [x,y] of [["/a/:x","/a/:y"],["foo/:v?","foo{/:w}?"],["/b{ar}","/bar"],["*","(.*)"]])
+            ok(Object.is(C("pathname",p(x),p(y)),0),"equivalent "+x);
+        const x=p("foo/:v?"),y=p("foo{/:w/}?");
+        Object.defineProperty(x,"pathname",{get(){throw Error("public getter")}});
+        ok(C("pathname",x,y)===-1,"suffix");
+        ok(C("pathname",p("foo/:x?"),p("foo/{:x}?"))===-1,"prefix");
+        ok(C("port",new URLPattern({port:"09"}),new URLPattern({port:"100"}))===1,"canonical strings");
+        for(const k of ["constructor","ic","values","__proto__","hasRegExpGroups","pathName",Symbol()])
+            throws("TypeError",()=>C(k,x,y));
+        throws("TypeError",()=>C("hash",x));
+        throws("TypeError",()=>C("hash",x,Object.create(URLPattern.prototype)));
+        "#,
+    );
+}
+
+#[test]
+fn urlpattern_generate_substitutes_only_unmodified_named_segments() {
+    check(
+        r###"
+        const p=pathname=>new URLPattern({pathname}), gen=URLPattern.prototype.generate;
+        ok(gen.length===2&&Object.keys(URLPattern.prototype).includes("generate"),"prototype");
+        const u=new URLPattern("https://:sub.example.org/:id/{pre:tag!}");
+        ok(u.generate("hostname",{sub:"🍅"})==="xn--fi8h.example.org","hostname");
+        ok(u.generate("pathname",{id:" x",tag:"?#"})==="/%20x/pre%3F%23!","parts");
+        ok(new URLPattern("custom://x/:id").generate("pathname",{id:" /"})==="/ /","opaque");
+        for(const sub of ["a.b","a。b"])throws("TypeError",()=>u.generate("hostname",{sub}));
+        for(const id of ["a/b","a\\b"])throws("TypeError",()=>u.generate("pathname",{id,tag:"x"}));
+        for(const path of ["/*","/:v?","/:v+","/:v*","/:v(abc)","/{a}?","/(x)"])
+            throws("TypeError",()=>p(path).generate("pathname",{v:"abc",0:"x"}));
+        for(const [k,v,want] of [["protocol","HTTPS","https"],["protocol","q\nz","qz"],
+                ["protocol","https://x","https"],["protocol","data:text/plain,x","data"],["port","009","9"],["username","a@","a%40"],
+                ["password","a/b","a%2Fb"],["search","??a#","?a%23"],["hash","##x","##x"]])
+            ok(new URLPattern({[k]:":x"}).generate(k,{x:v})===want,"component "+k);
+        throws("TypeError",()=>new URLPattern({protocol:":x"}).generate("protocol",{x:"https:"}));
+        const z=p("/:__proto__/:constructor");
+        const g={["__proto__"]:"one",constructor:"two"};
+        ok(z.generate("pathname",g)==="/one/two","own entries");
+        throws("TypeError",()=>z.generate("pathname",Object.create(g)));
+        throws("TypeError",()=>z.generate("pathname",{...g,[Symbol()]:"x"}));
+        throws("TypeError",()=>z.generate("pathname",{...g,other:Symbol()}));
+        throws("TypeError",()=>z.generate("pathname",null));
+        throws("TypeError",()=>z.generate("values",g));
+        throws("TypeError",()=>gen.call({},"pathname",g));
+        const once={get x(){delete this.y;return "ok"},y:Symbol()};
+        ok(p("/:x").generate("pathname",once)==="/ok","convert in key order");
+        throws("TypeError",()=>p("/:x").generate("pathname",{x:"a".repeat(8192)}));
+        throws("TypeError",()=>p("/:x").generate("pathname",{x:" ".repeat(3000)}));
+        "###,
+    );
+}
+
+#[test]
 fn urlpattern_groups_are_web_idl_records_and_capture_names_are_own_data_properties() {
     check(
         r###"
