@@ -11,6 +11,7 @@ use std::{cell::RefCell, collections::HashMap};
 
 struct Ports {
     proto: JsObject,
+    brand: JsObject,
     active: RefCell<HashMap<u64, (JsObject, bool)>>,
 }
 fn store<'c>(ctx: &'c Context<'_>) -> JsResult<&'c Ports> {
@@ -132,12 +133,28 @@ fn op(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     }
     Ok(JsValue::undefined())
 }
+/// Whether `value` is a `MessagePort`: one made by the binding (its brand survives `close()`),
+/// or a port that this context adopted and still holds.
+pub(super) fn is_port_value(ctx: &mut Context, value: &JsValue) -> JsResult<bool> {
+    if let Some(o) = value.as_object()
+        && lookup(ctx, &o).is_some_and(|(_, broadcast)| !broadcast)
+    {
+        return Ok(true);
+    }
+    let brand = store(ctx)?.brand.clone();
+    Ok(brand
+        .call(&JsValue::undefined(), std::slice::from_ref(value), ctx)?
+        .to_boolean())
+}
+
 pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
-    let proto = super::platform::factory(ctx, include_str!("channels.js"), &[op])?
-        .as_object()
-        .ok_or_else(illegal)?;
+    let result = super::platform::factory(ctx, include_str!("channels.js"), &[op])?;
+    let list = result.as_object().ok_or_else(illegal)?;
+    let proto = list.get(0u32, ctx)?.as_object().ok_or_else(illegal)?;
+    let brand = list.get(1u32, ctx)?.as_object().ok_or_else(illegal)?;
     ctx.insert_data(Ports {
         proto,
+        brand,
         active: RefCell::default(),
     });
     Ok(())

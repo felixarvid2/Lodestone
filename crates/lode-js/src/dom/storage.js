@@ -65,9 +65,10 @@
         },
         preventExtensions() {return false}
     };
-    return target => {
+    function wrap(target) {
         const proxy=new ProxyCtor(target,handler);
         set(objects,proxy,target);
         return proxy;
-    };
+    }
+    return [wrap, original];
 })

@@ -136,6 +136,27 @@ pub trait StorageHost {
 #[derive(JsData, Trace, Finalize)]
 struct Storage(#[unsafe_ignore_trace] Area);
 
+/// The binding's `original` helper: gives the native `Storage` target behind its proxy.
+struct StorageBrand(JsObject);
+
+/// Whether `value` is a `Storage` (`localStorage` or `sessionStorage`), for a `Storage?`
+/// WebIDL conversion. The proxies the binding returns hide the native target from the host.
+pub(super) fn is_storage(value: &JsValue, ctx: &mut Context) -> JsResult<bool> {
+    let Some(o) = value.as_object() else {
+        return Ok(false);
+    };
+    if o.downcast_ref::<Storage>().is_some() {
+        return Ok(true);
+    }
+    let Some(brand) = ctx.get_data::<StorageBrand>().map(|b| b.0.clone()) else {
+        return Ok(false);
+    };
+    let target = brand.call(&JsValue::undefined(), std::slice::from_ref(value), ctx)?;
+    Ok(target
+        .as_object()
+        .is_some_and(|o| o.downcast_ref::<Storage>().is_some()))
+}
+
 type Host = Rc<dyn StorageHost>;
 
 pub(super) fn estimate(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -312,7 +333,7 @@ fn install(ctx: &mut Context) -> JsResult<()> {
         ctx,
     )?
     .evaluate(ctx)?;
-    let wrap = factory
+    let made = factory
         .as_callable()
         .ok_or_else(illegal)?
         .call(
@@ -320,8 +341,11 @@ fn install(ctx: &mut Context) -> JsResult<()> {
             &[interface.proto.clone().into()],
             ctx,
         )?
-        .as_callable()
+        .as_object()
         .ok_or_else(illegal)?;
+    let wrap = made.get(0u32, ctx)?.as_callable().ok_or_else(illegal)?;
+    let original = made.get(1u32, ctx)?.as_object().ok_or_else(illegal)?;
+    ctx.insert_data(StorageBrand(original));
     for (name, area) in [
         ("localStorage", Area::Local),
         ("sessionStorage", Area::Session),

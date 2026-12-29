@@ -15,6 +15,7 @@
     record.Blob = Blob;
     record.blobArrayBuffer = base.uncurry(Blob.prototype.arrayBuffer);
     record.Event = Event;
+    record.initEvent = base.uncurry(Event.prototype.initEvent);
     record.CloseEvent = CloseEvent;
     record.TrackEvent = TrackEvent;
     record.sendWindow=base.bind(globalThis.dispatchEvent,globalThis);

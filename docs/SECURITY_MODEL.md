@@ -3908,7 +3908,9 @@ these facts:
     `QuotaExceededError`. Additional bounds include
     `MAX_DISPATCH_DEPTH` = 100 nested `dispatchEvent` calls (`QuotaExceededError`),
     `MAX_EVENT_TYPE_BYTES` = 256 per listener type, `MAX_PENDING_REPORTS` = 64 listener
-    exceptions queued for the host between two takes (the rest are only counted). Listeners run
+    exceptions queued for the host between two takes (the rest are only counted). The legacy
+    `initMessageEvent()` converts its `ports` sequence with at most 65,536 entries (more throws
+    `RangeError`), and argument conversions run under the same script limits. Listeners run
     in bytecode under the same loop, recursion, stack and deadline limits as any script (a runaway
     listener ends scripting for the page); like timers they do not count against the 5 s parse-time
     budget (each runs under the 1 s deadline). A listener's exception is reported as HTML's

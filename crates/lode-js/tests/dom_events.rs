@@ -6,6 +6,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use lode_dom::{Attribute, Document, NodeId};
+use lode_js::dom::storage::{StorageError, StorageHost};
+use lode_js::dom::windows::{Message, TargetOrigin, WindowId, WindowsHost};
 use lode_js::dom::{HostEvent, HostEventKind, HostTarget};
 use lode_js::{JsContext, JsError, LimitKind, Limits, Value};
 
@@ -80,19 +82,19 @@ fn ready_loop_limited() -> (Fixture, JsContext) {
     (f, c)
 }
 
-fn yes(c: &mut JsContext, src: &str) {
+fn yes(c: &mut lode_js::JsCtx<'_>, src: &str) {
     assert_eq!(c.eval(src), Ok(Value::Bool(true)), "{src}");
 }
 
-fn is(c: &mut JsContext, src: &str, want: &str) {
+fn is(c: &mut lode_js::JsCtx<'_>, src: &str, want: &str) {
     assert_eq!(c.eval(src), Ok(Value::String(want.into())), "{src}");
 }
 
-fn num(c: &mut JsContext, src: &str, want: f64) {
+fn num(c: &mut lode_js::JsCtx<'_>, src: &str, want: f64) {
     assert_eq!(c.eval(src), Ok(Value::Number(want)), "{src}");
 }
 
-fn thrown(c: &mut JsContext, src: &str) -> String {
+fn thrown(c: &mut lode_js::JsCtx<'_>, src: &str) -> String {
     match c.eval(src) {
         Err(JsError::Thrown(m)) => m,
         other => panic!("{src}: expected a thrown error, got {other:?}"),
@@ -1931,6 +1933,271 @@ fn composition_and_text_events_have_legacy_initialisers() {
             )
             .contains("Illegal invocation")
         );
+    });
+}
+
+/// A storage host with one empty area, enough for `localStorage` brand checks.
+struct TestStorage;
+
+impl StorageHost for TestStorage {
+    fn allowed(&self) -> bool {
+        true
+    }
+    fn len(&self, _: lode_js::dom::storage::Area) -> Result<usize, StorageError> {
+        Ok(0)
+    }
+    fn key(
+        &self,
+        _: lode_js::dom::storage::Area,
+        _: usize,
+    ) -> Result<Option<Vec<u16>>, StorageError> {
+        Ok(None)
+    }
+    fn get(
+        &self,
+        _: lode_js::dom::storage::Area,
+        _: &[u16],
+    ) -> Result<Option<Vec<u16>>, StorageError> {
+        Ok(None)
+    }
+    fn change(
+        &self,
+        _: lode_js::dom::storage::Area,
+        _: lode_js::dom::storage::StorageChange<'_>,
+    ) -> Result<(), StorageError> {
+        Ok(())
+    }
+    fn cookie(&self, _: &url::Url) -> String {
+        String::new()
+    }
+    fn set_cookie(&self, _: &url::Url, _: &str) {}
+}
+
+/// A fetch host that refuses every request; attaching it installs the fetch bindings.
+struct NoNetwork;
+
+impl lode_js::dom::fetch::FetchHost for NoNetwork {
+    fn normalize(
+        &self,
+        _: &mut lode_js::dom::fetch::Request,
+    ) -> Result<(), lode_js::dom::fetch::Failure> {
+        Ok(())
+    }
+    fn start(
+        &self,
+        _: &Document,
+        _: &url::Url,
+        _: lode_js::dom::fetch::Request,
+    ) -> Result<u64, lode_js::dom::fetch::Failure> {
+        Err(lode_js::dom::fetch::Failure::Network)
+    }
+    fn abort(&self, _: u64) {}
+}
+
+/// A window host with a port id counter, enough for `MessageChannel`.
+struct TestWindows {
+    next: std::cell::Cell<u64>,
+}
+
+impl WindowsHost for TestWindows {
+    fn own(&self) -> WindowId {
+        1
+    }
+    fn open_ports(&self, _: Option<String>) -> Option<(u64, u64)> {
+        let a = self.next.get() + 1;
+        let b = a + 1;
+        self.next.set(b);
+        Some((a, b))
+    }
+    fn parent_of(&self, _: WindowId) -> Option<WindowId> {
+        None
+    }
+    fn top(&self) -> WindowId {
+        1
+    }
+    fn length_of(&self, _: WindowId) -> usize {
+        0
+    }
+    fn closed(&self, _: WindowId) -> bool {
+        false
+    }
+    fn content_window(&self, _: NodeId) -> Option<WindowId> {
+        None
+    }
+    fn post(&self, _: WindowId, _: TargetOrigin, _: Message) {}
+}
+
+/// HTML §9.2.1 legacy `StorageEvent.prototype.initStorageEvent()`.
+#[test]
+fn storage_event_has_a_legacy_initialiser() {
+    big_stack(|| {
+        let f = fixture();
+        let mut c = ctx_with(&f);
+        c.attach_storage(Rc::new(TestStorage)).unwrap();
+        c.eval(PRELUDE).unwrap();
+        yes(
+            &mut c,
+            "var s = new StorageEvent('old'); \
+             s.initStorageEvent('storage', true, true, 'k', 'old', 'new', \
+               'https://example.test/\\ud800', localStorage); \
+             [s.type, s.bubbles, s.cancelable, s.key, s.oldValue, s.newValue, \
+               s.url === 'https://example.test/�', s.storageArea === localStorage].join() \
+             === 'storage,true,true,k,old,new,true,true'",
+        );
+        yes(
+            &mut c,
+            "var d = document.createEvent('StorageEvent'); \
+             d.initStorageEvent('storage'); \
+             [d.key, d.oldValue, d.newValue, d.url, d.storageArea, d.bubbles].join() \
+             === ',,,,,false'",
+        );
+        yes(
+            &mut c,
+            "var n = new StorageEvent('a'); \
+             n.initStorageEvent('b', 1, 0, null, undefined, 5, null, null); \
+             [n.key, n.oldValue, n.newValue, n.url, n.storageArea, n.bubbles, n.cancelable].join() \
+             === ',,5,null,,true,false'",
+        );
+        // Values are kept while the event is being dispatched, but arguments are still converted.
+        yes(
+            &mut c,
+            "var late = new StorageEvent('late', {key: 'k', newValue: 'v'}); \
+             var log = []; \
+             document.body.addEventListener('late', e => { \
+               try { e.initStorageEvent('after', true, true, 'x', 'y', 'z', 'http://x/', {}); } \
+               catch (x) { log.push(x.name); } \
+               e.initStorageEvent('after', true, true, 'x', 'y', 'z', 'http://x/', null); \
+             }); \
+             document.body.dispatchEvent(late); \
+             [log.join(), late.type, late.bubbles, late.key, late.newValue].join() \
+             === 'TypeError,late,false,k,v'",
+        );
+        assert!(
+            thrown(
+                &mut c,
+                "new StorageEvent('a').initStorageEvent('b', false, false, 'k', 'o', 'n', '', {})"
+            )
+            .contains("Storage")
+        );
+        assert!(
+            thrown(
+                &mut c,
+                "new StorageEvent('a').initStorageEvent('b', false, false, 'k', 'o', 'n', '', \
+                 Object.create(Storage.prototype))"
+            )
+            .contains("Storage")
+        );
+        assert!(thrown(&mut c, "new StorageEvent('a').initStorageEvent()").contains("1 argument"));
+        assert!(
+            thrown(
+                &mut c,
+                "StorageEvent.prototype.initStorageEvent.call(new Event('x'), 'a')"
+            )
+            .contains("Illegal invocation")
+        );
+        assert!(
+            thrown(
+                &mut c,
+                "new StorageEvent('a').initStorageEvent('b', false, false, Symbol())"
+            )
+            .contains("TypeError")
+        );
+    });
+}
+
+/// HTML §9.4.5 legacy `MessageEvent.prototype.initMessageEvent()`.
+#[test]
+fn message_event_has_a_legacy_initialiser() {
+    big_stack(|| {
+        let f = fixture();
+        let mut el = lode_js::EventLoop::new(Limits::default(), lode_js::LoopLimits::default());
+        let c = el.js_mut();
+        c.attach_document(f.doc.clone()).unwrap();
+        c.attach_fetch(Rc::new(NoNetwork)).unwrap();
+        c.attach_windows(Rc::new(TestWindows {
+            next: std::cell::Cell::new(8),
+        }))
+        .unwrap();
+        yes(
+            c,
+            "var ch = new MessageChannel(), p = ch.port1; \
+             var m = new MessageEvent('old'); \
+             m.initMessageEvent('message', true, true, {a: 1}, 'https://example.test/\\ud800', \
+               'id\\ud800', p, [p]); \
+             [m.type, m.bubbles, m.cancelable, m.data.a, m.origin === 'https://example.test/�', \
+               m.lastEventId === 'id\\ud800', m.source === p, m.ports.length, m.ports[0] === p, \
+               Object.isFrozen(m.ports)].join() \
+             === 'message,true,true,1,true,true,true,1,true,true'",
+        );
+        yes(
+            c,
+            "var m = new MessageEvent('a'); m.initMessageEvent('b'); \
+             [m.type, m.data, m.origin, m.lastEventId, m.source, m.ports.length, \
+               Object.isFrozen(m.ports)].join() === 'b,,,,,0,true'",
+        );
+        yes(
+            c,
+            "var m = new MessageEvent('a'); m.initMessageEvent('b', 0, 1, undefined, null, 5, \
+               window, undefined); \
+             [m.type, m.bubbles, m.cancelable, m.data, m.origin, m.lastEventId, m.source === window].join() \
+             === 'b,false,true,,null,5,true'",
+        );
+        yes(
+            c,
+            "var m = document.createEvent('MessageEvent'); m.initMessageEvent('from-create'); \
+             m.type === 'from-create' && m instanceof MessageEvent",
+        );
+        yes(
+            c,
+            "var ch = new MessageChannel(); \
+             function* many() { for (let i = 0; i < 65536; i++) yield ch.port1; } \
+             var m = new MessageEvent('a'); m.initMessageEvent('b', false, false, null, '', '', null, many()); \
+             m.ports.length === 65536 && m.ports[65535] === ch.port1",
+        );
+        assert!(
+            thrown(
+                c,
+                "var ch = new MessageChannel(); function* many() { for (let i = 0; i <= 65536; i++) yield ch.port1; } \
+                 new MessageEvent('a').initMessageEvent('b', false, false, null, '', '', null, many())"
+            )
+            .contains("MessagePort sequence")
+        );
+        yes(
+            c,
+            "var ch = new MessageChannel(), m = new MessageEvent('a'); \
+             m.initMessageEvent('b', false, false, null, '', '', null, \
+               {[Symbol.iterator]() { let done = false; return {next() { \
+                 if (done) return {done: true}; done = true; return {done: false, value: ch.port2}; } }; }}); \
+             m.ports.length === 1 && m.ports[0] === ch.port2",
+        );
+        // Arguments are converted even while dispatching; the values stay.
+        yes(
+            c,
+            "var late = new MessageEvent('late', {data: 1}); var log = []; \
+             document.body.addEventListener('late', e => { \
+               try { e.initMessageEvent('after', true, true, 2, '', '', {}, []); } \
+               catch (x) { log.push(x.name); } \
+               e.initMessageEvent('after', true, true, 2, '', '', null, []); \
+             }); \
+             document.body.dispatchEvent(late); \
+             [log.join(), late.type, late.bubbles, late.data].join() === 'TypeError,late,false,1'",
+        );
+        for bad in [
+            "new MessageEvent('a').initMessageEvent('b', false, false, 0, '', '', {}, [])",
+            "new MessageEvent('a').initMessageEvent('b', false, false, 0, '', '', 5, [])",
+            "new MessageEvent('a').initMessageEvent('b', false, false, 0, '', '', null, [{}])",
+            "new MessageEvent('a').initMessageEvent('b', false, false, 0, '', '', null, null)",
+            "new MessageEvent('a').initMessageEvent('b', false, false, 0, '', '', null, 5)",
+            "new MessageEvent('a').initMessageEvent(Symbol())",
+            "new MessageEvent('a').initMessageEvent('b', false, false, 0, Symbol())",
+            "MessageEvent.prototype.initMessageEvent.call(new Event('x'), 'a')",
+        ] {
+            assert!(
+                thrown(c, bad).contains("TypeError") || thrown(c, bad).contains("Illegal"),
+                "{bad}"
+            );
+        }
+        assert!(thrown(c, "new MessageEvent('a').initMessageEvent()").contains("1 argument"));
     });
 }
 

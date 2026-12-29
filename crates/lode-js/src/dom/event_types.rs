@@ -307,6 +307,65 @@ fn record_members(b: &mut ConstructorBuilder<'_>, index: usize) {
     }
 }
 
+/// An optional `DOMString?` argument: `undefined` or missing gives the default `null`.
+fn nullable_dom_string(value: Option<&JsValue>, ctx: &mut Context) -> JsResult<JsValue> {
+    match value {
+        Some(v) if !v.is_undefined() && !v.is_null() => Ok(v.to_string(ctx)?.into()),
+        _ => Ok(JsValue::null()),
+    }
+}
+
+/// An optional `USVString` argument with default `""`: lone surrogates become U+FFFD.
+fn usv_string(value: Option<&JsValue>, ctx: &mut Context) -> JsResult<JsValue> {
+    match value {
+        Some(v) if !v.is_undefined() => {
+            let text = v.to_string(ctx)?.to_std_string_lossy();
+            Ok(JsString::from(text).into())
+        }
+        _ => Ok(js_string!("").into()),
+    }
+}
+
+/// `StorageEvent.prototype.initStorageEvent(type, bubbles, cancelable, key, oldValue,
+/// newValue, url, storageArea)` (HTML §9.2.1, legacy order). Arguments are converted before
+/// the dispatch check; an event that is being dispatched keeps its values.
+fn storage_event_members(b: &mut ConstructorBuilder<'_>) {
+    method(b, "initStorageEvent", 1, |this, args, ctx| {
+        let index = RECORDS
+            .iter()
+            .position(|r| r.0 == "StorageEvent")
+            .ok_or_else(illegal)?;
+        let object = this.as_object().ok_or_else(illegal)?;
+        let event = object.downcast_ref::<EventData>().ok_or_else(illegal)?;
+        if event.record.get() != Some(index) {
+            return Err(illegal());
+        }
+        let init = legacy_init(args, ctx)?;
+        let key = nullable_dom_string(args.get(3), ctx)?;
+        let old_value = nullable_dom_string(args.get(4), ctx)?;
+        let new_value = nullable_dom_string(args.get(5), ctx)?;
+        let url = usv_string(args.get(6), ctx)?;
+        let storage_area = match args.get(7) {
+            Some(v) if !v.is_undefined() && !v.is_null() => {
+                if !super::storage::is_storage(v, ctx)? {
+                    return Err(type_error(
+                        "Failed to execute 'initStorageEvent' on 'StorageEvent': \
+                         member storageArea is not of type 'Storage'.",
+                    ));
+                }
+                v.clone()
+            }
+            _ => JsValue::null(),
+        };
+        if !init.apply(&mut event.st.borrow_mut()) {
+            return Ok(JsValue::undefined());
+        }
+        // In the order of `RECORDS` (key, newValue, oldValue, storageArea, url).
+        *event.values.borrow_mut() = vec![key, new_value, old_value, storage_area, url];
+        Ok(JsValue::undefined())
+    });
+}
+
 /// `new PopStateEvent(type, init)` and the other interfaces of [`RECORDS`].
 fn construct_record(
     index: usize,
@@ -1958,6 +2017,9 @@ pub(super) fn install(ctx: &mut Context, dispatch: JsObject) -> JsResult<EventPr
         let parent = Some((&event_c, &event_p));
         let (_, proto) = define(ctx, record.0, ctor, 1, parent, |b| {
             record_members(b, index);
+            if record.0 == "StorageEvent" {
+                storage_event_members(b);
+            }
         })?;
         if !record.1.is_empty() {
             records.insert(record.1, proto);

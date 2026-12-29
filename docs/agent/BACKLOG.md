@@ -6693,9 +6693,14 @@ counts other failing pages that match the same area, not all of which need have 
   Split: this task failed three times as one change of about 750 lines. `initCompositionEvent()` and
   `TextEvent` with `initTextEvent()` are done (script in `interaction.js`; `createEvent('TextEvent')`
   makes a `TextEvent`; the input method argument is not kept). The rest is in the three tasks below.
-- [ ] `initMessageEvent()` and `initStorageEvent()` (split from Legacy interfaces)
+- [x] `initMessageEvent()` and `initStorageEvent()` (split from Legacy interfaces)
   Legacy argument order, `type` required, WebIDL conversions, `MessagePort` sequence capped at
   65,536, no change while dispatching. Include `MessagePort` success-path tests.
+  Done: `MessageEvent.prototype.initMessageEvent()` (in `fetch/event_source.js`, with brand
+  checks for windows and `MessagePort` and a frozen port array capped at 65,536) and
+  `StorageEvent.prototype.initStorageEvent()` (in `event_types.rs`, USVString `url`, `Storage`
+  brand check through the storage proxy) convert all arguments in legacy order, require `type`,
+  and leave a dispatched event unchanged; tests in `lode-js/tests/dom_events.rs`.
 - [ ] `DOMStringList` and `location.ancestorOrigins` (split from Legacy interfaces)
   Cap 65,536 items; one cached list object per Location.
 - [ ] `HTMLMarqueeElement` `start()`, `stop()`, `loop` and `getSVGDocument()` (split from Legacy interfaces)
