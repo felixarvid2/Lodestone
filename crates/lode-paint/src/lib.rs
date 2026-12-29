@@ -5477,6 +5477,7 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
                     upright: vec![true; glyphs.len()].into(),
                     center: at.x,
                     combined: None,
+                    combined_cell: (0.0, 0.0),
                 });
                 let b = shadow_run_bounds(
                     *at,
@@ -5633,6 +5634,7 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
                         upright: vec![true; m.glyphs.len()].into(),
                         center: m_origin.x,
                         combined: None,
+                        combined_cell: (0.0, 0.0),
                     }),
                     Extent::of(
                         m_origin.x - 2.0 * m.font_size,
@@ -8897,11 +8899,13 @@ impl GlyphRun<'_> {
                 // `text-combine-upright: all`: the run is drawn horizontally, scaled to fit one
                 // em of the column, centred across the column and in the one-em cell.
                 let s = v.combined.unwrap_or(1.0);
-                let total: f32 = self.glyphs.iter().map(|g| g.x_advance).sum::<f32>() * s;
+                let (before, cell) = v.combined_cell;
+                let own: f32 = self.glyphs.iter().map(|g| g.x_advance).sum();
+                let total = if cell > 0.0 { cell } else { own } * s;
                 let left = v.center - 0.5 * total;
                 let m = fonts.metrics(g.font, self.size);
                 let baseline = self.origin.y + 0.5 * self.size + 0.5 * (m.ascent - m.descent) * s;
-                let x = left + pen * s + g.x_offset * s;
+                let x = left + (before + pen + g.x_offset) * s;
                 let y = baseline - g.y_offset * s;
                 let transform = Transform::from_row(s, 0.0, 0.0, s, clean(x), clean(y));
                 ts.pre_concat(transform)

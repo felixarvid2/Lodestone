@@ -726,6 +726,7 @@ impl Mapper {
                     upright: upright_glyphs(&f.text, &f.glyphs, orientation),
                     center,
                     combined: None,
+                    combined_cell: (0.0, 0.0),
                 });
             }
         }

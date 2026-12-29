@@ -1187,7 +1187,7 @@ struct Piece {
     level: u8,
     /// `text-combine-upright: all` in a vertical writing mode: the scale of the horizontally
     /// combined run drawn in this piece's one-em cell, `None` otherwise.
-    combine: Option<f32>,
+    combine: Option<Combine>,
 }
 
 /// Whether `c` is a CJK ideograph or kana for `text-autospace` (a conservative subset of the
@@ -1202,6 +1202,16 @@ fn is_autospace_ideograph(c: char) -> bool {
             | '\u{F900}'..='\u{FAFF}'
             | '\u{20000}'..='\u{2FFFD}'
             | '\u{30000}'..='\u{3FFFD}')
+}
+
+/// A piece of a `text-combine-upright: all` composition: the scale of the horizontal run in its
+/// one-em cell, the natural advance of the pieces of the cell before this one and the natural
+/// advance of the whole cell (the pieces of one cell may be in several inline elements).
+#[derive(Clone, Copy, Debug)]
+struct Combine {
+    scale: f32,
+    before: f32,
+    total: f32,
 }
 
 /// Whether this vertical text run forms one horizontal cell.
@@ -2755,7 +2765,11 @@ impl<T: TextSystem> InlineContext<'_, T> {
                                     } else {
                                         1.0
                                     };
-                                    combine = Some(scale);
+                                    combine = Some(Combine {
+                                        scale,
+                                        before: 0.0,
+                                        total: non_negative(width),
+                                    });
                                     width = em;
                                 } else {
                                     if style.text_autospace != TextAutospace::NoAutospace {
@@ -3771,6 +3785,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 line_bidi,
             );
         }
+        combine_across_elements(&mut pieces, para, |item| {
+            self.item_style(item)
+                .is_some_and(|s| s.text_combine_upright == TextCombineUpright::All)
+        });
         // (item, text, glyphs, width, small capitals, combine scale, bidi level). The glyphs of
         // pieces at an odd level are in visual order, so those of the last piece come first.
         // Combined pieces are never merged (each is its own one-em cell).
@@ -4129,7 +4147,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     crate::vertical::upright_glyphs(text, &glyphs, style.text_orientation)
                 },
                 center: 0.0,
-                combined: combine,
+                combined: combine.map(|c| c.scale),
+                combined_cell: combine.map_or((0.0, 0.0), |c| (c.before, c.total)),
             });
             let (stroke_width, stroke_color) = style.used_text_stroke();
             let mut fragment = TextFragment {
@@ -4488,7 +4507,7 @@ fn inline_outline(s: &ComputedStyle) -> Option<crate::InlineOutline> {
 }
 
 /// A merged run of a line: `(item, text, glyphs, width, small capitals, combine scale, bidi level)`.
-type LineRun = (usize, RunText, PieceGlyphs, f32, bool, Option<f32>, u8);
+type LineRun = (usize, RunText, PieceGlyphs, f32, bool, Option<Combine>, u8);
 
 /// The text of a [`LineRun`]: that of its only piece, or of several pieces that are not one range
 /// of the paragraph, joined.
@@ -5818,5 +5837,73 @@ impl<'p> RunCursor<'p> {
         }
         self.last = offset;
         self.runs.get(self.i).filter(|r| r.range.contains(&offset))
+    }
+}
+
+/// `text-combine-upright: all` across inline element boundaries (CSS Writing Modes 4 §9.1):
+/// the combined pieces of a line that touch (only inline element edges without width, border,
+/// padding, margin or `vertical-align` between them) share one one-em cell. The cell is scaled
+/// by the natural width of all of them together; the last piece carries the em of advance and
+/// the others none, so every piece is drawn from the start of the cell at its own offset.
+/// Deviations: a cell is only formed from pieces of the same line, of the same bidi level and
+/// font size and of at most [`MAX_COMBINED_UPRIGHT_BYTES`] bytes together (otherwise they stay
+/// separate cells), and a line break between the pieces splits it into one cell per line.
+fn combine_across_elements(pieces: &mut [Piece], para: &str, all: impl Fn(usize) -> bool) {
+    let mut i = 0;
+    while i < pieces.len() {
+        if pieces[i].combine.is_none() {
+            i += 1;
+            continue;
+        }
+        // The cell: pieces `i..end`, with edges without effect between them.
+        let (level, em) = (pieces[i].level, pieces[i].width);
+        let mut members = vec![i];
+        let mut k = i + 1;
+        while let Some(p) = pieces.get(k) {
+            let transparent = p.edge != Edge::None && p.width == 0.0 && !p.keep;
+            if p.combine.is_some() {
+                if p.level != level || (p.width - em).abs() > 1e-3 {
+                    break;
+                }
+                members.push(k);
+            } else if !transparent {
+                break;
+            }
+            k += 1;
+        }
+        let end = members.last().map_or(i + 1, |l| l + 1);
+        let bytes: usize = members
+            .iter()
+            .map(|&m| pieces[m].text.get(para).len())
+            .sum();
+        if members.len() < 2
+            || bytes > MAX_COMBINED_UPRIGHT_BYTES
+            || !members.iter().all(|&m| all(pieces[m].item))
+        {
+            i = end;
+            continue;
+        }
+        let total: f32 = members
+            .iter()
+            .map(|&m| pieces[m].glyphs.iter().map(|g| g.x_advance).sum::<f32>())
+            .sum();
+        let scale = if total > em && total > 0.0 {
+            em / total
+        } else {
+            1.0
+        };
+        let mut before = 0.0;
+        let last = members.len() - 1;
+        for (n, &m) in members.iter().enumerate() {
+            let own: f32 = pieces[m].glyphs.iter().map(|g| g.x_advance).sum();
+            pieces[m].combine = Some(Combine {
+                scale,
+                before: finite(before),
+                total: finite(total),
+            });
+            pieces[m].width = if n == last { em } else { 0.0 };
+            before += own;
+        }
+        i = end;
     }
 }

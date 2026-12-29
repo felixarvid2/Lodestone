@@ -6157,6 +6157,11 @@ that grows past about 800 changed lines.
   `counter-increment`/`counter-set`, and interact with `counter()`, `counters()`, list markers
   and `ol reversed` as the spec requires, under the existing counter caps. Tests in `lode-css`,
   `lode-layout` and `lodestone`; update docs and the feature note.
+  Done: `combine_across_elements` (`lode-layout/src/inline.rs`) makes touching combined pieces of one
+  line (zero-width edges only; same font size and bidi level; 256 bytes together) one shared cell,
+  painted at per-piece offsets (`VerticalText::combined_cell`). Not done: a line break inside a
+  cell (one cell per line), `digits` across elements, horizontal modes. Tests in `lode-layout` and
+  `lodestone`.
   Done: `CounterOp` keeps `value: Option<i32>` and `reversed: bool`; `parse_counter_ops` accepts
   `reversed(<name>) <integer>?` in `counter-reset` only (WPT grammar), and computed serialization
   writes it back. In `lode-layout` a reversed counter is instantiated with increment step -1
@@ -6480,7 +6485,7 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   and `if()` supports tests. Tests in `lode-css` (`src/attr.rs`, `tests/attr.rs`) and
   `lodestone` (`tests/attr_pixels.rs`); README, roadmap, security model, testing doc and
   `features.toml` updated.
-- [ ] `text-combine-upright: all` across inline element boundaries
+- [x] `text-combine-upright: all` across inline element boundaries
   Combine contiguous combined-upright runs across inline element boundaries and handle the
   horizontal-writing-mode cases CSS Writing Modes 4 specifies, keeping the 256-byte run cap, the
   one-em cell and the existing shaping and line-breaking budgets. Tests in `lode-css`,

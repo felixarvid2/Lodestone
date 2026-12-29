@@ -1043,7 +1043,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `text-combine-upright`: **Implemented** (inherited). `none | all | digits [2-4]?`; in
   vertical writing modes `all` draws a shaped run horizontally inside a one-em cell of the
   column, scaled down when wider than one em; `digits` combines ASCII digit runs from two to the given maximum (default two). Runs longer
-  than 256 bytes stay uncombined. `text-autospace` (normal, auto, no-autospace and ideograph-alpha or ideograph-numeric or both) and
+  than 256 bytes stay uncombined. With `all`, touching runs in adjacent inline elements on one line (zero-width edges only) share one cell. `text-autospace` (normal, auto, no-autospace and ideograph-alpha or ideograph-numeric or both) and
   `text-spacing-trim` (`normal | space-all | space-first | trim-start | trim-both | trim-all |
   punctuation`) use 1/8 em between ideographs/kana/Hangul and letters or digits, and
   half-advance trimming of blank halves between adjacent fullwidth punctuation, at line starts

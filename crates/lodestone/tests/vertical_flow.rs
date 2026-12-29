@@ -73,6 +73,23 @@ fn text_combine_upright_paints_two_and_four_digits_horizontally_in_one_em() {
 }
 
 #[test]
+fn text_combine_upright_all_joins_runs_across_inline_elements() {
+    let page = |inner: &str| {
+        format!(
+            "<!DOCTYPE html><style>{BASE} p{{writing-mode:vertical-rl;width:48px;height:160px}}\
+             span,b{{text-combine-upright:all}}</style><p>{inner}</p>"
+        )
+    };
+    let split = render(&page("<span>12</span><b>34</b>"));
+    let b = ink_box(&split, (0, 0, 240, 240)).expect("ink");
+    let (w, h) = (b.2 - b.0 + 1, b.3 - b.1 + 1);
+    // One shared one-em cell: horizontal ink inside 32px, not two stacked cells.
+    assert!(w > h, "ink {b:?} is not horizontal");
+    assert!(h <= 34, "ink {b:?} spans more than one em");
+    assert!(w <= 34, "ink {b:?} is wider than one em");
+}
+
+#[test]
 fn a_vertical_paragraph_paints_a_vertical_column() {
     let f = render(&format!(
         "<!DOCTYPE html><style>{BASE} p{{writing-mode:vertical-rl;width:48px;height:160px}}</style>\
