@@ -6663,7 +6663,7 @@ counts other failing pages that match the same area, not all of which need have 
   `css_animations_interpolate_sizing_keywords_with_allow_keywords`,
   `transitions_to_a_keyword_serialize_like_declared_calc_size_values`) and `lode-css`
   transition unit tests.
-- [ ] Serialize specified `calc()` values in the canonical order
+- [x] Serialize specified `calc()` values in the canonical order
   CSS Values 4 §10.13: a specified math function serializes simplified, with the number, the
   percentage and then the dimensions in alphabetical order (`calc(10px + 1vmin + 10%)` is `calc(10% + 10px + 1vmin)`),
   nested `calc()` flattened (`calc(20px + calc(80px))` is `calc(100px)`), and
@@ -6673,6 +6673,11 @@ counts other failing pages that match the same area, not all of which need have 
   8 cases pass), `css/css-values/calc-background-position-003.html` (0 of 6 cases pass),
   `css/css-logical/parsing/border-block-width-valid.html` (6 of 10 cases pass) and 2 more in the
   sample.
+  Done: specified math functions now serialize canonically in `lode-css` (`fold.rs`, called by
+  `inline_style/specified.rs`): nested `calc()` flattened, terms sorted number/percentage/dimensions
+  alphabetically, absolute units converted to canonical units, numeric operations simplified, and
+  `min()`/`max()`/`clamp()` arguments without an inner `calc()`; the 16-level/64-operand caps apply.
+  Tests in `crate::fold` and `crates/lode-css/tests/specified_values.rs`.
 - [ ] Legacy interfaces and small missing members
   Add `initCompositionEvent()`, `initMessageEvent()`, `initStorageEvent()`, `TextEvent` with
   `initTextEvent()`, `DOMStringList`, `HTMLMarqueeElement.start()`, `stop()` and `loop`,

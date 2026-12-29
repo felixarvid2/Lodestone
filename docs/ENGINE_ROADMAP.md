@@ -492,7 +492,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   **Implemented**.
 - `calc()`, `min()`, `max()` and `clamp()` for lengths, percentages and numbers, in width, height,
   min/max sizes, margin, padding, border widths, font-size, line-height and border-radius.
-  **Implemented**. Caps: nesting 16, 64 operands; division by zero is invalid. Not supported:
+  **Implemented**. Caps: nesting 16, 64 operands; division by zero is invalid. Specified values
+  serialize math functions canonically (CSS Values 4 §10.13): simplified, nested `calc()`
+  flattened, absolute units in px, terms sorted number, percentage and dimensions alphabetically,
+  with `min()`/`max()`/`clamp()` arguments without an inner `calc()`. Not supported:
   calc in some non-length properties.
 - `progress()` (CSS Values 5): **Implemented**. `progress(<value>, <start>, <end>)` in
   `calc()` and the other math contexts returns a number clamped to 0..1; a zero range returns 0

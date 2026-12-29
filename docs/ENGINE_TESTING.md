@@ -130,6 +130,9 @@ per file (`autotests = false` and a single `[[test]] name = "integration"` in th
 `iframes_keyboard::`). The tests of all files share one process, so a
 test that changes process-wide state (environment variables, the panic hook, the working
 directory) must restore it and must not run in parallel with tests that read it.
+`crates/lode-css/tests/specified_values.rs` checks the canonical text of declared values,
+including math function serialization (CSS Values 4 §10.13); `lode-css` unit tests in
+`src/fold.rs` check the serializer's depth and operand caps and malformed inputs.
 
 ### html5lib-tests (tree construction)
 

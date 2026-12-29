@@ -2460,7 +2460,10 @@ limited to 2 MiB and each rule list to 32 768 rules with 16 levels of nesting
 (`lode_css::rule_text`). A style rule's own `cssRules` list (nested rules and
 `CSSNestedDeclarations`, split by `lode_css::split_nested_body`) counts against the same
 32 768-rule and 16-level limits; every declaration run and nested selector is bounded by the
-2 MiB text cap and a bounded token walk. A document adopts up to 64 sheets totaling 8 MiB.
+2 MiB text cap and a bounded token walk. Serializing the specified value of a declaration
+simplifies math functions in one linear pass with the calc parser's 16-level and 64-term caps,
+and falls back to the tokens as written when a function is longer or malformed; the result stays
+within the same 2 MiB value cap. A document adopts up to 64 sheets totaling 8 MiB.
 
 The rules that script puts in the sheet of a `<style>` element are kept in the document beside
 the element's text (`lode_dom::style_sheets`), at most 2 MiB for an element and 8 MiB for the

@@ -137,3 +137,202 @@ fn a_specified_value_has_one_spelling() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+#[test]
+fn math_functions_serialize_in_canonical_order() {
+    let mut wrong = Vec::new();
+    for (name, written, text) in [
+        // Sum order: number, percentage, then dimensions alphabetically by unit.
+        (
+            "width",
+            "calc(10px + 1vmin + 10%)",
+            "calc(10% + 10px + 1vmin)",
+        ),
+        ("width", "calc(10px + 1vmin)", "calc(10px + 1vmin)"),
+        ("width", "calc(10px + 1em)", "calc(1em + 10px)"),
+        ("width", "calc(1vmin - 10px)", "calc(-10px + 1vmin)"),
+        ("width", "calc(-10px + 1em)", "calc(1em - 10px)"),
+        ("width", "calc(-10px)", "calc(-10px)"),
+        ("width", "calc(1vh + 2px + 3%)", "calc(3% + 2px + 1vh)"),
+        (
+            "width",
+            "calc(15vw + 16vmin - 17vh)",
+            "calc(-17vh + 16vmin + 15vw)",
+        ),
+        (
+            "width",
+            "calc(1em + 1.27cm + 13% + 3em)",
+            "calc(13% + 4em + 48px)",
+        ),
+        ("width", "calc(4vmin + 0pt)", "calc(0px + 4vmin)"),
+        ("width", "calc(4vmin + 0pt + 3pc)", "calc(48px + 4vmin)"),
+        ("width", "calc(100% - 100% + 1em)", "calc(0% + 1em)"),
+        ("width", "calc(10px + 0px)", "calc(10px)"),
+        ("width", "calc(10% + 0%)", "calc(10%)"),
+        ("width", "calc(1px + 1%)", "calc(1% + 1px)"),
+        ("width", "calc(25.4q + 1vh + 12%)", "calc(12% + 24px + 1vh)"),
+        (
+            "width",
+            "calc(9pt + calc(9rem + 10px))",
+            "calc(22px + 9rem)",
+        ),
+        ("width", "calc(5pt + 5em + 4pt + 3em)", "calc(8em + 12px)"),
+        ("width", "calc(100% + 1em - 100%)", "calc(0% + 1em)"),
+        ("width", "calc(1vh - 7px)", "calc(-7px + 1vh)"),
+        ("width", "calc(2 * (10px - 1rem))", "calc(20px - 2rem)"),
+        ("width", "calc(1vmin - 14%)", "calc(-14% + 1vmin)"),
+        ("width", "calc(-8px + 9em + 1vh)", "calc(9em - 8px + 1vh)"),
+        (
+            "width",
+            "calc(1pc + 1in + 1vh + 10%)",
+            "calc(10% + 112px + 1vh)",
+        ),
+        ("width", "calc(1em + 1px + 1%)", "calc(1% + 1em + 1px)"),
+        // Nested calc() is flattened and absolute units become px.
+        ("left", "calc(20px + calc(80px))", "calc(100px)"),
+        ("left", "calc(calc(100px))", "calc(100px)"),
+        ("left", "calc(calc(2) * calc(50px))", "calc(100px)"),
+        ("left", "calc(calc(150px*2/3))", "calc(100px)"),
+        (
+            "left",
+            "calc(calc(2 * calc(calc(3)) + 4) * 10px)",
+            "calc(100px)",
+        ),
+        ("left", "calc(50px + calc(40%))", "calc(40% + 50px)"),
+        (
+            "border",
+            "calc(calc(10px)) solid pink",
+            "calc(10px) solid pink",
+        ),
+        (
+            "background-position",
+            "calc(2px + 3px) calc(4px + 5px)",
+            "calc(5px) calc(9px)",
+        ),
+        (
+            "background-position",
+            "calc(6px + 21%) calc(7em + 22%)",
+            "calc(21% + 6px) calc(22% + 7em)",
+        ),
+        (
+            "border-block-start-width",
+            "calc(10px - 0.5em)",
+            "calc(-0.5em + 10px)",
+        ),
+        (
+            "border-block-width",
+            "medium calc(10px + 0.5em)",
+            "medium calc(0.5em + 10px)",
+        ),
+        // Products, quotients and the simplification of numeric operations.
+        ("width", "calc(2 * (10px + 1rem))", "calc(20px + 2rem)"),
+        ("width", "calc((10px + 1rem) / 2)", "calc(5px + 0.5rem)"),
+        ("width", "calc((2 * (1px + 1em)))", "calc(2em + 2px)"),
+        ("width", "calc(1px * 2 + 3px)", "calc(5px)"),
+        ("width", "calc(1em * 2 + 2em)", "calc(4em)"),
+        ("width", "calc(5ex - 9ex)", "calc(-4ex)"),
+        ("width", "calc(1in - 96px)", "calc(0px)"),
+        ("width", "calc(4 * 3px + 4pc / 8)", "calc(20px)"),
+        ("width", "calc(-80px + 25.4mm)", "calc(16px)"),
+        ("width", "calc(10px*2/5)", "calc(4px)"),
+        ("width", "calc(1px - 2px - 3px)", "calc(-4px)"),
+        ("width", "calc(1px - (2px - 3px))", "calc(2px)"),
+        ("width", "calc(-1 * (1px + 2px))", "calc(-3px)"),
+        ("width", "calc(1px * 0)", "calc(0px)"),
+        ("width", "calc(1in - 96px + 2em)", "calc(2em + 0px)"),
+        ("width", "calc(1px / 2 * 4)", "calc(2px)"),
+        ("width", "-webkit-calc(2px + 3px)", "calc(5px)"),
+        (
+            "transform",
+            "translateX(calc(1px + 2px))",
+            "translateX(calc(3px))",
+        ),
+        // min(), max(), clamp() fold when their arguments compare, and their argument
+        // calculations lose an inner calc().
+        (
+            "width",
+            "min(180px, calc(-24px + 80vw))",
+            "min(180px, -24px + 80vw)",
+        ),
+        ("width", "min(10px, 20%)", "min(10px, 20%)"),
+        ("width", "clamp(10px, 50%, 20px)", "clamp(10px, 50%, 20px)"),
+        (
+            "width",
+            "clamp(1px, calc(2px + 1em), 3px)",
+            "clamp(1px, 1em + 2px, 3px)",
+        ),
+        ("width", "min(1px, 2px)", "calc(1px)"),
+        ("width", "max(1in, 2px)", "calc(96px)"),
+        ("width", "clamp(1px, 5px, 3px)", "calc(3px)"),
+        ("width", "min(1em, 2em)", "min(1em, 2em)"),
+        ("width", "min(1px, 2px, calc(3px + 4px))", "calc(1px)"),
+        ("width", "calc(min(1px, 2px) + 1px)", "calc(2px)"),
+        (
+            "width",
+            "calc(2 * (min(10px, 20%) + max(1rem, 2%)))",
+            "calc(2 * (min(10px, 20%) + max(1rem, 2%)))",
+        ),
+        (
+            "width",
+            "calc((min(10px, 20%) + max(1rem, 2%)) * 2)",
+            "calc(2 * (min(10px, 20%) + max(1rem, 2%)))",
+        ),
+        ("width", "calc(1 * min(1px, 2em))", "min(1px, 2em)"),
+        ("width", "calc(min(1px, 2em) / 1)", "min(1px, 2em)"),
+        (
+            "width",
+            "calc(0px + min(1px, 2em))",
+            "calc(0px + min(1px, 2em))",
+        ),
+        (
+            "width",
+            "calc(0px - 1 * (min(20%, 20px) - 10px))",
+            "calc(10px - min(20%, 20px))",
+        ),
+        // Other math functions simplify their numeric arguments.
+        ("transition-duration", "calc(1s + 500ms)", "calc(1.5s)"),
+        ("transition-duration", "min(1s, 2s)", "calc(1s)"),
+        ("width", "calc(abs(-2px))", "calc(2px)"),
+        ("width", "calc(round(5.4, 1)*1px)", "calc(5px)"),
+        ("width", "calc(pow(2, 3) * 1px)", "calc(8px)"),
+        ("width", "calc(mod(7px, 4px))", "calc(3px)"),
+        ("opacity", "calc(sin(0deg) + cos(0deg))", "calc(1)"),
+    ] {
+        let mut style = InlineStyle::default();
+        if !style.set(name, written, "") {
+            wrong.push(format!("{name}: {written} was not accepted"));
+            continue;
+        }
+        if style.value(name) != text {
+            wrong.push(format!("{name}: {written} gave {}", style.value(name)));
+            continue;
+        }
+        // The canonical text is a fixed point and parses back to itself.
+        assert!(!style.set(name, text, ""), "{name}: {text}");
+        let again = InlineStyle::parse(&style.css_text()).unwrap();
+        assert_eq!(again.css_text(), style.css_text(), "{name}: {text}");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn math_outside_the_canonical_parser_falls_back_without_panicking() {
+    for text in [
+        "calc(NaN * 1px)",
+        "calc(infinity * 1px)",
+        "calc(1px + var(--x))",
+        "calc(1px + 2px",
+        "calc(1px +)",
+        "min(1px, )",
+        "calc(1px + 2foo)",
+    ] {
+        let mut style = InlineStyle::default();
+        if style.set("width", text, "") {
+            // Whatever the parser keeps must still be a bounded string and a fixed point.
+            let kept = style.value("width").into_owned();
+            let mut again = InlineStyle::default();
+            again.set("width", &kept, "");
+            assert_eq!(again.value("width"), kept, "{text}");
+        }
+    }
+}
