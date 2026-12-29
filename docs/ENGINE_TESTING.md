@@ -211,7 +211,16 @@ Transitions are timed only by the `now` given to `View::pump`, never by the cloc
 tests are deterministic: they take one `Instant::now()` as an origin and pump at explicit
 offsets (`t0`, `t0 + 250 ms`, `t0 + 500 ms`, ...), never sleeping. A style change made with
 `View::mutate` (or by a script timer) starts its transitions at the `now` of the pump whose
-rendering update sees it. `crates/lodestone/tests/transitions.rs` renders frames at chosen
+rendering update sees it. A style flush that a script read causes is a style change event
+(CSS Transitions 1 §3): `transitions_start_at_a_script_style_flush` checks that a change made
+before a computed style, geometry or `getAnimations()` read starts, reverses or retargets a
+transition there and returns its value (a negative delay included) from the same read.
+`parse_time_transitions_start_at_the_flush_and_continue`,
+`parse_time_insertions_and_starting_style_at_a_flush` and
+`generated_boxes_and_shown_elements_at_a_script_flush` check the same during parsing, that
+the transitions, CSS animations and events of the partial document continue in the built page,
+that inserted or reinserted elements start none without `@starting-style`, and generated boxes.
+`crates/lodestone/tests/transitions.rs` renders frames at chosen
 times and checks pixels (the colour half way through a 1 s transition, a reversed transition,
 delays and `steps()`, opacity and width), the wakeup of one frame, and with scripting the order
 and details of `transitionrun` / `transitionstart` / `transitionend` / `transitioncancel` and

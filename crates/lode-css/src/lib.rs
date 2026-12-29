@@ -6529,6 +6529,14 @@ impl StyledDocument {
         self.restyled_all = true;
     }
 
+    /// Makes every element with a motion style, a record or an animation be looked at by the
+    /// next [`crate::Transitions::after_style`], keeping the before-change and shown styles
+    /// noted so far (the styles of a page built from the partial document's styles).
+    pub fn note_all_restyled(&mut self) {
+        self.restyled.clear();
+        self.restyled_all = true;
+    }
+
     /// Forgets what an incremental restyle noted of the styles before it, which nobody has seen: a
     /// restyle for the container sizes of the first layout of these. They then are what a full
     /// restyle with those sizes gives.

@@ -3271,14 +3271,20 @@ impl<P, V> Run<P, V> {
         }
         match self.start {
             Some(s) => now.saturating_duration_since(s).as_secs_f32() - self.delay,
-            None => -self.delay.max(0.0) - f32::MIN_POSITIVE,
+            // Not anchored to a frame yet: the style change event stands at its origin, so a
+            // negative delay has already elapsed.
+            None => -self.delay,
         }
     }
 
     /// The output progress at `now` (before the delay: 0, the start value).
     fn output(&self, now: Option<Instant>) -> f32 {
         let e = now.map_or_else(
-            || self.control.as_ref().map_or(-1., |c| c.hold - self.delay),
+            || {
+                self.control
+                    .as_ref()
+                    .map_or(-self.delay, |c| c.hold - self.delay)
+            },
             |n| self.elapsed(n),
         );
         if e < 0.0 {

@@ -2553,7 +2553,9 @@ restyle that shows the newly animated values (or the full restyle that replaces
 it) computes them again, and those stay until the next decision: one entry per
 element or box, freed nodes pruned, at most about 2 × 4096 at a time.
 A page whose first styles start transitions runs one more rendering update when
-it is installed. A sheet that arrives while the first paint waits for the sheets
+it is installed. A script that reads styles while the page parses uses the partial
+document's transitions and CSS animations under the same limits; that state and its queued
+events are carried into the built page. A sheet that arrives while the first paint waits for the sheets
 pending at the build is part of the first styles: the build's transition records
 and events are dropped and the starting styles are computed again.
 
