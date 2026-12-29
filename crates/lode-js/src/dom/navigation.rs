@@ -294,7 +294,10 @@ impl Navigation {
 }
 
 #[derive(JsData, Trace, Finalize)]
-struct Location;
+struct Location {
+    /// The single `DOMStringList` that `ancestorOrigins` returns (HTML §7.2.5).
+    origins: GcRefCell<Option<JsValue>>,
+}
 #[derive(JsData, Trace, Finalize)]
 struct History {
     cache: GcRefCell<Option<(u64, JsValue)>>,
@@ -527,6 +530,19 @@ fn assign(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
 
 fn location_members(b: &mut Builder<'_>) {
     accessor(b, "href", href, assign);
+    getter(b, "ancestorOrigins", |this, _, ctx| {
+        let (s, _) = location(this, ctx)?;
+        let object = this.as_object().ok_or_else(illegal)?;
+        let loc = object.downcast_ref::<Location>().ok_or_else(illegal)?;
+        if let Some(list) = loc.origins.borrow().clone() {
+            return Ok(list);
+        }
+        let items = super::windows::host_of(&s)
+            .map_or_else(Vec::new, |host| host.ancestor_origins(host.own()));
+        let list = super::legacy::string_list(ctx, &s.protos.dom_string_list, items)?;
+        *loc.origins.borrow_mut() = Some(list.clone());
+        Ok(list)
+    });
     method(b, "toString", 0, href);
     method(b, "assign", 1, assign);
     method(b, "replace", 1, |this, args, ctx| {
@@ -831,7 +847,12 @@ fn install(ctx: &mut Context) -> JsResult<()> {
     let hist = interfaces::define(ctx, "History", None, history_members)?;
     super::legacy::name_late("Location", ctx)?;
     super::legacy::name_late("History", ctx)?;
-    let location = JsObject::from_proto_and_data(loc.proto, Location);
+    let location = JsObject::from_proto_and_data(
+        loc.proto,
+        Location {
+            origins: GcRefCell::new(None),
+        },
+    );
     let history = JsObject::from_proto_and_data(
         hist.proto,
         History {

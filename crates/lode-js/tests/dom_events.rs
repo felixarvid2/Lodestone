@@ -6,8 +6,21 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use lode_dom::{Attribute, Document, NodeId};
+use lode_js::dom::fetch::{Failure, FetchHost, Request};
 use lode_js::dom::{HostEvent, HostEventKind, HostTarget};
-use lode_js::{JsContext, JsError, LimitKind, Limits, Value};
+use lode_js::{EventLoop, JsContext, JsError, LimitKind, Limits, LoopLimits, Value};
+
+/// A network that never answers, so the Fetch interfaces (including `MessageEvent`) install.
+struct NoNetwork;
+impl FetchHost for NoNetwork {
+    fn normalize(&self, _: &mut Request) -> Result<(), Failure> {
+        Ok(())
+    }
+    fn start(&self, _: &Document, _: &url::Url, _: Request) -> Result<u64, Failure> {
+        Err(Failure::Network)
+    }
+    fn abort(&self, _: u64) {}
+}
 
 fn big_stack(f: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
@@ -1949,6 +1962,157 @@ fn legacy_events_are_created_uninitialized_and_dispatched_after_their_init() {
         assert!(
             thrown(&mut c, "MouseEvent.prototype.initMouseEvent.call(k, 'x')")
                 .contains("Illegal invocation")
+        );
+    });
+}
+
+/// The remaining legacy event interfaces and their `init…Event()` methods.
+#[test]
+fn legacy_text_composition_storage_and_message_events_initialise() {
+    big_stack(|| {
+        let f = fixture();
+        let mut el = EventLoop::new(Limits::default(), LoopLimits::default());
+        let c = el.js_mut();
+        c.attach_document(f.doc.clone()).unwrap();
+        c.attach_fetch(Rc::new(NoNetwork)).unwrap();
+        c.eval(PRELUDE).unwrap();
+        yes(
+            c,
+            "var t = document.createEvent('TextEvent'); \
+             t instanceof TextEvent && t instanceof UIEvent && t.data === '' \
+             && TextEvent.length === 1 && TextEvent.prototype.initTextEvent.length === 1",
+        );
+        // An event from createEvent() cannot be dispatched before its init method.
+        yes(
+            c,
+            "var t = document.createEvent('TextEvent'), early = ''; \
+             try { document.body.dispatchEvent(t) } catch (e) { early = e.name } \
+             t.initTextEvent('textInput', true, true, window, 'hello'); \
+             var later = t.data === 'hello' && t.type === 'textInput' && t.bubbles && t.cancelable \
+               && t.view === window; \
+             var seen = 0; document.body.addEventListener('textInput', e => seen++); \
+             document.body.dispatchEvent(t); \
+             [early, later, seen].join() === 'InvalidStateError,true,1'",
+        );
+        yes(
+            c,
+            "new TextEvent('x', {data: 'd'}).data === 'd' \
+             && new TextEvent('x').data === '' \
+             && Object.prototype.toString.call(new TextEvent('x')) === '[object TextEvent]'",
+        );
+        assert!(thrown(c, "new TextEvent('x').initTextEvent()").contains("1 argument required"));
+        assert!(
+            thrown(
+                c,
+                "TextEvent.prototype.initTextEvent.call(new Event('x'), 'y')"
+            )
+            .contains("Illegal invocation")
+        );
+        assert!(
+            thrown(c, "Object.getOwnPropertyDescriptor(TextEvent.prototype, 'data').get.call(new Event('x'))")
+                .contains("Illegal invocation")
+        );
+        // CompositionEvent.initCompositionEvent().
+        yes(
+            c,
+            "var ce = document.createEvent('CompositionEvent'); \
+             ce.initCompositionEvent('compositionstart', true, false, window, 'abc'); \
+             [ce instanceof CompositionEvent, ce.type, ce.bubbles, ce.cancelable, ce.view === window, ce.data].join() \
+             === 'true,compositionstart,true,false,true,abc'",
+        );
+        yes(
+            c,
+            "var ce = new CompositionEvent('x', {data: 'a'}); \
+             ce.initCompositionEvent('y', false, true, null, 'b'); \
+             [ce.type, ce.bubbles, ce.cancelable, ce.view, ce.data].join() === 'y,false,true,,b'",
+        );
+        assert!(
+            thrown(c, "new CompositionEvent('x').initCompositionEvent()")
+                .contains("1 argument required")
+        );
+        assert!(
+            thrown(
+                c,
+                "CompositionEvent.prototype.initCompositionEvent.call(new Event('x'), 'y')"
+            )
+            .contains("Illegal invocation")
+        );
+        // StorageEvent.initStorageEvent(): oldValue comes before newValue in its arguments.
+        yes(
+            c,
+            "var se = document.createEvent('StorageEvent'); \
+             se.initStorageEvent('storage', true, false, 'k', 'old', 'new', 'https://e.test/', null); \
+             [se instanceof StorageEvent, se.type, se.bubbles, se.cancelable, se.key, se.oldValue, \
+              se.newValue, se.url, se.storageArea].join() === 'true,storage,true,false,k,old,new,https://e.test/,'",
+        );
+        assert!(
+            thrown(c, "new StorageEvent('x').initStorageEvent()").contains("1 argument required")
+        );
+        yes(
+            c,
+            "var se = new StorageEvent('x'); se.initStorageEvent(''); \
+             se.type === '' && !se.bubbles && !se.cancelable && se.key === null && se.oldValue === null \
+             && se.newValue === null && se.url === '' && se.storageArea === null",
+        );
+        assert!(
+            thrown(c, "new StorageEvent('x').initStorageEvent('a', false, false, null, null, null, '', {})")
+                .contains("Storage")
+        );
+        // The url is a USVString: a lone surrogate becomes U+FFFD.
+        yes(
+            c,
+            "var se = new StorageEvent('x'); \
+             se.initStorageEvent('storage', false, false, null, null, null, '\\ud800/x'); \
+             se.url.length === 3 && se.url.charCodeAt(0) === 0xFFFD && se.url.charCodeAt(1) === 47",
+        );
+        assert!(
+            thrown(
+                c,
+                "StorageEvent.prototype.initStorageEvent.call(new Event('x'), 'a')"
+            )
+            .contains("Illegal invocation")
+        );
+        // MessageEvent.initMessageEvent().
+        yes(
+            c,
+            "var me = document.createEvent('MessageEvent'); \
+             me.initMessageEvent('message', true, false, {a: 1}, 'https://o.test/', 'id', window, []); \
+             [me instanceof MessageEvent, me.type, me.bubbles, me.cancelable, me.data.a, me.origin, \
+              me.lastEventId, me.source === window, me.ports.length].join() \
+             === 'true,message,true,false,1,https://o.test/,id,true,0'",
+        );
+        assert!(
+            thrown(c, "new MessageEvent('x').initMessageEvent()").contains("1 argument required")
+        );
+        yes(
+            c,
+            "var me = new MessageEvent('x'); me.initMessageEvent(''); \
+             me.type === '' && me.data === null && me.origin === '' && me.lastEventId === '' \
+             && me.source === null && me.ports.length === 0",
+        );
+        assert!(
+            thrown(c, "new MessageEvent('x').initMessageEvent('a', false, false, null, '', '', null, [{}])")
+                .contains("MessagePort")
+        );
+        assert!(
+            thrown(
+                c,
+                "MessageEvent.prototype.initMessageEvent.call(new Event('x'))"
+            )
+            .contains("Illegal invocation")
+        );
+        // None of them changes an event while it is being dispatched.
+        yes(
+            c,
+            "var t = new TextEvent('one', {data: 'd'}), s = new StorageEvent('two', {key: 'k'}), \
+               m = new MessageEvent('three', {data: 1}), c2 = new CompositionEvent('four', {data: 'c'}); \
+             for (const [e, again] of [[t, () => e.initTextEvent('other', false, false, null, 'z')], \
+               [s, () => e.initStorageEvent('other')], [m, () => e.initMessageEvent('other')], \
+               [c2, () => e.initCompositionEvent('other')]]) \
+               document.body.addEventListener(e.type, again, {once: true}); \
+             for (const e of [t, s, m, c2]) document.body.dispatchEvent(e); \
+             [t.type, t.data, s.type, s.key, m.type, m.data, c2.type, c2.data].join() \
+             === 'one,d,two,k,three,1,four,c'",
         );
     });
 }

@@ -76,7 +76,7 @@ pub(super) static TRANSFER: super::lazy::Binding = super::lazy::Binding {
 
 pub(super) static EDITOR: super::lazy::Binding = super::lazy::Binding {
     source: include_str!("interaction.js"),
-    hooks: &[mode],
+    hooks: &[mode, super::event_types::init_composition_event],
 };
 
 pub(super) fn install(

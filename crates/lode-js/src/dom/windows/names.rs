@@ -267,17 +267,25 @@ fn fill_window(s: &Shared, id: WindowId, ctx: &mut Context) -> JsResult<()> {
     }
 }
 
+/// The document of the frame whose window is `id`, when script of this origin may read it.
+pub(super) fn content_shared(
+    s: &Shared,
+    window: Option<WindowId>,
+    ctx: &Context,
+) -> JsResult<Option<Rc<Shared>>> {
+    // A document that was moved out of the window is not its document.
+    Ok(window
+        .filter(|_| host_of(s).is_some_and(|host| host.is_current()))
+        .and_then(|id| names(ctx)?.document(id)))
+}
+
 /// `HTMLIFrameElement.contentDocument` of the frame whose window is `id`.
 pub(super) fn content_document(
     s: &Shared,
     window: Option<WindowId>,
     ctx: &Context,
 ) -> JsResult<JsValue> {
-    // A document that was moved out of the window is not its document.
-    let shared = window
-        .filter(|_| host_of(s).is_some_and(|host| host.is_current()))
-        .and_then(|id| names(ctx)?.document(id));
-    match shared {
+    match content_shared(s, window, ctx)? {
         Some(shared) => {
             let root = shared.doc()?.root();
             crate::dom::wrap(&shared, root)

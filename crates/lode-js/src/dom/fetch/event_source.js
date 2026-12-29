@@ -1,6 +1,6 @@
 // A stream stays rooted until close() or a terminal error. Neither a forged
 // receiver nor a stale task can close another source or restart a closed one.
-(function (P, expose, open, close, take, handler) {
+(function (P, expose, open, close, take, handler, port, restart) {
     "use strict";
     const active = new P.Map(), sources = new P.WeakMap(), messages = new P.WeakMap();
     const define = P.defineProperty, str = P.String, set = P.weakMapSet;
@@ -32,6 +32,31 @@
         get lastEventId() { return slot(messages, this).lastEventId }
         get source() { return slot(messages, this).source }
         get ports() { return slot(messages, this).ports }
+        initMessageEvent() {
+            if (P.weakMapGet(messages, this) === undefined) throw new P.TypeError("Illegal invocation");
+            if (!arguments.length) throw new P.TypeError("Failed to execute 'initMessageEvent' on 'MessageEvent': 1 argument required, but only 0 present.");
+            const type = arguments[0], bubbles = arguments[1], cancelable = arguments[2];
+            const data = arguments[3], origin = arguments[4], lastEventId = arguments[5];
+            const source = arguments[6], ports = arguments[7];
+            const d = data === undefined ? null : data;
+            const o = origin === undefined ? "" : P.wellFormed(eventString(origin));
+            const l = lastEventId === undefined ? "" : eventString(lastEventId);
+            const src = source === undefined ? null : source;
+            let ps = P.freeze([]);
+            if (ports !== undefined) {
+                if (ports === null || (typeof ports !== "object" && typeof ports !== "function"))
+                    throw new P.TypeError("MessageEvent ports is not a sequence");
+                const list = [];
+                for (const p of ports) {
+                    if (list.length >= 65536) throw new P.TypeError("Too many message ports");
+                    if (!port(p)) throw new P.TypeError("The provided value is not of type 'MessagePort'.");
+                    P.arrayPush(list, p);
+                }
+                ps = P.freeze(list);
+            }
+            if (P.reflectApply(restart, this, [type, bubbles, cancelable]))
+                P.weakMapSet(messages, this, {__proto__:null, data:d, origin:o, lastEventId:l, source:src, ports:ps});
+        }
     }
     const messageProto = MessageEvent.prototype;
     class EventSource extends P.EventTarget {

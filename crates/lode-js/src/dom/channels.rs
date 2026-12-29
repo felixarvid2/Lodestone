@@ -19,6 +19,10 @@ fn store<'c>(ctx: &'c Context<'_>) -> JsResult<&'c Ports> {
 pub(super) fn target(ctx: &Context, id: u64) -> Option<JsObject> {
     Some(store(ctx).ok()?.active.borrow().get(&id)?.0.clone())
 }
+/// Whether `o` is a message port of this context.
+pub(super) fn is_port(ctx: &Context, o: &JsObject) -> bool {
+    lookup(ctx, o).is_some_and(|(_, broadcast)| !broadcast)
+}
 fn lookup(ctx: &Context, o: &JsObject) -> Option<(u64, bool)> {
     store(ctx)
         .ok()?

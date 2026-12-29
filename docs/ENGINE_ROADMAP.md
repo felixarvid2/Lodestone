@@ -2,7 +2,7 @@
 
 ## Status
 
-Last updated: 2026-12-28
+Last updated: 2026-12-29
 
 - **M1 (minimal pipeline)** is functionally complete. Most of the scope of **M2 (static web)**
   and **M3 (interactive static web)** in [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md) is implemented.
@@ -3579,6 +3579,14 @@ Next, in order (the milestone each item serves in brackets):
    external services and accessibility with users.
 5. The remaining phase 6 gaps: clipboard and download handling in the shell.
 6. Ferrite integration (phase 8, D14) as an opt-in engine, once approved (M6).
+
+### Web platform part 30
+
+- Legacy event interfaces and small missing members: `initCompositionEvent()`,
+  `initMessageEvent()` and `initStorageEvent()`, a native `TextEvent` with `initTextEvent()`,
+  `DOMStringList` backing `location.ancestorOrigins`, `HTMLMarqueeElement.start()`, `stop()`
+  and the `loop` reflection, `getSVGDocument()` on `iframe`, `embed` and `object` (null across
+  origins), and `HTMLFrameElement.contentDocument` and `contentWindow`.
 
 ### Web platform part 29
 

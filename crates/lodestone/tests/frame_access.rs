@@ -744,3 +744,26 @@ fn a_computed_style_is_of_the_window_that_gave_it() {
         assert_eq!(lines(mock, 1).1, ["true false true false true true"]);
     });
 }
+
+#[test]
+fn a_frame_location_lists_its_ancestors_origins() {
+    big_stack(|| {
+        let mock = page("<title>P</title><iframe id=f src='https://a.test/f'></iframe>");
+        mock.respond(
+            "https://a.test/f",
+            200,
+            &[HTML],
+            b"<script>const o = location.ancestorOrigins;
+                console.log(o.length, o[0], o.item(0), o.item(1), o.contains('https://a.test'),
+                    o.contains('https://b.test'), [...o].join(), Object.prototype.toString.call(o),
+                    o === location.ancestorOrigins)</script>",
+        );
+        let (_, lines) = lines(mock, 1);
+        assert_eq!(
+            lines,
+            [
+                "1 https://a.test https://a.test null true false https://a.test [object DOMStringList] true"
+            ]
+        );
+    });
+}

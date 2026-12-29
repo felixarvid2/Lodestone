@@ -193,6 +193,7 @@ fn rows(name: &str) -> &'static [Row] {
             Row("direction", "direction", Str),
             Row("height", "height", Str),
             Row("hspace", "hspace", Int(0)),
+            Row("loop", "loop", Int(-1)),
             Row("scrollAmount", "scrollamount", Int(6)),
             Row("scrollDelay", "scrolldelay", Int(85)),
             Row("trueSpeed", "truespeed", Bool),
