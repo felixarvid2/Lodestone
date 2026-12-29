@@ -331,6 +331,7 @@ fn layout_lines<T: TextSystem>(
             align_spare: AlignBuffers::default(),
             para_tabs: true,
             space_runs: Vec::new(),
+            combined: Vec::new(),
             shaping_open: Vec::new(),
             open: Vec::new(),
             carry: Vec::new(),
@@ -1188,6 +1189,10 @@ struct Piece {
     /// `text-combine-upright: all` in a vertical writing mode: the scale of the horizontally
     /// combined run drawn in this piece's one-em cell, `None` otherwise.
     combine: Option<f32>,
+    /// With `combine` when the combined run is split over several styled pieces across inline
+    /// element boundaries: this piece's start offset in the run and the run's total advance,
+    /// both unscaled px. `None` for a run that is one piece.
+    combine_span: Option<(f32, f32)>,
 }
 
 /// Whether `c` is a CJK ideograph or kana for `text-autospace` (a conservative subset of the
@@ -1488,6 +1493,10 @@ struct InlineContext<'a, T> {
     /// The shaping of a lone space by `item * 2 + rtl` (see [`Self::shape_segment`]), filled on
     /// first use (empty until then).
     space_runs: Vec<Option<(PieceGlyphs, f32)>>,
+    /// Byte ranges of the paragraph text combined into one horizontal cell by
+    /// `text-combine-upright` in a vertical writing mode (sorted, disjoint; see
+    /// [`Self::compute_combined`]).
+    combined: Vec<std::ops::Range<usize>>,
     /// `Open` items whose `Close` has not been shaped yet (to size the end edge).
     shaping_open: Vec<usize>,
     /// `Open` items of the elements open at the end of the lines finished so far.
@@ -2243,7 +2252,12 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 .collect();
             bidi::analyze(p, self.block, &open, |item| self.open_style(item))
         };
-        let cuts = break_cuts(self.text, p);
+        self.compute_combined(p);
+        let mut cuts = break_cuts(self.text, p);
+        if !self.combined.is_empty() {
+            // A combined run is one horizontal cell and never breaks inside; its boundaries may.
+            cuts.retain(|&(offset, mandatory)| mandatory || !self.cut_inside_combined(offset));
+        }
         let mut line: Vec<Piece> = std::mem::take(&mut self.carry);
         // The open elements after `line` (held outermost first): those of `self.open` and the
         // carried start edges at its start (which `self.open` does not have yet), and their end
@@ -2538,7 +2552,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 .map_or(EmojiVariant::Normal, emoji_variant);
             (f.font, f.size, spacing, atomic, features, emoji)
         });
-        let allowed: Vec<bool> = clusters.iter().map(|c| emergency_allowed(p, c.0)).collect();
+        let allowed: Vec<bool> = clusters
+            .iter()
+            .map(|c| emergency_allowed(p, c.0) && !self.cut_inside_combined(c.0))
+            .collect();
         let first_avail = self.line_width();
         // The lines after the first are fitted against the range at the top of each, assuming
         // the height of the strut (an approximation: they are finished with their real ones).
@@ -2609,6 +2626,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             hung: false,
             level: self.base_level(),
             combine: None,
+            combine_span: None,
         }
     }
 
@@ -2678,6 +2696,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                         hung: false,
                         level: self.level_at(lo),
                         combine: None,
+                        combine_span: None,
                     });
                     continue;
                 }
@@ -2716,9 +2735,16 @@ impl<T: TextSystem> InlineContext<'_, T> {
                             None => (chunk, false),
                         };
                         if !body.is_empty() {
+                            let body_range = body_at..body_at + body.len();
+                            // A `text-combine-upright` run is composed horizontally like the
+                            // contents of a horizontal inline-block: letter spacing is ignored
+                            // and the pieces are combined with their neighbours across inline
+                            // element boundaries below (`finalize_combined`).
+                            let combined = self.combined_id(&body_range).is_some();
+                            let shape_spacing = if combined { (0.0, 0.0) } else { spacing };
                             // A lone space (most often the one after a word) is shaped once
                             // per item and direction: its shaping depends on nothing else.
-                            let memo = (body == " " && !run.small)
+                            let memo = (body == " " && !run.small && !combined)
                                 .then(|| run.item * 2 + usize::from(level % 2 == 1));
                             if memo.is_some() && spaces.is_empty() {
                                 spaces.resize(self.items.len() * 4, None);
@@ -2730,7 +2756,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                                         let (glyphs, width) = self.shape_cached(
                                             body,
                                             (f.font, f.size),
-                                            spacing,
+                                            shape_spacing,
                                             (level % 2 == 1, &features),
                                             emoji,
                                         );
@@ -2741,56 +2767,39 @@ impl<T: TextSystem> InlineContext<'_, T> {
                                     }
                                 };
                             let mut width = non_negative(width);
-                            let mut combine = None;
-                            if let Some(style) = self.item_style(run.item) {
-                                if self.vertical.is_some()
-                                    && combine_cell(style.text_combine_upright, body)
-                                    && body.len() <= MAX_COMBINED_UPRIGHT_BYTES
-                                {
-                                    // Tate-chu-yoko: one em along the vertical line; the run is
-                                    // compressed (scaled at paint time) when wider than one em.
-                                    let em = non_negative(f.size);
-                                    let scale = if width > em && width > 0.0 {
-                                        em / width
-                                    } else {
-                                        1.0
-                                    };
-                                    combine = Some(scale);
-                                    width = em;
-                                } else {
-                                    if style.text_autospace != TextAutospace::NoAutospace {
+                            if let Some(style) = self.item_style(run.item)
+                                && !combined
+                            {
+                                if style.text_autospace != TextAutospace::NoAutospace {
+                                    width = non_negative(
+                                        width
+                                            + add_autospace(
+                                                body,
+                                                &mut glyphs,
+                                                f.size,
+                                                style.text_autospace,
+                                            ),
+                                    );
+                                }
+                                match style.text_spacing_trim {
+                                    TextSpacingTrim::SpaceAll => {}
+                                    TextSpacingTrim::TrimAll => {
                                         width = non_negative(
                                             width
-                                                + add_autospace(
-                                                    body,
-                                                    &mut glyphs,
-                                                    f.size,
-                                                    style.text_autospace,
-                                                ),
+                                                - trim_all_punctuation(body, &mut glyphs, |font| {
+                                                    self.trims(font)
+                                                }),
                                         );
                                     }
-                                    match style.text_spacing_trim {
-                                        TextSpacingTrim::SpaceAll => {}
-                                        TextSpacingTrim::TrimAll => {
-                                            width = non_negative(
-                                                width
-                                                    - trim_all_punctuation(
-                                                        body,
-                                                        &mut glyphs,
-                                                        |font| self.trims(font),
-                                                    ),
-                                            );
-                                        }
-                                        _ => {
-                                            width = non_negative(
-                                                width
-                                                    - trim_punctuation_pairs(
-                                                        body,
-                                                        &mut glyphs,
-                                                        |font| self.trims(font),
-                                                    ),
-                                            );
-                                        }
+                                    _ => {
+                                        width = non_negative(
+                                            width
+                                                - trim_punctuation_pairs(
+                                                    body,
+                                                    &mut glyphs,
+                                                    |font| self.trims(font),
+                                                ),
+                                        );
                                     }
                                 }
                             }
@@ -2798,7 +2807,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                             pieces.push(Piece {
                                 edge: Edge::None,
                                 item: run.item,
-                                text: PieceText::Para(body_at..body_at + body.len()),
+                                text: PieceText::Para(body_range),
                                 glyphs,
                                 width,
                                 small: run.small,
@@ -2806,7 +2815,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
                                 keep: !run.collapsible || sep_keep,
                                 hung: false,
                                 level,
-                                combine,
+                                combine: None,
+                                combine_span: None,
                             });
                         }
                         if let (true, Some(ctx)) = (is_tab, &tab_ctx) {
@@ -2824,6 +2834,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                                 hung: false,
                                 level,
                                 combine: None,
+                                combine_span: None,
                             });
                         }
                     }
@@ -2834,10 +2845,230 @@ impl<T: TextSystem> InlineContext<'_, T> {
             pieces.push(self.edge_piece(item, open, offset));
         }
         self.space_runs = spaces;
+        self.finalize_combined(&p.text, &mut pieces);
         if pieces.len() > 1 {
             self.kern_seams(&p.text, &mut pieces);
         }
         pieces
+    }
+
+    /// The index of the combined range of the paragraph that contains `range`, if any.
+    fn combined_id(&self, range: &Range<usize>) -> Option<usize> {
+        let i = self.combined.partition_point(|r| r.end <= range.start);
+        self.combined
+            .get(i)
+            .filter(|r| r.start <= range.start && range.end <= r.end)
+            .map(|_| i)
+    }
+
+    /// Whether a soft break at `offset` falls strictly inside a combined run, which line
+    /// breaking must not split (CSS Writing Modes 4 §9.1.2: a composition is one unit).
+    fn cut_inside_combined(&self, offset: usize) -> bool {
+        let i = self.combined.partition_point(|r| r.end <= offset);
+        self.combined
+            .get(i)
+            .is_some_and(|r| r.start < offset && offset < r.end)
+    }
+
+    /// The combined range of the text piece `piece`, if it is a text piece of the paragraph
+    /// (not an edge, hanging space, tab or atomic inline) inside a combined run.
+    fn piece_combined_id(&self, piece: &Piece) -> Option<usize> {
+        if piece.edge != Edge::None || piece.hang {
+            return None;
+        }
+        let PieceText::Para(r) = &piece.text else {
+            return None;
+        };
+        self.combined_id(r)
+    }
+
+    /// The used font size of the text of `piece`, with synthesized small capitals applied (the
+    /// size its glyphs were shaped at).
+    fn piece_effective_size(&mut self, piece: &Piece) -> f32 {
+        let f = self.item_font(piece.item);
+        if piece.small {
+            f.size * SMALL_CAPS_SCALE
+        } else {
+            f.size
+        }
+    }
+
+    /// Combines the shaped text pieces of a segment that fall in a combined range of the
+    /// paragraph into one-em horizontal cells (CSS Writing Modes 4 §9.1, §9.1.2). Contiguous
+    /// pieces across inline element boundaries whose edges take no space and that have the same
+    /// bidi level and font size share one cell; the pieces of a cell keep their own fonts,
+    /// colours and decorations, and each carries its offset in the cell for painting. The first
+    /// pieces take no advance and the last one takes the cell's em, so every fragment of the
+    /// cell starts at the cell (and the last advances the line past it).
+    fn finalize_combined(&mut self, para: &str, pieces: &mut [Piece]) {
+        if self.combined.is_empty() {
+            return;
+        }
+        let mut i = 0;
+        while i < pieces.len() {
+            let Some(id) = self.piece_combined_id(&pieces[i]) else {
+                i += 1;
+                continue;
+            };
+            let mode = self
+                .item_style(pieces[i].item)
+                .map_or(TextCombineUpright::None, |s| s.text_combine_upright);
+            let level = pieces[i].level;
+            let size = self.piece_effective_size(&pieces[i]);
+            let mut total = pieces[i].width;
+            let mut bytes = pieces[i].text.get(para).len();
+            let mut digits = pieces[i].text.get(para).bytes().all(|b| b.is_ascii_digit());
+            let mut count = 1usize;
+            let mut last_candidate = i;
+            let mut j = i + 1;
+            while j < pieces.len() {
+                let p = &pieces[j];
+                if p.edge != Edge::None {
+                    if p.width == 0.0 && !p.keep {
+                        j += 1;
+                        continue;
+                    }
+                    break;
+                }
+                match self.piece_combined_id(p) {
+                    Some(other) if other == id => {
+                        if p.level != level || self.piece_effective_size(p) != size {
+                            break;
+                        }
+                        let text = p.text.get(para);
+                        total += p.width;
+                        bytes += text.len();
+                        digits &= text.bytes().all(|b| b.is_ascii_digit());
+                        count += 1;
+                        last_candidate = j;
+                        j += 1;
+                    }
+                    _ => break,
+                }
+            }
+            let valid = bytes > 0
+                && bytes <= MAX_COMBINED_UPRIGHT_BYTES
+                && match mode {
+                    TextCombineUpright::All => true,
+                    TextCombineUpright::None => false,
+                    TextCombineUpright::Digits => digits && bytes == 2,
+                    TextCombineUpright::Digits3 => digits && (2..=3).contains(&bytes),
+                    TextCombineUpright::Digits4 => digits && (2..=4).contains(&bytes),
+                };
+            if valid {
+                // Tate-chu-yoko: one em along the vertical line; the run is compressed (scaled
+                // at paint time) when wider than one em.
+                let em = non_negative(size);
+                let scale = if total > em && total > 0.0 {
+                    em / total
+                } else {
+                    1.0
+                };
+                let split = count > 1;
+                let mut offset = 0.0f32;
+                for (n, p) in pieces[i..j].iter_mut().enumerate() {
+                    if p.edge != Edge::None {
+                        continue;
+                    }
+                    let raw = p.width;
+                    p.combine = Some(scale);
+                    p.combine_span = split.then_some((offset, total));
+                    p.width = if i + n == last_candidate { em } else { 0.0 };
+                    offset = finite(offset + raw);
+                }
+            }
+            i = j;
+        }
+    }
+
+    /// The byte ranges of the paragraph text combined into one horizontal cell, computed from
+    /// the runs, styles and inline element boundaries once per paragraph. The property only has
+    /// an effect in vertical writing modes; a run longer than [`MAX_COMBINED_UPRIGHT_BYTES`]
+    /// bytes or a `digits` run that does not form a combinable digit sequence stays uncombined.
+    fn compute_combined(&mut self, p: &Paragraph) {
+        self.combined.clear();
+        if self.vertical.is_none() || p.text.is_empty() {
+            return;
+        }
+        // Inline element edges that take space (padding, border, margin) or move the text
+        // apart (`vertical-align`) interrupt a combined run; zero-width edges do not.
+        let mut barriers: Vec<usize> = Vec::new();
+        let mut open: Vec<usize> = Vec::new();
+        for m in &p.marks {
+            let item = if m.open {
+                open.push(m.item);
+                Some(m.item)
+            } else {
+                open.pop()
+            };
+            let spacing = item.is_none_or(|item| {
+                let Some(style) = self.open_style(item) else {
+                    return true;
+                };
+                let (a, b) = edge_widths(style, self.width, false);
+                a != 0.0
+                    || b != 0.0
+                    || style.vertical_align != VerticalAlign::Baseline
+                    || style.unicode_bidi != lode_css::UnicodeBidi::Normal
+            });
+            if spacing {
+                barriers.push(m.offset);
+            }
+        }
+        // Paragraph marks are in non-decreasing offset order.
+        barriers.dedup();
+        let mut group: Option<(usize, usize, TextCombineUpright)> = None;
+        for run in &p.runs {
+            let mode = if run.atomic || run.range.is_empty() {
+                None
+            } else {
+                self.item_style(run.item).and_then(|s| {
+                    let mode = s.text_combine_upright;
+                    (mode != TextCombineUpright::None).then_some(mode)
+                })
+            };
+            let Some(mode) = mode else {
+                if let Some((start, end, m)) = group.take() {
+                    self.commit_combined(p, start, end, m);
+                }
+                continue;
+            };
+            let joins = group.is_some_and(|(_, end, m)| {
+                m == mode && end == run.range.start && barriers.binary_search(&end).is_err()
+            });
+            if joins {
+                if let Some((_, end, _)) = &mut group {
+                    *end = run.range.end;
+                }
+            } else {
+                if let Some((start, end, m)) = group.take() {
+                    self.commit_combined(p, start, end, m);
+                }
+                group = Some((run.range.start, run.range.end, mode));
+            }
+        }
+        if let Some((start, end, mode)) = group {
+            self.commit_combined(p, start, end, mode);
+        }
+    }
+
+    /// Adds the group `start..end` to [`Self::combined`] when its text forms one combined cell.
+    fn commit_combined(
+        &mut self,
+        p: &Paragraph,
+        start: usize,
+        end: usize,
+        mode: TextCombineUpright,
+    ) {
+        if start >= end || end > p.text.len() {
+            return;
+        }
+        let Some(text) = p.text.get(start..end) else {
+            return;
+        };
+        if text.len() <= MAX_COMBINED_UPRIGHT_BYTES && combine_cell(mode, text) {
+            self.combined.push(start..end);
+        }
     }
 
     /// Kerns the text pieces of a segment with the next one in another element, when both have
@@ -2962,6 +3193,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             hung: false,
             level,
             combine: None,
+            combine_span: None,
         }
     }
 
@@ -3779,11 +4011,12 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let mut joined_glyphs = std::mem::take(&mut self.joined_spare);
         let mut i = 0;
         while i < pieces.len() {
-            let (item, small, level, combine) = (
+            let (item, small, level, combine, combine_span) = (
                 pieces[i].item,
                 pieces[i].small,
                 pieces[i].level,
                 pieces[i].combine,
+                pieces[i].combine_span,
             );
             let mut j = i + 1;
             if combine.is_none() {
@@ -3809,6 +4042,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     small,
                     combine,
                     level,
+                    combine_span,
                 ));
                 continue;
             }
@@ -3855,7 +4089,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     RunText::Owned(joined)
                 }
             };
-            runs.push((item, text, glyphs, width, small, None, level));
+            runs.push((item, text, glyphs, width, small, None, level, None));
         }
         self.joined_spare = joined_glyphs;
         pieces.clear();
@@ -3968,7 +4202,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 k.and_then(|k| rel.get(k).copied()).unwrap_or((0.0, 0.0))
             })
             .collect();
-        for (run_index, (item, text, glyphs, width, small, combine, _)) in
+        for (run_index, (item, text, glyphs, width, small, combine, _, combine_span)) in
             runs.drain(..).enumerate()
         {
             let base = align.baseline(align.runs.get(run_index).copied());
@@ -4130,6 +4364,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 },
                 center: 0.0,
                 combined: combine,
+                combined_span: combine_span,
             });
             let (stroke_width, stroke_color) = style.used_text_stroke();
             let mut fragment = TextFragment {
@@ -4487,8 +4722,18 @@ fn inline_outline(s: &ComputedStyle) -> Option<crate::InlineOutline> {
     })
 }
 
-/// A merged run of a line: `(item, text, glyphs, width, small capitals, combine scale, bidi level)`.
-type LineRun = (usize, RunText, PieceGlyphs, f32, bool, Option<f32>, u8);
+/// A merged run of a line: `(item, text, glyphs, width, small capitals, combine scale, bidi
+/// level, combined offset and total)`.
+type LineRun = (
+    usize,
+    RunText,
+    PieceGlyphs,
+    f32,
+    bool,
+    Option<f32>,
+    u8,
+    Option<(f32, f32)>,
+);
 
 /// The text of a [`LineRun`]: that of its only piece, or of several pieces that are not one range
 /// of the paragraph, joined.

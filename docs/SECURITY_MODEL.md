@@ -302,7 +302,9 @@ In place or being built:
     along a grid line (at most two per slot). A table's
     column metrics are measured once (cached by box address), so nested tables cannot make
     intrinsic sizing exponential; each cell is laid out once (cells are stretched to the rows they span and moved
-    afterwards, never laid out again). Table, row group, row and cell elements count
+    afterwards, never laid out again). Empty cell layouts are kept for the rest of the layout pass by
+    cell box address and layout inputs (at most `MAX_CELL_LAYOUTS`, 8192 per pass), so a table
+    laid out again unchanged by nested grids reuses them. Table, row group, row and cell elements count
     towards `MAX_DEPTH` like any element, and anonymous wrappers add no depth. Spacing, widths
     and heights are clamped finite like all layout coordinates.
   - Selectors: 65 536 per stylesheet (extra rules dropped with a diagnostic) and 131 072 in total.
@@ -828,8 +830,13 @@ In place or being built:
   glyph run per fragment, so the work and the display list are bounded by the fragment's glyph
   count and that cap. The mark is shaped once per fragment.
 - `text-combine-upright`: one combined run is at most `MAX_COMBINED_UPRIGHT_BYTES` (256) bytes
-  of text; a longer run is left uncombined, so the scale factor stays finite and non-zero and
-  the painted transform stays bounded. The pass is linear in the run's glyphs. `text-autospace`
+  of text, including a run that spans inline element boundaries; a longer run is left uncombined,
+  so the scale factor stays finite and non-zero and the painted transform stays bounded. The
+  combinable ranges of a paragraph are computed in one pass over its runs, marks (already in
+  offset order) and styles; grouping the shaped pieces of a segment scans its pieces once,
+  looks up each piece's range by binary search and applies a second pass per cell, and
+  painting each cell is linear in its glyphs. Combined cells are atomic for soft line breaking
+  (each of the paragraph's cuts is checked once against the sorted combined ranges). `text-autospace`
   and `text-spacing-trim` make one linear pass over the shaped run's glyphs (bounded by the
   layout text caps and the vertical `MAX_VERTICAL_TEXT` budget of 100 000 bytes); `trim-all`
   trims every fullwidth punctuation glyph, and the other values change at most one advance per

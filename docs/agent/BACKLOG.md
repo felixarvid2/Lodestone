@@ -6480,11 +6480,23 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   and `if()` supports tests. Tests in `lode-css` (`src/attr.rs`, `tests/attr.rs`) and
   `lodestone` (`tests/attr_pixels.rs`); README, roadmap, security model, testing doc and
   `features.toml` updated.
-- [ ] `text-combine-upright: all` across inline element boundaries
+- [x] `text-combine-upright: all` across inline element boundaries
   Combine contiguous combined-upright runs across inline element boundaries and handle the
   horizontal-writing-mode cases CSS Writing Modes 4 specifies, keeping the 256-byte run cap, the
   one-em cell and the existing shaping and line-breaking budgets. Tests in `lode-css`,
   `lode-layout` and `lodestone`; update docs and the feature note.
+  Done: `text-combine-upright` now computes the combinable runs of a paragraph from its runs,
+  styles and inline edges (in vertical writing modes only), refuses to break lines inside a run
+  and folds contiguous pieces across zero-width inline element boundaries (and `digits` runs
+  split across them) into one 1em horizontal cell; the pieces keep their fonts, colours and
+  decorations and paint at their offsets in the shared cell. Box spacing (`padding`, `border`,
+  `margin`), `vertical-align`, bidi boundaries and runs over `MAX_COMBINED_UPRIGHT_BYTES` (256)
+  split or leave the run uncombined; horizontal writing modes and horizontal inline-blocks inside
+  vertical text keep `text-combine-upright` without effect. Tests in
+  `crates/lode-css/tests/text_spacing.rs`, `crates/lode-layout/src/tests/text_spacing.rs` (cross
+  boundary `all` and `digits`, caps, barriers, line breaking, horizontal modes) and
+  `crates/lodestone/tests/vertical_flow.rs` (pixel equivalence); README, roadmap, security model
+  and `features.toml` updated.
 
 ## Gaps measured with web-platform-tests, part 40
 
