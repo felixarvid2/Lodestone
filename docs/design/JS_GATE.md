@@ -1071,8 +1071,18 @@ XHR copy the source view's byte range and leave untyped bytes without an inferre
 The core entry for multipart text and file parts is `lode_js::dom::fetch::encode_form_data`.
 A plain Blob part has the default filename `blob`. A filename argument overrides the name of
 a Blob or File part. The script Fetch host refuses any body over 16 MiB (the limit of a `Blob`, for uploads) before transport.
-The supported methods are GET, HEAD, POST, PUT, PATCH and DELETE. Headers are ASCII and
-the host reserves credential and protocol fields. `Headers` accepts records and pairs,
+Constructing a `Request` is local. For example, a script can parse its own form data
+with `new Request("about:blank", {method:"LADIDA", body:params}).formData()`.
+The local guard accepts HTTP method tokens other than CONNECT, TRACE and TRACK,
+with the additional method restriction for no-cors. It rejects credentials in URLs,
+invalid options, invalid ByteString headers and bodies on GET or HEAD.
+The host filters reserved headers both at construction and on later edits.
+
+Sending still requires GET, HEAD, POST, PUT, PATCH or DELETE and transport-safe
+ASCII headers. Fetch validates before moving or reading a request stream, and the
+host checks the final request before it queues anything. The same applies to a
+cloned request and to headers or options supplied at fetch time.
+`Headers` accepts records and pairs,
 sorts and combines names for iteration, and makes received headers immutable.
 `Request` and `Response` support `clone`, `bodyUsed`, `text`, `json`, `bytes`, `blob`,
 `arrayBuffer` and `formData`. The last reads URL-encoded pairs or a flat CRLF-delimited
