@@ -576,6 +576,7 @@ mod tests {
             imports: true,
             module_bytes: 0,
             guards: fetch::Guards {
+                normalize_local: |_| Ok(()),
                 normalize: |_| Ok(()),
                 safelisted: |_| true,
             },

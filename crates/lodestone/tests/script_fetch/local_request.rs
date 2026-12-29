@@ -1,0 +1,230 @@
+//! A Request can hold local data. Only the transport may decide to send it.
+use super::*;
+
+#[test]
+fn local_body_readers_and_header_edits_do_not_contact_a_server() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        let result = run(
+            &mut v,
+            r#"
+          (async()=>{
+            const r=new Request("about:blank",{method:"LaDiDa",body:"x=one+two&x=%2F",
+              headers:{"Content-Type":"application/x-www-form-urlencoded","Cookie":"no","Sec-Secret":"no"}});
+            const copy=r.clone();
+            copy.headers.set("Host","other.test");
+            copy.headers.set("X-Name","é");
+            copy.headers.append("Origin","https://spoof.test");
+            const form=await copy.formData();
+            const file=await r.blob();
+            console.log(copy.url,copy.method,form.getAll("x").join("|"),file.type,await file.text(),
+              copy.headers.get("x-name"),r.headers.has("x-name"),
+              ["origin","cookie","host","sec-secret"].every(n=>!copy.headers.has(n)));
+          })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(
+            result,
+            [
+                "about:blank LaDiDa one two|/ application/x-www-form-urlencoded x=one+two&x=%2F é false true"
+            ]
+        );
+        assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
+fn local_construction_rejects_bad_tokens_credentials_and_invalid_options() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        let result = run(
+            &mut v,
+            r#"
+          const cases=[
+            ["https://user@a.test/"],["https://:p@a.test/"],["javascript:1"],["http://["],
+            ["about:blank",{method:"trAce"}],["/",{method:"tRack"}],["/",{method:"connect"}],
+            ["/",{method:"bad method"}],["/",{method:""}],["/",{method:"mÉthod"}],
+            ["about:blank",{mode:"navigate"}],["/",{credentials:"no"}],["/",{referrerPolicy:"bad"}],
+            ["/",{method:"get",body:"x"}],["/",{method:"head",body:""}],
+            ["/",{method:"patch",mode:"no-cors"}],["/",{method:"LaDiDa",mode:"no-cors"}],
+            ["/",{headers:{"X-Name":"x\0y"}}],["/",{headers:{"X-Name":"x\ny"}}],
+            ["/",{headers:{"X-Name":"Ā"}}],["/",{headers:{"X-Name":"a".repeat(65536)}}],
+          ];
+          console.log(cases.every(args=>{try {new Request(...args)}catch(e){return e instanceof TypeError}return false}),
+            new Request("about:blank",{method:"options"}).method);
+        "#,
+        );
+        assert_eq!(result, ["true OPTIONS"]);
+        assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
+fn fetch_rechecks_local_clones_edited_headers_and_overrides_before_sending() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        let result = run(
+            &mut v,
+            r#"
+          (async()=>{
+            const cases=[
+              new Request("about:blank"),new Request("data:text/plain,ok"),new Request("file:///no"),
+              new Request("/method",{method:"LaDiDa",body:"x"}),new Request("/method",{method:"OPTIONS"}),
+              new Request("/header"),new Request("/header2",{headers:{X:"\u0001"}}),
+              new Request("/method2"),new Request("blob:https://a.test/missing",{method:"POST"}),
+              new Request("https://b.test/no",{mode:"no-cors",headers:{"X-Test":"private"}})
+            ];
+            cases[5].headers.set("X-Name","é");
+            const errors=[];
+            for(const r of cases){
+              const copy=r.clone();
+              copy.headers.set("X-Other","safe");
+              try{await fetch(copy,r===cases[7]?{method:"OTHER"}:{});errors.push("sent")}
+              catch(e){errors.push(e.name)}
+            }
+            console.log(errors.length,errors.every(x=>x==="TypeError"));
+          })().catch(e=>console.log("unexpected",e.name,e.message));
+        "#,
+        );
+        assert_eq!(result, ["10 true"]);
+        assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
+fn local_stream_on_a_denied_url_stays_available_to_its_owner() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        let result = run(
+            &mut v,
+            r#"
+          (async()=>{
+            const stream=new ReadableStream({start(c){c.enqueue(new Uint8Array([79,75]));c.close()}});
+            const r=new Request("about:blank",{method:"POST",body:stream,duplex:"half"});
+            let error;
+            try{await fetch(r)}catch(e){error=e.name}
+            console.log(error,r.bodyUsed,r.body.locked,await r.text());
+          })().catch(e=>console.log("unexpected",e.name,e.message));
+        "#,
+        );
+        assert_eq!(result, ["TypeError false false OK"]);
+        assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
+fn permitted_override_uses_the_final_method_without_forbidden_headers() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond("https://a.test/send", 200, &[], b"ok");
+        let result = run(
+            &mut v,
+            r#"
+          (async()=>{
+            const r=new Request("/send",{method:"custom",body:"local",credentials:"omit"});
+            const copy=r.clone();
+            copy.headers.set("Proxy-Authorization","no");
+            copy.headers.set("Cookie","no");
+            copy.headers.set("Content-Length","1");
+            copy.headers.set("Host","other.test");
+            copy.headers.set("X-Good","yes");
+            const response=await fetch(copy,{method:"POST"});
+            console.log(await response.text(),await r.text());
+          })().catch(e=>console.log(e.name,e.message));
+        "#,
+        );
+        assert_eq!(result, ["ok local"]);
+        let calls = mock.calls();
+        assert_eq!(calls.len(), 2);
+        let sent = &calls[1];
+        assert_eq!(sent.method, Method::Post);
+        assert_eq!(sent.body.as_deref(), Some(&b"local"[..]));
+        assert_eq!(sent.credentials, CredentialsMode::Omit);
+        assert_eq!(sent.headers, [("x-good".to_owned(), "yes".to_owned())]);
+    });
+}
+
+#[test]
+fn valid_local_data_and_clones_cannot_bypass_connect_src() {
+    big_stack(|| {
+        let (mut v, mock) =
+            setup("<meta http-equiv=Content-Security-Policy content=\"connect-src 'none'\">");
+        let result = run(
+            &mut v,
+            r#"
+          (async()=>{
+            const r=new Request("/x",{method:"custom",body:"local"});
+            const copy=r.clone();
+            copy.headers.set("X-Good","value");
+            let error;
+            try{await fetch(copy,{method:"POST"})}catch(e){error=e.name}
+            console.log(error,await r.text());
+          })().catch(e=>console.log("unexpected",e.name,e.message));
+        "#,
+        );
+        assert_eq!(result, ["TypeError local"]);
+        assert_eq!(mock.calls().len(), 1);
+    });
+}
+
+#[test]
+fn cors_checks_final_headers_before_sending_a_clones_body() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        mock.respond(
+            API,
+            200,
+            &[ORIGIN, ("Access-Control-Allow-Methods", "PUT")],
+            b"",
+        );
+        let result = run(
+            &mut v,
+            r#"
+          const local=new Request("https://b.test/api",{method:"custom",body:"private"});
+          const copy=local.clone();
+          copy.headers.set("X-Private","yes");
+          fetch(copy,{method:"PUT"}).then(()=>console.log("unexpected"),e=>console.log(e.name));
+        "#,
+        );
+        assert_eq!(result, ["TypeError"]);
+        let calls = mock.calls();
+        assert_eq!(calls.len(), 2);
+        let pre = &calls[1];
+        assert_eq!(pre.method, Method::Options);
+        assert_eq!(pre.credentials, CredentialsMode::Omit);
+        assert_eq!(
+            header(pre, "access-control-request-headers"),
+            Some("x-private")
+        );
+        assert_eq!(header(pre, "x-private"), None);
+        assert!(pre.body.is_none());
+    });
+}
+
+#[test]
+fn an_edited_clone_cannot_redirect_past_its_documents_policy() {
+    big_stack(|| {
+        let (mut v, mock) =
+            setup("<meta http-equiv=content-security-policy content=\"connect-src 'self'\">");
+        mock.respond("https://a.test/redirect", 303, &[("Location", API)], b"");
+        mock.respond(API, 200, &[ORIGIN], b"blocked");
+        let result = run(
+            &mut v,
+            r#"
+          const local=new Request("/redirect",{method:"custom",credentials:"omit",body:"x"});
+          const copy=local.clone();
+          copy.headers.set("Cookie","private");
+          copy.headers.set("X-Name","value");
+          fetch(copy,{method:"POST"}).then(()=>console.log("unexpected"),e=>console.log(e.name));
+        "#,
+        );
+        assert_eq!(result, ["TypeError"]);
+        let calls = mock.calls();
+        assert_eq!(calls.len(), 2);
+        let sent = &calls[1];
+        assert_eq!(sent.method, Method::Post);
+        assert_eq!(sent.credentials, CredentialsMode::Omit);
+        assert_eq!(header(sent, "cookie"), None);
+        assert_eq!(header(sent, "x-name"), Some("value"));
+    });
+}
