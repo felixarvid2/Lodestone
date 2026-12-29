@@ -54,8 +54,9 @@
 //! an element gets the current value. An animation in its delay wants no frame before its start.
 //! In frame documents every animation out of its delay wants every frame.
 //!
-//! `getComputedStyle` reads the styles of the last rendering update, so it returns the animated
-//! value.
+//! `getComputedStyle`, geometry and `getAnimations()` sample the running animations and
+//! transitions at the document timeline's current time (the frame's time within a task, see
+//! [`sample_at`]), so a script reads the animated value at its own frame.
 //!
 //! # Scroll-driven animations
 //!
@@ -236,6 +237,20 @@ pub(crate) fn settle(
     ) {
         Some(o) => Settled::Restyled(o),
         None => Settled::RestyleAll,
+    }
+}
+
+/// Samples the page's animations and transitions at the document timeline's current time when a
+/// script read causes a style flush (Web Animations 1 §5.4, CSSOM View). Only elements with
+/// animations are sampled: a page with none does constant work, nothing is painted, and the
+/// changed elements are restyled through the ordinary dirty set. The timeline time is the
+/// frame's time, so repeated reads in one task see the same values.
+pub(crate) fn sample_at(page: &mut Page, now: Option<Instant>) {
+    let Some(now) = now else {
+        return;
+    };
+    for n in page.transitions.tick(now) {
+        page.dirty.animate_element(&page.document, n);
     }
 }
 

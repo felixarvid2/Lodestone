@@ -298,9 +298,18 @@ impl Playing {
             phase == Phase::Before
         };
         let progress = if e.script() {
-            e.timing.apply(progress).clamp(0., 1.)
+            let eased = e.timing.apply(progress);
+            if eased.is_finite() { eased } else { 0. }
         } else {
             progress
+        };
+        // A script animation's effect timing is applied above to the iteration progress, so
+        // keyframe segments without an easing of their own interpolate linearly (the effect's
+        // timing must not apply a second time). See Web Animations 1 §4.5.
+        let fallback = if e.script() {
+            &TimingFunction::Linear
+        } else {
+            &e.timing
         };
         for track in e.variables.iter() {
             let old = vars.iter_mut().find(|(k, _)| *k == track.prop.0);
@@ -309,7 +318,7 @@ impl Playing {
                 old.as_ref().map(|(_, v)| v),
                 progress,
                 before,
-                &e.timing,
+                fallback,
             );
             let v = variables::sample(track.prop.1, a, b, p);
             if let Some((_, value)) = old {
@@ -323,7 +332,7 @@ impl Playing {
                 .iter()
                 .find(|(p, _)| *p == track.prop)
                 .map(|(_, v)| v);
-            let (a, b, p, i) = segment(track, underlying, progress, before, &e.timing);
+            let (a, b, p, i) = segment(track, underlying, progress, before, fallback);
             let start = composition::endpoint(e, track, i - 1, underlying, a);
             let end = composition::endpoint(e, track, i, underlying, b);
             let (a, b) = (start.as_ref().unwrap_or(a), end.as_ref().unwrap_or(b));

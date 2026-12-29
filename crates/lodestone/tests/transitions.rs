@@ -242,9 +242,8 @@ fn events_fire_in_order_with_their_details() {
             [
                 "transitionrun opacity 0 []",
                 "transitionstart opacity 0 []",
-                // Started at 100 ms with a 200 ms delay: 0.4 at 700 ms, read at 800 ms before
-                // that frame's update.
-                "mid 0.4",
+                // Started at 100 ms with a 200 ms delay: 0.5 at 800 ms, the frame's time.
+                "mid 0.5",
                 "transitionend opacity 1 []",
             ]
         );
@@ -1021,7 +1020,7 @@ fn an_after_box_and_a_marker_transition_with_their_events() {
                 "transitionrun opacity 0 [::after]",
                 "transitionstart opacity 0 [::after]",
                 // Started at 100 ms: 0.4 at 500 ms, read at 600 ms before that frame's update.
-                "mid 0.4 rgb(153, 0, 102)",
+                "mid 0.5 rgb(128, 0, 128)",
                 "transitionend opacity 1 []",
                 "transitionend opacity 1 [::after]",
                 "li transitionend color [::marker]",
@@ -2327,5 +2326,137 @@ fn an_animated_gap_and_font_size_move_the_layout() {
         v.pump(t);
         v.pump(t + ms(20));
         assert_eq!(console(&v.drain_events()), ["60 20px"]);
+    });
+}
+
+#[test]
+fn script_animation_reads_sample_at_the_frame_time() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>body{margin:0}</style>
+ <div id=a style="position:relative;width:10px;height:10px"></div><script>
+ const el=document.getElementById("a");
+ const a=el.animate([{left:"0px"},{left:"100px"}],{duration:1000});
+ window.read=()=>{
+   const r=el.getBoundingClientRect().left, rr=Math.round(r*100)/100;
+   console.log([a.currentTime,getComputedStyle(el).left,rr,el.offsetLeft].join("/"));
+ };
+ setTimeout(read,0);
+ setTimeout(read,250);
+ setTimeout(read,500);
+ </script>"#,
+            true,
+        );
+        let t = Instant::now();
+        for time in [0, 20, 270, 520] {
+            v.pump(t + ms(time));
+            let log = console(&v.drain_events());
+            if !log.is_empty() {
+                let expected = time as f64;
+                assert_eq!(
+                    log[0],
+                    format!(
+                        "{expected}/{}px/{}/{}",
+                        expected / 10.0,
+                        expected / 10.0,
+                        expected / 10.0
+                    ),
+                    "t{time}"
+                );
+            }
+        }
+        // A read outside a pump sees the last frame's time too.
+        assert!(v.evaluate_script("read()"));
+        assert_eq!(console(&v.drain_events()), ["520/52px/52/52"]);
+    });
+}
+
+#[test]
+fn script_animation_changes_apply_in_the_same_task() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>body{margin:0}</style>
+ <div id=a style="width:10px;height:10px"></div><script>
+ setTimeout(()=>{
+  const el=document.getElementById("a");
+  const a=el.animate([{width:"0px"},{width:"100px"}],{duration:1000,fill:"both"});
+  a.pause();a.currentTime=250;
+  console.log([getComputedStyle(el).width,el.getBoundingClientRect().width].join("/"));
+  a.play();
+  console.log(a.playState+"/"+getComputedStyle(el).width);
+  a.pause();a.currentTime=500;
+  console.log(getComputedStyle(el).width);
+  a.effect.setKeyframes([{width:"10px"},{width:"30px"}]);
+  console.log(getComputedStyle(el).width);
+  a.effect=new KeyframeEffect(el,[{width:"0px"},{width:"80px"}],{duration:1000,fill:"both"});
+  a.pause();a.currentTime=500;
+  console.log(getComputedStyle(el).width);
+ },0);
+ </script>"#,
+            true,
+        );
+        let t = Instant::now();
+        v.pump(t);
+        v.pump(t + ms(20));
+        let log = console(&v.drain_events());
+        assert_eq!(log, ["25px/25", "running/25px", "50px", "20px", "40px"]);
+    });
+}
+
+#[test]
+fn parse_time_script_reads_see_web_animations() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>body{margin:0}</style>
+ <div id=a style="position:relative;width:10px;height:10px"></div><script>
+ const el=document.getElementById("a");
+ const a=el.animate([{width:"10px"},{width:"110px"}],{duration:100000});
+ a.pause();a.currentTime=50000;
+ window.r=[getComputedStyle(el).width,el.getBoundingClientRect().width].join("/");
+ </script>"#,
+            true,
+        );
+        assert!(v.evaluate_script("console.log(window.r)"));
+        assert_eq!(console(&v.drain_events()), ["60px/60"]);
+    });
+}
+
+#[test]
+fn script_animation_easing_applies_once_and_extrapolates() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>.target{outline:4px solid orange;outline-offset:10px}</style>
+ <div id=a class=target></div><script>
+ setTimeout(()=>{
+  const el=document.getElementById("a");
+  function easing(y){
+    if(y==0)return "steps(1, end)";
+    if(y==1)return "steps(1, start)";
+    if(y==0.5)return "linear";
+    const b=(8*y-1)/6;
+    return "cubic-bezier(0, "+b+", 1, "+b+")";
+  }
+  function run(kfs,at){
+    const a=el.animate(kfs,{fill:"forwards",duration:100000,easing:easing(at)});
+    a.pause();a.currentTime=50000;
+    const v=getComputedStyle(el).outlineOffset;
+    a.cancel();
+    return v;
+  }
+  console.log([
+    run([{offset:1,outlineOffset:"20px"}],-0.3),
+    run([{offset:1,outlineOffset:"20px"}],0.3),
+    run([{offset:1,outlineOffset:"20px"}],1.5),
+    run([{offset:0,outlineOffset:"-5px"},{offset:1,outlineOffset:"5px"}],-0.3),
+    run([{offset:0,outlineOffset:"-5px"},{offset:1,outlineOffset:"5px"}],1.5),
+  ].join(","));
+ },0);
+ </script>"#,
+            true,
+        );
+        let t = Instant::now();
+        v.pump(t);
+        v.pump(t + ms(20));
+        assert_eq!(console(&v.drain_events()), ["7px,13px,25px,-8px,10px"]);
     });
 }

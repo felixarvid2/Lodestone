@@ -6515,7 +6515,7 @@ counts other failing pages that match the same area, not all of which need have 
 - Do not change networking, resource loading, origin, CSP, CORS, SRI, sandbox or navigation checks,
   or the JavaScript engine. If a page needs that, leave it out and note it.
 
-- [ ] Scripts read animated values: sample Web Animations at every style flush (tag: anim-sync)
+- [x] Scripts read animated values: sample Web Animations at every style flush (tag: anim-sync)
   `getComputedStyle()` returns the value without the animation until the next frame. Measured
   against Chromium: `a = el.animate([{left:'0px'},{left:'100px'}], {duration:100000}); a.pause();
   a.currentTime = 50000; getComputedStyle(el).left` gives `50px` there and the base value here; one
@@ -6528,6 +6528,11 @@ counts other failing pages that match the same area, not all of which need have 
   `css/css-ui/animation/outline-offset-interpolation.html` (14 of 120 cases pass),
   `css/css-ui/animation/outline-offset-composition.html` (0 of 40 cases pass),
   `css/css-animations/animate-with-color-mix.html` (0 of 6 cases pass) and 2 more in the sample.
+  Done: style flushes caused by script reads (computed style, geometry, `getAnimations()`) sample
+  Web Animations and CSS animations at the frame's time before restyling, on the page and while
+  parsing; a page without animations does constant work and nothing is painted. Script effect
+  easing is applied once and extrapolates outside 0..1. Tests in `transitions.rs` cover running
+  reads, same-task changes, parse-time reads and easing/extrapolation.
 - [ ] `getAnimations()` and computed style see a CSS animation in the script that starts it (after: anim-sync) (tag: anim-sync-css)
   Setting `animation-name` (or inserting an element or a `@keyframes` rule) starts the animation
   only at the next frame today: `el.getAnimations()` is empty and `getComputedStyle()` has no

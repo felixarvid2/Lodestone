@@ -210,7 +210,8 @@ rendering update sees it. `crates/lodestone/tests/transitions.rs` renders frames
 times and checks pixels (the colour half way through a 1 s transition, a reversed transition,
 delays and `steps()`, opacity and width), the wakeup of one frame, and with scripting the order
 and details of `transitionrun` / `transitionstart` / `transitionend` / `transitioncancel` and
-the animated value `getComputedStyle` returns, transitions inside `<iframe>` documents (their
+the animated value `getComputedStyle` returns (sampled at the frame's time for a script read, also
+during parsing), transitions inside `<iframe>` documents (their
 pixels, their events, and no wakeup once the frame navigates or is removed), a container
 query that flips while its container's width transitions, and `display: none` with a
 `display` transition (`allow-discrete`) that keeps the element and its children rendered until
