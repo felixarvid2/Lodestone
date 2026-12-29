@@ -6219,6 +6219,11 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     {
         page.paint_stale |= script.write_frames(window.id(), tree);
     }
+    // A script read sees the animations' effect values at the document timeline's current time
+    // (the frame's time within a task), before any styles are computed from them.
+    if env.for_script {
+        transitions::sample_at(page, env.anim_now);
+    }
     // Scroll-driven animations can change the styles, which can change layout and with it the
     // scroll ranges: run a few style/layout passes until the animated values settle.
     for _ in 0..4 {

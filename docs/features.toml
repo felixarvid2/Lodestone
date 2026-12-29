@@ -242,7 +242,7 @@ note = "CSS Animations Level 1 for the transition property set. @keyframes, eigh
 [[category.feature]]
 name = "Web Animations API"
 status = "supported"
-note = "Element.animate, Element and Document getAnimations, DocumentTimeline, Animation, KeyframeEffect, CSSAnimation, CSSTransition, AnimationPlaybackEvent, playback control, timing, ready and finished promises, commitStyles. Replacement and additive effects on elements. Numeric, linear length, color and 2D transform composition. KeyframeEffect.iterationComposite supports replace and accumulate. Seeking accumulates the explicit final value with at most 32 doubling steps (iteration index saturates at 2^32−1). Implicit ends, custom properties and non-additive types keep the single-iteration result. No script pseudo-element targets or script-created scroll timelines."
+note = "Element.animate, Element and Document getAnimations, DocumentTimeline, Animation, KeyframeEffect, CSSAnimation, CSSTransition, AnimationPlaybackEvent, playback control, timing, ready and finished promises, commitStyles. Replacement and additive effects on elements. Numeric, linear length, color and 2D transform composition. KeyframeEffect.iterationComposite supports replace and accumulate. Seeking accumulates the explicit final value with at most 32 doubling steps (iteration index saturates at 2^32−1). Implicit ends, custom properties and non-additive types keep the single-iteration result. Script reads (computed style, geometry, getAnimations) sample animations at the document timeline's current time. Script effect easing applies once and extrapolates outside 0..1. No script pseudo-element targets or script-created scroll timelines."
 
 [[category.feature]]
 name = "Compositor animations"

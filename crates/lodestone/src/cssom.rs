@@ -2095,6 +2095,10 @@ pub(crate) struct ParseHost {
     unclamped: bool,
     /// Where the styles go in the end, for the page that is built then.
     left: Rc<RefCell<Option<ParseStyles>>>,
+    /// The animations and transitions of the partial document, sampled for script reads while
+    /// the page parses. A page gets its own when it is built; this one is only for the queries
+    /// the parser's scripts make.
+    transitions: lode_css::Transitions,
 }
 
 /// The styles that the last question of a script during the parse needed.
@@ -2125,7 +2129,14 @@ impl ParseStyles {
             return None;
         }
         let using = (fonts, viewport, environment);
-        restyle(doc, sheets, using, &mut self.dirty, &mut self.styles)?;
+        restyle(
+            doc,
+            sheets,
+            using,
+            &mut self.dirty,
+            &mut self.styles,
+            &lode_css::Overrides::default(),
+        )?;
         Some(self.styles)
     }
 }
@@ -2167,6 +2178,7 @@ impl ParseHost {
             sheets: Vec::new(),
             property_names: Vec::new(),
             dirty: crate::dirty::DirtySet::default(),
+            transitions: lode_css::Transitions::new(),
             inline_styles: true,
             cache: None,
             layout_waits: false,
@@ -2252,17 +2264,19 @@ impl ParseHost {
         self.blocks.forget_nodes(&self.dirty.take_text());
         // What the scripts of a page change between two questions is little next to the page.
         let before = (self.cache.take()).filter(|_| inline_styles == self.inline_styles);
+        let mut transitions = std::mem::take(&mut self.transitions);
         let updated = before.and_then(|(styles, layout, _)| {
             update(
                 doc,
                 &sheets,
                 (&self.fonts, self.viewport, &self.environment, &self.blocks),
                 &mut self.dirty,
+                transitions.overrides(),
                 (styles, layout, self.layout_waits),
                 with_layout,
             )
         });
-        let (styles, layout, waits) = updated.unwrap_or_else(|| {
+        let (mut styles, layout, mut waits) = updated.unwrap_or_else(|| {
             if !with_layout && !lode_css::needs_container_pass(doc, &sheets) {
                 let styles = lode_css::compute_styles_again(
                     doc,
@@ -2270,7 +2284,7 @@ impl ParseHost {
                     self.viewport.style_viewport(),
                     &lode_css::ContainerSizes::new(),
                     &crate::fonts::FontUnits::new(&self.fonts),
-                    &lode_css::Overrides::default(),
+                    transitions.overrides(),
                     &self.environment,
                     &StyledDocument::new(0),
                 );
@@ -2289,6 +2303,39 @@ impl ParseHost {
             );
             (styles, layout, false)
         });
+        // Web Animations and CSS animations are sampled at the document's current time (none
+        // yet while the page parses: script animations are at the time the script gave them),
+        // and the elements whose values changed are restyled before any read sees them.
+        if transitions.needs_scan(&styles) {
+            let inputs = crate::transitions::RestyleInputs {
+                doc,
+                sheets: &sheets,
+                viewport: self.viewport.style_viewport(),
+                fonts: &crate::fonts::FontUnits::new(&self.fonts),
+                environment: self.environment,
+            };
+            match crate::transitions::settle(&inputs, &mut styles, &mut transitions, None) {
+                crate::transitions::Settled::Unchanged => {}
+                crate::transitions::Settled::Restyled(o) => {
+                    waits |= o.kind >= lode_css::ChangeKind::Layout;
+                }
+                crate::transitions::Settled::RestyleAll => {
+                    let sizes = styles.container_sizes().cloned().unwrap_or_default();
+                    styles = lode_css::compute_styles_again(
+                        doc,
+                        &sheets,
+                        self.viewport.style_viewport(),
+                        &sizes,
+                        &crate::fonts::FontUnits::new(&self.fonts),
+                        transitions.overrides(),
+                        &self.environment,
+                        &styles,
+                    );
+                    waits = true;
+                }
+            }
+        }
+        self.transitions = transitions;
         self.layout_waits = waits;
         self.unclamped = true;
         self.dirty.clear();
@@ -2346,6 +2393,7 @@ fn restyle(
     (fonts, viewport, environment): (&FontContext, ViewConfig, &lode_css::Environment),
     dirty: &mut crate::dirty::DirtySet,
     styles: &mut StyledDocument,
+    anim: &lode_css::Overrides,
 ) -> Option<lode_css::RestyleOutcome> {
     // The restyle finds out for itself which sheets are new.
     dirty.sheets_collected();
@@ -2359,7 +2407,7 @@ fn restyle(
         styles,
         &dirty.take_roots(),
         &crate::fonts::FontUnits::new(fonts),
-        &lode_css::Overrides::default(),
+        anim,
         environment,
     )?;
     // No transition starts before the page is there.
@@ -2381,6 +2429,7 @@ fn update(
         &lode_layout::LayoutCache,
     ),
     dirty: &mut crate::dirty::DirtySet,
+    anim: &lode_css::Overrides,
     (mut styles, mut layout, waits): (StyledDocument, LayoutTree, bool),
     with_layout: bool,
 ) -> Option<(StyledDocument, LayoutTree, bool)> {
@@ -2390,6 +2439,7 @@ fn update(
         (fonts, viewport, environment),
         dirty,
         &mut styles,
+        anim,
     )?;
     let kept = !waits
         && !dirty.needs_layout()
