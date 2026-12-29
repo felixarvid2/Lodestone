@@ -6,7 +6,7 @@ use crate::dom::{
 use boa_engine::{Context, JsResult, JsString, JsValue};
 use lode_dom::{Attribute, Document, ElementData, Namespace, NodeData, NodeId};
 
-const XHTML: &str = "http://www.w3.org/1999/xhtml";
+pub(in crate::dom) const XHTML: &str = "http://www.w3.org/1999/xhtml";
 const SVG: &str = "http://www.w3.org/2000/svg";
 const MATHML: &str = "http://www.w3.org/1998/Math/MathML";
 
@@ -374,12 +374,11 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         let name = text(2);
         let public = text(3);
         let system = text(4);
-        if name.is_empty()
-            || name.len() > MAX_ATTR_NAME_BYTES
-            || name.starts_with(|c: char| c.is_ascii_digit() || c == '.' || c == '-')
-            || !name
-                .chars()
-                .all(|c| c.is_alphanumeric() || ":_.-".contains(c))
+        // A DOM doctype name may be empty and need not be an XML QName.
+        if name.len() > MAX_ATTR_NAME_BYTES
+            || name
+                .bytes()
+                .any(|b| b.is_ascii_whitespace() || matches!(b, 0 | b'>'))
         {
             return Err(s.exc("InvalidCharacterError", "Invalid doctype name"));
         }

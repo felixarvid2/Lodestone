@@ -2,6 +2,7 @@
 //! no script hook, and validate the entire replacement before mutating the
 //! page. Imported nodes use the normal DOM operations and mutation log.
 
+pub(super) mod address;
 mod parser;
 pub(super) mod sanitize;
 mod serialize;

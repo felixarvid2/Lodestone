@@ -178,8 +178,8 @@
         required(arguments.length,2);
         return byNS(s,ns,local);
     }
-    function makeDetached(doc,source){
-        const attr=detached(doc,source,Attr.prototype);
+    function makeDetached(doc,source,ns){
+        const attr=detached(doc,source,Attr.prototype,ns);
         set(attrs,attr,{__proto__:null,el:null,name:status(attr,5),prefix:status(attr,4)});
         return attr;
     }
@@ -190,9 +190,7 @@
     function createAttributeNS(ns,name){
         required(arguments.length,2);
         const uri=ns===null||ns===undefined?"":string(ns);
-        const attr=detached(this,string(name),Attr.prototype,uri),full=status(attr,5);
-        set(attrs,attr,{__proto__:null,el:null,name:full,prefix:indexOf(full,":")<0?null:status(attr,4)});
-        return attr;
+        return makeDetached(this,string(name),uri);
     }
     function setAttributeNode(attr){
         required(arguments.length,1);
