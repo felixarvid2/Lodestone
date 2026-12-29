@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 
 mod cssom;
 mod shorthand;
-mod specified;
+pub(crate) mod specified;
 pub use cssom::{CssomBlock, cssom_prelude};
 pub(crate) use cssom::{nested_selector_text, selector_text};
 
@@ -696,7 +696,7 @@ mod tests {
         assert!(s.set("--x", "a\\", "") && s.value("--x") == "a\\\u{FFFD}");
         assert!(s.remove("--x").is_some());
         assert!(s.set("width", "calc(100% - (4px", ""));
-        assert_eq!(s.value("width"), "calc(100% - (4px))");
+        assert_eq!(s.value("width"), "calc(100% - 4px)");
         assert!(s.remove("width").is_some());
         assert!(s.set("color", "blue", ""));
         assert_eq!(

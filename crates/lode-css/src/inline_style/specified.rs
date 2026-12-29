@@ -34,7 +34,7 @@ fn push_ident(out: &mut String, v: &str) {
     }
 }
 
-fn push_number(out: &mut String, v: f64) {
+pub(crate) fn push_number(out: &mut String, v: f64) {
     use std::fmt::Write;
     // Most are whole, and those are shorter to write as such. The rest is as `numeric` has it.
     let whole = v as i32;
@@ -347,6 +347,21 @@ pub(super) fn value(
                 out.push_str(unit);
             }
             Function(f) => {
+                if crate::fold::is_math(f) {
+                    let start = i - 1;
+                    if let Some((text, used)) = crate::fold::serialize_math(
+                        &tokens[start..],
+                        limit.saturating_sub(out.len()),
+                    ) {
+                        out.push_str(&text);
+                        i = start + used;
+                        prev = &tokens[i - 1];
+                        if out.len() > limit {
+                            return None;
+                        }
+                        continue;
+                    }
+                }
                 let f = function(f);
                 let math = math || is_math(&f);
                 let names = own_names
