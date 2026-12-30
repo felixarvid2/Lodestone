@@ -473,6 +473,38 @@ pub(super) fn iframe_members(b: &mut Builder<'_>) {
         let (id, s) = super::this_element(this)?;
         content_window(&s, id, ctx)
     });
+    super::method(b, "getSVGDocument", 0, get_svg_document);
+}
+
+/// `HTMLIFrameElement.getSVGDocument()` (HTML, the frame element): the same-origin content
+/// document when its root element is an `svg` in the SVG namespace, otherwise `null`.
+fn get_svg_document(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (id, s) = super::this_element(this)?;
+    if !super::read(&s, id, |d| {
+        d.is_html_element(id) && d.is_element(id, "iframe")
+    })? {
+        return Err(super::illegal());
+    }
+    let window = window_of(&s, id)?;
+    if window.is_some() {
+        names::fill(&s, id, ctx)?;
+    }
+    let Some(shared) = names::content_shared(&s, window, ctx) else {
+        return Ok(JsValue::null());
+    };
+    let svg = {
+        let doc = shared.doc()?;
+        doc.children(doc.root()).find_map(|child| {
+            let element = doc.element(child)?;
+            (element.namespace == lode_dom::Namespace::Svg && element.name == "svg")
+                .then_some(child)
+        })
+    };
+    if svg.is_none() {
+        return Ok(JsValue::null());
+    }
+    let root = shared.doc()?.root();
+    crate::dom::wrap(&shared, root)
 }
 
 /// Whether `node` is in the document, in a shadow tree of it too.
