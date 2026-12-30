@@ -35,6 +35,10 @@ Last updated: 2026-12-28
   viewport and environment is reported through `ViewEvent::ThemeColorChanged` (also on
   mutations and media changes) and read with `View::theme_color()`; frame documents are not
   read and nothing is fetched.
+- Math functions serialize `NaN` and infinities canonically (CSS Values 4 §10.13):
+  `calc(1px * NaN)` is `calc(NaN * 1px)`, `calc(1px * infinity)` is `calc(infinity * 1px)`,
+  constants folded by `pow()`, `hypot()` and `sqrt()` are `calc(1)`, and computed values turn NaN
+  into 0 and clamp infinities to the property's range.
 - CSS Namespaces 3 `@namespace` resolves namespace prefixes and the default namespace in
   type and universal selectors (`ns|E`, `*|E`, `|E`, `ns|*`, `*|*`, `|*`) and attribute
   selectors (`ns|a`, `*|a`, `|a`, with the default namespace never applying to attributes)

@@ -6753,7 +6753,7 @@ counts other failing pages that match the same area, not all of which need have 
   transitions interpolate through the normalized superellipse parameter. Painting the shaped
   corners is the separate `Paint corner-shape borders, clips and shadows` task. Tests:
   `crates/lode-css/tests/corner_shape.rs`.
-- [ ] Serialize `NaN`, `infinity` and constants folded by math functions
+- [x] Serialize `NaN`, `infinity` and constants folded by math functions
   CSS Values 4 §10.13: `calc(1px * NaN)` serializes as `calc(NaN * 1px)`, infinities as
   `calc(infinity * 1px)`, and `pow(1,1)`, `hypot()`, `sqrt()` with constant arguments as `calc(1)`.
   At computed-value time NaN becomes 0 and infinities clamp to the property's range (`width: calc(…
@@ -6762,6 +6762,13 @@ counts other failing pages that match the same area, not all of which need have 
   `css/css-values/calc-infinity-nan-serialize-angle.html` (0 of 30 cases pass),
   `css/css-values/calc-infinity-nan-serialize-number.html` (2 of 31 cases pass) and 2 more in the
   sample.
+  Done: canonical specified serialization handles NaN, infinity and -infinity in numbers, percentages,
+  dimensions, sums, products, min()/max()/clamp() and scalar math functions (dppx resolutions and
+  time math included), keeps `1 *` before NaN-containing products as the spec requires, folds
+  pow()/hypot()/sqrt() constants, and serializes non-finite dimensions as `NaN * 1px`; computed
+  value propagation keeps NaN infectious (becoming 0 at the end) and clamps infinities to the
+  property's range; time/resolution math accepts non-finite results. Tests in
+  `crates/lode-css/tests/specified_values.rs`, `crates/lode-css/tests/calc.rs` and `crates/lode-css/src/fold.rs`.
 - [ ] `::first-letter` with punctuation of every Unicode class
   CSS Pseudo 4 §2.2: the first letter takes along preceding and following characters of the classes
   Ps, Pe, Pi, Pf, Po (and Pd or Zs as defined there), any number of them. 20 sampled pages, one per

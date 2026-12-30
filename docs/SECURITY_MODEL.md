@@ -209,8 +209,8 @@ In place or being built:
     put into it and overlap. Occupancy checks and spanning-item distribution share a work budget of
     4 000 000 steps per container and layout (`MAX_GRID_WORK`); what is left over is ignored
     (overlap checks pass, further spanning items add nothing). Per layout pass, all grids together
-    may create 2 000 000 tracks (`MAX_GRID_TRACK_BUDGET`; afterwards grids have at most 32 tracks
-    per axis, `FALLBACK_TRACKS`) and the re-layouts of stretched items may spend 600 000 units of
+    may create 250 000 tracks (`MAX_GRID_TRACK_BUDGET`; afterwards grids have at most 32 tracks
+    per axis, `FALLBACK_TRACKS`) and the re-layouts of stretched items may spend 300 000 units of
     layout work, a box counting 1 and text 1 per fragment plus 1 per 4 glyphs
     (`MAX_GRID_RELAYOUT_WORK`; afterwards only the item's height is set). Stretched-item
     re-layouts also count against the flex budget (65 536 per pass). Content intrinsic widths are

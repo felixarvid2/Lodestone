@@ -496,7 +496,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   **Implemented**. Caps: nesting 16, 64 operands; division by zero is invalid. Specified values
   serialize math functions canonically (CSS Values 4 §10.13): simplified, nested `calc()`
   flattened, absolute units in px, terms sorted number, percentage and dimensions alphabetically,
-  with `min()`/`max()`/`clamp()` arguments without an inner `calc()`. Not supported:
+  with `min()`/`max()`/`clamp()` arguments without an inner `calc()`. Non-finite results
+  (NaN and infinities) serialize as `calc(NaN * 1px)` / `calc(infinity * 1px)` and constants folded
+  by math functions as `calc(1)`; at computed-value time NaN becomes 0 and infinities clamp to the
+  property's range (including time and resolution math). Not supported:
   calc in some non-length properties.
 - `progress()` (CSS Values 5): **Implemented**. `progress(<value>, <start>, <end>)` in
   `calc()` and the other math contexts returns a number clamped to 0..1; a zero range returns 0

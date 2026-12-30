@@ -196,6 +196,32 @@ fn nested_stretched_grid_items_lay_out_once_per_level() {
 }
 
 #[test]
+fn nested_wide_grids_around_a_wide_table_stay_bounded() {
+    // CI fuzz-smoke pipeline seed 18193: 150 nested grids with huge implicit columns and rows
+    // around a 1100-column table took 3.1 s in a release build. Both the pass's track budget and
+    // the work of stretched-item re-layouts are charged across the nested grids, so the table
+    // is no longer laid out once per ancestor within the budgets.
+    let row = "<td style=\"width:50%;padding:1e9px\">".repeat(1100);
+    let table = format!(
+        "<table style=\"border:5px solid red;padding:1e9px\">\
+         <col style=\"width:1e30%\"><col style=\"width:calc(1px + 5%)\">\
+         <tbody><tr>{row}</tr></tbody></table>"
+    );
+    let style = "display:grid;grid-column:99999999999 / span 99999999;\
+                 grid-row:-99999999999;grid-auto-rows:1e30px";
+    let body = page("", &nest("b", style, 150, &table));
+    let mut v = vec![0u8; 6];
+    v.extend_from_slice(body.as_bytes());
+    let start = Instant::now();
+    fuzz_pipeline(&v);
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < BUDGET,
+        "nested wide grids around a table: took {elapsed:?}"
+    );
+}
+
+#[test]
 fn huge_border_radius() {
     let css = "div{width:50px;height:50px;border:3px solid red;\
                border-radius:1e30px;background:#00f;overflow:hidden}\

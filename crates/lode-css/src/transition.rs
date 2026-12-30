@@ -570,13 +570,18 @@ fn parse_time(c: &[Token]) -> Option<f32> {
 }
 pub(crate) fn parse_seconds(c: &[Token]) -> Option<f64> {
     match c {
-        [Token::Dimension { value, unit, .. }] if value.is_finite() => {
+        [Token::Dimension { value, unit, .. }] => {
             let v = match unit.to_ascii_lowercase().as_str() {
                 "s" => *value,
                 "ms" => *value / 1000.0,
                 _ => return None,
             };
-            Some(v.clamp(-f64::from(MAX_TIME_S), f64::from(MAX_TIME_S)))
+            // Range checking at computed-value time: NaN becomes 0, infinities clamp.
+            Some(if v.is_nan() {
+                0.0
+            } else {
+                v.clamp(-f64::from(MAX_TIME_S), f64::from(MAX_TIME_S))
+            })
         }
         _ => None,
     }

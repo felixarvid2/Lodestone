@@ -738,6 +738,8 @@ pub struct Linear {
 
 impl Linear {
     fn at(&self, base: f32) -> f32 {
+        // NaN and infinities propagate through the rest of the calculation; [`Calc::resolve`]
+        // turns a final NaN into 0 and callers clamp a final infinity to their range.
         if self.percent == 0.0 {
             self.px
         } else if self.px == 0.0 {
@@ -765,14 +767,19 @@ impl Linear {
     }
 }
 
-/// A coefficient as `f32`, finite and within ±[`cascade::MAX_LENGTH`].
+/// A coefficient as `f32`, within ±[`cascade::MAX_LENGTH`]; NaN and infinities are kept.
 fn clamp_f32(v: f64) -> f32 {
-    let m = f64::from(cascade::MAX_LENGTH);
-    if !v.is_finite() {
-        0.0
-    } else {
-        v.clamp(-m, m) as f32
+    if v.is_nan() {
+        return f32::NAN;
     }
+    let m = f64::from(cascade::MAX_LENGTH);
+    if v == f64::INFINITY {
+        return m as f32;
+    }
+    if v == f64::NEG_INFINITY {
+        return -(m as f32);
+    }
+    v.clamp(-m, m) as f32
 }
 
 /// A computed `calc()` that depends on the percentage basis, which is only known at layout
@@ -839,8 +846,8 @@ impl TermOp {
         let mut args = args.into_iter();
         match self {
             TermOp::Sum => args.sum(),
-            TermOp::Min => args.reduce(f64::min).unwrap_or(0.0),
-            TermOp::Max => args.reduce(f64::max).unwrap_or(0.0),
+            TermOp::Min => args.reduce(calc::nan_min).unwrap_or(0.0),
+            TermOp::Max => args.reduce(calc::nan_max).unwrap_or(0.0),
             TermOp::Nl(op) => {
                 let (a, b) = (args.next().unwrap_or(0.0), args.next().unwrap_or(0.0));
                 calc::sane(calc::eval_nl(op, a, b))
@@ -1016,10 +1023,20 @@ impl Calc {
             + self.hypot.as_deref().map_or(0.0, |h| h.at(base))
             + self.term.as_deref().map_or(0.0, |t| t.at(base));
         for h in self.hi.iter().flatten() {
-            v = v.min(h.at(base));
+            let b = h.at(base);
+            v = if v.is_nan() || b.is_nan() {
+                f32::NAN
+            } else {
+                v.min(b)
+            };
         }
         for l in self.lo.iter().flatten() {
-            v = v.max(l.at(base));
+            let b = l.at(base);
+            v = if v.is_nan() || b.is_nan() {
+                f32::NAN
+            } else {
+                v.max(b)
+            };
         }
         if v.is_nan() { 0.0 } else { f64::from(v) }
     }
