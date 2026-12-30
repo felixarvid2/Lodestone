@@ -5,7 +5,13 @@ use crate::dom::{
     traversal::{AttrNode, copy_attribute},
 };
 
-fn allocate(d: &mut Document, data: NodeData, namespace: Option<&str>, cdata: bool) -> NodeId {
+fn allocate(
+    d: &mut Document,
+    data: NodeData,
+    namespace: Option<&str>,
+    cdata: bool,
+    utf16: Option<&[u16]>,
+) -> NodeId {
     match data {
         NodeData::Document => d.root(),
         NodeData::Element(e) => match namespace {
@@ -14,17 +20,27 @@ fn allocate(d: &mut Document, data: NodeData, namespace: Option<&str>, cdata: bo
         },
         NodeData::TemplateContents => d.create_template_contents(),
         NodeData::ShadowRoot(init) => d.create_shadow_root(init),
-        NodeData::Text(t) if cdata => d.create_cdata_section(t),
-        NodeData::Text(t) => d.create_text(t),
-        NodeData::Comment(c) => d.create_comment(c),
+        NodeData::Text(t) if cdata => match utf16 {
+            Some(units) => d.create_cdata_section_utf16(units),
+            None => d.create_cdata_section(t),
+        },
+        NodeData::Text(t) => match utf16 {
+            Some(units) => d.create_text_utf16(units),
+            None => d.create_text(t),
+        },
+        NodeData::Comment(c) => match utf16 {
+            Some(units) => d.create_comment_utf16(units),
+            None => d.create_comment(c),
+        },
         NodeData::Doctype {
             name,
             public_id,
             system_id,
         } => d.create_doctype(&name, &public_id, &system_id),
-        NodeData::ProcessingInstruction { target, data } => {
-            d.create_processing_instruction(target, data)
-        }
+        NodeData::ProcessingInstruction { target, data } => match utf16 {
+            Some(units) => d.create_processing_instruction_utf16(target, units),
+            None => d.create_processing_instruction(target, data),
+        },
     }
 }
 
@@ -43,13 +59,20 @@ pub(super) fn bytes(doc: &Document, n: NodeId) -> usize {
                         })
                         .sum::<usize>()
             }
-            NodeData::Text(s) | NodeData::Comment(s) => s.len(),
+            NodeData::Text(s) | NodeData::Comment(s) => s
+                .len()
+                .max(doc.data_utf16(n).map_or(0, |units| units.len() * 2)),
             NodeData::Doctype {
                 name,
                 public_id,
                 system_id,
             } => name.len() + public_id.len() + system_id.len(),
-            NodeData::ProcessingInstruction { target, data } => target.len() + data.len(),
+            NodeData::ProcessingInstruction { target, data } => {
+                target
+                    .len()
+                    .max(doc.data_utf16(n).map_or(0, |units| units.len() * 2))
+                    + data.len()
+            }
             _ => 0,
         }
 }
@@ -113,11 +136,12 @@ pub(super) fn clone_node(this: &JsValue, args: &[JsValue], ctx: &mut Context) ->
     let mut scripts = shared.scripts.borrow_mut();
     for (n, parent, _) in nodes {
         let data = doc.data(n).clone();
+        let utf16 = doc.data_utf16(n).map(|units| units.to_vec());
         let namespace = doc.xml_namespace(n).map(str::to_owned);
         let cdata = doc.is_cdata_section(n);
         let own = other.is_none();
         let dest = other.as_mut().unwrap_or(&mut doc);
-        let copy = allocate(dest, data, namespace.as_deref(), cdata);
+        let copy = allocate(dest, data, namespace.as_deref(), cdata, utf16.as_deref());
         if own {
             scripts.copied(dest, n, copy);
         }
@@ -174,29 +198,31 @@ pub(super) fn normalize(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsRes
         }
     }
     for run in runs {
-        let mut text = String::new();
+        let mut parts: Vec<u16> = Vec::new();
         let mut first = None;
         for &n in &run {
             if let NodeData::Text(t) = d.data(n)
                 && !t.is_empty()
             {
                 first.get_or_insert(n);
-                text.push_str(t);
+                if let Some(units) = d.data_utf16(n) {
+                    parts.extend_from_slice(units);
+                } else {
+                    parts.extend(t.encode_utf16());
+                }
             }
         }
         let initial = first
-            .and_then(|n| match d.data(n) {
-                NodeData::Text(t) => Some(t.encode_utf16().count()),
-                _ => None,
-            })
+            .and_then(|n| character::data_len(&d, n))
             .unwrap_or_default();
         if let Some(n) = first
-            && let NodeData::Text(old) = d.data(n)
-            && *old != text
+            && let Some(old_units) = character::data_units(&d, n)
+            && old_units != parts
         {
-            let start = old.encode_utf16().count();
-            let added = text.encode_utf16().count() - start;
-            d.set_edited_text(n, text, start, 0, added);
+            let start = old_units.len();
+            let added = parts.len().saturating_sub(start);
+            let text = character::DomText::from_units(parts);
+            character::set_text(&mut d, n, text, start, 0, added);
         }
         let mut at = 0;
         for &n in &run {
@@ -207,8 +233,8 @@ pub(super) fn normalize(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsRes
             }
             if Some(n) == first {
                 at = initial
-            } else if let NodeData::Text(t) = d.data(n) {
-                at += t.encode_utf16().count();
+            } else if let Some(len) = character::data_len(&d, n) {
+                at += len;
             }
         }
         for n in run {
@@ -332,11 +358,13 @@ pub(super) fn transfer(
     };
     let mut ids = Vec::with_capacity(nodes.len());
     for &(n, parent, _) in &nodes {
+        let utf16 = from.data_utf16(n).map(|units| units.to_vec());
         let copy = allocate(
             &mut to,
             from.data(n).clone(),
             from.xml_namespace(n),
             from.is_cdata_section(n),
+            utf16.as_deref(),
         );
         if let Some(p) = parent {
             to.graft(ids[p], copy);

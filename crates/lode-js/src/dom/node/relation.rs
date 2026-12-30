@@ -259,7 +259,27 @@ fn same_data(left: &Document, a: NodeId, right: &Document, b: NodeId) -> bool {
             second.sort_unstable();
             first == second
         }
-        (x, y) => x == y && left.is_cdata_section(a) == right.is_cdata_section(b),
+        (NodeData::Text(_), NodeData::Text(_)) | (NodeData::Comment(_), NodeData::Comment(_)) => {
+            exact_data(left, a) == exact_data(right, b)
+                && left.is_cdata_section(a) == right.is_cdata_section(b)
+        }
+        (
+            NodeData::ProcessingInstruction { target: x, .. },
+            NodeData::ProcessingInstruction { target: y, .. },
+        ) => x == y && exact_data(left, a) == exact_data(right, b),
+        (x, y) => x == y,
+    }
+}
+
+/// The exact UTF-16 units of character data, so two different lone surrogates are not equal.
+fn exact_data(doc: &Document, id: NodeId) -> Option<Vec<u16>> {
+    if let Some(units) = doc.data_utf16(id) {
+        return Some(units.to_vec());
+    }
+    match doc.data(id) {
+        NodeData::Text(s) | NodeData::Comment(s) => Some(s.encode_utf16().collect()),
+        NodeData::ProcessingInstruction { data, .. } => Some(data.encode_utf16().collect()),
+        _ => None,
     }
 }
 

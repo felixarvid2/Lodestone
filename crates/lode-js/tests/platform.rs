@@ -1392,11 +1392,11 @@ fn native_character_data_edits_use_current_text() {
     const span=d.createElement("span");
     span.textContent={toString(){other.adoptNode(span);return "there"}};
     ok(span.textContent==="there" && span.ownerDocument===other,"element after adoption");
-    t.data="\ud800"; ok(t.data==="\ufffd","unpaired unit in UTF-8 storage");
-    ok(d.createComment("\ud800").data==="\ufffd" && d.createTextNode("\udfff").data==="\ufffd","new nodes");
+    t.data="\ud800"; ok(t.data==="\ud800","unpaired surrogate is kept");
+    ok(d.createComment("\ud800").data==="\ud800" && d.createTextNode("\udfff").data==="\udfff","new nodes");
     ok(d.createTextNode(null).data==="null" && d.createComment(undefined).data==="undefined","initial DOMString");
     const half=d.createTextNode("🥭"),second=half.splitText(1);
-    ok(half.data==="\ufffd" && second.data==="\ufffd","split inside pair");
+    ok(half.data==="\ud83e" && second.data==="\udd6d","split inside pair");
     "###,
     );
 }
@@ -3794,6 +3794,123 @@ fn attribute_copies_use_private_state_and_keep_the_plain_name() {
         imported.value="after";
         ok(a.getAttribute("p:key")==="after"&&copy.value==="before","independent");
         throws("TypeError",()=>d.importNode(Object.create(Attr.prototype)));
+    "###,
+    );
+}
+
+#[test]
+fn character_data_split_and_join_surrogate_pairs() {
+    check(
+        r###"
+    function testNode(create, type) {
+      let node = create();
+      ok(node.data === "test", type + " initial");
+      node.data = "🌠 test 🌠 TEST";
+      ok(node.substringData(1, 8) === "\uDF20 test \uD83C", type + " substringData");
+      node = create();
+      node.data = "🌠 test 🌠 TEST";
+      node.replaceData(1, 4, "--");
+      ok(node.data === "\uD83C--st 🌠 TEST", type + " replace1");
+      node.replaceData(1, 2, "\uDF1F ");
+      ok(node.data === "🌟 st 🌠 TEST", type + " replace2");
+      node.replaceData(5, 2, "---");
+      ok(node.data === "🌟 st---\uDF20 TEST", type + " replace3");
+      node.replaceData(6, 2, " \uD83D");
+      ok(node.data === "🌟 st- 🜠 TEST", type + " replace4");
+      node = create();
+      node.data = "🌠 test 🌠 TEST";
+      node.deleteData(1, 4);
+      ok(node.data === "\uD83Cst 🌠 TEST", type + " delete1");
+      node.deleteData(1, 4);
+      ok(node.data === "🌠 TEST", type + " delete2");
+      node = create();
+      node.data = "🌠 test 🌠 TEST";
+      node.insertData(1, "--");
+      ok(node.data === "\uD83C--\uDF20 test 🌠 TEST", type + " insert1");
+      node.insertData(1, "\uDF1F ");
+      ok(node.data === "🌟 --\uDF20 test 🌠 TEST", type + " insert2");
+      node.insertData(5, " \uD83D");
+      ok(node.data === "🌟 -- 🜠 test 🌠 TEST", type + " insert3");
+    }
+    testNode(function() { return d.createTextNode("test") }, "Text");
+    testNode(function() { return d.createComment("test") }, "Comment");
+    const t = d.createTextNode("🌠");
+    ok(t.data === "🌠" && t.length === 2, "length");
+    const holder = d.createElement("i");
+    holder.append(t);
+    const half = t.splitText(1);
+    ok(t.data === "\uD83C" && half.data === "\uDF20", "split");
+    ok(t.wholeText === "🌠" && half.wholeText === "🌠", "wholeText rejoin");
+    const joined = d.createElement("i");
+    joined.append(d.createTextNode("\uD83C"), d.createTextNode("\uDF20"));
+    ok(joined.textContent === "🌠" && joined.textContent.length === 2, "textContent joins halves");
+    joined.normalize();
+    ok(joined.childNodes.length === 1 && joined.firstChild.data === "🌠", "normalize joins halves");
+    const clone = half.cloneNode();
+    ok(clone.data === "\uDF20", "clone keeps lone surrogate");
+    const other = new DOMParser().parseFromString("<p></p>", "text/html");
+    const adopted = other.adoptNode(clone);
+    ok(adopted.ownerDocument === other && adopted.data === "\uDF20", "adopt keeps lone surrogate");
+    const imported = d.importNode(adopted, false);
+    ok(imported.data === "\uDF20" && imported.ownerDocument === d, "import keeps lone surrogate");
+    ok(d.createTextNode("\uD800").isEqualNode(d.createTextNode("\uD800")), "equal");
+    ok(!d.createTextNode("\uD800").isEqualNode(d.createTextNode("\uD801")), "different lone surrogates unequal");
+    const utf8 = d.createTextNode("\uD83C\uD83C");
+    ok(utf8.data === "\uD83C\uD83C", "two high surrogates");
+    utf8.data = "�";
+    ok(utf8.data.length === 1 && utf8.data === "�", "replacement character replaces side text");
+    const el = d.createElement("i");
+    el.textContent = "\ud800";
+    ok(el.textContent === "\ud800" && el.firstChild.data === "\ud800", "textContent setter");
+    ok(new Comment("\udfff").data === "\udfff" && new Text("\ud83c").data === "\ud83c", "constructors");
+    const xml = new DOMParser().parseFromString("<r/>", "application/xml");
+    const pi = xml.createProcessingInstruction("t", "\ud800");
+    ok(pi.data === "\ud800" && pi.length === 1, "PI data");
+    pi.insertData(1, "\udc00");
+    ok(pi.data === "\ud800\udc00" && pi.data.codePointAt(0) === 0x10000, "PI pairs");
+    pi.textContent = "\udfff";
+    ok(pi.data === "\udfff" && pi.nodeValue === "\udfff", "PI textContent");
+    const cd = xml.createCDATASection("a\ud800b");
+    ok(cd.data === "a\ud800b" && cd.length === 3, "CDATA");
+    cd.deleteData(1, 1);
+    ok(cd.data === "ab", "CDATA edit");
+    const obs = d.createTextNode("\ud800");
+    const mo = new MutationObserver(() => {});
+    mo.observe(obs, {characterData: true, characterDataOldValue: true});
+    obs.data = "\ud801";
+    obs.data = "\ud801";
+    const rs = mo.takeRecords();
+    ok(rs.length === 2 && rs[0].oldValue === "\ud800" && rs[1].oldValue === "\ud801", "observer oldValue");
+    const markup = d.createElement("i");
+    markup.append(d.createTextNode("a\ud800b<&"));
+    ok(markup.innerHTML === "a\ud800b&lt;&amp;" && markup.textContent === "a\ud800b<&", "innerHTML keeps lone surrogate");
+    const commented = d.createElement("i");
+    commented.append(d.createComment("\ud801<"));
+    ok(commented.innerHTML === "<!--\ud801<-->", "comment serialization");
+    const over = d.createTextNode("\ud800");
+    over.appendData("yyyyyyyyyy");
+    throws("QuotaExceededError", () => over.appendData("x".repeat(16777216)));
+    ok(over.data === "\ud800yyyyyyyyyy" && over.length === 11, "rejected oversized edit keeps surrogates");
+    function testData(create, type) {
+      let n = create();
+      ok(n.data === "test" && n.length === 4, type + " initial");
+      n = create(); n.data = "test"; n.data = null;
+      ok(n.data === "" && n.length === 0, type + " null");
+      n = create(); n.data = "test"; n.data = undefined;
+      ok(n.data === "undefined" && n.length === 9, type + " undefined");
+      n = create(); n.data = "test"; n.data = 0;
+      ok(n.data === "0" && n.length === 1, type + " zero");
+      n = create(); n.data = "test"; n.data = "";
+      ok(n.data === "" && n.length === 0, type + " empty");
+      n = create(); n.data = "test"; n.data = "--";
+      ok(n.data === "--" && n.length === 2, type + " dashes");
+      n = create(); n.data = "test"; n.data = "資料";
+      ok(n.data === "資料" && n.length === 2, type + " cjk");
+      n = create(); n.data = "test"; n.data = "🌠 test 🌠 TEST";
+      ok(n.data === "🌠 test 🌠 TEST" && n.length === 15, type + " astral");
+    }
+    testData(function() { return d.createTextNode("test") }, "Text");
+    testData(function() { return d.createComment("test") }, "Comment");
     "###,
     );
 }

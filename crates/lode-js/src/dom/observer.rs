@@ -301,7 +301,14 @@ fn record(
     };
     let added = collections::new_static_list(ctx, doc, added)?;
     let removed = collections::new_static_list(ctx, doc, removed)?;
-    let old = r.old_value.clone().filter(|_| old);
+    let old = if old {
+        match &r.old_utf16 {
+            Some(units) => JsString::from(&units[..]).into(),
+            None => string_or_null(r.old_value.clone()),
+        }
+    } else {
+        JsValue::null()
+    };
     // In the order of `MEMBERS`.
     let values = [
         JsString::from(kind).into(),
@@ -312,7 +319,7 @@ fn record(
         wrap_opt(doc, r.next_sibling)?,
         string_or_null(name),
         string_or_null(r.attribute_namespace.clone()),
-        string_or_null(old),
+        old,
     ];
     Ok(JsObject::from_proto_and_data(proto.clone(), Record(values)).into())
 }
@@ -401,7 +408,10 @@ impl State {
                         }
                         _ => 0,
                     } + if old {
-                        r.old_value.as_ref().map_or(0, String::len)
+                        r.old_utf16.as_ref().map_or_else(
+                            || r.old_value.as_ref().map_or(0, String::len),
+                            |u| u.len() * 2,
+                        )
                     } else {
                         0
                     };

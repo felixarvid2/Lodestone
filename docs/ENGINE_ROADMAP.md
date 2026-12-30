@@ -3540,7 +3540,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `createElement` / `createTextNode` / `createComment`, `appendChild`, `insertBefore`,
   `removeChild`, `replaceChild`, `remove` with the DOM Standard's validity checks, all through the
   mutation log; caps on live nodes (1 000 000), text (16 MiB), tree depth (512) and selector length
-  (64 KiB). `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `insertAdjacentElement`,
+  (64 KiB). CharacterData keeps unpaired UTF-16 surrogates exactly for script in a per-node side
+  table while layout keeps its UTF-8 U+FFFD view; edits, splits, joins, `textContent`, `normalize`,
+  clone/adopt, serialization and MutationObserver oldValue preserve them.
+  `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `insertAdjacentElement`,
   `insertAdjacentText`, `ownerDocument`, `document.body` and `document.head` work.
   `DOMParser.parseFromString` supports inert HTML documents only. The HTML input cap is
   16 KiB per call. Inputs and textareas expose live and default values. Inputs also expose
