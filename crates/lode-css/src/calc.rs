@@ -42,7 +42,10 @@
 //!
 //! Limits: nesting deeper than [`MAX_DEPTH`] or more than [`MAX_TERMS`] operands is invalid, and
 //! so is a value with more than [`MAX_PARTS`] nested expressions.
-//! Division by zero is invalid. All arithmetic is finite: coefficients saturate at ±[`BIG`].
+//! Division by zero yields ±infinity or NaN (CSS Values 4 §10.9), like the constants `NaN` and
+//! `infinity`. Non-finite results survive until a value is computed, where NaN becomes 0 and
+//! infinities clamp to the property's range (CSS Values 4 §10.12). Finite arithmetic saturates
+//! at ±[`BIG`] so no finite value overflows.
 
 use crate::tokenizer::Token;
 use crate::values::unit_lin;
@@ -57,8 +60,31 @@ pub(crate) const MAX_PARTS: usize = 128;
 /// Coefficients saturate here instead of overflowing to infinity.
 const BIG: f64 = 1e30;
 
+/// A finite coefficient in ±[`BIG`]; NaN and infinities are kept as they are.
 pub(crate) fn sane(v: f64) -> f64 {
-    if v.is_nan() { 0.0 } else { v.clamp(-BIG, BIG) }
+    if v.is_nan() || v.is_infinite() {
+        v
+    } else {
+        v.clamp(-BIG, BIG)
+    }
+}
+
+/// `min(a, b)` with CSS NaN propagation (`f64::min` ignores NaN).
+pub(crate) fn nan_min(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.min(b)
+    }
+}
+
+/// `max(a, b)` with CSS NaN propagation.
+pub(crate) fn nan_max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.max(b)
+    }
 }
 
 /// One coefficient per unit; the value is `px + em*font-size + ... + pct% of the basis`.
@@ -158,9 +184,15 @@ impl Lin {
     pub(crate) fn add(self, o: Lin) -> Lin {
         self.zip(o, |a, b| a + b)
     }
+    /// Scales every coefficient. Absent (zero) coefficients stay zero, so scaling by an
+    /// infinity or NaN does not invent `0 * infinity`.
     fn scale(self, k: f64) -> Lin {
-        let mut l = self.zip(Lin::default(), |a, _| a * k);
-        l.pct_seen = sane(self.pct_seen * k.abs());
+        let mut l = self.zip(Lin::default(), |a, _| if a == 0.0 { 0.0 } else { a * k });
+        l.pct_seen = if self.pct_seen == 0.0 {
+            0.0
+        } else {
+            sane(self.pct_seen * k.abs())
+        };
         l
     }
     /// `self <= o` for every non-negative value of every unit (and of `size` and of an
@@ -321,7 +353,7 @@ impl SCalc {
         }
     }
     fn scale(&self, k: f64) -> SCalc {
-        if k == 0.0 {
+        if k == 0.0 && !self.has_non_finite() {
             SCalc::plain(Lin::default())
         } else if k < 0.0 {
             self.neg().scale(-k)
@@ -338,6 +370,54 @@ impl SCalc {
             }
             s
         }
+    }
+
+    /// Whether any coefficient, bound or term coefficient of this expression is non-finite.
+    fn has_non_finite(&self) -> bool {
+        let lin = |l: &Lin| l.coefs().iter().any(|v| !v.is_finite());
+        lin(&self.value)
+            || self.lo.iter().any(lin)
+            || self.hi.iter().any(lin)
+            || self
+                .nl
+                .as_ref()
+                .is_some_and(|n| !n.k.is_finite() || lin(&n.a) || lin(&n.b))
+            || self
+                .hypot
+                .as_ref()
+                .is_some_and(|h| !h.k.is_finite() || h.args.iter().any(lin))
+            || self
+                .term
+                .as_ref()
+                .is_some_and(|t| !t.k.is_finite() || t.args.iter().any(SCalc::has_non_finite))
+    }
+
+    /// Evaluates the expression with `at` giving each linear combination's value (in whatever
+    /// unit the caller works in). NaN propagates through sums, bounds and terms.
+    pub(crate) fn eval_with(&self, at: &dyn Fn(&Lin) -> Option<f64>) -> Option<f64> {
+        let mut v = at(&self.value)?;
+        if let Some(n) = &self.nl {
+            v += eval_nl(n.op, at(&n.a)?, at(&n.b)?) * n.k;
+        }
+        if let Some(h) = &self.hypot {
+            let args: Vec<f64> = h.args.iter().map(at).collect::<Option<_>>()?;
+            v += hypot_f64(&args) * h.k;
+        }
+        if let Some(t) = &self.term {
+            let args: Vec<f64> = t
+                .args
+                .iter()
+                .map(|a| a.eval_with(at))
+                .collect::<Option<_>>()?;
+            v += t.op.of(args) * t.k;
+        }
+        for h in &self.hi {
+            v = nan_min(v, at(h)?);
+        }
+        for l in &self.lo {
+            v = nan_max(v, at(l)?);
+        }
+        Some(v)
     }
     fn add(&self, o: &SCalc) -> Option<SCalc> {
         match (self.is_plain(), o.is_plain()) {
@@ -451,34 +531,7 @@ impl SCalc {
             let base = base.map_or(0.0, f64::from);
             Some(l.px + l.pct / 100.0 * base + l.sz * f64::from(size))
         };
-        let mut v = at(&self.value)?;
-        if let Some(n) = &self.nl {
-            let a = at(&n.a)?;
-            let b = at(&n.b)?;
-            let r = eval_nl(n.op, a, b) * n.k;
-            v += if r.is_nan() { 0.0 } else { r };
-        }
-        if let Some(h) = &self.hypot
-            && h.k != 0.0
-        {
-            let args: Vec<f64> = h.args.iter().map(at).collect::<Option<_>>()?;
-            let r = hypot_f64(&args) * h.k;
-            v += if r.is_nan() { 0.0 } else { r };
-        }
-        if let Some(t) = &self.term {
-            let args: Vec<f64> = t
-                .args
-                .iter()
-                .map(|a| a.eval(base, size).map(f64::from))
-                .collect::<Option<_>>()?;
-            v += t.op.of(args) * t.k;
-        }
-        for h in &self.hi {
-            v = v.min(at(h)?);
-        }
-        for l in &self.lo {
-            v = v.max(at(l)?);
-        }
+        let v = self.eval_with(&at)?;
         Some(if v.is_nan() {
             0.0
         } else {
@@ -582,7 +635,6 @@ fn product_of(a: CalcValue, b: CalcValue, divide: bool) -> Option<CalcValue> {
         && let (CalcValue::Dim(x), CalcValue::Dim(y)) = (&a, &b)
         && let (Some((i, x)), Some((j, y))) = (x.single_unit(), y.single_unit())
         && i == j
-        && y != 0.0
     {
         return Some(CalcValue::Number(x / y));
     }
@@ -599,12 +651,21 @@ fn product_of(a: CalcValue, b: CalcValue, divide: bool) -> Option<CalcValue> {
     }
     let known = |c: &SCalc| (c.is_plain() && only_px(&c.value)).then_some(c.value.px);
     match (known(&a), known(&b)) {
-        (_, Some(k)) if divide && k != 0.0 => Some(typed(a.scale(1.0 / k), kind)),
-        (_, Some(k)) if !divide => Some(typed(a.scale(k), kind)),
-        (Some(k), _) if !divide => Some(typed(b.scale(k), kind)),
+        (_, Some(k)) if divide => Some(typed(scale_value(a, 1.0 / k)?, kind)),
+        (_, Some(k)) if !divide => Some(typed(scale_value(a, k)?, kind)),
+        (Some(k), _) if !divide => Some(typed(scale_value(b, k)?, kind)),
         _ if divide => math(MathOp::Div, vec![a, b], kind),
         _ => math(MathOp::Mul, vec![a, b], kind),
     }
+}
+
+/// `c * k` as an expression; a zero expression scaled by a non-finite number becomes a term,
+/// which keeps `0 * NaN` and `0 / 0` NaN instead of losing it in the zero coefficient.
+fn scale_value(c: SCalc, k: f64) -> Option<SCalc> {
+    if !k.is_finite() && c.is_plain() && c.value == Lin::default() {
+        return SCalc::of_term(TermOp::Math(MathOp::Mul), vec![c, constant(k)]);
+    }
+    Some(c.scale(k))
 }
 
 /// Keeps the minimal elements (`keep_small`) or the maximal ones, dropping dominated lines.
@@ -1506,27 +1567,22 @@ impl Parser<'_> {
             let rhs = self.unary(depth)?;
             acc = match (acc, rhs) {
                 (CalcValue::Number(a), CalcValue::Number(b)) => {
-                    if divide && b == 0.0 {
-                        return None;
-                    }
                     CalcValue::Number(if divide { a / b } else { a * b })
                 }
-                (CalcValue::Angle(a), CalcValue::Number(b)) if !divide || b != 0.0 => {
+                (CalcValue::Angle(a), CalcValue::Number(b)) => {
                     CalcValue::Angle(if divide { a / b } else { a * b })
                 }
                 (CalcValue::Number(a), CalcValue::Angle(b)) if !divide => CalcValue::Angle(a * b),
                 (CalcValue::Dim(a), CalcValue::Number(b)) => {
                     if divide {
-                        if b == 0.0 {
-                            return None;
-                        }
-                        CalcValue::Dim(a.scale(1.0 / b))
+                        CalcValue::Dim(scale_value(a, 1.0 / b)?)
                     } else {
-                        CalcValue::Dim(a.scale(b))
+                        CalcValue::Dim(scale_value(a, b)?)
                     }
                 }
-                (CalcValue::Number(a), CalcValue::Dim(b)) if !divide => CalcValue::Dim(b.scale(a)),
-                (_, CalcValue::Number(b)) if divide && b == 0.0 => return None,
+                (CalcValue::Number(a), CalcValue::Dim(b)) if !divide => {
+                    CalcValue::Dim(scale_value(b, a)?)
+                }
                 (a, b) => product_of(a, b, divide)?,
             };
         }

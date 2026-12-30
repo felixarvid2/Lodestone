@@ -226,7 +226,6 @@ fn invalid_calc_size_values_drop_the_declaration() {
         "calc-size(-10px, size)",
         "calc-size(auto, size + 2)",
         "calc-size(auto, size * 2px)",
-        "calc-size(auto, size / 0)",
         "calc-size(auto, calc-size(auto, size))",
         "calc-size(auto, size))",
         "calc-size(auto, size) 10px",
@@ -248,6 +247,13 @@ fn invalid_calc_size_values_drop_the_declaration() {
             .width,
         SizeKeyword::None
     );
+    // Division by zero is an infinity, so this is a valid `calc-size()` calculation.
+    assert!(matches!(
+        one("width: 10px; width: calc-size(auto, size / 0)")
+            .size_keywords
+            .width,
+        SizeKeyword::CalcSize(_)
+    ));
 }
 
 // ---------- serialization ----------

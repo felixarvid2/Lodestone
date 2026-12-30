@@ -335,8 +335,9 @@ In place or being built:
     adversarial pages.
   - Math functions: nesting 16 and 64 operands per `calc()`, `min()`, `max()`, `clamp()`, `round()`,
     `mod()`, `rem()`, `abs()` or `sign()`; the extra `round()`/`mod()`/`rem()`/`abs()` term of a
-    length is one boxed node (no recursion), NaN and infinite results are clamped where used.
-    Division by zero is invalid. Inside `calc-size()` the `<calc-sum>` has the same 16-level and
+    length is one boxed node (no recursion), NaN and infinite results are clamped where used
+    (NaN becomes 0 and infinities clamp to the property's range); division by zero gives ±infinity
+    or NaN (not a panic or an unbounded value). Inside `calc-size()` the `<calc-sum>` has the same 16-level and
     64-term caps, a nested `calc-size()` basis is at most 8 deep (`MAX_CALC_SIZE_DEPTH`, also
     checked while layout resolves a basis), and resolved values are clamped to ±1e7 px. A grid
     track resolves a `calc-size()` breadth once (a definite basis at track setup, an intrinsic
@@ -2598,9 +2599,14 @@ it refuses another. A selection holds at most one range. Range rects
 are capped at 16,384, text at 16 MiB. Imports and adoption check the existing node,
 text and depth limits before detaching anything. CharacterData edits use UTF-16
 offsets. Each resulting text or comment node must fit in 16 MiB of UTF-8.
-Substring reads can return individual UTF-16 units. The arena replaces unpaired
-surrogates with U+FFFD on writes, including a split inside a surrogate pair.
-The limit on `wholeText` is 16,777,216 UTF-16 units across adjacent text nodes.
+A node with unpaired surrogates keeps its exact UTF-16 code units in a per-node side table
+(at most 2 bytes per unit plus the map entry; nodes without one pay nothing) while the arena's
+UTF-8 view used by layout and the host holds U+FFFD for each unpaired surrogate. Substring reads
+can return individual UTF-16 units; edits, splits and joins across surrogate halves keep them
+exactly, and text that becomes well formed returns to the arena string with its side entry
+removed. State-preserving moves, clones and adoption carry the entry, and freeing a node drops it.
+The limit on `wholeText` is 16,777,216 UTF-16 units across adjacent text nodes; serialization
+holds at most 16 MiB (2 bytes per side-table UTF-16 unit).
 TreeWalker and NodeIterator receive original
 node accessors at installation. A filter gets the candidate node and never the traversal stack.
 A detached ARIA lookup examines at most 8192 descendant elements for each of 256 ID tokens.

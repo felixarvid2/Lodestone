@@ -3092,8 +3092,8 @@ impl Builder<'_> {
         outer.float = lode_css::Float::None;
         outer.opacity = style.opacity.clamp(0.0, 1.0) * alpha;
 
-        let base_box = self.ruby_box(base, TextAlign::Start);
-        let ann_box = ann.map(|a| self.ruby_box(a, TextAlign::Start));
+        let base_box = self.ruby_box(base, TextAlign::Start, false);
+        let ann_box = ann.map(|a| self.ruby_box(a, TextAlign::Start, true));
         let (children, annotation) = match ann_box {
             Some(a) if position == RubyPosition::Under => (vec![base_box, a], 1),
             Some(a) => (vec![a, base_box], 0),
@@ -3126,7 +3126,14 @@ impl Builder<'_> {
     }
 
     /// A synthetic block box for one ruby base or annotation.
-    fn ruby_box(&self, part: RubyPart, text_align: TextAlign) -> BoxNode {
+    fn ruby_box(&self, part: RubyPart, text_align: TextAlign, annotation: bool) -> BoxNode {
+        // `line-height` does not apply to ruby annotations (CSS Ruby 1 §3.2): an annotation
+        // that holds only atomic inline boxes contributes its content height, without the
+        // strut's leading below its baseline.
+        let only_atomics = part
+            .children
+            .iter()
+            .all(|c| matches!(c, Child::Inline(InlineItem::Atomic(_))));
         let mut s = boxed_clone(&part.style);
         s.contain = lode_css::Contain::NONE;
         s.container_type = lode_css::ContainerType::Normal;
@@ -3144,6 +3151,9 @@ impl Builder<'_> {
         s.position = Position::Static;
         s.float = lode_css::Float::None;
         s.text_align = text_align;
+        if annotation && only_atomics {
+            s.line_height = lode_css::LineHeight::Px(0.0);
+        }
         if part.node.is_none() {
             s.opacity = 1.0;
             s.background_color = lode_css::Color::TRANSPARENT;

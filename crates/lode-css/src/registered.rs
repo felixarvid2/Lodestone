@@ -2261,7 +2261,7 @@ mod tests {
         assert_eq!(val("<percentage>", "calc(50% + 1em)"), None);
         assert_eq!(val("<percentage>", "calc(1 + 2)"), None);
         assert_eq!(val("<percentage>", "calc(1deg)"), None);
-        assert_eq!(val("<percentage>", "calc(50% / 0)"), None);
+        assert_eq!(val("<percentage>", "calc(50% / 0)"), Some(pct(1e7)));
         assert_eq!(val("<percentage>", "calc(infinity * 1%)"), Some(pct(1e7)));
 
         // `<angle>`: folded to canonical degrees.
@@ -2396,7 +2396,10 @@ mod tests {
             initial("<length-percentage>", "min(50%, 100px)").as_deref(),
             Some("min(50%, 100px)")
         );
-        assert_eq!(initial("<length-percentage>", "calc(100% / 0)"), None);
+        assert_eq!(
+            initial("<length-percentage>", "calc(100% / 0)").as_deref(),
+            Some("10000000%")
+        );
     }
 
     #[test]
@@ -2483,7 +2486,10 @@ mod tests {
         assert_eq!(text("<time>", "1px"), None);
         assert_eq!(text("<time>", "1"), None);
         assert_eq!(text("<time>", "calc(1s + 1px)"), None);
-        assert_eq!(text("<time>", "calc(1s / 0)"), None);
+        assert_eq!(
+            text("<time>", "calc(1s / 0)").as_deref(),
+            Some("340282346638528859811704183484516925440s")
+        );
         // `<resolution>` computes to dppx, from a dimension or math.
         assert_eq!(text("<resolution>", "1x").as_deref(), Some("1dppx"));
         assert_eq!(text("<resolution>", "2dppx").as_deref(), Some("2dppx"));
@@ -2506,7 +2512,10 @@ mod tests {
         assert_eq!(text("<resolution>", "1deg"), None);
         assert_eq!(text("<resolution>", "1"), None);
         assert_eq!(text("<resolution>", "calc(1x * 1px)"), None);
-        assert_eq!(text("<resolution>", "calc(1x / 0)"), None);
+        assert_eq!(
+            text("<resolution>", "calc(1x / 0)").as_deref(),
+            Some("340282346638528859811704183484516925440dppx")
+        );
         assert_eq!(text("<resolution>", "calc(1x - 1x)"), None);
     }
 

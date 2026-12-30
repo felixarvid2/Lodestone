@@ -465,7 +465,7 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         );
         let v = super::serialize::write_tree(&doc, id, outer, shared.scripting(), true, &|_| false)
             .map_err(|_| shared.exc("QuotaExceededError", "Serialization too large"))?;
-        return Ok(JsString::from(v).into());
+        return Ok(v.into());
     }
     if action == "mime" {
         this_document(item)?;

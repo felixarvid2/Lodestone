@@ -198,8 +198,8 @@ pub(super) fn html_members(b: &mut ConstructorBuilder<'_>, name: &str) {
             "text",
             |t, _, _| {
                 let (id, s) = html(t, "title")?;
-                let text = read(&s, id, |d| d.text_content(id))?;
-                Ok(JsString::from(text).into())
+                let text = read(&s, id, |d| node::text_content(d, id))?.unwrap_or_default();
+                Ok(text.into())
             },
             |t, args, ctx| {
                 html(t, "title")?;
@@ -386,10 +386,10 @@ fn inner_text(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValu
         .ok()
         .flatten();
     let text = match rendered {
-        Some(text) => text,
-        None => read(&s, id, |d| d.text_content(id))?,
+        Some(text) => JsString::from(text),
+        None => read(&s, id, |d| node::text_content(d, id))?.unwrap_or_default(),
     };
-    Ok(JsString::from(text).into())
+    Ok(text.into())
 }
 
 /// Text with a `br` for every line break. A script keeps its line breaks: they are part of its

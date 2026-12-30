@@ -3,40 +3,92 @@
 
 use std::fmt::{self, Write};
 
+use boa_engine::JsString;
 use lode_dom::{Document, ElementData, Namespace, NodeData, NodeId};
 
 use crate::dom::MAX_SERIALIZED_BYTES;
 
 mod namespaces;
 
-struct Output(String, bool);
+/// The result as UTF-16 code units, so unpaired surrogates in character data survive
+/// serialization; `bytes` counts the UTF-8 bytes of ordinary inserted strings and two bytes
+/// per UTF-16 unit for side-table text, keeping the output bounded.
+struct Output {
+    units: Vec<u16>,
+    bytes: usize,
+    xml: bool,
+}
 
 impl Write for Output {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        if s.len() > MAX_SERIALIZED_BYTES - self.0.len() {
+        if s.len() > MAX_SERIALIZED_BYTES.saturating_sub(self.bytes) {
             return Err(fmt::Error);
         }
-        self.0.push_str(s);
+        self.bytes += s.len();
+        self.units.extend(s.encode_utf16());
         Ok(())
     }
 }
 
 impl Output {
+    fn push_unit(&mut self, unit: u16) -> fmt::Result {
+        if self.bytes >= MAX_SERIALIZED_BYTES {
+            return Err(fmt::Error);
+        }
+        self.bytes += 1;
+        self.units.push(unit);
+        Ok(())
+    }
+
+    /// Writes exact UTF-16 units (from the side table) without escaping.
+    fn raw_units(&mut self, units: &[u16]) -> fmt::Result {
+        let add = units.len().saturating_mul(2);
+        if add > MAX_SERIALIZED_BYTES.saturating_sub(self.bytes) {
+            return Err(fmt::Error);
+        }
+        self.bytes += add;
+        self.units.extend_from_slice(units);
+        Ok(())
+    }
+
+    /// [`Output::escape`] over UTF-16 units, preserving unpaired surrogates.
+    fn escape_units(&mut self, units: &[u16], attribute: bool) -> fmt::Result {
+        for &unit in units {
+            let entity = match unit {
+                0x26 => "&amp;",
+                0xA0 if self.xml => "&#160;",
+                0xA0 => "&nbsp;",
+                0x22 if attribute => "&quot;",
+                0x09 if self.xml && attribute => "&#x9;",
+                0x0A if self.xml && attribute => "&#xA;",
+                0x0D if self.xml && attribute => "&#xD;",
+                0x3C => "&lt;",
+                0x3E => "&gt;",
+                _ => {
+                    self.push_unit(unit)?;
+                    continue;
+                }
+            };
+            self.write_str(entity)?;
+        }
+        Ok(())
+    }
+
     fn escape(&mut self, s: &str, attribute: bool) -> fmt::Result {
         // Reject oversized text before scanning or constructing any expanded copy.
-        if s.len() > MAX_SERIALIZED_BYTES - self.0.len() {
+        if s.len() > MAX_SERIALIZED_BYTES.saturating_sub(self.bytes) {
             return Err(fmt::Error);
         }
         let mut start = 0;
         for (i, c) in s.char_indices() {
             let entity = match c {
                 '&' => "&amp;",
-                '\u{a0}' if self.1 => "&#160;",
+                '\u{a0}' if self.xml => "&#160;",
                 '\u{a0}' => "&nbsp;",
                 '"' if attribute => "&quot;",
-                '\t' if self.1 && attribute => "&#x9;",
-                '\n' if self.1 && attribute => "&#xA;",
-                '\r' if self.1 && attribute => "&#xD;",
+                '\t' if self.xml && attribute => "&#x9;",
+                '\n' if self.xml && attribute => "&#xA;",
+                '\r' if self.xml && attribute => "&#xD;",
                 '<' => "&lt;",
                 '>' => "&gt;",
                 _ => continue,
@@ -125,14 +177,18 @@ pub(super) fn write_tree(
     scripting: bool,
     xml: bool,
     shadow: &dyn Fn(NodeId) -> bool,
-) -> Result<String, fmt::Error> {
+) -> Result<JsString, fmt::Error> {
     enum Step<'a> {
         Node(NodeId),
         Siblings(NodeId),
         Shadow(NodeId),
         Close(&'a str, usize),
     }
-    let mut out = Output(String::new(), xml);
+    let mut out = Output {
+        units: Vec::new(),
+        bytes: 0,
+        xml,
+    };
     let mut scope = namespaces::Scope::default();
     let mut stack = Vec::new();
     if outer {
@@ -201,15 +257,39 @@ pub(super) fn write_tree(
                 }
             }
             NodeData::Text(s) if xml && doc.is_cdata_section(n) => {
-                write!(out, "<![CDATA[{s}]]>")?;
+                out.write_str("<![CDATA[")?;
+                match doc.data_utf16(n) {
+                    Some(units) => out.raw_units(units)?,
+                    None => out.write_str(s)?,
+                }
+                out.write_str("]]>")?;
             }
-            NodeData::Text(s) if !xml && raw_text(doc, n, scripting) => out.write_str(s)?,
-            NodeData::Text(s) => out.escape(s, false)?,
-            NodeData::Comment(s) => write!(out, "<!--{s}-->")?,
+            NodeData::Text(s) if !xml && raw_text(doc, n, scripting) => match doc.data_utf16(n) {
+                Some(units) => out.raw_units(units)?,
+                None => out.write_str(s)?,
+            },
+            NodeData::Text(s) => match doc.data_utf16(n) {
+                Some(units) => out.escape_units(units, false)?,
+                None => out.escape(s, false)?,
+            },
+            NodeData::Comment(s) => {
+                out.write_str("<!--")?;
+                match doc.data_utf16(n) {
+                    Some(units) => out.raw_units(units)?,
+                    None => out.write_str(s)?,
+                }
+                out.write_str("-->")?;
+            }
             NodeData::ProcessingInstruction { target, data } => {
-                write!(out, "<?{target}")?;
+                out.write_str("<?")?;
+                out.write_str(target)?;
+                let units = doc.data_utf16(n);
                 if xml || !data.is_empty() {
-                    write!(out, " {data}")?;
+                    out.write_str(" ")?;
+                    match units {
+                        Some(units) => out.raw_units(units)?,
+                        None => out.write_str(data)?,
+                    }
                 }
                 out.write_str("?>")?;
             }
@@ -234,5 +314,5 @@ pub(super) fn write_tree(
             NodeData::TemplateContents | NodeData::ShadowRoot(_) | NodeData::Document => {}
         }
     }
-    Ok(out.0)
+    Ok(JsString::from(out.units))
 }

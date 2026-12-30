@@ -5,7 +5,7 @@
 //! a value, its math functions that are a single number or dimension are replaced with that, and
 //! the value is parsed again.
 
-use crate::calc::{CalcValue, Lin, parse_math};
+use crate::calc::{CalcValue, parse_math};
 use crate::parser::skip_block;
 use crate::tokenizer::Token;
 
@@ -54,7 +54,7 @@ fn number(v: f64, fit: Fit) -> Token {
     let v = if fit.no_zero && v == 0.0 { 1.0 } else { v };
     Token::Number {
         value: v,
-        is_int: v.fract() == 0.0,
+        is_int: !v.is_finite() || v.fract() == 0.0,
     }
 }
 
@@ -95,6 +95,48 @@ pub(crate) fn seconds(toks: &[Token]) -> Option<f64> {
     }
 }
 
+/// The value of a math function over resolutions, in `dppx` (CSS Values 4 §10; a `<resolution>`
+/// is a dimension or a math function). `None` when the result is not a positive finite
+/// resolution (NaN, zero, negative or infinite are invalid, not a default).
+pub(crate) fn resolution(toks: &[Token]) -> Option<f32> {
+    if toks.iter().any(|t| match t {
+        Token::Dimension { unit, .. } => matches!(
+            unit.to_ascii_lowercase().as_str(),
+            "deg" | "grad" | "rad" | "turn"
+        ),
+        _ => false,
+    }) {
+        // A genuine angle cannot mix with a resolution; mapping resolution units to `deg` below
+        // would otherwise let `calc(1dppx + 1deg)` type-check as one.
+        return None;
+    }
+    let mut any = false;
+    let toks: Vec<Token> = toks
+        .iter()
+        .map(|t| match t {
+            Token::Dimension { value, unit, .. } => {
+                let k = match unit.to_ascii_lowercase().as_str() {
+                    "dppx" | "x" => 1.0,
+                    "dpi" => 1.0 / 96.0,
+                    "dpcm" => 2.54 / 96.0,
+                    _ => return Some(t.clone()),
+                };
+                any = true;
+                Some(Token::Dimension {
+                    value: value * k,
+                    is_int: false,
+                    unit: "deg".into(),
+                })
+            }
+            t => Some(t.clone()),
+        })
+        .collect::<Option<_>>()?;
+    match parse_math(&toks)? {
+        CalcValue::Angle(v) if any && v.is_finite() && v > 0.0 => Some(v as f32),
+        _ => None,
+    }
+}
+
 /// The one token that the math function `toks` stands for.
 fn single(toks: &[Token], fit: Fit) -> Option<Token> {
     if let Some(s) = seconds(toks) {
@@ -118,26 +160,17 @@ fn single(toks: &[Token], fit: Fit) -> Option<Token> {
     if !c.is_plain() {
         return None;
     }
-    let v = c.value;
-    let px = Lin {
-        px: v.px,
-        ..Lin::default()
-    };
-    let percent = Lin {
-        pct: v.pct,
-        pct_seen: v.pct_seen,
-        ..Lin::default()
-    };
-    if v == px {
-        Some(dimension(v.px, "px", fit))
-    } else if v == percent {
-        Some(Token::Percentage(if fit.clamp {
-            v.pct.max(0.0)
+    // Comparisons with `==` fail for NaN coefficients, so classify by the single unit present.
+    if let Some(pct) = c.percentage() {
+        return Some(Token::Percentage(if fit.clamp {
+            pct.max(0.0)
         } else {
-            v.pct
-        }))
-    } else {
-        None
+            pct
+        }));
+    }
+    match c.single_unit() {
+        Some((0, v)) => Some(dimension(v, "px", fit)),
+        _ => None,
     }
 }
 
@@ -495,15 +528,23 @@ impl CanonParser<'_> {
                     value: std::f64::consts::PI,
                     unit: Unit::Number,
                 })),
+                "nan" => Some(Node::Value(Val {
+                    value: f64::NAN,
+                    unit: Unit::Number,
+                })),
+                "infinity" => Some(Node::Value(Val {
+                    value: f64::INFINITY,
+                    unit: Unit::Number,
+                })),
+                "-infinity" => Some(Node::Value(Val {
+                    value: f64::NEG_INFINITY,
+                    unit: Unit::Number,
+                })),
                 _ => None,
             },
             _ => None,
         }
     }
-}
-
-fn is_finite(v: &Val) -> bool {
-    v.value.is_finite()
 }
 
 fn combine_sum(children: Vec<Node>) -> Option<Node> {
@@ -515,9 +556,6 @@ fn combine_sum(children: Vec<Node>) -> Option<Node> {
             if let Some(k) = units.iter().position(|u| *u == v.unit) {
                 if let Node::Value(slot) = &mut out[at[k]] {
                     slot.value += v.value;
-                    if !slot.value.is_finite() {
-                        return None;
-                    }
                 }
             } else {
                 let index = out.len();
@@ -540,7 +578,7 @@ fn negate(node: Node) -> Option<Node> {
     match node {
         Node::Value(mut v) => {
             v.value = -v.value;
-            v.value.is_finite().then_some(Node::Value(v))
+            Some(Node::Value(v))
         }
         Node::Negate(inner) => Some(*inner),
         Node::Sum(children) => {
@@ -549,9 +587,6 @@ fn negate(node: Node) -> Option<Node> {
                 match child {
                     Node::Value(mut v) => {
                         v.value = -v.value;
-                        if !v.value.is_finite() {
-                            return None;
-                        }
                         out.push(Node::Value(v));
                     }
                     Node::Negate(inner) => out.push(*inner),
@@ -567,12 +602,9 @@ fn negate(node: Node) -> Option<Node> {
 fn invert(node: Node) -> Option<Node> {
     match node {
         Node::Value(v) if v.unit == Unit::Number => {
-            if v.value == 0.0 {
-                return None;
-            }
-            let value = 1.0 / v.value;
-            value.is_finite().then_some(Node::Value(Val {
-                value,
+            // Division by zero is an infinity (CSS Values 4 §10.9).
+            Some(Node::Value(Val {
+                value: 1.0 / v.value,
                 unit: Unit::Number,
             }))
         }
@@ -599,7 +631,6 @@ fn is_numeric_sum(node: &Node) -> bool {
 enum ProductFold {
     NotNumeric,
     Value(Val),
-    Failed,
 }
 
 fn product_value(children: &[Node]) -> ProductFold {
@@ -614,19 +645,9 @@ fn product_value(children: &[Node]) -> ProductFold {
             },
             _ => return ProductFold::NotNumeric,
         };
-        let factor = if exp == 1 {
-            val.value
-        } else {
-            if val.value == 0.0 {
-                return ProductFold::Failed;
-            }
-            1.0 / val.value
-        };
+        let factor = if exp == 1 { val.value } else { 1.0 / val.value };
         if val.unit == Unit::Number {
             scalar *= factor;
-            if !scalar.is_finite() {
-                return ProductFold::Failed;
-            }
             continue;
         }
         match &mut family {
@@ -637,9 +658,6 @@ fn product_value(children: &[Node]) -> ProductFold {
                 }
                 *acc *= factor;
                 *power += exp;
-                if !acc.is_finite() {
-                    return ProductFold::Failed;
-                }
             }
         }
     }
@@ -650,9 +668,6 @@ fn product_value(children: &[Node]) -> ProductFold {
         }),
         Some((unit, power, acc)) => {
             let value = acc * scalar;
-            if !value.is_finite() {
-                return ProductFold::Failed;
-            }
             match power {
                 1 => ProductFold::Value(Val { value, unit }),
                 0 => ProductFold::Value(Val {
@@ -662,6 +677,16 @@ fn product_value(children: &[Node]) -> ProductFold {
                 _ => ProductFold::NotNumeric,
             }
         }
+    }
+}
+
+/// Whether a node contains a NaN or infinite value.
+fn contains_non_finite(node: &Node) -> bool {
+    match node {
+        Node::Value(v) => !v.value.is_finite(),
+        Node::Negate(inner) | Node::Invert(inner) => contains_non_finite(inner),
+        Node::Sum(children) | Node::Product(children) => children.iter().any(contains_non_finite),
+        Node::Func { args, .. } => args.iter().any(contains_non_finite),
     }
 }
 
@@ -679,9 +704,6 @@ fn simplify_product(mut children: Vec<Node>) -> Option<Node> {
         {
             count += 1;
             product *= v.value;
-            if !product.is_finite() {
-                return None;
-            }
             if number_at.is_none() {
                 number_at = Some(i);
             }
@@ -731,9 +753,6 @@ fn simplify_product(mut children: Vec<Node>) -> Option<Node> {
                     _ => return None,
                 };
                 v.value *= k;
-                if !v.value.is_finite() {
-                    return None;
-                }
                 scaled.push(Node::Value(v));
             }
             return combine_sum(scaled);
@@ -741,11 +760,17 @@ fn simplify_product(mut children: Vec<Node>) -> Option<Node> {
         children.push(first);
         children.push(second);
     }
-    // Multiplication by one leaves the other factor (as Chromium serializes it).
+    // Multiplication by one leaves the other factor (as Chromium serializes it), but a product
+    // with a NaN or infinity keeps its `1 *` (CSS Values 4 §10.13, e.g.
+    // `calc(1 * min(NaN * 1px, NaN * 1em))`).
     if children.len() > 1
         && let Some(pos) = children.iter().position(
             |c| matches!(c, Node::Value(Val { value, unit: Unit::Number }) if *value == 1.0),
         )
+        && !children
+            .iter()
+            .enumerate()
+            .any(|(i, c)| i != pos && contains_non_finite(c))
     {
         children.remove(pos);
         if children.len() == 1 {
@@ -755,7 +780,6 @@ fn simplify_product(mut children: Vec<Node>) -> Option<Node> {
     match product_value(&children) {
         ProductFold::NotNumeric => {}
         ProductFold::Value(v) => return Some(Node::Value(v)),
-        ProductFold::Failed => return None,
     }
     match children.len() {
         0 => None,
@@ -794,7 +818,7 @@ fn numbers(args: &[Node]) -> Option<Vec<f64>> {
 }
 
 fn fold_scalar(name: &str, args: &[Node]) -> Option<Val> {
-    let finite = |value: f64, unit: Unit| value.is_finite().then_some(Val { value, unit });
+    let finite = |value: f64, unit: Unit| Some(Val { value, unit });
     match name {
         "pow" | "sqrt" | "log" | "exp" => {
             let n = numbers(args)?;
@@ -905,7 +929,7 @@ fn fold_nl(name: &str, args: &[Node], strategy: Option<&str>) -> Option<Val> {
         b.value
     };
     let value = crate::calc::eval_nl(op, a.value, step);
-    value.is_finite().then_some(Val {
+    Some(Val {
         value,
         unit: a.unit.clone(),
     })
@@ -920,17 +944,18 @@ fn simplify_func(name: String, mut args: Vec<Node>, strategy: Option<String>) ->
             if let Some(vals) = value_args(&args) {
                 let unit = vals.first()?.unit.clone();
                 if foldable_unit(&unit) && vals.iter().all(|v| v.unit == unit) {
+                    // NaN is infectious (CSS Values 4 §10.5).
                     let mut value = vals[0].value;
                     for v in vals.iter().skip(1) {
-                        value = if name == "min" {
+                        value = if value.is_nan() || v.value.is_nan() {
+                            f64::NAN
+                        } else if name == "min" {
                             value.min(v.value)
                         } else {
                             value.max(v.value)
                         };
                     }
-                    if value.is_finite() {
-                        return Some(Node::Value(Val { value, unit }));
-                    }
+                    return Some(Node::Value(Val { value, unit }));
                 }
             }
             Some(Node::Func {
@@ -945,10 +970,12 @@ fn simplify_func(name: String, mut args: Vec<Node>, strategy: Option<String>) ->
             {
                 let unit = vals.first()?.unit.clone();
                 if foldable_unit(&unit) && vals.iter().all(|v| v.unit == unit) {
-                    let value = vals[1].value.min(vals[2].value).max(vals[0].value);
-                    if value.is_finite() {
-                        return Some(Node::Value(Val { value, unit }));
-                    }
+                    let value = if vals.iter().any(|v| v.value.is_nan()) {
+                        f64::NAN
+                    } else {
+                        vals[1].value.min(vals[2].value).max(vals[0].value)
+                    };
+                    return Some(Node::Value(Val { value, unit }));
                 }
             }
             Some(Node::Func {
@@ -961,13 +988,10 @@ fn simplify_func(name: String, mut args: Vec<Node>, strategy: Option<String>) ->
             if let [Node::Value(v)] = &args[..]
                 && v.unit != Unit::Percent
             {
-                let value = v.value.abs();
-                if value.is_finite() {
-                    return Some(Node::Value(Val {
-                        value,
-                        unit: v.unit.clone(),
-                    }));
-                }
+                return Some(Node::Value(Val {
+                    value: v.value.abs(),
+                    unit: v.unit.clone(),
+                }));
             }
             Some(Node::Func {
                 name,
@@ -979,8 +1003,8 @@ fn simplify_func(name: String, mut args: Vec<Node>, strategy: Option<String>) ->
             if let [Node::Value(v)] = &args[..]
                 && v.unit != Unit::Percent
             {
-                let value = if v.value == 0.0 {
-                    0.0
+                let value = if v.value == 0.0 || v.value.is_nan() {
+                    v.value
                 } else {
                     v.value.signum()
                 };
@@ -1026,7 +1050,7 @@ fn simplify_func(name: String, mut args: Vec<Node>, strategy: Option<String>) ->
 
 fn simplify(node: Node) -> Option<Node> {
     match node {
-        Node::Value(v) => is_finite(&v).then_some(Node::Value(v)),
+        Node::Value(v) => Some(Node::Value(v)),
         Node::Negate(inner) => {
             let inner = simplify(*inner)?;
             negate(inner)
@@ -1066,8 +1090,23 @@ fn simplify(node: Node) -> Option<Node> {
     }
 }
 
+/// A number that is not finite is `NaN`, `infinity` or `-infinity`; with a unit it is that
+/// number times one canonical unit, `calc(NaN * 1px)` (CSS Values 4 §10.13).
 fn write_unit_value(value: f64, unit: &Unit, out: &mut String) {
-    crate::inline_style::specified::push_number(out, value);
+    if value.is_finite() {
+        crate::inline_style::specified::push_number(out, value);
+    } else {
+        out.push_str(if value.is_nan() {
+            "NaN"
+        } else if value > 0.0 {
+            "infinity"
+        } else {
+            "-infinity"
+        });
+        if *unit != Unit::Number {
+            out.push_str(" * 1");
+        }
+    }
     match unit {
         Unit::Number => {}
         Unit::Percent => out.push('%'),
@@ -1308,5 +1347,80 @@ mod tests {
         let (text, used) = serialize_math(&toks, usize::MAX).unwrap();
         assert_eq!(text, "calc(3px)");
         assert!(used < toks.len());
+    }
+
+    fn canon(text: &str) -> Option<String> {
+        let toks = crate::tokenizer::tokenize(text);
+        serialize_math(&toks, usize::MAX).map(|(t, _)| t)
+    }
+
+    /// CSS Values 4 §10.13: non-finite numbers are `NaN`, `infinity` and `-infinity`, and
+    /// non-finite dimensions are that times one canonical unit.
+    #[test]
+    fn non_finite_values_serialize_canonically() {
+        for (input, want) in [
+            ("calc(NaN)", "calc(NaN)"),
+            ("calc(infinity)", "calc(infinity)"),
+            ("calc(-infinity)", "calc(-infinity)"),
+            ("calc(INFINITY)", "calc(infinity)"),
+            ("calc(1px * NaN)", "calc(NaN * 1px)"),
+            ("calc(1px * infinity)", "calc(infinity * 1px)"),
+            ("calc(1px * -infinity)", "calc(-infinity * 1px)"),
+            ("calc(1em * infinity)", "calc(infinity * 1em)"),
+            ("calc(1% * NaN)", "calc(NaN * 1%)"),
+            ("calc(1deg * infinity)", "calc(infinity * 1deg)"),
+            ("calc(1s * infinity)", "calc(infinity * 1s)"),
+            ("calc(1dppx * NaN)", "calc(NaN * 1dppx)"),
+            ("calc(1px / 0)", "calc(infinity * 1px)"),
+            ("calc(-1px / 0)", "calc(-infinity * 1px)"),
+            ("calc(infinity - infinity)", "calc(NaN)"),
+            ("calc(infinity + 1)", "calc(infinity)"),
+            ("calc(infinity * 0)", "calc(NaN)"),
+            ("calc(1 / infinity)", "calc(0)"),
+            ("calc(infinity * 1px - infinity * 1px)", "calc(NaN * 1px)"),
+            ("min(NaN * 1px, 1px)", "calc(NaN * 1px)"),
+            ("max(infinity * 1px, 5px)", "calc(infinity * 1px)"),
+            ("clamp(1px, NaN * 1px, 3px)", "calc(NaN * 1px)"),
+            ("abs(-infinity)", "calc(infinity)"),
+            ("sign(-infinity)", "calc(-1)"),
+            ("sign(NaN)", "calc(NaN)"),
+            ("hypot(infinity, NaN)", "calc(NaN)"),
+            ("hypot(infinity, 1)", "calc(infinity)"),
+            ("pow(NaN, 1)", "calc(NaN)"),
+            ("pow(1, 1)", "calc(1)"),
+            ("sqrt(1)", "calc(1)"),
+            ("hypot(1)", "calc(1)"),
+            ("pow(2, infinity)", "calc(infinity)"),
+            ("mod(5px, 0px)", "calc(NaN * 1px)"),
+            ("round(infinity * 1px, 5px)", "calc(infinity * 1px)"),
+            ("calc(1px + 1% * NaN)", "calc(NaN * 1% + 1px)"),
+            ("calc(2px - infinity * 1%)", "calc(-infinity * 1% + 2px)"),
+            (
+                "calc(1 * min(NaN * 1px, NaN * 1em))",
+                "calc(1 * min(NaN * 1px, NaN * 1em))",
+            ),
+            (
+                "calc(1 * min(infinity * 1px, 1em))",
+                "calc(1 * min(infinity * 1px, 1em))",
+            ),
+        ] {
+            assert_eq!(canon(input).as_deref(), Some(want), "{input}");
+        }
+    }
+
+    #[test]
+    fn non_finite_input_stays_bounded() {
+        let many = format!("calc(infinity{})", " * infinity".repeat(20_000));
+        let start = std::time::Instant::now();
+        assert!(canon(&many).is_none());
+        assert!(start.elapsed().as_secs() < 10);
+        for text in [
+            "calc(NaN +)",
+            "calc(infinity infinity)",
+            "calc(nan(1))",
+            "calc(-NaN)",
+        ] {
+            assert!(canon(text).is_none(), "{text}");
+        }
     }
 }

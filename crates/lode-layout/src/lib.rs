@@ -110,6 +110,7 @@ mod text_system;
 mod text_transform;
 mod timing;
 pub mod transform;
+mod unicode_category;
 mod vertical;
 mod whitespace;
 mod zoom;

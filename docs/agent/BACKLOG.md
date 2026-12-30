@@ -6753,23 +6753,7 @@ counts other failing pages that match the same area, not all of which need have 
   transitions interpolate through the normalized superellipse parameter. Painting the shaped
   corners is the separate `Paint corner-shape borders, clips and shadows` task. Tests:
   `crates/lode-css/tests/corner_shape.rs`.
-- [ ] Mask `location.ancestorOrigins` by the iframe referrer policy (privacy fix for #933)
-  `location.ancestorOrigins` (#933) lists every ancestor window's origin. An embedder that
-  framed a page with `<iframe referrerpolicy="no-referrer">` therefore still exposes its
-  origin, which the Referer header hides. Implement the HTML "internal ancestor origin objects
-  list creation steps" (HTML, document lifecycle, "initialize the document object"): at document
-  creation take the parent document's own internal list and the iframe element's referrer
-  policy; when the policy is `no-referrer`, or `same-origin` and the parent is cross-origin with
-  the new document, append an opaque origin (serialized `"null"`) for the parent, and also for
-  each further ancestor that is same origin with the parent; otherwise append the parent's origin
-  and copy the parent's list. Compute the list once when the document is created and store it with
-  the window entry (later navigations of an ancestor must not change it; frames without an
-  `iframe` container use the default policy), keeping the 256-origin cap. Tests in
-  `lodestone/tests/frame_access.rs` for `no-referrer`, `same-origin` (same- and cross-origin
-  parent), a masked middle frame with an unmasked grandparent, an ancestor navigating after the
-  child loaded, and the existing nearest-first order; update `docs/SECURITY_MODEL.md` and the
-  feature note.
-- [ ] Serialize `NaN`, `infinity` and constants folded by math functions
+- [x] Serialize `NaN`, `infinity` and constants folded by math functions
   CSS Values 4 §10.13: `calc(1px * NaN)` serializes as `calc(NaN * 1px)`, infinities as
   `calc(infinity * 1px)`, and `pow(1,1)`, `hypot()`, `sqrt()` with constant arguments as `calc(1)`.
   At computed-value time NaN becomes 0 and infinities clamp to the property's range (`width: calc(…
@@ -6778,7 +6762,28 @@ counts other failing pages that match the same area, not all of which need have 
   `css/css-values/calc-infinity-nan-serialize-angle.html` (0 of 30 cases pass),
   `css/css-values/calc-infinity-nan-serialize-number.html` (2 of 31 cases pass) and 2 more in the
   sample.
-- [ ] `::first-letter` with punctuation of every Unicode class
+  Done (first part, specified serialization only; earlier runs failed by mixing in computed-value and layout
+  changes): the canonical serializer in `crates/lode-css/src/fold.rs` parses `NaN`, `infinity` and
+  `-infinity`, keeps non-finite values through sums, products, `min()`/`max()`/`clamp()`, `abs()`,
+  `sign()`, `mod()`/`rem()`/`round()` and scalar functions, and writes them as `NaN`, `infinity`,
+  `NaN * 1px` and so on; `pow(1,1)`, `sqrt(1)` and `hypot(1)` serialize as `calc(1)`. Tests in
+  `fold.rs` and `tests/specified_values.rs`.
+- [x] Computed-value NaN and infinity from math functions (follow-up split from the task above)
+  CSS Values 4 §10.12: at computed-value time NaN becomes 0 and infinities clamp to the property's
+  range (`width: calc(1px / NaN)` computes to `0px`); accept division by zero in property values
+  (`calc(1px / 0)` is infinity, today the declaration is rejected), propagate NaN across mixed-unit
+  sums, and keep `1 *` before NaN-containing products as the spec's serialization examples show.
+  Resolution math in `image-set()` must be range checked (invalid, never a made-up 1x). Failing pages:
+  `css/css-values/calc-infinity-nan-serialize-length.html`,
+  `css/css-values/calc-infinity-nan-serialize-angle.html`,
+  `css/css-values/calc-infinity-nan-serialize-number.html`.
+  Done: division by zero gives ±infinity or NaN in every math context; NaN and non-finite
+  coefficients survive mixed-unit sums, bounds, terms and `calc-size()`, and computed values
+  replace NaN with 0 and clamp infinities to the property's range; `calc(1 * …)` keeps `1 *`
+  before a NaN- or infinity-containing product; `image-set()` accepts math-function
+  resolutions and range-checks them (invalid when NaN, zero, negative or infinite). Tests in
+  `calc.rs`, `specified_values.rs`, `image_set.rs` and `fold.rs`.
+- [x] `::first-letter` with punctuation of every Unicode class
   CSS Pseudo 4 §2.2: the first letter takes along preceding and following characters of the classes
   Ps, Pe, Pi, Pf, Po (and Pd or Zs as defined there), any number of them. 20 sampled pages, one per
   character, fail; the punctuation table is probably incomplete or cut to one character. Test every
@@ -6788,7 +6793,13 @@ counts other failing pages that match the same area, not all of which need have 
   `css/CSS2/selectors/first-letter-punctuation-026.xht`,
   `css/CSS2/selectors/first-letter-punctuation-033.xht`,
   `css/CSS2/selectors/first-letter-punctuation-052.xht` and 40 more in the sample.
-- [ ] Balancing columns with spanners and out-of-flow boxes
+  Done: generated the full Unicode 16.0.0 P* category table (`Pc`, `Pd`, `Pe`, `Pf`, `Pi`, `Po`,
+  `Ps`) in `crates/lode-layout/src/unicode_category.rs`; preceding punctuation takes every P* and
+  Zs other than U+3000 (preserved spaces included), following punctuation takes P* except Ps and
+  Pd with intervening Zs other than U+3000 and the word separators U+0020 and U+00A0, combining
+  marks stay with the letter. Tests cover every class, scripts and planes, intervening spaces,
+  a sweep of all code points, and end to end fragments in `lode-layout` and `lodestone`.
+- [x] Balancing columns with spanners and out-of-flow boxes
   CSS Multi-column 1 §7: columns before a `column-span: all` box are always balanced, also with
   `column-fill: auto`, absolute boxes do not lengthen columns, forced breaks count, and ruby does
   not add height twice. Failing pages: `css/css-multicol/multicol-fill-balance-021.html` (0 of 1
@@ -6796,12 +6807,14 @@ counts other failing pages that match the same area, not all of which need have 
   `css/css-multicol/always-balancing-before-column-span.html`,
   `css/css-multicol/column-balancing-with-span-and-oof-001.html`,
   `css/css-multicol/multicol-fill-auto-004.html` and 2 more in the sample.
-- [ ] Surrogate pairs in `CharacterData`
+  Done: segments before a spanner are always balanced (also with `column-fill: auto`), `column-fill: auto` with an auto height fills one column sequentially instead of balancing, out-of-flow boxes are excluded from the column height and balance, and ruby annotations holding only atomic inline boxes ignore `line-height` so their strut no longer adds height; layout tests cover all three multicol cases.
+- [x] Surrogate pairs in `CharacterData`
   A lone surrogate written by `replaceData()`, `splitText()` or `data` becomes U+FFFD here, so later
   edits cannot join it again. Keep text as UTF-16 where scripts can see it, or keep lone surrogates
   aside, without changing the layout's UTF-8 view. Measure memory before choosing; a side table for
   affected nodes is enough. Failing pages: `dom/nodes/CharacterData-surrogates.html` (2 of 8 cases
   pass), `dom/nodes/CharacterData-data.html` (14 of 16 cases pass).
+  Done: text, comment and processing-instruction data with unpaired surrogates keep exact UTF-16 in a per-node `Document` side table while the layout's UTF-8 view holds U+FFFD; `data`, `length`, `substringData`, all edits, `splitText`, `wholeText`, `textContent`, `normalize`, clone/adopt/import, `isEqualNode`, `MutationObserver` oldValue, `innerHTML`/serialization and `CharacterData.data = null/undefined` preserve and rejoin surrogate halves. Covered by `platform::character_data_split_and_join_surrogate_pairs` and a `lode-dom` side-table test; the WPT surrogate page's eight cases and data page's sixteen now pass locally.
 - [ ] SMIL: `setCurrentTime()` and value animation with `animVal` (tag: smil-time)
   Most of the 70 failing `svg/animations` pages step the clock with
   `SVGSVGElement.pauseAnimations()` and `setCurrentTime()` and then read `animVal` or a computed

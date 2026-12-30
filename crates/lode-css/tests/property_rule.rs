@@ -1091,6 +1091,8 @@ fn register_property_accepts_math_functions() {
         ("<integer>", "calc(2 * 3)"),
         ("<length-percentage>", "calc(50% + 10px)"),
         ("<length-percentage>", "min(50%, 100px)"),
+        // Division by zero is an infinity, clamped to the percentage range.
+        ("<length-percentage>", "calc(100% / 0)"),
     ] {
         let r = register_property("--x", syn, true, Some(init))
             .unwrap_or_else(|e| panic!("{syn} {init}: {e}"));
@@ -1107,7 +1109,6 @@ fn register_property_accepts_math_functions() {
         ("<angle>", "calc(10deg + 1px)"),
         ("<integer>", "calc(1em / 1px)"),
         ("<length-percentage>", "calc(50% + 1em)"),
-        ("<length-percentage>", "calc(100% / 0)"),
     ] {
         assert_eq!(
             register_property("--x", syn, true, Some(init)),
