@@ -6799,7 +6799,7 @@ counts other failing pages that match the same area, not all of which need have 
   Pd with intervening Zs other than U+3000 and the word separators U+0020 and U+00A0, combining
   marks stay with the letter. Tests cover every class, scripts and planes, intervening spaces,
   a sweep of all code points, and end to end fragments in `lode-layout` and `lodestone`.
-- [ ] Balancing columns with spanners and out-of-flow boxes
+- [x] Balancing columns with spanners and out-of-flow boxes
   CSS Multi-column 1 §7: columns before a `column-span: all` box are always balanced, also with
   `column-fill: auto`, absolute boxes do not lengthen columns, forced breaks count, and ruby does
   not add height twice. Failing pages: `css/css-multicol/multicol-fill-balance-021.html` (0 of 1
@@ -6807,6 +6807,7 @@ counts other failing pages that match the same area, not all of which need have 
   `css/css-multicol/always-balancing-before-column-span.html`,
   `css/css-multicol/column-balancing-with-span-and-oof-001.html`,
   `css/css-multicol/multicol-fill-auto-004.html` and 2 more in the sample.
+  Done: segments before a spanner are always balanced (also with `column-fill: auto`), `column-fill: auto` with an auto height fills one column sequentially instead of balancing, out-of-flow boxes are excluded from the column height and balance, and ruby annotations holding only atomic inline boxes ignore `line-height` so their strut no longer adds height; layout tests cover all three multicol cases.
 - [ ] Surrogate pairs in `CharacterData`
   A lone surrogate written by `replaceData()`, `splitText()` or `data` becomes U+FFFD here, so later
   edits cannot join it again. Keep text as UTF-16 where scripts can see it, or keep lone surrogates

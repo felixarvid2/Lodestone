@@ -476,6 +476,9 @@ pub(crate) struct Input {
     pub gap: f32,
     /// The definite content height (`height`, else `max-height`), if any.
     pub height: Option<f32>,
+    /// The content immediately precedes a `column-span: all` box, so it is balanced even
+    /// with `column-fill: auto` (CSS Multicol 1 §7.1).
+    pub always_balance: bool,
 }
 
 /// The container's new children and the height the columns take.
@@ -886,6 +889,11 @@ fn plan(
     cands: &[Candidate],
     line_blocks: usize,
 ) -> (Vec<f32>, f32) {
+    let fill_mode = if input.always_balance {
+        ColumnFill::Balance
+    } else {
+        fill_mode
+    };
     let total = non_negative(input.bottom - input.top);
     let n = input.columns.count.max(1);
     // Forced breaks require at least one column per segment; more than `column-count` overflows
@@ -894,9 +902,12 @@ fn plan(
     let limit = n.max(forced).min(MAX_COLUMNS);
     // One more column lets `fill` report that the content does not fit in `limit`.
     let fill_limit = limit.saturating_add(1).min(MAX_COLUMNS);
-    if let (Some(h), ColumnFill::Auto) = (input.height, fill_mode) {
+    if let ColumnFill::Auto = fill_mode {
+        // With no definite height the columns are filled sequentially with no limit: only
+        // forced breaks start a new column, and the tallest column sets the height.
+        let h = input.height.unwrap_or(f32::INFINITY);
         let f = fill(cands, input.top, input.bottom, h, MAX_COLUMNS, line_blocks);
-        return (f.breaks, h);
+        return (f.breaks, input.height.unwrap_or(f.extent));
     }
     // Balance: the smallest height whose columns fit in `limit` columns without overflowing,
     // with every forced break taken and no avoided break.
@@ -1127,9 +1138,8 @@ pub(crate) fn layout_columns(style: &ComputedStyle, mut input: Input) -> Output 
     );
     acc.hold_floats(input.height);
     acc.trim_end();
-    if !acc.floats.is_empty() {
-        input.bottom = input.bottom.max(acc.last_bottom);
-    }
+    // Floats can reach below the in-flow content.
+    input.bottom = input.bottom.max(acc.last_bottom);
     let (breaks, height) = plan(&input, style.column_fill, &acc.cands, acc.line_blocks);
     let height = non_negative(finite(height));
     let stride = finite(input.columns.width + input.gap);
