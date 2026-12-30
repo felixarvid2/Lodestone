@@ -6815,7 +6815,7 @@ counts other failing pages that match the same area, not all of which need have 
   affected nodes is enough. Failing pages: `dom/nodes/CharacterData-surrogates.html` (2 of 8 cases
   pass), `dom/nodes/CharacterData-data.html` (14 of 16 cases pass).
   Done: text, comment and processing-instruction data with unpaired surrogates keep exact UTF-16 in a per-node `Document` side table while the layout's UTF-8 view holds U+FFFD; `data`, `length`, `substringData`, all edits, `splitText`, `wholeText`, `textContent`, `normalize`, clone/adopt/import, `isEqualNode`, `MutationObserver` oldValue, `innerHTML`/serialization and `CharacterData.data = null/undefined` preserve and rejoin surrogate halves. Covered by `platform::character_data_split_and_join_surrogate_pairs` and a `lode-dom` side-table test; the WPT surrogate page's eight cases and data page's sixteen now pass locally.
-- [ ] SMIL: `setCurrentTime()` and value animation with `animVal` (tag: smil-time)
+- [x] SMIL: `setCurrentTime()` and value animation with `animVal` (tag: smil-time)
   Most of the 70 failing `svg/animations` pages step the clock with
   `SVGSVGElement.pauseAnimations()` and `setCurrentTime()` and then read `animVal` or a computed
   value. Find out why the value does not change, fix that first and count the pages again; then
@@ -6824,6 +6824,30 @@ counts other failing pages that match the same area, not all of which need have 
   `svg/animations/animateMotion-path-moveto-only.html` (0 of 4 cases pass),
   `svg/animations/additive-color-precision-animation.html` (0 of 1 cases pass) and 24 more in the
   sample.
+  Split into the three tasks below: the value and clock core, applying animated values to
+  computed style and rendering, and the remaining timing/value controls.
+- [x] SMIL: animation clock and `<animate>`/`<set>` value sampling with `animVal` (tag: smil-time)
+  Done: a document animation clock (`Document::smil_time` / `smil_paused`, driven by
+  `SVGSVGElement.pauseAnimations()`, `unpauseAnimations()`, `animationsPaused()`,
+  `getCurrentTime()` and `setCurrentTime()`) and `lode_css::animated_attribute`: `<animate>` and
+  `<set>` children, or `href="#id"` references, with a simple `begin` offset, `dur`,
+  `repeatCount`, `repeatDur`, `fill`, `calcMode` `linear`/`discrete`, `values`/`from`/`to`/`by`
+  and number, length and colour interpolation. `SVGAnimated*` `animVal` (and `animatedPoints`)
+  read the animated value while `baseVal` and attributes stay unchanged; all work bounded (64
+  animations, 1024 values, 4096 bytes per value, 16384 nodes per href scan). Tests in
+  `lode-css` (`smil::tests`) and `lode-js` (`smil.rs`). Animated values are not yet applied to
+  computed style or painting.
+- [ ] SMIL: apply animated attribute values to computed style, inline SVG snapshots and geometry
+  queries (tag: smil-time)
+  Make the cascade's SVG presentation and geometry attributes, `lode-svg` snapshots and
+  `getBBox`/`getTotalLength`/`getComputedStyle` use `lode_css::animated_attribute` and invalidate
+  styles and inline SVG images when the clock moves (`setCurrentTime()`, `pauseAnimations()`),
+  without breaking style sharing. Test `getComputedStyle()` and painted/laid-out values changing
+  with the clock.
+- [ ] SMIL: `calcMode` `spline`/`paced`, `keyTimes`, `keySplines` and `additive="sum"` (tag: smil-time)
+  Implement the remaining `calcMode` controls, `keyTimes` normalisation and validation, cubic
+  Bézier `keySplines`, paced distance-based placement (for path/shape lists) and the `sum`
+  additive sandwich, for `<animate>` and `<set>`, with malformed-input tests and caps.
 - [ ] `scroll-snap` positions follow animated `scroll-snap-align` and re-snap after layout
   CSS Scroll Snap 1 §5.4: when the content or layout changes, a container that was snapped to an
   element that still exists stays snapped to it; if the element or its `scroll-snap-align` is gone,

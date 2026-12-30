@@ -63,6 +63,8 @@ mod platform27;
 mod reflection;
 #[path = "shadow.rs"]
 mod shadow;
+#[path = "smil.rs"]
+mod smil;
 #[path = "stream_lifecycle.rs"]
 mod stream_lifecycle;
 #[path = "teardown.rs"]

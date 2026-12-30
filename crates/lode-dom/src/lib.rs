@@ -603,6 +603,29 @@ pub struct WebAnimation {
     pub computed: Vec<(f32, String, String, String)>,
 }
 impl Document {
+    /// The current time of the document's SMIL animation clock, in seconds.
+    pub fn smil_time(&self) -> f64 {
+        self.smil_time
+    }
+
+    /// Sets the document's SMIL animation clock to `seconds`, clamped to `0..=1e9`. A
+    /// non-finite value is ignored.
+    pub fn set_smil_time(&mut self, seconds: f64) {
+        if seconds.is_finite() {
+            self.smil_time = seconds.clamp(0.0, 1e9);
+        }
+    }
+
+    /// Whether the document's SMIL animation clock is paused.
+    pub fn smil_paused(&self) -> bool {
+        self.smil_paused
+    }
+
+    /// Pauses or unpauses the document's SMIL animation clock.
+    pub fn set_smil_paused(&mut self, paused: bool) {
+        self.smil_paused = paused;
+    }
+
     pub fn web_animations(&self, id: NodeId) -> &[WebAnimation] {
         self.motion.get(&id).map_or(&[], Vec::as_slice)
     }
@@ -722,6 +745,10 @@ pub struct Document {
     /// A Content Security Policy forbids inline styles: `style` attributes are not applied.
     inline_styles_blocked: bool,
     motion: NodeMap<Vec<WebAnimation>>,
+    /// The document's SMIL animation clock: current time in seconds and whether it is paused
+    /// (see `lode_css::animated_attribute`).
+    smil_time: f64,
+    smil_paused: bool,
     named: named::NameIndex,
     registered_properties: Vec<(String, String)>,
     adopted_styles: Vec<String>,
@@ -827,6 +854,8 @@ impl Document {
             form: forms::FormState::default(),
             inline_styles_blocked: false,
             motion: NodeMap::default(),
+            smil_time: 0.0,
+            smil_paused: false,
             named: named::NameIndex::default(),
             registered_properties: Vec::new(),
             adopted_styles: Vec::new(),

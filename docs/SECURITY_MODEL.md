@@ -97,6 +97,11 @@ In place or being built:
 - SVG DOM (`lode-js/src/dom/svg.js`): a list read from an attribute or changed by a script holds at
   most 65536 items (`MAX_ITEMS`; more is a `RangeError`), and `getCTM` / `getScreenCTM` climb at
   most 512 ancestors (`MAX_DEPTH`).
+- SMIL value animation (`lode-css/src/smil.rs`): one attribute lookup evaluates at most 64
+  animation elements (`MAX_ANIMATIONS`), each with at most 1024 values (`MAX_VALUES`) of at most
+  4096 bytes (`MAX_VALUE_BYTES`), and an `href`-targeted lookup visits at most 16384 nodes
+  (`MAX_SCAN_NODES`). Clock values are clamped to 0..=1e9 seconds; numbers, lengths and colours
+  are parsed strictly without recursion or allocation proportional to hostile input.
 - `<details>` (`details.rs`): the click target walk goes at most 256 ancestors up (`MAX_ANCESTORS`);
   a toggle and the load-time exclusivity pass walk the document once (O(nodes), no new cap); box
   generation scans each `details` element's children once to find its first `summary` and wrap the
