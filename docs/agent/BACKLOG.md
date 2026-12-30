@@ -6783,7 +6783,7 @@ counts other failing pages that match the same area, not all of which need have 
   before a NaN- or infinity-containing product; `image-set()` accepts math-function
   resolutions and range-checks them (invalid when NaN, zero, negative or infinite). Tests in
   `calc.rs`, `specified_values.rs`, `image_set.rs` and `fold.rs`.
-- [ ] `::first-letter` with punctuation of every Unicode class
+- [x] `::first-letter` with punctuation of every Unicode class
   CSS Pseudo 4 §2.2: the first letter takes along preceding and following characters of the classes
   Ps, Pe, Pi, Pf, Po (and Pd or Zs as defined there), any number of them. 20 sampled pages, one per
   character, fail; the punctuation table is probably incomplete or cut to one character. Test every
@@ -6793,6 +6793,12 @@ counts other failing pages that match the same area, not all of which need have 
   `css/CSS2/selectors/first-letter-punctuation-026.xht`,
   `css/CSS2/selectors/first-letter-punctuation-033.xht`,
   `css/CSS2/selectors/first-letter-punctuation-052.xht` and 40 more in the sample.
+  Done: generated the full Unicode 16.0.0 P* category table (`Pc`, `Pd`, `Pe`, `Pf`, `Pi`, `Po`,
+  `Ps`) in `crates/lode-layout/src/unicode_category.rs`; preceding punctuation takes every P* and
+  Zs other than U+3000 (preserved spaces included), following punctuation takes P* except Ps and
+  Pd with intervening Zs other than U+3000 and the word separators U+0020 and U+00A0, combining
+  marks stay with the letter. Tests cover every class, scripts and planes, intervening spaces,
+  a sweep of all code points, and end to end fragments in `lode-layout` and `lodestone`.
 - [ ] Balancing columns with spanners and out-of-flow boxes
   CSS Multi-column 1 §7: columns before a `column-span: all` box are always balanced, also with
   `column-fill: auto`, absolute boxes do not lengthen columns, forced breaks count, and ruby does

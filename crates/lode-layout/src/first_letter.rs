@@ -14,15 +14,22 @@
 //!   text of `::before` is text like any other.
 //! - In the first text item with something in it, preceding collapsible white space is skipped
 //!   (under `white-space: normal | nowrap`; under `pre-line` only spaces and tabs, a line feed
-//!   ends the search; under the preserving values white space is not skipped, and a text
-//!   starting with it has no first letter). The letter unit is: the punctuation before the
-//!   letter, the letter (any character that is not white space, a control or punctuation: so a
-//!   digit or a symbol counts), the combining marks after it and the punctuation after that. All
-//!   of it must be in the one text item, except that leading punctuation alone at the end of an
-//!   item (`::before { content: "\u{201C}" }`) continues into an item that follows directly.
-//! - Punctuation is the Unicode general categories Ps, Pe, Pi, Pf and Po, from a built-in table
-//!   that covers ASCII, Latin-1, General Punctuation, the CJK symbols and the fullwidth forms
-//!   ([`is_punctuation`]); the punctuation of other scripts is not recognised.
+//!   ends the search). Under the preserving values white space is kept, and a leading space
+//!   separator joins the letter unit as preceding typographic space. The letter unit is: the
+//!   preceding punctuation and typographic spaces, the letter (any character that is not white
+//!   space, a control or punctuation: so a digit or a symbol counts), the combining marks after
+//!   it, and the following punctuation with any typographic spaces between them (but not
+//!   trailing spaces). Preceding punctuation is every character of the Unicode Punctuation
+//!   general categories P*, any number of them, with space separators (Zs) other than U+3000
+//!   IDEOGRAPHIC SPACE before or between them. Following punctuation is P* except open
+//!   punctuation (Ps) and dash punctuation (Pd), with intervening space separators (Zs) other
+//!   than U+3000 and the word separators U+0020 and U+00A0 before a following punctuation
+//!   character (CSS Pseudo-Elements 4 §2.2). All of the letter unit must be in the one text
+//!   item, except that preceding punctuation (and preceding spaces) alone at the end of an item
+//!   (`::before { content: "\u{201C}" }`) continues into an item that follows directly.
+//! - Punctuation is recognised from the full Unicode 16.0.0 Unicode Character Database table
+//!   (see [`crate::unicode_category`]), not only Latin, General Punctuation, CJK and fullwidth
+//!   forms.
 //! - The letter unit becomes its own text item (the text item is split; the pieces are generated
 //!   text with the same node), wrapped in an `Open` / `Close` pair when the `::first-letter` style
 //!   has a box to paint (see `box_gen::has_inline_box`). When the rule floats the letter
@@ -47,6 +54,7 @@ use crate::box_gen::{
     AbsChild, BoxContent, BoxNode, InlineItem, anonymous_block, blank_run, boxed_text_style,
     has_inline_box, open_item,
 };
+use crate::unicode_category::{Punctuation, is_space_separator, punctuation};
 
 /// How the search for the first letter ended.
 enum Outcome {
@@ -164,7 +172,7 @@ fn in_items(
         let Some(text) = text_of(doc, node, &generated) else {
             continue;
         };
-        let (start, end, only_punct) = match split(text, style.white_space_collapse) {
+        let (start, end, only_prefix) = match split(text, style.white_space_collapse) {
             Split::Empty => continue,
             Split::None => return InItems::Stop,
             Split::At(a, b) => (a, b, false),
@@ -183,8 +191,9 @@ fn in_items(
         let fl_in_line = line_style
             .as_deref()
             .and_then(|b| styles.first_letter_style_in_first_line(el, b));
-        if only_punct {
-            // Only leading punctuation in this item: the letter must start the very next one.
+        if only_prefix {
+            // Only preceding punctuation and spaces in this item: the letter must start the
+            // very next one.
             let Some(InlineItem::Text {
                 node: n2,
                 style: s2,
@@ -332,7 +341,8 @@ enum Split {
     None,
     /// The byte range of the letter unit starts at the first and ends at the second.
     At(usize, usize),
-    /// Only punctuation after the skipped white space, up to the end of the text: its byte range.
+    /// Only preceding punctuation and spaces after the skipped white space, up to the end of
+    /// the text: its byte range.
     Punct(usize, usize),
 }
 
@@ -351,38 +361,58 @@ fn split(text: &str, ws: WhiteSpaceCollapse) -> Split {
             break;
         }
     }
-    let rest = &text[start..];
-    if rest.is_empty() {
+    if start == text.len() {
         return Split::Empty;
     }
-    let mut end = start;
-    let mut chars = rest.chars().peekable();
-    while let Some(&c) = chars.peek() {
-        if !is_punctuation(c) {
+    // Preceding punctuation (any P*) and typographic spaces (Zs other than U+3000).
+    let mut at = start;
+    while let Some(c) = text[at..].chars().next() {
+        if is_preceding_punctuation(c) || is_preceding_space(c) {
+            at += c.len_utf8();
+        } else {
             break;
         }
-        end += c.len_utf8();
-        chars.next();
     }
-    let Some(c) = chars.next() else {
-        return if end > start {
-            Split::Punct(start, end)
-        } else {
-            Split::None
-        };
+    let Some(c) = text[at..].chars().next() else {
+        return Split::Punct(start, at);
     };
     if c.is_whitespace() || c.is_control() {
         return Split::None;
     }
-    end += c.len_utf8();
-    while let Some(&c) = chars.peek() {
-        if !is_combining_mark(c) && !is_punctuation(c) {
+    let mut end = consume_marks(text, at + c.len_utf8());
+    // Following punctuation (P* except Ps and Pd) with intervening typographic spaces (Zs other
+    // than U+3000 and word separators). A run of spaces is only part of the unit when a
+    // following punctuation character comes after it; trailing spaces stay outside.
+    loop {
+        let mut probe = end;
+        while let Some(c) = text[probe..].chars().next() {
+            if is_combining_mark(c) || is_following_space(c) {
+                probe += c.len_utf8();
+            } else {
+                break;
+            }
+        }
+        let Some(c) = text[probe..].chars().next() else {
+            break;
+        };
+        if !is_following_punctuation(c) {
             break;
         }
-        end += c.len_utf8();
-        chars.next();
+        end = consume_marks(text, probe + c.len_utf8());
     }
     Split::At(start, end)
+}
+
+/// Byte offset after the run of combining marks starting at `at`.
+fn consume_marks(text: &str, mut at: usize) -> usize {
+    while let Some(c) = text[at..].chars().next() {
+        if is_combining_mark(c) {
+            at += c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    at
 }
 
 fn is_combining_mark(c: char) -> bool {
@@ -392,83 +422,27 @@ fn is_combining_mark(c: char) -> bool {
     )
 }
 
-/// Whether `c` has the general category Ps, Pe, Pi, Pf or Po, for the blocks the table covers.
-fn is_punctuation(c: char) -> bool {
-    matches!(
-        c,
-        '!' | '"'
-            | '#'
-            | '%'
-            | '&'
-            | '\''
-            | '('
-            | ')'
-            | '*'
-            | ','
-            | '.'
-            | '/'
-            | ':'
-            | ';'
-            | '?'
-            | '@'
-            | '['
-            | '\\'
-            | ']'
-            | '{'
-            | '}'
-            | '\u{A1}'
-            | '\u{A7}'
-            | '\u{AB}'
-            | '\u{B6}'
-            | '\u{B7}'
-            | '\u{BB}'
-            | '\u{BF}'
-            | '\u{37E}'
-            | '\u{387}'
-            | '\u{589}'
-            | '\u{60C}'
-            | '\u{60D}'
-            | '\u{61B}'
-            | '\u{61F}'
-            | '\u{964}'
-            | '\u{965}'
-            | '\u{E4F}'
-            | '\u{E5A}'
-            | '\u{E5B}'
-            | '\u{2045}'
-            | '\u{2046}'
-            | '\u{2053}'
-            | '\u{30FB}'
-            | '\u{FF0C}'
-            | '\u{FF0E}'
-            | '\u{FF0F}'
-            | '\u{FF1A}'
-            | '\u{FF1B}'
-            | '\u{FF1F}'
-            | '\u{FF20}'
-            | '\u{FF3B}'
-            | '\u{FF3C}'
-            | '\u{FF3D}'
-            | '\u{FF5B}'
-            | '\u{FF5D}'
-    ) || matches!(
-        c as u32,
-        0x55A..=0x55F
-            | 0x2018..=0x2027
-            | 0x2030..=0x203E
-            | 0x2041..=0x2043
-            | 0x2047..=0x2051
-            | 0x2055..=0x205E
-            | 0x3001..=0x3003
-            | 0x3008..=0x3011
-            | 0x3014..=0x301B
-            | 0x301D..=0x301F
-            | 0xFE10..=0xFE19
-            | 0xFE41..=0xFE44
-            | 0xFF01..=0xFF03
-            | 0xFF05..=0xFF0A
-            | 0xFF5F..=0xFF65
-    )
+/// Whether `c` is punctuation that may precede the first letter: every P* category.
+fn is_preceding_punctuation(c: char) -> bool {
+    punctuation(c).is_some()
+}
+
+/// Whether `c` is punctuation that may follow the first letter: P* except Ps and Pd.
+fn is_following_punctuation(c: char) -> bool {
+    punctuation(c).is_some_and(Punctuation::follows_first_letter)
+}
+
+/// Whether `c` is a space separator (Zs) that may precede the first letter: every Zs except
+/// U+3000 IDEOGRAPHIC SPACE.
+fn is_preceding_space(c: char) -> bool {
+    is_space_separator(c) && c != '\u{3000}'
+}
+
+/// Whether `c` is a space separator (Zs) that may intervene between the first letter and a
+/// following punctuation character: every Zs except U+3000 IDEOGRAPHIC SPACE and the word
+/// separators U+0020 SPACE and U+00A0 NO-BREAK SPACE.
+fn is_following_space(c: char) -> bool {
+    is_space_separator(c) && !matches!(c, '\u{3000}' | '\u{20}' | '\u{a0}')
 }
 
 #[cfg(test)]
@@ -494,8 +468,59 @@ mod tests {
         assert_eq!(unit("1984", n), Some("1"));
         assert_eq!(unit("\u{BF}Que?", n), Some("\u{BF}Q"));
         assert_eq!(unit("e\u{301}x", n), Some("e\u{301}"));
-        // Hyphen and underscore are not in Ps/Pe/Pi/Pf/Po, so they count as the letter.
-        assert_eq!(unit("-x", n), Some("-"));
+        // Every P* class precedes the letter: dash (Pd) and connector (Pc) punctuation too.
+        assert_eq!(unit("-x", n), Some("-x"));
+        assert_eq!(unit("_x", n), Some("_x"));
+        assert_eq!(unit("\u{203F}x", n), Some("\u{203F}x"));
+        // Opening punctuation (Ps) and dashes (Pd) do not follow the letter.
+        assert_eq!(unit("A-", n), Some("A"));
+        assert_eq!(unit("A(", n), Some("A"));
+        assert_eq!(unit("A_", n), Some("A_"));
+        // Punctuation from scripts and planes the old table did not cover.
+        assert_eq!(unit("\u{2986}T\u{2986}est", n), Some("\u{2986}T\u{2986}"));
+        assert_eq!(unit("\u{29DB}T", n), Some("\u{29DB}T"));
+        assert_eq!(unit("\u{FE3A}T\u{FE3A}est", n), Some("\u{FE3A}T\u{FE3A}"));
+        assert_eq!(unit("\u{2E03}T\u{2E03}est", n), Some("\u{2E03}T\u{2E03}"));
+        assert_eq!(unit("\u{2E02}T\u{2E02}est", n), Some("\u{2E02}T\u{2E02}"));
+        assert_eq!(unit("\u{55A}T\u{55A}est", n), Some("\u{55A}T\u{55A}"));
+        // Any number of preceding punctuation characters are taken along.
+        assert_eq!(
+            unit("\u{2986}\u{2988}\u{298A}T", n),
+            Some("\u{2986}\u{2988}\u{298A}T")
+        );
+        // Supplementary-plane punctuation (Aegean word separator, Po).
+        assert_eq!(
+            unit("\u{10100}T\u{10100}est", n),
+            Some("\u{10100}T\u{10100}")
+        );
+        assert_eq!(unit("\u{1DA87}T", n), Some("\u{1DA87}T"));
+    }
+
+    #[test]
+    fn typographic_spaces_join_only_before_punctuation() {
+        let n = WhiteSpace::Normal;
+        // Preceding Zs (other than U+3000) joins the letter, with or without punctuation.
+        assert_eq!(unit("\u{2003}Hi", n), Some("\u{2003}H"));
+        assert_eq!(unit("\u{A0}Hi", n), Some("\u{A0}H"));
+        assert_eq!(unit("\" Hi", n), Some("\" H"));
+        assert_eq!(unit("\"\u{2003}\u{2004}Hi", n), Some("\"\u{2003}\u{2004}H"));
+        // Intervening Zs after the letter is kept only when following punctuation comes next.
+        assert_eq!(unit("T\u{2003}\"est", n), Some("T\u{2003}\""));
+        assert_eq!(
+            unit("T\u{2003}\u{2004}\"est", n),
+            Some("T\u{2003}\u{2004}\"")
+        );
+        assert_eq!(unit("T\u{2003}est", n), Some("T"));
+        assert_eq!(unit("T\u{2003}", n), Some("T"));
+        // U+3000, space and no-break space are not intervening spaces after the letter.
+        assert_eq!(unit("T\u{3000}\"est", n), Some("T"));
+        assert_eq!(unit("T \"est", n), Some("T"));
+        assert_eq!(unit("T\u{A0}\"est", n), Some("T"));
+        // U+3000 does not precede the first letter either.
+        assert!(matches!(
+            split("\u{3000}Hi", WhiteSpaceCollapse::Collapse),
+            Split::None
+        ));
     }
 
     #[test]
@@ -513,18 +538,30 @@ mod tests {
             split("\"", WhiteSpace::Normal.collapse()),
             Split::Punct(0, 1)
         ));
-        assert!(matches!(
-            split("\" x", WhiteSpace::Normal.collapse()),
-            Split::None
-        ));
-        assert!(matches!(
-            split("  Hi", WhiteSpace::Pre.collapse()),
-            Split::None
-        ));
+        // Preserved white space before the letter is intervening typographic space.
+        assert_eq!(unit("\" x", WhiteSpace::Normal), Some("\" x"));
+        assert_eq!(unit("  Hi", WhiteSpace::Pre), Some("  H"));
         assert!(matches!(
             split("\nHi", WhiteSpace::PreLine.collapse()),
             Split::None
         ));
         assert_eq!(unit("  Hi", WhiteSpace::PreLine), Some("H"));
+    }
+
+    #[test]
+    fn split_handles_every_code_point() {
+        let mut text = String::new();
+        for cp in 0..=0x10FFFF {
+            let Some(c) = char::from_u32(cp) else {
+                continue;
+            };
+            text.clear();
+            text.push(c);
+            text.push('T');
+            text.push(c);
+            for ws in [WhiteSpace::Normal, WhiteSpace::Pre] {
+                let _ = split(&text, ws.collapse());
+            }
+        }
     }
 }

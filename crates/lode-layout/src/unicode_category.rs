@@ -1,0 +1,528 @@
+//! Unicode general categories used by `::first-letter` (CSS Pseudo-Elements 4 §2.2):
+//! the Punctuation categories (P*) and the space separators (Zs), from Unicode 16.0.0.
+//!
+//! The table is generated from the Unicode Character Database (`UnicodeData.txt`, Unicode
+//! 16.0.0); do not edit it by hand. It is a sorted, disjoint list of inclusive code point
+//! ranges, looked up by binary search.
+
+/// A Unicode Punctuation (P*) general category.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Punctuation {
+    /// Pc (connector punctuation), such as `_` and U+203F.
+    Pc,
+    /// Pd (dash punctuation), such as `-` and U+2014.
+    Pd,
+    /// Pe (close punctuation), such as `)` and U+300D.
+    Pe,
+    /// Pf (final quotation punctuation), such as U+201D.
+    Pf,
+    /// Pi (initial quotation punctuation), such as U+201C.
+    Pi,
+    /// Po (other punctuation), such as `!` and U+00BF.
+    Po,
+    /// Ps (open punctuation), such as `(` and U+300C.
+    Ps,
+}
+
+impl Punctuation {
+    /// Whether a character of this class may follow the first letter: every punctuation
+    /// category except open punctuation (Ps) and dash punctuation (Pd).
+    pub(crate) fn follows_first_letter(self) -> bool {
+        !matches!(self, Punctuation::Ps | Punctuation::Pd)
+    }
+}
+
+/// Sorted, disjoint, inclusive code point ranges of the P* categories with their class.
+const PUNCTUATION: &[(u32, u32, Punctuation)] = &[
+    (0x21, 0x23, Punctuation::Po),
+    (0x25, 0x27, Punctuation::Po),
+    (0x28, 0x28, Punctuation::Ps),
+    (0x29, 0x29, Punctuation::Pe),
+    (0x2a, 0x2a, Punctuation::Po),
+    (0x2c, 0x2c, Punctuation::Po),
+    (0x2d, 0x2d, Punctuation::Pd),
+    (0x2e, 0x2f, Punctuation::Po),
+    (0x3a, 0x3b, Punctuation::Po),
+    (0x3f, 0x40, Punctuation::Po),
+    (0x5b, 0x5b, Punctuation::Ps),
+    (0x5c, 0x5c, Punctuation::Po),
+    (0x5d, 0x5d, Punctuation::Pe),
+    (0x5f, 0x5f, Punctuation::Pc),
+    (0x7b, 0x7b, Punctuation::Ps),
+    (0x7d, 0x7d, Punctuation::Pe),
+    (0xa1, 0xa1, Punctuation::Po),
+    (0xa7, 0xa7, Punctuation::Po),
+    (0xab, 0xab, Punctuation::Pi),
+    (0xb6, 0xb7, Punctuation::Po),
+    (0xbb, 0xbb, Punctuation::Pf),
+    (0xbf, 0xbf, Punctuation::Po),
+    (0x37e, 0x37e, Punctuation::Po),
+    (0x387, 0x387, Punctuation::Po),
+    (0x55a, 0x55f, Punctuation::Po),
+    (0x589, 0x589, Punctuation::Po),
+    (0x58a, 0x58a, Punctuation::Pd),
+    (0x5be, 0x5be, Punctuation::Pd),
+    (0x5c0, 0x5c0, Punctuation::Po),
+    (0x5c3, 0x5c3, Punctuation::Po),
+    (0x5c6, 0x5c6, Punctuation::Po),
+    (0x5f3, 0x5f4, Punctuation::Po),
+    (0x609, 0x60a, Punctuation::Po),
+    (0x60c, 0x60d, Punctuation::Po),
+    (0x61b, 0x61b, Punctuation::Po),
+    (0x61d, 0x61f, Punctuation::Po),
+    (0x66a, 0x66d, Punctuation::Po),
+    (0x6d4, 0x6d4, Punctuation::Po),
+    (0x700, 0x70d, Punctuation::Po),
+    (0x7f7, 0x7f9, Punctuation::Po),
+    (0x830, 0x83e, Punctuation::Po),
+    (0x85e, 0x85e, Punctuation::Po),
+    (0x964, 0x965, Punctuation::Po),
+    (0x970, 0x970, Punctuation::Po),
+    (0x9fd, 0x9fd, Punctuation::Po),
+    (0xa76, 0xa76, Punctuation::Po),
+    (0xaf0, 0xaf0, Punctuation::Po),
+    (0xc77, 0xc77, Punctuation::Po),
+    (0xc84, 0xc84, Punctuation::Po),
+    (0xdf4, 0xdf4, Punctuation::Po),
+    (0xe4f, 0xe4f, Punctuation::Po),
+    (0xe5a, 0xe5b, Punctuation::Po),
+    (0xf04, 0xf12, Punctuation::Po),
+    (0xf14, 0xf14, Punctuation::Po),
+    (0xf3a, 0xf3a, Punctuation::Ps),
+    (0xf3b, 0xf3b, Punctuation::Pe),
+    (0xf3c, 0xf3c, Punctuation::Ps),
+    (0xf3d, 0xf3d, Punctuation::Pe),
+    (0xf85, 0xf85, Punctuation::Po),
+    (0xfd0, 0xfd4, Punctuation::Po),
+    (0xfd9, 0xfda, Punctuation::Po),
+    (0x104a, 0x104f, Punctuation::Po),
+    (0x10fb, 0x10fb, Punctuation::Po),
+    (0x1360, 0x1368, Punctuation::Po),
+    (0x1400, 0x1400, Punctuation::Pd),
+    (0x166e, 0x166e, Punctuation::Po),
+    (0x169b, 0x169b, Punctuation::Ps),
+    (0x169c, 0x169c, Punctuation::Pe),
+    (0x16eb, 0x16ed, Punctuation::Po),
+    (0x1735, 0x1736, Punctuation::Po),
+    (0x17d4, 0x17d6, Punctuation::Po),
+    (0x17d8, 0x17da, Punctuation::Po),
+    (0x1800, 0x1805, Punctuation::Po),
+    (0x1806, 0x1806, Punctuation::Pd),
+    (0x1807, 0x180a, Punctuation::Po),
+    (0x1944, 0x1945, Punctuation::Po),
+    (0x1a1e, 0x1a1f, Punctuation::Po),
+    (0x1aa0, 0x1aa6, Punctuation::Po),
+    (0x1aa8, 0x1aad, Punctuation::Po),
+    (0x1b4e, 0x1b4f, Punctuation::Po),
+    (0x1b5a, 0x1b60, Punctuation::Po),
+    (0x1b7d, 0x1b7f, Punctuation::Po),
+    (0x1bfc, 0x1bff, Punctuation::Po),
+    (0x1c3b, 0x1c3f, Punctuation::Po),
+    (0x1c7e, 0x1c7f, Punctuation::Po),
+    (0x1cc0, 0x1cc7, Punctuation::Po),
+    (0x1cd3, 0x1cd3, Punctuation::Po),
+    (0x2010, 0x2015, Punctuation::Pd),
+    (0x2016, 0x2017, Punctuation::Po),
+    (0x2018, 0x2018, Punctuation::Pi),
+    (0x2019, 0x2019, Punctuation::Pf),
+    (0x201a, 0x201a, Punctuation::Ps),
+    (0x201b, 0x201c, Punctuation::Pi),
+    (0x201d, 0x201d, Punctuation::Pf),
+    (0x201e, 0x201e, Punctuation::Ps),
+    (0x201f, 0x201f, Punctuation::Pi),
+    (0x2020, 0x2027, Punctuation::Po),
+    (0x2030, 0x2038, Punctuation::Po),
+    (0x2039, 0x2039, Punctuation::Pi),
+    (0x203a, 0x203a, Punctuation::Pf),
+    (0x203b, 0x203e, Punctuation::Po),
+    (0x203f, 0x2040, Punctuation::Pc),
+    (0x2041, 0x2043, Punctuation::Po),
+    (0x2045, 0x2045, Punctuation::Ps),
+    (0x2046, 0x2046, Punctuation::Pe),
+    (0x2047, 0x2051, Punctuation::Po),
+    (0x2053, 0x2053, Punctuation::Po),
+    (0x2054, 0x2054, Punctuation::Pc),
+    (0x2055, 0x205e, Punctuation::Po),
+    (0x207d, 0x207d, Punctuation::Ps),
+    (0x207e, 0x207e, Punctuation::Pe),
+    (0x208d, 0x208d, Punctuation::Ps),
+    (0x208e, 0x208e, Punctuation::Pe),
+    (0x2308, 0x2308, Punctuation::Ps),
+    (0x2309, 0x2309, Punctuation::Pe),
+    (0x230a, 0x230a, Punctuation::Ps),
+    (0x230b, 0x230b, Punctuation::Pe),
+    (0x2329, 0x2329, Punctuation::Ps),
+    (0x232a, 0x232a, Punctuation::Pe),
+    (0x2768, 0x2768, Punctuation::Ps),
+    (0x2769, 0x2769, Punctuation::Pe),
+    (0x276a, 0x276a, Punctuation::Ps),
+    (0x276b, 0x276b, Punctuation::Pe),
+    (0x276c, 0x276c, Punctuation::Ps),
+    (0x276d, 0x276d, Punctuation::Pe),
+    (0x276e, 0x276e, Punctuation::Ps),
+    (0x276f, 0x276f, Punctuation::Pe),
+    (0x2770, 0x2770, Punctuation::Ps),
+    (0x2771, 0x2771, Punctuation::Pe),
+    (0x2772, 0x2772, Punctuation::Ps),
+    (0x2773, 0x2773, Punctuation::Pe),
+    (0x2774, 0x2774, Punctuation::Ps),
+    (0x2775, 0x2775, Punctuation::Pe),
+    (0x27c5, 0x27c5, Punctuation::Ps),
+    (0x27c6, 0x27c6, Punctuation::Pe),
+    (0x27e6, 0x27e6, Punctuation::Ps),
+    (0x27e7, 0x27e7, Punctuation::Pe),
+    (0x27e8, 0x27e8, Punctuation::Ps),
+    (0x27e9, 0x27e9, Punctuation::Pe),
+    (0x27ea, 0x27ea, Punctuation::Ps),
+    (0x27eb, 0x27eb, Punctuation::Pe),
+    (0x27ec, 0x27ec, Punctuation::Ps),
+    (0x27ed, 0x27ed, Punctuation::Pe),
+    (0x27ee, 0x27ee, Punctuation::Ps),
+    (0x27ef, 0x27ef, Punctuation::Pe),
+    (0x2983, 0x2983, Punctuation::Ps),
+    (0x2984, 0x2984, Punctuation::Pe),
+    (0x2985, 0x2985, Punctuation::Ps),
+    (0x2986, 0x2986, Punctuation::Pe),
+    (0x2987, 0x2987, Punctuation::Ps),
+    (0x2988, 0x2988, Punctuation::Pe),
+    (0x2989, 0x2989, Punctuation::Ps),
+    (0x298a, 0x298a, Punctuation::Pe),
+    (0x298b, 0x298b, Punctuation::Ps),
+    (0x298c, 0x298c, Punctuation::Pe),
+    (0x298d, 0x298d, Punctuation::Ps),
+    (0x298e, 0x298e, Punctuation::Pe),
+    (0x298f, 0x298f, Punctuation::Ps),
+    (0x2990, 0x2990, Punctuation::Pe),
+    (0x2991, 0x2991, Punctuation::Ps),
+    (0x2992, 0x2992, Punctuation::Pe),
+    (0x2993, 0x2993, Punctuation::Ps),
+    (0x2994, 0x2994, Punctuation::Pe),
+    (0x2995, 0x2995, Punctuation::Ps),
+    (0x2996, 0x2996, Punctuation::Pe),
+    (0x2997, 0x2997, Punctuation::Ps),
+    (0x2998, 0x2998, Punctuation::Pe),
+    (0x29d8, 0x29d8, Punctuation::Ps),
+    (0x29d9, 0x29d9, Punctuation::Pe),
+    (0x29da, 0x29da, Punctuation::Ps),
+    (0x29db, 0x29db, Punctuation::Pe),
+    (0x29fc, 0x29fc, Punctuation::Ps),
+    (0x29fd, 0x29fd, Punctuation::Pe),
+    (0x2cf9, 0x2cfc, Punctuation::Po),
+    (0x2cfe, 0x2cff, Punctuation::Po),
+    (0x2d70, 0x2d70, Punctuation::Po),
+    (0x2e00, 0x2e01, Punctuation::Po),
+    (0x2e02, 0x2e02, Punctuation::Pi),
+    (0x2e03, 0x2e03, Punctuation::Pf),
+    (0x2e04, 0x2e04, Punctuation::Pi),
+    (0x2e05, 0x2e05, Punctuation::Pf),
+    (0x2e06, 0x2e08, Punctuation::Po),
+    (0x2e09, 0x2e09, Punctuation::Pi),
+    (0x2e0a, 0x2e0a, Punctuation::Pf),
+    (0x2e0b, 0x2e0b, Punctuation::Po),
+    (0x2e0c, 0x2e0c, Punctuation::Pi),
+    (0x2e0d, 0x2e0d, Punctuation::Pf),
+    (0x2e0e, 0x2e16, Punctuation::Po),
+    (0x2e17, 0x2e17, Punctuation::Pd),
+    (0x2e18, 0x2e19, Punctuation::Po),
+    (0x2e1a, 0x2e1a, Punctuation::Pd),
+    (0x2e1b, 0x2e1b, Punctuation::Po),
+    (0x2e1c, 0x2e1c, Punctuation::Pi),
+    (0x2e1d, 0x2e1d, Punctuation::Pf),
+    (0x2e1e, 0x2e1f, Punctuation::Po),
+    (0x2e20, 0x2e20, Punctuation::Pi),
+    (0x2e21, 0x2e21, Punctuation::Pf),
+    (0x2e22, 0x2e22, Punctuation::Ps),
+    (0x2e23, 0x2e23, Punctuation::Pe),
+    (0x2e24, 0x2e24, Punctuation::Ps),
+    (0x2e25, 0x2e25, Punctuation::Pe),
+    (0x2e26, 0x2e26, Punctuation::Ps),
+    (0x2e27, 0x2e27, Punctuation::Pe),
+    (0x2e28, 0x2e28, Punctuation::Ps),
+    (0x2e29, 0x2e29, Punctuation::Pe),
+    (0x2e2a, 0x2e2e, Punctuation::Po),
+    (0x2e30, 0x2e39, Punctuation::Po),
+    (0x2e3a, 0x2e3b, Punctuation::Pd),
+    (0x2e3c, 0x2e3f, Punctuation::Po),
+    (0x2e40, 0x2e40, Punctuation::Pd),
+    (0x2e41, 0x2e41, Punctuation::Po),
+    (0x2e42, 0x2e42, Punctuation::Ps),
+    (0x2e43, 0x2e4f, Punctuation::Po),
+    (0x2e52, 0x2e54, Punctuation::Po),
+    (0x2e55, 0x2e55, Punctuation::Ps),
+    (0x2e56, 0x2e56, Punctuation::Pe),
+    (0x2e57, 0x2e57, Punctuation::Ps),
+    (0x2e58, 0x2e58, Punctuation::Pe),
+    (0x2e59, 0x2e59, Punctuation::Ps),
+    (0x2e5a, 0x2e5a, Punctuation::Pe),
+    (0x2e5b, 0x2e5b, Punctuation::Ps),
+    (0x2e5c, 0x2e5c, Punctuation::Pe),
+    (0x2e5d, 0x2e5d, Punctuation::Pd),
+    (0x3001, 0x3003, Punctuation::Po),
+    (0x3008, 0x3008, Punctuation::Ps),
+    (0x3009, 0x3009, Punctuation::Pe),
+    (0x300a, 0x300a, Punctuation::Ps),
+    (0x300b, 0x300b, Punctuation::Pe),
+    (0x300c, 0x300c, Punctuation::Ps),
+    (0x300d, 0x300d, Punctuation::Pe),
+    (0x300e, 0x300e, Punctuation::Ps),
+    (0x300f, 0x300f, Punctuation::Pe),
+    (0x3010, 0x3010, Punctuation::Ps),
+    (0x3011, 0x3011, Punctuation::Pe),
+    (0x3014, 0x3014, Punctuation::Ps),
+    (0x3015, 0x3015, Punctuation::Pe),
+    (0x3016, 0x3016, Punctuation::Ps),
+    (0x3017, 0x3017, Punctuation::Pe),
+    (0x3018, 0x3018, Punctuation::Ps),
+    (0x3019, 0x3019, Punctuation::Pe),
+    (0x301a, 0x301a, Punctuation::Ps),
+    (0x301b, 0x301b, Punctuation::Pe),
+    (0x301c, 0x301c, Punctuation::Pd),
+    (0x301d, 0x301d, Punctuation::Ps),
+    (0x301e, 0x301f, Punctuation::Pe),
+    (0x3030, 0x3030, Punctuation::Pd),
+    (0x303d, 0x303d, Punctuation::Po),
+    (0x30a0, 0x30a0, Punctuation::Pd),
+    (0x30fb, 0x30fb, Punctuation::Po),
+    (0xa4fe, 0xa4ff, Punctuation::Po),
+    (0xa60d, 0xa60f, Punctuation::Po),
+    (0xa673, 0xa673, Punctuation::Po),
+    (0xa67e, 0xa67e, Punctuation::Po),
+    (0xa6f2, 0xa6f7, Punctuation::Po),
+    (0xa874, 0xa877, Punctuation::Po),
+    (0xa8ce, 0xa8cf, Punctuation::Po),
+    (0xa8f8, 0xa8fa, Punctuation::Po),
+    (0xa8fc, 0xa8fc, Punctuation::Po),
+    (0xa92e, 0xa92f, Punctuation::Po),
+    (0xa95f, 0xa95f, Punctuation::Po),
+    (0xa9c1, 0xa9cd, Punctuation::Po),
+    (0xa9de, 0xa9df, Punctuation::Po),
+    (0xaa5c, 0xaa5f, Punctuation::Po),
+    (0xaade, 0xaadf, Punctuation::Po),
+    (0xaaf0, 0xaaf1, Punctuation::Po),
+    (0xabeb, 0xabeb, Punctuation::Po),
+    (0xfd3e, 0xfd3e, Punctuation::Pe),
+    (0xfd3f, 0xfd3f, Punctuation::Ps),
+    (0xfe10, 0xfe16, Punctuation::Po),
+    (0xfe17, 0xfe17, Punctuation::Ps),
+    (0xfe18, 0xfe18, Punctuation::Pe),
+    (0xfe19, 0xfe19, Punctuation::Po),
+    (0xfe30, 0xfe30, Punctuation::Po),
+    (0xfe31, 0xfe32, Punctuation::Pd),
+    (0xfe33, 0xfe34, Punctuation::Pc),
+    (0xfe35, 0xfe35, Punctuation::Ps),
+    (0xfe36, 0xfe36, Punctuation::Pe),
+    (0xfe37, 0xfe37, Punctuation::Ps),
+    (0xfe38, 0xfe38, Punctuation::Pe),
+    (0xfe39, 0xfe39, Punctuation::Ps),
+    (0xfe3a, 0xfe3a, Punctuation::Pe),
+    (0xfe3b, 0xfe3b, Punctuation::Ps),
+    (0xfe3c, 0xfe3c, Punctuation::Pe),
+    (0xfe3d, 0xfe3d, Punctuation::Ps),
+    (0xfe3e, 0xfe3e, Punctuation::Pe),
+    (0xfe3f, 0xfe3f, Punctuation::Ps),
+    (0xfe40, 0xfe40, Punctuation::Pe),
+    (0xfe41, 0xfe41, Punctuation::Ps),
+    (0xfe42, 0xfe42, Punctuation::Pe),
+    (0xfe43, 0xfe43, Punctuation::Ps),
+    (0xfe44, 0xfe44, Punctuation::Pe),
+    (0xfe45, 0xfe46, Punctuation::Po),
+    (0xfe47, 0xfe47, Punctuation::Ps),
+    (0xfe48, 0xfe48, Punctuation::Pe),
+    (0xfe49, 0xfe4c, Punctuation::Po),
+    (0xfe4d, 0xfe4f, Punctuation::Pc),
+    (0xfe50, 0xfe52, Punctuation::Po),
+    (0xfe54, 0xfe57, Punctuation::Po),
+    (0xfe58, 0xfe58, Punctuation::Pd),
+    (0xfe59, 0xfe59, Punctuation::Ps),
+    (0xfe5a, 0xfe5a, Punctuation::Pe),
+    (0xfe5b, 0xfe5b, Punctuation::Ps),
+    (0xfe5c, 0xfe5c, Punctuation::Pe),
+    (0xfe5d, 0xfe5d, Punctuation::Ps),
+    (0xfe5e, 0xfe5e, Punctuation::Pe),
+    (0xfe5f, 0xfe61, Punctuation::Po),
+    (0xfe63, 0xfe63, Punctuation::Pd),
+    (0xfe68, 0xfe68, Punctuation::Po),
+    (0xfe6a, 0xfe6b, Punctuation::Po),
+    (0xff01, 0xff03, Punctuation::Po),
+    (0xff05, 0xff07, Punctuation::Po),
+    (0xff08, 0xff08, Punctuation::Ps),
+    (0xff09, 0xff09, Punctuation::Pe),
+    (0xff0a, 0xff0a, Punctuation::Po),
+    (0xff0c, 0xff0c, Punctuation::Po),
+    (0xff0d, 0xff0d, Punctuation::Pd),
+    (0xff0e, 0xff0f, Punctuation::Po),
+    (0xff1a, 0xff1b, Punctuation::Po),
+    (0xff1f, 0xff20, Punctuation::Po),
+    (0xff3b, 0xff3b, Punctuation::Ps),
+    (0xff3c, 0xff3c, Punctuation::Po),
+    (0xff3d, 0xff3d, Punctuation::Pe),
+    (0xff3f, 0xff3f, Punctuation::Pc),
+    (0xff5b, 0xff5b, Punctuation::Ps),
+    (0xff5d, 0xff5d, Punctuation::Pe),
+    (0xff5f, 0xff5f, Punctuation::Ps),
+    (0xff60, 0xff60, Punctuation::Pe),
+    (0xff61, 0xff61, Punctuation::Po),
+    (0xff62, 0xff62, Punctuation::Ps),
+    (0xff63, 0xff63, Punctuation::Pe),
+    (0xff64, 0xff65, Punctuation::Po),
+    (0x10100, 0x10102, Punctuation::Po),
+    (0x1039f, 0x1039f, Punctuation::Po),
+    (0x103d0, 0x103d0, Punctuation::Po),
+    (0x1056f, 0x1056f, Punctuation::Po),
+    (0x10857, 0x10857, Punctuation::Po),
+    (0x1091f, 0x1091f, Punctuation::Po),
+    (0x1093f, 0x1093f, Punctuation::Po),
+    (0x10a50, 0x10a58, Punctuation::Po),
+    (0x10a7f, 0x10a7f, Punctuation::Po),
+    (0x10af0, 0x10af6, Punctuation::Po),
+    (0x10b39, 0x10b3f, Punctuation::Po),
+    (0x10b99, 0x10b9c, Punctuation::Po),
+    (0x10d6e, 0x10d6e, Punctuation::Pd),
+    (0x10ead, 0x10ead, Punctuation::Pd),
+    (0x10f55, 0x10f59, Punctuation::Po),
+    (0x10f86, 0x10f89, Punctuation::Po),
+    (0x11047, 0x1104d, Punctuation::Po),
+    (0x110bb, 0x110bc, Punctuation::Po),
+    (0x110be, 0x110c1, Punctuation::Po),
+    (0x11140, 0x11143, Punctuation::Po),
+    (0x11174, 0x11175, Punctuation::Po),
+    (0x111c5, 0x111c8, Punctuation::Po),
+    (0x111cd, 0x111cd, Punctuation::Po),
+    (0x111db, 0x111db, Punctuation::Po),
+    (0x111dd, 0x111df, Punctuation::Po),
+    (0x11238, 0x1123d, Punctuation::Po),
+    (0x112a9, 0x112a9, Punctuation::Po),
+    (0x113d4, 0x113d5, Punctuation::Po),
+    (0x113d7, 0x113d8, Punctuation::Po),
+    (0x1144b, 0x1144f, Punctuation::Po),
+    (0x1145a, 0x1145b, Punctuation::Po),
+    (0x1145d, 0x1145d, Punctuation::Po),
+    (0x114c6, 0x114c6, Punctuation::Po),
+    (0x115c1, 0x115d7, Punctuation::Po),
+    (0x11641, 0x11643, Punctuation::Po),
+    (0x11660, 0x1166c, Punctuation::Po),
+    (0x116b9, 0x116b9, Punctuation::Po),
+    (0x1173c, 0x1173e, Punctuation::Po),
+    (0x1183b, 0x1183b, Punctuation::Po),
+    (0x11944, 0x11946, Punctuation::Po),
+    (0x119e2, 0x119e2, Punctuation::Po),
+    (0x11a3f, 0x11a46, Punctuation::Po),
+    (0x11a9a, 0x11a9c, Punctuation::Po),
+    (0x11a9e, 0x11aa2, Punctuation::Po),
+    (0x11b00, 0x11b09, Punctuation::Po),
+    (0x11be1, 0x11be1, Punctuation::Po),
+    (0x11c41, 0x11c45, Punctuation::Po),
+    (0x11c70, 0x11c71, Punctuation::Po),
+    (0x11ef7, 0x11ef8, Punctuation::Po),
+    (0x11f43, 0x11f4f, Punctuation::Po),
+    (0x11fff, 0x11fff, Punctuation::Po),
+    (0x12470, 0x12474, Punctuation::Po),
+    (0x12ff1, 0x12ff2, Punctuation::Po),
+    (0x16a6e, 0x16a6f, Punctuation::Po),
+    (0x16af5, 0x16af5, Punctuation::Po),
+    (0x16b37, 0x16b3b, Punctuation::Po),
+    (0x16b44, 0x16b44, Punctuation::Po),
+    (0x16d6d, 0x16d6f, Punctuation::Po),
+    (0x16e97, 0x16e9a, Punctuation::Po),
+    (0x16fe2, 0x16fe2, Punctuation::Po),
+    (0x1bc9f, 0x1bc9f, Punctuation::Po),
+    (0x1da87, 0x1da8b, Punctuation::Po),
+    (0x1e5ff, 0x1e5ff, Punctuation::Po),
+    (0x1e95e, 0x1e95f, Punctuation::Po),
+];
+
+/// The Punctuation general category of `c`, if it is a Unicode P* character.
+pub(crate) fn punctuation(c: char) -> Option<Punctuation> {
+    let cp = c as u32;
+    let i = PUNCTUATION.partition_point(|r| r.1 < cp);
+    PUNCTUATION.get(i).filter(|r| r.0 <= cp).map(|r| r.2)
+}
+
+/// Whether `c` is a space separator (Unicode general category Zs).
+pub(crate) fn is_space_separator(c: char) -> bool {
+    matches!(
+        c,
+        '\u{20}' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn table_is_sorted_disjoint_and_in_range() {
+        assert_eq!(PUNCTUATION.len(), 395);
+        for (i, &(start, end, _)) in PUNCTUATION.iter().enumerate() {
+            assert!(start <= end && end <= 0x10ffff, "{start:x}..{end:x}");
+            assert!(!(0xd800..=0xdfff).contains(&start));
+            assert!(!(0xd800..=0xdfff).contains(&end));
+            if i > 0 {
+                assert!(PUNCTUATION[i - 1].1 < start, "{start:x}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_punctuation_category_is_present() {
+        let count = |class: Punctuation| {
+            PUNCTUATION
+                .iter()
+                .filter(|r| r.2 == class)
+                .map(|r| r.1 - r.0 + 1)
+                .sum::<u32>()
+        };
+        // Code point counts in Unicode 16.0.0.
+        assert_eq!(count(Punctuation::Pc), 10);
+        assert_eq!(count(Punctuation::Pd), 27);
+        assert_eq!(count(Punctuation::Pe), 77);
+        assert_eq!(count(Punctuation::Pf), 10);
+        assert_eq!(count(Punctuation::Pi), 12);
+        assert_eq!(count(Punctuation::Po), 640);
+        assert_eq!(count(Punctuation::Ps), 79);
+    }
+
+    #[test]
+    fn classes_and_space_separators_are_recognised() {
+        // One character of each P* class across scripts and planes.
+        for (c, class, follows) in [
+            ('_', Punctuation::Pc, true),
+            ('\u{203f}', Punctuation::Pc, true),
+            ('-', Punctuation::Pd, false),
+            ('\u{2014}', Punctuation::Pd, false),
+            ('\u{10d6e}', Punctuation::Pd, false),
+            (')', Punctuation::Pe, true),
+            ('\u{2986}', Punctuation::Pe, true),
+            ('\u{fe3a}', Punctuation::Pe, true),
+            ('\u{bb}', Punctuation::Pf, true),
+            ('\u{2e03}', Punctuation::Pf, true),
+            ('\u{ab}', Punctuation::Pi, true),
+            ('\u{2e02}', Punctuation::Pi, true),
+            ('!', Punctuation::Po, true),
+            ('\u{55a}', Punctuation::Po, true),
+            ('\u{10100}', Punctuation::Po, true),
+            ('(', Punctuation::Ps, false),
+            ('\u{2985}', Punctuation::Ps, false),
+            ('\u{2e42}', Punctuation::Ps, false),
+        ] {
+            assert_eq!(punctuation(c), Some(class), "U+{:04X}", c as u32);
+            assert_eq!(class.follows_first_letter(), follows, "U+{:04X}", c as u32);
+        }
+        for c in ['a', 'Z', '0', '+', '$', '\u{0301}', '\u{1f600}'] {
+            assert_eq!(punctuation(c), None, "U+{:04X}", c as u32);
+        }
+        // Every Zs character of Unicode 16.0.0.
+        let zs = [
+            '\u{20}', '\u{a0}', '\u{1680}', '\u{2000}', '\u{2001}', '\u{2002}', '\u{2003}',
+            '\u{2004}', '\u{2005}', '\u{2006}', '\u{2007}', '\u{2008}', '\u{2009}', '\u{200a}',
+            '\u{202f}', '\u{205f}', '\u{3000}',
+        ];
+        for c in zs {
+            assert!(is_space_separator(c), "U+{:04X}", c as u32);
+        }
+        for c in ['\t', '\n', '\u{2028}', '\u{2029}', '\u{85}', 'a'] {
+            assert!(!is_space_separator(c), "U+{:04X}", c as u32);
+        }
+    }
+}
