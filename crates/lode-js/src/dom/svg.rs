@@ -211,6 +211,50 @@ fn revision(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue>
     Ok(JsValue::from(revision as f64))
 }
 
+/// The animated value of an SVG attribute at the document's SMIL time, or null.
+fn animated(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    let name = args
+        .get(1)
+        .and_then(JsValue::as_string)
+        .ok_or_else(illegal)?
+        .to_std_string_lossy();
+    let value = read(&s, id, |doc| lode_css::animated_attribute(doc, id, &name))?;
+    Ok(match value {
+        Some(value) => JsString::from(value.as_str()).into(),
+        None => JsValue::null(),
+    })
+}
+
+fn pause_animations(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (_, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    s.doc_mut()?.set_smil_paused(true);
+    Ok(JsValue::undefined())
+}
+
+fn unpause_animations(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (_, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    s.doc_mut()?.set_smil_paused(false);
+    Ok(JsValue::undefined())
+}
+
+fn animations_paused(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (_, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    Ok(s.doc()?.smil_paused().into())
+}
+
+fn current_time(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (_, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    Ok(s.doc()?.smil_time().into())
+}
+
+fn set_current_time(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (_, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    let seconds = args.get(1).and_then(JsValue::as_number).unwrap_or(0.0);
+    s.doc_mut()?.set_smil_time(seconds);
+    Ok(JsValue::undefined())
+}
+
 pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
     source: include_str!("svg.js"),
     hooks: &[
@@ -225,6 +269,12 @@ pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
         characters,
         remove_attribute,
         revision,
+        animated,
+        pause_animations,
+        unpause_animations,
+        animations_paused,
+        current_time,
+        set_current_time,
     ],
 };
 
