@@ -296,6 +296,10 @@ fn math_functions_serialize_in_canonical_order() {
         ("width", "calc(round(5.4, 1)*1px)", "calc(5px)"),
         ("width", "calc(pow(2, 3) * 1px)", "calc(8px)"),
         ("width", "calc(mod(7px, 4px))", "calc(3px)"),
+        ("width", "calc(1px * NaN)", "calc(NaN * 1px)"),
+        ("width", "calc(1px * infinity)", "calc(infinity * 1px)"),
+        ("opacity", "calc(infinity)", "calc(infinity)"),
+        ("opacity", "pow(1, 1)", "calc(1)"),
         ("opacity", "calc(sin(0deg) + cos(0deg))", "calc(1)"),
     ] {
         let mut style = InlineStyle::default();
