@@ -6710,11 +6710,18 @@ counts other failing pages that match the same area, not all of which need have 
   `lode-js/tests/dom_string_list.rs`, the `lodestone::windows` unit test
   `ancestor_origins_are_the_parents_nearest_first_and_capped` and
   `frame_access::location_ancestor_origins_lists_the_frame_tree`.
-- [ ] `HTMLMarqueeElement` `start()`, `stop()`, `loop` and `getSVGDocument()` (split from Legacy interfaces)
+- [x] `HTMLMarqueeElement` `start()`, `stop()`, `loop` and `getSVGDocument()` (split from Legacy interfaces)
   The `loop` setter writes the attribute only when the value differs from the current loop count
   and is above zero or -1 (HTML, the marquee element); invalid, zero and other negative attribute
   values give -1. `getSVGDocument()` on `iframe`, `embed` and `object` (`embed` and `object` return
   null), and `HTMLFrameElement.contentWindow`.
+  Done: `HTMLMarqueeElement` has `start()` and `stop()` (receiver-checked; no scrolling animation)
+  and the conditional `loop` accessor (positive parsed integers or -1, writes only an allowed new
+  value that differs from the current loop count). `getSVGDocument()` is on `iframe` (the
+  same-origin content document when its root is an SVG element, else null) and on `embed` and
+  `object` (always null); `HTMLFrameElement.contentWindow` and `contentDocument` are null. Tests
+  in `crates/lode-js/tests/interfaces.rs` and the `lode-js` `agent` unit test
+  `get_svg_document_returns_a_same_origin_svg_content_document`.
 - [ ] `animation` attribute on `AnimationEvent` and `TransitionEvent`
   CSS Animations 2 and CSS Transitions 2 add `readonly attribute Animation? animation` to both event
   interfaces and an `animation` member (default null) to their init dictionaries. Chromium, Firefox
