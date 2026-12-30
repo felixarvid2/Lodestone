@@ -6753,7 +6753,7 @@ counts other failing pages that match the same area, not all of which need have 
   transitions interpolate through the normalized superellipse parameter. Painting the shaped
   corners is the separate `Paint corner-shape borders, clips and shadows` task. Tests:
   `crates/lode-css/tests/corner_shape.rs`.
-- [ ] Serialize `NaN`, `infinity` and constants folded by math functions
+- [x] Serialize `NaN`, `infinity` and constants folded by math functions
   CSS Values 4 §10.13: `calc(1px * NaN)` serializes as `calc(NaN * 1px)`, infinities as
   `calc(infinity * 1px)`, and `pow(1,1)`, `hypot()`, `sqrt()` with constant arguments as `calc(1)`.
   At computed-value time NaN becomes 0 and infinities clamp to the property's range (`width: calc(…
@@ -6762,6 +6762,21 @@ counts other failing pages that match the same area, not all of which need have 
   `css/css-values/calc-infinity-nan-serialize-angle.html` (0 of 30 cases pass),
   `css/css-values/calc-infinity-nan-serialize-number.html` (2 of 31 cases pass) and 2 more in the
   sample.
+  Done (first part, specified serialization only; earlier runs failed by mixing in computed-value and layout
+  changes): the canonical serializer in `crates/lode-css/src/fold.rs` parses `NaN`, `infinity` and
+  `-infinity`, keeps non-finite values through sums, products, `min()`/`max()`/`clamp()`, `abs()`,
+  `sign()`, `mod()`/`rem()`/`round()` and scalar functions, and writes them as `NaN`, `infinity`,
+  `NaN * 1px` and so on; `pow(1,1)`, `sqrt(1)` and `hypot(1)` serialize as `calc(1)`. Tests in
+  `fold.rs` and `tests/specified_values.rs`.
+- [ ] Computed-value NaN and infinity from math functions (follow-up split from the task above)
+  CSS Values 4 §10.12: at computed-value time NaN becomes 0 and infinities clamp to the property's
+  range (`width: calc(1px / NaN)` computes to `0px`); accept division by zero in property values
+  (`calc(1px / 0)` is infinity, today the declaration is rejected), propagate NaN across mixed-unit
+  sums, and keep `1 *` before NaN-containing products as the spec's serialization examples show.
+  Resolution math in `image-set()` must be range checked (invalid, never a made-up 1x). Failing pages:
+  `css/css-values/calc-infinity-nan-serialize-length.html`,
+  `css/css-values/calc-infinity-nan-serialize-angle.html`,
+  `css/css-values/calc-infinity-nan-serialize-number.html`.
 - [ ] `::first-letter` with punctuation of every Unicode class
   CSS Pseudo 4 §2.2: the first letter takes along preceding and following characters of the classes
   Ps, Pe, Pi, Pf, Po (and Pd or Zs as defined there), any number of them. 20 sampled pages, one per
