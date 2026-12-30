@@ -1833,8 +1833,15 @@ impl FrameSet {
                             }
                             _ => false,
                         } && slot.doc.as_ref().is_none_or(|d| d.notified);
-                        let mut frame =
-                            FrameDoc::build(&desired, *loaded, from, (path, sandbox), size, cx);
+                        let mut frame = FrameDoc::build(
+                            &desired,
+                            *loaded,
+                            from,
+                            (path, sandbox),
+                            referrer::iframe_element_policy(el),
+                            size,
+                            cx,
+                        );
                         frame.quiet = quiet;
                         Some(Box::new(frame))
                     }
@@ -4624,12 +4631,15 @@ impl FrameDoc {
     }
 
     /// Parses, styles and lays out `loaded` for a viewport of `size`; the display list is built
-    /// by the first [`FrameDoc::refresh`].
+    /// by the first [`FrameDoc::refresh`]. `iframe_referrer_policy` is the embedding iframe
+    /// element's `referrerpolicy` state, used to mask `location.ancestorOrigins` of the new
+    /// document (HTML, "determine the iframe element referrer policy").
     fn build(
         source: &Source,
         mut loaded: Loaded,
         owner: &Owner<'_>,
         (path, sandbox): (Vec<NodeId>, Sandbox),
+        iframe_referrer_policy: ReferrerPolicy,
         size: Size,
         cx: &mut SyncCx<'_>,
     ) -> FrameDoc {
@@ -4737,6 +4747,7 @@ impl FrameDoc {
                 Some(crate::windows::WindowTree::register(
                     tree,
                     Some((parent, iframe)),
+                    iframe_referrer_policy,
                     (origin.clone(), loaded.url.clone()),
                 ))
             }
