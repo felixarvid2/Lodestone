@@ -4100,6 +4100,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 columns,
                 gap,
                 height: g.specified_height.or(g.max_h),
+                always_balance: false,
             },
         );
         // The floats moved with the content; the height of the columns has them.
@@ -4154,6 +4155,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                             columns,
                             gap,
                             height: None,
+                            // The content right before a spanner is always balanced.
+                            always_balance: end < boxes.len(),
                         },
                     );
                     self.floats.replace(Floats::default());

@@ -602,6 +602,83 @@ fn a_spanner_as_first_or_last_child() {
 }
 
 #[test]
+fn columns_before_a_spanner_balance_even_with_auto_fill() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| {
+        s.column_count = Some(2);
+        s.column_fill = ColumnFill::Auto;
+    });
+    let before = blocks(&mut d, c, 4, 50.0);
+    let sp = spanner(&mut d, c, 30.0);
+    let after = d.el(c, "div", sized(20.0));
+    let t = d.layout();
+    // CSS Multicol 1 §7.1: content before a column-span: all box is always balanced, even
+    // with column-fill: auto.
+    for (i, k) in before.iter().enumerate() {
+        assert_eq!(
+            xy(&t, *k),
+            ((i / 2) as f32 * 220.0, (i % 2) as f32 * 50.0),
+            "{i}"
+        );
+    }
+    assert_eq!(xy(&t, sp), (0.0, 100.0));
+    assert_eq!(xy(&t, after), (0.0, 130.0));
+    assert_eq!(get(&t, c).dimensions.content.height, 150.0);
+}
+
+#[test]
+fn auto_fill_without_a_height_fills_sequentially() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| {
+        s.column_count = Some(2);
+        s.column_fill = ColumnFill::Auto;
+    });
+    let kids = blocks(&mut d, c, 3, 100.0);
+    let t = d.layout();
+    // With no definite height, column-fill: auto does not balance: content stays in one
+    // column and sets the container height.
+    for (i, k) in kids.iter().enumerate() {
+        assert_eq!(xy(&t, *k), (0.0, i as f32 * 100.0), "{i}");
+    }
+    assert_eq!(get(&t, c).dimensions.content.height, 300.0);
+}
+
+#[test]
+fn absolutely_positioned_boxes_do_not_lengthen_columns() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| {
+        s.column_count = Some(2);
+        s.position = lode_css::Position::Relative;
+    });
+    let a = d.el(c, "div", sized(50.0));
+    let abs = d.el(
+        c,
+        "div",
+        ComputedStyle {
+            position: lode_css::Position::Absolute,
+            width: LPA::Px(40.0),
+            height: LPA::Px(300.0),
+            inset: Edges {
+                top: LPA::Px(0.0),
+                ..Edges::all(LPA::Auto)
+            },
+            ..block()
+        },
+    );
+    let b = d.el(c, "div", sized(50.0));
+    let t = d.layout();
+    // The out-of-flow box is not part of the column content, so it does not lengthen the
+    // columns or the container (CSS Multicol 1 §3.4).
+    assert_eq!(xy(&t, a), (0.0, 0.0));
+    assert_eq!(xy(&t, b), (220.0, 0.0));
+    assert_eq!(get(&t, c).dimensions.content.height, 50.0);
+    assert_eq!(get(&t, abs).dimensions.content.height, 300.0);
+}
+
+#[test]
 fn a_spanner_in_a_nested_block_is_promoted() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();
