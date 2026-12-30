@@ -6736,7 +6736,7 @@ counts other failing pages that match the same area, not all of which need have 
   the row has ended, so event objects and `getAnimations()` share identity. Tests:
   `lode-js/tests/dom_events.rs::transition_and_animation_events_carry_an_animation_member` and
   `lodestone/tests/transitions.rs::transition_and_animation_events_carry_their_animation_objects`.
-- [ ] `corner-shape` longhands, logical forms and shorthands (tag: corner-shape)
+- [x] `corner-shape` longhands, logical forms and shorthands (tag: corner-shape)
   CSS Borders 4 §3.3: `corner-shape` with `round | scoop | bevel | notch | square | squircle |
   superellipse()`, the four physical and logical corner longhands, the side shorthands, their
   serialization and interpolation through the superellipse parameter. Failing pages:
@@ -6744,6 +6744,15 @@ counts other failing pages that match the same area, not all of which need have 
   `css/css-borders/corner-shape/corner-valid.html` (0 of 67 cases pass),
   `css/css-borders/corner-shape/corner-shape-computed.html` (0 of 38 cases pass) and 32 more in the
   sample.
+  Done: `CornerShape`/`CornerShapes` computed values; the four `corner-*-shape` physical and
+  four `corner-{start,end}-{start,end}-shape` logical longhands; the `corner-shape`,
+  `corner-{top,right,bottom,left}-shape` and logical side shape shorthands; and the `corner`,
+  `corner-<corner>` / `corner-<side>` sizing-and-shaping shorthands (physical and logical).
+  Parsing accepts the keyword and `superellipse()` forms (with `calc()`, `infinity` and
+  `-infinity`), copy rules and slash radii; computed serialization is `superellipse(K)`;
+  transitions interpolate through the normalized superellipse parameter. Painting the shaped
+  corners is the separate `Paint corner-shape borders, clips and shadows` task. Tests:
+  `crates/lode-css/tests/corner_shape.rs`.
 - [ ] Serialize `NaN`, `infinity` and constants folded by math functions
   CSS Values 4 §10.13: `calc(1px * NaN)` serializes as `calc(NaN * 1px)`, infinities as
   `calc(infinity * 1px)`, and `pow(1,1)`, `hypot()`, `sqrt()` with constant arguments as `calc(1)`.

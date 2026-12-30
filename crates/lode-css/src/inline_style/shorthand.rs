@@ -95,7 +95,232 @@ pub(super) fn properties(name: &str) -> Vec<Prop> {
     if name.starts_with("--") {
         return Vec::new();
     }
-    longhands_of(name).unwrap_or_default()
+    if let Some(p) = longhands_of(name) {
+        return p;
+    }
+    // A logical property can land on any physical longhand of its flows.
+    let Some(Ok(subs)) = crate::logical::expand(name, &[Token::Ident(String::new())]) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for sub in subs {
+        for n in sub.names {
+            if let Some(props) = longhands_of(&n) {
+                for p in props {
+                    if !out.contains(&p) {
+                        out.push(p);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+const CORNER_TL: [&str; 1] = ["corner-top-left-shape"];
+const CORNER_TR: [&str; 1] = ["corner-top-right-shape"];
+const CORNER_BR: [&str; 1] = ["corner-bottom-right-shape"];
+const CORNER_BL: [&str; 1] = ["corner-bottom-left-shape"];
+const CORNER_ALL: [&str; 4] = [
+    "corner-top-left-shape",
+    "corner-top-right-shape",
+    "corner-bottom-right-shape",
+    "corner-bottom-left-shape",
+];
+const CORNER_TOP: [&str; 2] = ["corner-top-left-shape", "corner-top-right-shape"];
+const CORNER_RIGHT: [&str; 2] = ["corner-top-right-shape", "corner-bottom-right-shape"];
+const CORNER_BOTTOM: [&str; 2] = ["corner-bottom-left-shape", "corner-bottom-right-shape"];
+const CORNER_LEFT: [&str; 2] = ["corner-top-left-shape", "corner-bottom-left-shape"];
+const RADIUS_TL: [&str; 1] = ["border-top-left-radius"];
+const RADIUS_TR: [&str; 1] = ["border-top-right-radius"];
+const RADIUS_BR: [&str; 1] = ["border-bottom-right-radius"];
+const RADIUS_BL: [&str; 1] = ["border-bottom-left-radius"];
+const RADIUS_ALL: [&str; 4] = [
+    "border-top-left-radius",
+    "border-top-right-radius",
+    "border-bottom-right-radius",
+    "border-bottom-left-radius",
+];
+const RADIUS_TOP: [&str; 2] = ["border-top-left-radius", "border-top-right-radius"];
+const RADIUS_RIGHT: [&str; 2] = ["border-top-right-radius", "border-bottom-right-radius"];
+const RADIUS_BOTTOM: [&str; 2] = ["border-bottom-left-radius", "border-bottom-right-radius"];
+const RADIUS_LEFT: [&str; 2] = ["border-top-left-radius", "border-bottom-left-radius"];
+const LSHAPE_SS: [&str; 1] = ["corner-start-start-shape"];
+const LSHAPE_SE: [&str; 1] = ["corner-start-end-shape"];
+const LSHAPE_ES: [&str; 1] = ["corner-end-start-shape"];
+const LSHAPE_EE: [&str; 1] = ["corner-end-end-shape"];
+const LSHAPE_BS: [&str; 2] = ["corner-start-start-shape", "corner-start-end-shape"];
+const LSHAPE_BE: [&str; 2] = ["corner-end-start-shape", "corner-end-end-shape"];
+const LSHAPE_IS: [&str; 2] = ["corner-start-start-shape", "corner-end-start-shape"];
+const LSHAPE_IE: [&str; 2] = ["corner-start-end-shape", "corner-end-end-shape"];
+const LRADIUS_SS: [&str; 1] = ["border-start-start-radius"];
+const LRADIUS_SE: [&str; 1] = ["border-start-end-radius"];
+const LRADIUS_ES: [&str; 1] = ["border-end-start-radius"];
+const LRADIUS_EE: [&str; 1] = ["border-end-end-radius"];
+const LRADIUS_BS: [&str; 2] = ["border-start-start-radius", "border-start-end-radius"];
+const LRADIUS_BE: [&str; 2] = ["border-end-start-radius", "border-end-end-radius"];
+const LRADIUS_IS: [&str; 2] = ["border-start-start-radius", "border-end-start-radius"];
+const LRADIUS_IE: [&str; 2] = ["border-start-end-radius", "border-end-end-radius"];
+
+/// The corner longhands of a corner shorthand: whether it is shape-only, its shape longhands
+/// and its radius longhands, in corner order.
+fn corner_longhands(
+    name: &str,
+) -> Option<(bool, &'static [&'static str], &'static [&'static str])> {
+    Some(match name {
+        "corner-shape" => (true, &CORNER_ALL, &[]),
+        "corner-top-shape" => (true, &CORNER_TOP, &[]),
+        "corner-right-shape" => (true, &CORNER_RIGHT, &[]),
+        "corner-bottom-shape" => (true, &CORNER_BOTTOM, &[]),
+        "corner-left-shape" => (true, &CORNER_LEFT, &[]),
+        "corner" => (false, &CORNER_ALL, &RADIUS_ALL),
+        "corner-top" => (false, &CORNER_TOP, &RADIUS_TOP),
+        "corner-right" => (false, &CORNER_RIGHT, &RADIUS_RIGHT),
+        "corner-bottom" => (false, &CORNER_BOTTOM, &RADIUS_BOTTOM),
+        "corner-left" => (false, &CORNER_LEFT, &RADIUS_LEFT),
+        "corner-top-left" => (false, &CORNER_TL, &RADIUS_TL),
+        "corner-top-right" => (false, &CORNER_TR, &RADIUS_TR),
+        "corner-bottom-right" => (false, &CORNER_BR, &RADIUS_BR),
+        "corner-bottom-left" => (false, &CORNER_BL, &RADIUS_BL),
+        "corner-block-start-shape" => (true, &LSHAPE_BS, &[]),
+        "corner-block-end-shape" => (true, &LSHAPE_BE, &[]),
+        "corner-inline-start-shape" => (true, &LSHAPE_IS, &[]),
+        "corner-inline-end-shape" => (true, &LSHAPE_IE, &[]),
+        "corner-block-start" => (false, &LSHAPE_BS, &LRADIUS_BS),
+        "corner-block-end" => (false, &LSHAPE_BE, &LRADIUS_BE),
+        "corner-inline-start" => (false, &LSHAPE_IS, &LRADIUS_IS),
+        "corner-inline-end" => (false, &LSHAPE_IE, &LRADIUS_IE),
+        "corner-start-start" => (false, &LSHAPE_SS, &LRADIUS_SS),
+        "corner-start-end" => (false, &LSHAPE_SE, &LRADIUS_SE),
+        "corner-end-start" => (false, &LSHAPE_ES, &LRADIUS_ES),
+        "corner-end-end" => (false, &LSHAPE_EE, &LRADIUS_EE),
+        _ => return None,
+    })
+}
+
+fn corner_shape_part(part: &str) -> bool {
+    let lower = part.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "round" | "bevel" | "squircle" | "scoop" | "square" | "notch"
+    ) || lower.starts_with("superellipse(")
+}
+
+fn expand_corner_values(values: &[String], n: usize) -> Option<Vec<String>> {
+    Some(match (n, values) {
+        (1, [a]) => vec![a.clone()],
+        (2, [a]) => vec![a.clone(), a.clone()],
+        (2, [a, b]) => vec![a.clone(), b.clone()],
+        (4, [a]) => vec![a.clone(), a.clone(), a.clone(), a.clone()],
+        (4, [a, b]) => vec![a.clone(), b.clone(), a.clone(), b.clone()],
+        (4, [a, b, c]) => vec![a.clone(), b.clone(), c.clone(), b.clone()],
+        (4, [a, b, c, d]) => vec![a.clone(), b.clone(), c.clone(), d.clone()],
+        _ => return None,
+    })
+}
+
+fn split_corner(
+    name: &str,
+    shape_only: bool,
+    shape_names: &[&str],
+    radius_names: &[&str],
+    value: &str,
+) -> Option<Vec<(String, String)>> {
+    let wide = matches!(
+        value.to_ascii_lowercase().as_str(),
+        "inherit" | "initial" | "unset" | "revert" | "revert-layer"
+    );
+    if wide {
+        return Some(
+            shape_names
+                .iter()
+                .chain(radius_names)
+                .map(|n| ((*n).to_string(), value.to_owned()))
+                .collect(),
+        );
+    }
+    let parts = components(value);
+    let n = shape_names.len();
+    if shape_only {
+        let vals = expand_corner_values(&parts, n)?;
+        return Some(
+            shape_names
+                .iter()
+                .zip(vals)
+                .map(|(n, v)| ((*n).to_string(), v))
+                .collect(),
+        );
+    }
+    let _ = name;
+    // The stored text is canonical: the shape block, if any, is followed by the radius block.
+    let mut shapes = Vec::new();
+    let mut h = Vec::new();
+    let mut v = Vec::new();
+    let mut slash = false;
+    for part in &parts {
+        if part == "/" {
+            if slash || h.is_empty() {
+                return None;
+            }
+            slash = true;
+        } else if !slash && corner_shape_part(part) {
+            if !h.is_empty() {
+                return None;
+            }
+            shapes.push(part.clone());
+        } else if slash {
+            v.push(part.clone());
+        } else {
+            h.push(part.clone());
+        }
+    }
+    if slash && v.is_empty() {
+        return None;
+    }
+    let shape_vals = if shapes.is_empty() {
+        vec!["round".to_string(); n]
+    } else {
+        expand_corner_values(&shapes, n)?
+    };
+    let one = |h: &str, v: &str| {
+        if h == v {
+            h.to_owned()
+        } else {
+            format!("{h} {v}")
+        }
+    };
+    let radius_vals = if h.is_empty() && v.is_empty() {
+        vec!["0px".to_string(); n]
+    } else if n == 1 {
+        if slash {
+            if h.len() != 1 || v.len() != 1 {
+                return None;
+            }
+            vec![one(&h[0], &v[0])]
+        } else {
+            match h.as_slice() {
+                [a] => vec![a.clone()],
+                [a, b] => vec![one(a, b)],
+                _ => return None,
+            }
+        }
+    } else {
+        let hs = expand_corner_values(&h, n)?;
+        let vs = if slash {
+            expand_corner_values(&v, n)?
+        } else {
+            hs.clone()
+        };
+        hs.into_iter().zip(vs).map(|(h, v)| one(&h, &v)).collect()
+    };
+    let mut out = Vec::with_capacity(shape_names.len() + radius_names.len());
+    for (n, v) in shape_names.iter().zip(shape_vals) {
+        out.push(((*n).to_string(), v));
+    }
+    for (n, v) in radius_names.iter().zip(radius_vals) {
+        out.push(((*n).to_string(), v));
+    }
+    Some(out)
 }
 
 /// The components of a value: what whitespace separates, and each `/` and `,`.
@@ -143,6 +368,9 @@ fn split(name: &str, value: &str) -> Option<Vec<(String, String)>> {
     let lower = value.to_ascii_lowercase();
     if ["var(", "env(", "attr("].iter().any(|f| lower.contains(f)) {
         return None;
+    }
+    if let Some((shape_only, shape_names, radius_names)) = corner_longhands(name) {
+        return split_corner(name, shape_only, shape_names, radius_names, value);
     }
     if name == "border" {
         return one_each(&SIDES, &[value; 4]);
@@ -245,6 +473,9 @@ pub(super) fn longhands(name: &str, value: &str) -> Option<Vec<(String, String)>
 /// The names that a shorthand is read from, in the order [`join`] takes them.
 pub(super) fn read_from(name: &str) -> Vec<String> {
     let own = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
+    if let Some((_, shapes, radii)) = corner_longhands(name) {
+        return shapes.iter().chain(radii).map(|n| n.to_string()).collect();
+    }
     if let Some(names) = four(name) {
         return own(names);
     }
@@ -260,8 +491,91 @@ pub(super) fn read_from(name: &str) -> Vec<String> {
     any_order(name).map_or_else(Vec::new, |all| all.into_iter().map(|(n, _)| n).collect())
 }
 
+fn collapse_corner_values(values: &[String]) -> String {
+    let mut v = values.to_vec();
+    if v.len() == 4 && v[1] == v[3] {
+        v.pop();
+    }
+    if v.len() == 3 && v[0] == v[2] {
+        v.pop();
+    }
+    if v.len() == 2 && v[0] == v[1] {
+        v.pop();
+    }
+    v.join(" ")
+}
+
+fn join_corner(
+    shape_only: bool,
+    shape_names: &[&str],
+    radius_names: &[&str],
+    values: &[String],
+) -> String {
+    let n = shape_names.len();
+    let shape = if values[..n].iter().all(|v| v.eq_ignore_ascii_case("round")) {
+        None
+    } else {
+        Some(collapse_corner_values(&values[..n]))
+    };
+    if shape_only {
+        // Shape-only shorthands always serialize their shapes.
+        return collapse_corner_values(&values[..n]);
+    }
+    let mut h = Vec::with_capacity(n);
+    let mut v = Vec::with_capacity(n);
+    for value in &values[n..n + radius_names.len()] {
+        let parts = components(value);
+        match parts.as_slice() {
+            [a] => {
+                h.push(a.clone());
+                v.push(a.clone());
+            }
+            [a, b] => {
+                h.push(a.clone());
+                v.push(b.clone());
+            }
+            _ => {
+                h.push(value.clone());
+                v.push(value.clone());
+            }
+        }
+    }
+    let is_zero = |s: &str| s == "0px" || s == "0";
+    let radius = if h.iter().all(|s| is_zero(s)) && v.iter().all(|s| is_zero(s)) {
+        None
+    } else {
+        let ht = collapse_corner_values(&h);
+        let vt = collapse_corner_values(&v);
+        Some(match n {
+            1 => {
+                if ht == vt {
+                    ht
+                } else {
+                    format!("{ht} {vt}")
+                }
+            }
+            _ => {
+                if ht == vt {
+                    ht
+                } else {
+                    format!("{ht} / {vt}")
+                }
+            }
+        })
+    };
+    match (shape, radius) {
+        (Some(s), Some(r)) => format!("{s} {r}"),
+        (Some(s), None) => s,
+        (None, Some(r)) => r,
+        (None, None) => "0px".into(),
+    }
+}
+
 /// The text of the shorthand `name` whose longhands have these texts.
 pub(super) fn join(name: &str, mut values: Vec<String>) -> String {
+    if let Some((shape_only, shapes, radii)) = corner_longhands(name) {
+        return join_corner(shape_only, shapes, radii, &values);
+    }
     if name != "flex" && values.windows(2).all(|v| v[0] == v[1]) {
         return values.swap_remove(0);
     }

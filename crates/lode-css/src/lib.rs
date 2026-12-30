@@ -311,6 +311,115 @@ impl BorderRadius {
     };
 }
 
+/// A computed corner shape (CSS Borders 4 §3.7): the superellipse parameter `K`.
+/// The keywords compute to `superellipse(K)`: `round` is 1, `bevel` 0, `squircle` 2,
+/// `scoop` -1, `square` +infinity and `notch` -infinity. Each corner shape is symmetric,
+/// so no writing mode applies to the value.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum CornerShape {
+    /// A finite superellipse parameter.
+    Superellipse(f32),
+    /// `superellipse(infinity)`, the `square` keyword.
+    Square,
+    /// `superellipse(-infinity)`, the `notch` keyword.
+    Notch,
+}
+
+impl CornerShape {
+    /// The initial value, `round` / `superellipse(1)`.
+    pub const ROUND: CornerShape = CornerShape::Superellipse(1.0);
+
+    /// The parameter `K` as an `f32`, with the infinities for [`CornerShape::Square`] and
+    /// [`CornerShape::Notch`].
+    pub fn parameter(self) -> f32 {
+        match self {
+            CornerShape::Superellipse(k) => k,
+            CornerShape::Square => f32::INFINITY,
+            CornerShape::Notch => f32::NEG_INFINITY,
+        }
+    }
+
+    /// A corner shape from a parameter; NaN and non-finite parameters map to the nearest
+    /// defined value (`NaN` to `bevel`, matching CSS Values 4's computed-value NaN rule).
+    pub fn from_parameter(k: f32) -> CornerShape {
+        if k.is_nan() {
+            CornerShape::Superellipse(0.0)
+        } else if k == f32::INFINITY {
+            CornerShape::Square
+        } else if k == f32::NEG_INFINITY {
+            CornerShape::Notch
+        } else {
+            CornerShape::Superellipse(k)
+        }
+    }
+
+    /// The normalized superellipse half corner in `0..=1` (CSS Borders 4 §3.9.6).
+    fn normalized(self) -> f64 {
+        let k = f64::from(match self {
+            CornerShape::Square => return 1.0,
+            CornerShape::Notch => return 0.0,
+            CornerShape::Superellipse(k) => k,
+        });
+        if k == 0.0 {
+            return 0.5;
+        }
+        let n = (2.0f64).powf(k.abs());
+        let half = 0.5f64.powf(1.0 / n);
+        if k < 0.0 { 1.0 - half } else { half }
+    }
+
+    /// The shape for a normalized half corner `v` (CSS Borders 4 §3.9.6). Values outside
+    /// `0..=1` clamp to `notch` / `square`.
+    fn from_normalized(v: f64) -> CornerShape {
+        if v <= 0.0 || v.is_nan() {
+            return CornerShape::Notch;
+        }
+        if v >= 1.0 {
+            return CornerShape::Square;
+        }
+        if v == 0.5 {
+            return CornerShape::Superellipse(0.0);
+        }
+        let half = if v < 0.5 { 1.0 - v } else { v };
+        let n = 0.5f64.ln() / half.ln();
+        let k = n.log2();
+        CornerShape::Superellipse((if v < 0.5 { -k } else { k }) as f32)
+    }
+
+    /// Interpolates between two corner shapes through the normalized superellipse parameter
+    /// (§3.9.6). `p` outside `0..=1` extrapolates, clamped at `notch` and `square`.
+    pub fn mix(from: CornerShape, to: CornerShape, p: f32) -> CornerShape {
+        if p == 0.0 {
+            return from;
+        }
+        if p == 1.0 || from == to {
+            return to;
+        }
+        let a = from.normalized();
+        let b = to.normalized();
+        CornerShape::from_normalized(a + (b - a) * f64::from(p))
+    }
+}
+
+/// The four computed corner shapes (`corner-shape`).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct CornerShapes {
+    pub top_left: CornerShape,
+    pub top_right: CornerShape,
+    pub bottom_right: CornerShape,
+    pub bottom_left: CornerShape,
+}
+
+impl CornerShapes {
+    /// All four corners `round`, the initial value.
+    pub const ROUND: CornerShapes = CornerShapes {
+        top_left: CornerShape::ROUND,
+        top_right: CornerShape::ROUND,
+        bottom_right: CornerShape::ROUND,
+        bottom_left: CornerShape::ROUND,
+    };
+}
+
 /// Like [`LengthPercentage`], 16 bytes with the `calc()`, `anchor()` and `anchor-size()`
 /// values out of line. [`LengthPercentageAuto::Anchor`] only occurs in the inset properties
 /// (`top`, `right`, `bottom` and `left`; CSS Anchor Positioning 1 §3.1), and
@@ -4768,6 +4877,9 @@ pub struct ComputedStyle {
     pub border_style: Edges<BorderStyle>,
     pub border_color: Edges<Color>,
     pub border_radius: BorderRadius,
+    /// `corner-*-shape` (CSS Borders 4 §3.7): the superellipse parameter of each corner
+    /// (not inherited). The initial value is `round` everywhere.
+    pub corner_shape: CornerShapes,
     /// `border-image-*` (not inherited): painted instead of the border styles when the source
     /// is a gradient; `border-width` still takes part in layout.
     pub border_image: StyleGroup<BorderImage>,
@@ -5394,6 +5506,7 @@ impl Default for ComputedStyle {
             border_style: Edges::all(BorderStyle::None),
             border_color: Edges::all(Color::BLACK),
             border_radius: BorderRadius::ZERO,
+            corner_shape: CornerShapes::ROUND,
             border_image: StyleGroup::default(),
             outline_width: 3.0,
             outline_style: BorderStyle::None,

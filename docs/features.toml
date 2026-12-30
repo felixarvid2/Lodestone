@@ -745,6 +745,12 @@ note = "Backgrounds, borders of every painted style and the overflow clip of des
 demo = "effects"
 
 [[category.feature]]
+name = "Corner shaping (`corner-shape`)"
+status = "partial"
+note = "CSS Borders 4 §3.7–3.9: `corner-*-shape` physical and logical longhands with `round | scoop | bevel | notch | square | squircle | superellipse()` (including `calc()`, `infinity` and `-infinity`), the `corner-shape`, `corner-*-shape` and `corner`/`corner-*` physical and logical shorthands, computed serialization as `superellipse(K)` and interpolation through the normalized superellipse parameter. Not yet painted: borders, clips, shadows and hit testing still use `border-radius`"
+demo = "effects"
+
+[[category.feature]]
 name = "`opacity` (group compositing)"
 status = "supported"
 note = "Offscreen layers (32 deep, 2^27 px); on an inline element it is applied per text fragment and a block hoisted out of the element is a group of its own"

@@ -35,6 +35,8 @@ mod contain_intrinsic;
 mod container;
 #[path = "container_units.rs"]
 mod container_units;
+#[path = "corner_shape.rs"]
+mod corner_shape;
 #[path = "counter_style.rs"]
 mod counter_style;
 #[path = "counters.rs"]
