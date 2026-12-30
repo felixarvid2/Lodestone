@@ -58,6 +58,16 @@ pub(crate) fn element_policy(el: &ElementData, document: ReferrerPolicy) -> Refe
         .unwrap_or(document)
 }
 
+/// HTML "determine the iframe element referrer policy" for `el`: the keyword of its
+/// `referrerpolicy` attribute's state, the empty default ([`ReferrerPolicy::Default`]) when the
+/// attribute is absent or invalid. Used for masking `location.ancestorOrigins` when a document is
+/// created, not for request referrers (which fall back to the document policy).
+pub(crate) fn iframe_element_policy(el: &ElementData) -> ReferrerPolicy {
+    el.attr("referrerpolicy")
+        .and_then(ReferrerPolicy::parse_attribute)
+        .unwrap_or(ReferrerPolicy::Default)
+}
+
 /// Whether `el` has the `noreferrer` link type in `rel`.
 pub(crate) fn has_noreferrer(el: &ElementData) -> bool {
     el.attr("rel").is_some_and(|rel| {

@@ -195,12 +195,14 @@ impl Nursery {
         }
         let csp = (self.policy)(doc);
         let referrer_policy = crate::referrer::document_policy(doc, self.referrer_policy);
+        let iframe_referrer_policy = crate::referrer::iframe_element_policy(el);
         let name = el.attr("name").unwrap_or_default().to_owned();
         let (tree, nursery) = (tree.clone(), self.clone());
         Some(Box::new(move |entry| {
             let origin = nursery.origin.clone();
             let place = (origin.clone(), blank_url());
-            let window = WindowTree::register(&tree, Some((owner, iframe)), place);
+            let window =
+                WindowTree::register(&tree, Some((owner, iframe)), iframe_referrer_policy, place);
             let sheets = {
                 let mut cache = crate::stylesheets::SheetCache::new(&nursery.origin_url, None);
                 cache.set_origin(origin.clone());

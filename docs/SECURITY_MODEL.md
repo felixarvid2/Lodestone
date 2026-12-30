@@ -3230,9 +3230,13 @@ Window names accept up to 4,096 UTF-8 bytes and survive only a same-origin,
 non-opaque document change. A beforeunload handler can request a host
 confirmation only after trusted activation and with modals enabled. A
 missing answer permits navigation. Only an explicit Cancel keeps the page.
-`location.ancestorOrigins` walks at most 256 ancestor windows (nearest first)
-and returns the one cached `DOMStringList` of that `Location`; a
-`DOMStringList` holds at most 65,536 items.
+`location.ancestorOrigins` is fixed when a document is created from its parent's list and the
+iframe element's `referrerpolicy` (HTML "internal ancestor origin objects list creation steps"):
+`no-referrer`, or `same-origin` with a cross-origin parent, masks the parent and each further
+ancestor same origin with it as an opaque origin (`"null"`). The list holds at most 256 origins
+(nearest first) and later navigations of an ancestor do not change it; the `Location` returns
+the one cached `DOMStringList` of that `Location`, and a `DOMStringList` holds at most 65,536
+items.
 
 ### View input and autofocus
 

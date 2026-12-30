@@ -5421,7 +5421,12 @@ impl View {
         }
         self.environment.scripting = script.is_some();
         let window = script.is_some().then(|| {
-            windows::WindowTree::register(&self.windows, None, (origin.clone(), url.clone()))
+            windows::WindowTree::register(
+                &self.windows,
+                None,
+                lode_net::ReferrerPolicy::Default,
+                (origin.clone(), url.clone()),
+            )
         });
         let mut parse_sheets = None;
         let parse_styles = Rc::new(RefCell::new(None));

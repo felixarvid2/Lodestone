@@ -6815,7 +6815,7 @@ counts other failing pages that match the same area, not all of which need have 
   affected nodes is enough. Failing pages: `dom/nodes/CharacterData-surrogates.html` (2 of 8 cases
   pass), `dom/nodes/CharacterData-data.html` (14 of 16 cases pass).
   Done: text, comment and processing-instruction data with unpaired surrogates keep exact UTF-16 in a per-node `Document` side table while the layout's UTF-8 view holds U+FFFD; `data`, `length`, `substringData`, all edits, `splitText`, `wholeText`, `textContent`, `normalize`, clone/adopt/import, `isEqualNode`, `MutationObserver` oldValue, `innerHTML`/serialization and `CharacterData.data = null/undefined` preserve and rejoin surrogate halves. Covered by `platform::character_data_split_and_join_surrogate_pairs` and a `lode-dom` side-table test; the WPT surrogate page's eight cases and data page's sixteen now pass locally.
-- [ ] Mask `location.ancestorOrigins` by the iframe referrer policy (privacy fix for #933)
+- [x] Mask `location.ancestorOrigins` by the iframe referrer policy (privacy fix for #933)
   `location.ancestorOrigins` (#933) lists every ancestor window's origin. An embedder that
   framed a page with `<iframe referrerpolicy="no-referrer">` therefore still exposes its
   origin, which the Referer header hides. Implement the HTML "internal ancestor origin objects
@@ -6831,6 +6831,12 @@ counts other failing pages that match the same area, not all of which need have 
   parent), a masked middle frame with an unmasked grandparent, an ancestor navigating after the
   child loaded, and the existing nearest-first order; update `docs/SECURITY_MODEL.md` and the
   feature note.
+  Done: `WindowTree::register` computes the internal ancestor origin objects list once from the
+  parent document's stored list and the iframe element's `referrerpolicy` (`no-referrer` or a
+  cross-origin `same-origin` masks the parent and same-origin ancestors as opaque `"null"`,
+  256-entry cap); the window entry keeps it, `location.ancestorOrigins` serializes the snapshot,
+  and the iframe policy is passed from frame build, early blank frames and remote proxies.
+  Tests cover no-referrer, same-origin both ways, masked chains, snapshot stability and the cap.
 - [ ] Bound the measuring passes of nested grids (fuzz-smoke `pipeline` timeouts)
   The `pipeline` fuzz-smoke shard fails at random on agent PRs with a SLOW input (2.7 s for
   145 KB, run 52700831570, artifact `slow-seed18193-iter7396`), and agent PRs have twice tried to

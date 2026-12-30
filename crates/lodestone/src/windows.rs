@@ -30,7 +30,7 @@ use lode_js::dom::{
     windows::{BlankFrame, Message, MessageEventInit, TargetOrigin, WindowId, WindowsHost},
 };
 use lode_js::{Agent, LoopLimits, WeakAgent};
-use lode_net::Origin;
+use lode_net::{Origin, ReferrerPolicy};
 use url::Url;
 
 use crate::frames::{
@@ -61,7 +61,7 @@ const MAX_QUEUED_BYTES: usize = 64 << 20;
 pub(crate) const MAX_DELIVERED_PER_PUMP: usize = 64;
 
 /// The most ancestor origins `location.ancestorOrigins` lists (nearest first); the same cap as
-/// `lode_js::dom::navigation::MAX_ANCESTOR_ORIGINS`. Further ancestors are not walked.
+/// `lode_js::dom::navigation::MAX_ANCESTOR_ORIGINS`. Further ancestors are not kept.
 const MAX_ANCESTOR_ORIGINS: usize = 256;
 
 /// The most permission decisions a view records (see [`crate::View::permission_decisions`]);
@@ -154,6 +154,12 @@ struct Entry {
     /// The iframe element in the parent's document that shows this window.
     iframe: Option<NodeId>,
     origin: Origin,
+    /// The document's internal ancestor origin objects list: the serialized form of these is what
+    /// `location.ancestorOrigins` returns for this document, nearest first. Computed once when
+    /// the document is created (HTML, "internal ancestor origin objects list creation steps"),
+    /// masked by the iframe element's referrer policy, so later navigations of an ancestor do not
+    /// change it.
+    ancestor_origins: Vec<Origin>,
     /// The document's URL as script reads it (`about:blank`, `about:srcdoc`).
     url: Url,
     /// The window's last activation timestamp (HTML "user activation"): `None` before the
@@ -387,10 +393,14 @@ impl WindowTree {
     }
 
     /// Adds a window: the page's (`parent` is `None`, and it becomes the top), or a frame's,
-    /// shown by `parent.1` in `parent.0`'s document.
+    /// shown by `parent.1` in `parent.0`'s document. `referrer_policy` is the iframe element's
+    /// referrer policy ([`crate::referrer::iframe_element_policy`]), used to mask
+    /// `location.ancestorOrigins` for the new document; [`ReferrerPolicy::Default`] when there is
+    /// no iframe container.
     pub(crate) fn register(
         tree: &Tree,
         parent: Option<(WindowId, NodeId)>,
+        referrer_policy: ReferrerPolicy,
         (origin, url): (Origin, Url),
     ) -> WindowHandle {
         let mut t = tree.borrow_mut();
@@ -411,6 +421,12 @@ impl WindowTree {
         };
         t.documents += 1;
         let document = t.documents;
+        // HTML "internal ancestor origin objects list creation steps": the list is a snapshot
+        // taken now, from the parent document's list and the iframe element's referrer policy.
+        let ancestor_origins = match parent {
+            Some((parent, _)) => t.ancestor_origins_for(parent, &origin, referrer_policy),
+            None => Vec::new(),
+        };
         t.windows.insert(
             id,
             Entry {
@@ -418,6 +434,7 @@ impl WindowTree {
                 parent: parent.map(|p| p.0),
                 iframe: parent.map(|p| p.1),
                 origin,
+                ancestor_origins,
                 url,
                 activated_at: None,
                 sticky: false,
@@ -443,6 +460,47 @@ impl WindowTree {
             id,
             document,
         }
+    }
+
+    /// HTML "internal ancestor origin objects list creation steps" for a new document of
+    /// `origin` in the frame of `parent`: the parent's origin first, then the parent's own stored
+    /// list, nearest first. `no-referrer` masks the parent and every further ancestor same origin
+    /// with the parent; `same-origin` does the same when the parent and the new document are
+    /// cross-origin (the iframe element's `referrerpolicy` state). The result keeps at most
+    /// [`MAX_ANCESTOR_ORIGINS`] origins.
+    fn ancestor_origins_for(
+        &self,
+        parent: WindowId,
+        origin: &Origin,
+        referrer_policy: ReferrerPolicy,
+    ) -> Vec<Origin> {
+        let Some(parent_entry) = self.windows.get(&parent) else {
+            return Vec::new();
+        };
+        let mut masked = match referrer_policy {
+            ReferrerPolicy::NoReferrer => true,
+            ReferrerPolicy::SameOrigin => !parent_entry.origin.same_origin(origin),
+            _ => false,
+        };
+        let mut list =
+            Vec::with_capacity((parent_entry.ancestor_origins.len() + 1).min(MAX_ANCESTOR_ORIGINS));
+        if masked {
+            list.push(Origin::opaque());
+        } else {
+            list.push(parent_entry.origin.clone());
+        }
+        for ancestor in &parent_entry.ancestor_origins {
+            if list.len() >= MAX_ANCESTOR_ORIGINS {
+                break;
+            }
+            if masked && ancestor.same_origin(&parent_entry.origin) {
+                list.push(Origin::opaque());
+                continue;
+            }
+            list.push(ancestor.clone());
+            masked = false;
+        }
+        list
     }
 
     /// The window of the frame `iframe` in `parent`'s document.
@@ -1185,21 +1243,18 @@ impl WindowsHost for ContextWindows {
 
     fn ancestor_origins(&self) -> Vec<String> {
         let tree = self.tree.borrow();
-        let mut origins = Vec::new();
-        let mut id = self.own;
-        // A chain is at most as long as the tree is large; guard against a cycle anyway, and
-        // stop at the cap so a hostile tree cannot make the list unbounded.
-        for _ in 0..tree.windows.len().min(MAX_ANCESTOR_ORIGINS) {
-            let Some(parent) = tree.windows.get(&id).and_then(|entry| entry.parent) else {
-                break;
-            };
-            let Some(entry) = tree.windows.get(&parent) else {
-                break;
-            };
-            origins.push(entry.origin.ascii_serialization());
-            id = parent;
-        }
-        origins
+        let Some(entry) = tree
+            .windows
+            .get(&self.own)
+            .filter(|entry| entry.document == self.document)
+        else {
+            return Vec::new();
+        };
+        entry
+            .ancestor_origins
+            .iter()
+            .map(Origin::ascii_serialization)
+            .collect()
     }
 
     fn length_of(&self, id: WindowId) -> usize {
@@ -1496,6 +1551,7 @@ impl WindowTree {
 /// The tree of a page with a frame in another process: the page's window and its proxy.
 fn linked() -> (WindowTree, WindowId, WindowId) {
     let mut tree = WindowTree::default();
+    let top_origin = Origin::of(&Url::parse("https://a.test/").expect("a constant"));
     for (id, url) in [(1, "https://a.test/"), (2, "https://b.test/")] {
         let url = Url::parse(url).expect("a constant");
         let entry = Entry {
@@ -1503,6 +1559,11 @@ fn linked() -> (WindowTree, WindowId, WindowId) {
             parent: (id == 2).then_some(1),
             iframe: None,
             origin: Origin::of(&url),
+            ancestor_origins: if id == 2 {
+                vec![top_origin.clone()]
+            } else {
+                Vec::new()
+            },
             url,
             activated_at: None,
             sticky: false,
@@ -1608,18 +1669,48 @@ mod tests {
         let tree = WindowTree::new_tree(Rc::new(crate::AllowAll));
         let a = origin("https://a.test/");
         let b = origin("https://b.test/");
-        let top = WindowTree::register(&tree, None, at(a.clone()));
+        let top = WindowTree::register(&tree, None, ReferrerPolicy::Default, at(a.clone()));
         let mut doc = lode_dom::Document::new();
         let nodes: Vec<_> = (0..4)
             .map(|_| doc.create_element("iframe", vec![]))
             .collect();
         let n = |i: usize| nodes[i];
-        let same = WindowTree::register(&tree, Some((top.id(), n(1))), at(a.clone()));
-        let deep = WindowTree::register(&tree, Some((same.id(), n(1))), at(a.clone()));
-        let cross = WindowTree::register(&tree, Some((top.id(), n(2))), at(b.clone()));
-        let back = WindowTree::register(&tree, Some((cross.id(), n(1))), at(a));
-        let cross_child = WindowTree::register(&tree, Some((cross.id(), n(2))), at(b));
-        let sandboxed = WindowTree::register(&tree, Some((top.id(), n(3))), at(Origin::opaque()));
+        let same = WindowTree::register(
+            &tree,
+            Some((top.id(), n(1))),
+            ReferrerPolicy::Default,
+            at(a.clone()),
+        );
+        let deep = WindowTree::register(
+            &tree,
+            Some((same.id(), n(1))),
+            ReferrerPolicy::Default,
+            at(a.clone()),
+        );
+        let cross = WindowTree::register(
+            &tree,
+            Some((top.id(), n(2))),
+            ReferrerPolicy::Default,
+            at(b.clone()),
+        );
+        let back = WindowTree::register(
+            &tree,
+            Some((cross.id(), n(1))),
+            ReferrerPolicy::Default,
+            at(a),
+        );
+        let cross_child = WindowTree::register(
+            &tree,
+            Some((cross.id(), n(2))),
+            ReferrerPolicy::Default,
+            at(b),
+        );
+        let sandboxed = WindowTree::register(
+            &tree,
+            Some((top.id(), n(3))),
+            ReferrerPolicy::Default,
+            at(Origin::opaque()),
+        );
         Fixture {
             tree,
             top,
@@ -1674,6 +1765,7 @@ mod tests {
         let opaque_child = WindowTree::register(
             &f.tree,
             Some((f.sandboxed.id(), iframe)),
+            ReferrerPolicy::Default,
             at(origin("https://c.test/")),
         );
         assert_eq!(
@@ -1690,6 +1782,7 @@ mod tests {
             let handle = WindowTree::register(
                 &tree,
                 parent.map(|p| (p, iframe)),
+                ReferrerPolicy::Default,
                 at(origin("https://a.test/")),
             );
             parent = Some(handle.id());
@@ -1699,6 +1792,48 @@ mod tests {
             handles.last().unwrap().context().ancestor_origins().len(),
             256
         );
+    }
+
+    #[test]
+    fn ancestor_origins_are_a_snapshot_when_an_ancestor_navigates() {
+        let tree = WindowTree::new_tree(Rc::new(crate::AllowAll));
+        let mut doc = lode_dom::Document::new();
+        let a = origin("https://a.test/");
+        let b = origin("https://b.test/");
+        let c = origin("https://c.test/");
+        let top = WindowTree::register(&tree, None, ReferrerPolicy::Default, at(a.clone()));
+        let mid_iframe = doc.create_element("iframe", vec![]);
+        let mid = WindowTree::register(
+            &tree,
+            Some((top.id(), mid_iframe)),
+            ReferrerPolicy::Default,
+            at(b.clone()),
+        );
+        let child_iframe = doc.create_element("iframe", vec![]);
+        let child = WindowTree::register(
+            &tree,
+            Some((mid.id(), child_iframe)),
+            ReferrerPolicy::Default,
+            at(c.clone()),
+        );
+        assert_eq!(
+            child.context().ancestor_origins(),
+            ["https://b.test", "https://a.test"]
+        );
+        // The ancestor navigates to another origin: a new document in the same window. The
+        // child keeps the list taken when its own document was created.
+        let mid2 = WindowTree::register(
+            &tree,
+            Some((top.id(), mid_iframe)),
+            ReferrerPolicy::Default,
+            at(origin("https://d.test/")),
+        );
+        assert_eq!(
+            child.context().ancestor_origins(),
+            ["https://b.test", "https://a.test"]
+        );
+        drop(mid2);
+        drop(mid);
     }
 
     #[test]
@@ -1723,14 +1858,24 @@ mod tests {
         top.post(id, TargetOrigin::Any, message());
         assert!(f.tree.borrow().has_work());
         let b = || at(origin("https://b.test/"));
-        let first = WindowTree::register(&f.tree, Some((f.top.id(), node)), b());
+        let first = WindowTree::register(
+            &f.tree,
+            Some((f.top.id(), node)),
+            ReferrerPolicy::Default,
+            b(),
+        );
         assert_eq!(first.id(), id);
         // What was sent to the blank document does not reach the next one.
         assert!(!f.tree.borrow().has_work());
         assert_eq!(top.url_of(id), None);
         let inner = first.context().content_window(nodes[1]).unwrap();
         // The next document comes before the first one is dropped.
-        let second = WindowTree::register(&f.tree, Some((f.top.id(), node)), b());
+        let second = WindowTree::register(
+            &f.tree,
+            Some((f.top.id(), node)),
+            ReferrerPolicy::Default,
+            b(),
+        );
         assert_eq!(second.id(), id);
         drop(first);
         assert!(!top.closed(id) && top.closed(inner));
@@ -1783,9 +1928,14 @@ mod tests {
     fn an_opaque_origin_is_same_origin_with_nothing_even_a_copy_of_itself() {
         let tree = WindowTree::new_tree(Rc::new(crate::AllowAll));
         let o = Origin::opaque();
-        let top = WindowTree::register(&tree, None, at(o.clone()));
+        let top = WindowTree::register(&tree, None, ReferrerPolicy::Default, at(o.clone()));
         let iframe = lode_dom::Document::new().root();
-        let child = WindowTree::register(&tree, Some((top.id(), iframe)), at(o));
+        let child = WindowTree::register(
+            &tree,
+            Some((top.id(), iframe)),
+            ReferrerPolicy::Default,
+            at(o),
+        );
         let now = Instant::now();
         tree.borrow_mut().notify_activation(top.id(), now);
         assert!(tree.borrow().transient_activation(top.id(), now));
@@ -1846,7 +1996,12 @@ mod tests {
         f.tree.borrow_mut().notify_activation(gone, now);
         assert!(!f.tree.borrow().transient_activation(f.top.id(), now));
         // A new page replaces the top: the old page's frames are no longer in its tree.
-        let new_top = WindowTree::register(&f.tree, None, at(origin("https://a.test/")));
+        let new_top = WindowTree::register(
+            &f.tree,
+            None,
+            ReferrerPolicy::Default,
+            at(origin("https://a.test/")),
+        );
         f.tree.borrow_mut().notify_activation(f.same.id(), now);
         assert!(!f.tree.borrow().transient_activation(f.same.id(), now));
         f.tree.borrow_mut().notify_activation(new_top.id(), now);
