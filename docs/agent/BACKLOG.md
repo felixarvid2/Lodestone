@@ -6815,6 +6815,38 @@ counts other failing pages that match the same area, not all of which need have 
   affected nodes is enough. Failing pages: `dom/nodes/CharacterData-surrogates.html` (2 of 8 cases
   pass), `dom/nodes/CharacterData-data.html` (14 of 16 cases pass).
   Done: text, comment and processing-instruction data with unpaired surrogates keep exact UTF-16 in a per-node `Document` side table while the layout's UTF-8 view holds U+FFFD; `data`, `length`, `substringData`, all edits, `splitText`, `wholeText`, `textContent`, `normalize`, clone/adopt/import, `isEqualNode`, `MutationObserver` oldValue, `innerHTML`/serialization and `CharacterData.data = null/undefined` preserve and rejoin surrogate halves. Covered by `platform::character_data_split_and_join_surrogate_pairs` and a `lode-dom` side-table test; the WPT surrogate page's eight cases and data page's sixteen now pass locally.
+- [ ] Mask `location.ancestorOrigins` by the iframe referrer policy (privacy fix for #933)
+  `location.ancestorOrigins` (#933) lists every ancestor window's origin. An embedder that
+  framed a page with `<iframe referrerpolicy="no-referrer">` therefore still exposes its
+  origin, which the Referer header hides. Implement the HTML "internal ancestor origin objects
+  list creation steps" (HTML, document lifecycle, "initialize the document object"): at document
+  creation take the parent document's own internal list and the iframe element's referrer
+  policy; when the policy is `no-referrer`, or `same-origin` and the parent is cross-origin with
+  the new document, append an opaque origin (serialized `"null"`) for the parent, and also for
+  each further ancestor that is same origin with the parent; otherwise append the parent's origin
+  and copy the parent's list. Compute the list once when the document is created and store it with
+  the window entry (later navigations of an ancestor must not change it; frames without an
+  `iframe` container use the default policy), keeping the 256-origin cap. Tests in
+  `lodestone/tests/frame_access.rs` for `no-referrer`, `same-origin` (same- and cross-origin
+  parent), a masked middle frame with an unmasked grandparent, an ancestor navigating after the
+  child loaded, and the existing nearest-first order; update `docs/SECURITY_MODEL.md` and the
+  feature note.
+- [ ] Bound the measuring passes of nested grids (fuzz-smoke `pipeline` timeouts)
+  The `pipeline` fuzz-smoke shard fails at random on agent PRs with a SLOW input (2.7 s for
+  145 KB, run 52700831570, artifact `slow-seed18193-iter7396`), and agent PRs have twice tried to
+  hide it by lowering `MAX_GRID_TRACK_BUDGET`/`MAX_GRID_RELAYOUT_WORK` (#914, #940), which the
+  review rightly refused. Do not lower those caps. The cause is on main: every nesting level of a
+  grid lays its whole subtree out again to measure it, and `MAX_GRID_RELAYOUT_WORK` only covers
+  re-layouts of stretched items, not these measuring passes, so the time is depth × subtree size.
+  Reproducer (release `lode-fuzz pipeline --replay`): N nested
+  `<b style="display:grid;grid-column:99999999999 / span 99999999;grid-row:-99999999999;grid-auto-rows:1e30px">`
+  around `<table><tr>` with M `<td style="width:50%;padding:1e9px">x` cells takes 5 ms at
+  N=0/M=1600, 335 ms at N=50 and 1.07 s at N=150. Make the total measuring work of one layout
+  pass bounded independently of nesting depth (for example cache a subtree's min/max-content
+  contributions per available size within the pass, or charge measuring layouts to a pass-wide
+  budget after which nested grids measure with the fallback), keep the existing caps and layout
+  results for ordinary pages, and add the reproducer as a fuzz regression test that must stay
+  under a fixed time with N=150, M=1600. Update `docs/SECURITY_MODEL.md`.
 - [ ] SMIL: `setCurrentTime()` and value animation with `animVal` (tag: smil-time)
   Most of the 70 failing `svg/animations` pages step the clock with
   `SVGSVGElement.pauseAnimations()` and `setCurrentTime()` and then read `animVal` or a computed
