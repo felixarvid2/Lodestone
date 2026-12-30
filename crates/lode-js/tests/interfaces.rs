@@ -677,3 +677,75 @@ fn recursion_through_the_dom_stops_before_the_native_stack_ends() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn marquee_members_and_svg_document_members() {
+    run(
+        "<!DOCTYPE html><body><marquee id=m></marquee><embed><object></object><iframe></iframe>",
+        |c| {
+            for (src, want) in [
+                ("$('#m').loop", "-1"),
+                ("($('#m').setAttribute('loop','a'), $('#m').loop)", "-1"),
+                ("($('#m').setAttribute('loop','0'), $('#m').loop)", "-1"),
+                ("($('#m').setAttribute('loop','-2'), $('#m').loop)", "-1"),
+                ("($('#m').setAttribute('loop','2'), $('#m').loop)", "2"),
+                ("($('#m').setAttribute('loop',' +7x'), $('#m').loop)", "7"),
+                (
+                    "($('#m').removeAttribute('loop'), $('#m').loop = -2, $('#m').hasAttribute('loop'))",
+                    "false",
+                ),
+                ("($('#m').loop = 0, $('#m').hasAttribute('loop'))", "false"),
+                (
+                    "($('#m').loop = 3, [$('#m').getAttribute('loop'), $('#m').loop])",
+                    "3,3",
+                ),
+                ("($('#m').loop = 0, $('#m').loop)", "3"),
+                (
+                    "($('#m').setAttribute('loop','0'), ($('#m').loop = -1, $('#m').getAttribute('loop')))",
+                    "0",
+                ),
+                ("($('#m').loop = 4, $('#m').getAttribute('loop'))", "4"),
+                ("($('#m').loop = 1.9, $('#m').getAttribute('loop'))", "1"),
+                (
+                    "($('#m').loop = -1, [$('#m').getAttribute('loop'), $('#m').loop])",
+                    "-1,-1",
+                ),
+                ("($('#m').loop = -7, $('#m').getAttribute('loop'))", "-1"),
+                (
+                    "[typeof $('#m').start, typeof $('#m').stop, $('#m').start(), $('#m').stop()].join()",
+                    "function,function,,",
+                ),
+                (
+                    "(() => { const f = make('frame'); return [typeof f.contentWindow,                    typeof f.contentDocument, f.contentWindow, f.contentDocument].join() })()",
+                    "object,object,,",
+                ),
+                (
+                    "[$('embed').getSVGDocument(), $('object').getSVGDocument(), $('iframe').getSVGDocument()]                    .every(x => x === null)",
+                    "true",
+                ),
+                (
+                    "['HTMLEmbedElement','HTMLObjectElement','HTMLIFrameElement'].map(n => {                    try { window[n].prototype.getSVGDocument.call(document.body); return 'no' }                    catch (e) { return e.name } }).join()",
+                    "TypeError,TypeError,TypeError",
+                ),
+                (
+                    "['contentDocument','contentWindow'].map(n => {                    try { Object.getOwnPropertyDescriptor(HTMLFrameElement.prototype, n).get.call(document.body);                    return 'no' } catch (e) { return e.name } }).join()",
+                    "TypeError,TypeError",
+                ),
+                (
+                    "['start','stop'].map(n => { try { HTMLMarqueeElement.prototype[n].call(document.body);                    return 'no' } catch (e) { return e.name } }).join()",
+                    "TypeError,TypeError",
+                ),
+                (
+                    "(() => { const d = Object.getOwnPropertyDescriptor(HTMLMarqueeElement.prototype, 'loop');                    return [(() => { try { d.get.call(document.body); return 'no' } catch (e) { return e.name } })(),                    (() => { try { d.set.call(document.body, 1); return 'no' } catch (e) { return e.name } })()].join() })()",
+                    "TypeError,TypeError",
+                ),
+                (
+                    "(() => { const d = Object.getOwnPropertyDescriptor(HTMLMarqueeElement.prototype, 'loop');                    try { d.set.call($('#m')); return 'no' } catch (e) { return e.name } })()",
+                    "TypeError",
+                ),
+            ] {
+                is(c, src, want);
+            }
+        },
+    );
+}

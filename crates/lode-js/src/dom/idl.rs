@@ -500,7 +500,7 @@ pub(super) fn is_plain(tag: &str) -> bool {
 }
 
 /// HTML "rules for parsing integers", then the bounds of the reflected type.
-fn integer(text: &str) -> Option<i32> {
+pub(super) fn integer(text: &str) -> Option<i32> {
     let s = text.trim_start_matches(|c: char| c.is_ascii_whitespace());
     let sign = usize::from(s.starts_with(['-', '+']));
     let end = sign + s[sign..].bytes().take_while(u8::is_ascii_digit).count();

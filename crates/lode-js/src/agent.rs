@@ -361,6 +361,16 @@ mod tests {
     impl Tree {
         /// Shows `html` in the window `id`, in a context of `agent`.
         fn show(self: &Rc<Self>, agent: &Agent, id: WindowId, html: &str) -> EventLoop {
+            self.show_document(agent, id, lode_html::parse_document(html).document)
+        }
+
+        /// Shows the parsed document `doc` in the window `id`, in a context of `agent`.
+        fn show_document(
+            self: &Rc<Self>,
+            agent: &Agent,
+            id: WindowId,
+            doc: lode_dom::Document,
+        ) -> EventLoop {
             let mut page =
                 EventLoop::new_in(agent, Limits::default(), LoopLimits::default()).unwrap();
             let document = {
@@ -374,7 +384,6 @@ mod tests {
                 document,
             });
             page.js_mut().join_windows(seat.clone()).unwrap();
-            let doc = lode_html::parse_document(html).document;
             let doc = Rc::new(RefCell::new(doc));
             page.js_mut().attach_document(doc).unwrap();
             page.js_mut().attach_windows(seat).unwrap();
@@ -584,5 +593,43 @@ mod tests {
         let source = "let n = 0; document.addEventListener('y', () => n++);
             document.dispatchEvent(new Event('y')); n + document.title";
         assert_eq!(run(&mut frame, source), "1F");
+    }
+
+    #[test]
+    fn get_svg_document_returns_a_same_origin_svg_content_document() {
+        let agent = Agent::new(&LoopLimits::default());
+        let tree = Rc::new(Tree::default());
+        tree.shown.borrow_mut().push((0, None));
+        let mut page = tree.show(
+            &agent,
+            1,
+            "<!doctype html><iframe id=f></iframe><iframe id=g></iframe><iframe id=h></iframe>",
+        );
+        {
+            let dom = page.js_mut().dom.clone().unwrap();
+            let doc = dom.document();
+            for name in ["f", "g", "h"] {
+                let frame = doc.borrow().elements_named(doc.borrow().root(), name)[0];
+                tree.shown.borrow_mut().push((0, Some(frame)));
+            }
+        }
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg'><g/></svg>";
+        let frame = tree.show_document(&agent, 2, lode_html::parse_xhtml(svg).unwrap().document);
+        let html = tree.show(&agent, 3, "<title>H</title>");
+        let other = Agent::new(&LoopLimits::default());
+        let foreign = tree.show_document(&other, 4, lode_html::parse_xhtml(svg).unwrap().document);
+        let source = "var f = document.getElementById('f'), g = document.getElementById('g'),
+            h = document.getElementById('h');
+            [typeof f.getSVGDocument, f.getSVGDocument() === f.contentDocument,
+             f.getSVGDocument().documentElement.namespaceURI,
+             f.getSVGDocument().documentElement.localName,
+             g.getSVGDocument(), h.getSVGDocument()].join()";
+        assert_eq!(
+            run(&mut page, source),
+            "function,true,http://www.w3.org/2000/svg,svg,,"
+        );
+        std::mem::forget(foreign);
+        drop(frame);
+        drop(html);
     }
 }
