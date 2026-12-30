@@ -4,6 +4,10 @@
 
 Last updated: 2026-12-27
 
+- CSS math (2026-12-30). Non-finite math serialization and range checking are covered in
+  `crates/lode-css/tests/specified_values.rs` and `crates/lode-css/tests/calc.rs`
+  (`calc(NaN * 1px)`, infinities, folded constants, time and dppx resolution math); the canonical
+  parser's malformed and bounded inputs are unit-tested in `crates/lode-css/src/fold.rs`.
 - [Isolated renderer](design/RENDERER_ISOLATION.md). Linux tests exercise restricted
   threads, script timers and PNG parity, cross-origin input and navigation, denied loads,
   malformed IPC and recovery after killing the renderer. Local origins exercise

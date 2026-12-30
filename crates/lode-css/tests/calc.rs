@@ -996,3 +996,113 @@ fn an_expression_of_another_type_is_not_a_length() {
     }
     assert_eq!(one("opacity: calc(8px / 16px)").opacity, 0.5);
 }
+
+#[test]
+fn nan_and_infinity_range_check_at_computed_and_used_time() {
+    // A NaN result becomes 0, even in a sum or when another operand is a percentage.
+    assert_eq!(w("calc(10.135262721212548pc - 199pt / NaN)"), px(0.0));
+    assert_eq!(w("calc(NaN * 1px)"), px(0.0));
+    assert!(matches!(
+        w("calc(NaN * 1%)"),
+        LengthPercentageAuto::Px(v) | LengthPercentageAuto::Percent(v) if v == 0.0
+    ));
+    assert_eq!(w("calc(NaN * 1rem)"), px(0.0));
+    assert_eq!(w("max(15px, NaN * 1px)"), px(0.0));
+    assert_eq!(w("max(NaN * 1px, 15px)"), px(0.0));
+    assert_eq!(w("min(-15px, NaN * 1px)"), px(0.0));
+    assert_eq!(w("min(NaN * 1px, -15px)"), px(0.0));
+    assert_eq!(
+        w("calc(min(NaN * 1px, infinity * 1px) + max(infinity * 1px, -infinity * 1px))"),
+        px(0.0)
+    );
+    for decl in [
+        "min(50%, NaN * 1px)",
+        "min(NaN * 1px, 50%)",
+        "max(50%, NaN * 1px)",
+        "max(NaN * 1px, 50%)",
+        "clamp(50%, NaN * 1px, 100px)",
+        "clamp(10px, 50%, NaN * 1px)",
+        "clamp(NaN * 1px, 50%, 100px)",
+        "calc(min(50%, NaN * 1px) + 10px)",
+        "calc(infinity * 1px - infinity * 1%)",
+        "calc(infinity * 1px - max(infinity * 1%, 0%))",
+    ] {
+        let v = w(decl);
+        let used = match v {
+            LengthPercentageAuto::Px(v) => v,
+            LengthPercentageAuto::Percent(v) => v,
+            LengthPercentageAuto::Calc(c) => c.resolve(800.0),
+            other => panic!("{decl}: {other:?}"),
+        };
+        assert_eq!(used, 0.0, "{decl}");
+    }
+    // Infinities clamp to the property's range with the sign kept.
+    match w("calc(infinity * 1px)") {
+        LengthPercentageAuto::Px(v) => assert!(v > 1e6, "{v}"),
+        other => panic!("{other:?}"),
+    }
+    match w("calc(infinity * 1px + infinity * 1%)") {
+        LengthPercentageAuto::Calc(c) => assert!(c.resolve(800.0) > 1e6),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        one("margin-left: calc(-infinity * 1px)").margin.left,
+        LengthPercentageAuto::Px(-1e7)
+    );
+    match one("margin-left: calc(min(1px, -infinity * 1%))")
+        .margin
+        .left
+    {
+        LengthPercentageAuto::Px(v) | LengthPercentageAuto::Percent(v) => {
+            assert!(v < -1e6, "{v}")
+        }
+        LengthPercentageAuto::Calc(c) => {
+            let v = c.resolve(800.0);
+            assert!(v < -1e6, "{v}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let dur = |decl: &str| {
+        computed_property_value(&one(decl), "animation-duration", None).unwrap_or_default()
+    };
+    assert_eq!(dur("animation-duration: calc(NaN * 1s)"), "0s");
+    assert_eq!(dur("animation-duration: calc(infinity * 1s)"), "10000000s");
+    assert_eq!(
+        computed_property_value(
+            &one("transition-delay: calc(-infinity * 1s)"),
+            "transition-delay",
+            None
+        )
+        .as_deref(),
+        Some("-10000000s")
+    );
+    // Folded constants in computed values (hypot-pow-sqrt-serialize).
+    for (decl, opacity, scale) in [
+        ("pow(1,1)", "1", "matrix(1, 0, 0, 1, 0, 0)"),
+        ("hypot(1)", "1", "matrix(1, 0, 0, 1, 0, 0)"),
+        ("sqrt(1)", "1", "matrix(1, 0, 0, 1, 0, 0)"),
+        (
+            "calc(pow(1,1) - 0.5)",
+            "0.5",
+            "matrix(0.5, 0, 0, 0.5, 0, 0)",
+        ),
+        (
+            "calc(hypot(1) * 0.5)",
+            "0.5",
+            "matrix(0.5, 0, 0, 0.5, 0, 0)",
+        ),
+        ("calc(sqrt(1) - 1)", "0", "matrix(0, 0, 0, 0, 0, 0)"),
+    ] {
+        let s = one(&format!("opacity: {decl}; transform: scale({decl})"));
+        assert_eq!(
+            computed_property_value(&s, "opacity", None).as_deref(),
+            Some(opacity),
+            "{decl}"
+        );
+        assert_eq!(
+            computed_property_value(&s, "transform", None).as_deref(),
+            Some(scale),
+            "{decl}"
+        );
+    }
+}

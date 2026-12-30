@@ -1614,10 +1614,18 @@ fn linear(l: &Lin, ctx: &Ctx) -> Linear {
         + l.cqb * cqb
         + l.cqmin * cqi.min(cqb)
         + l.cqmax * cqi.max(cqb);
+    let keep_nonfinite = |v: f64| {
+        let f = v as f32;
+        if f.is_nan() || f.is_infinite() {
+            f
+        } else {
+            clamp_length(f)
+        }
+    };
     Linear {
-        px: clamp_length(px as f32),
-        percent: clamp_length(l.pct as f32),
-        anchor: std::array::from_fn(|i| clamp_length(l.anchor[i] as f32)),
+        px: keep_nonfinite(px),
+        percent: keep_nonfinite(l.pct),
+        anchor: std::array::from_fn(|i| keep_nonfinite(l.anchor[i])),
     }
 }
 

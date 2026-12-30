@@ -336,3 +336,234 @@ fn math_outside_the_canonical_parser_falls_back_without_panicking() {
         }
     }
 }
+
+#[test]
+fn math_functions_serialize_infinite_and_nan_values() {
+    let mut wrong = Vec::new();
+    for (name, written, text) in [
+        ("opacity", "calc(NaN)", "calc(NaN)"),
+        ("opacity", "calc(infinity)", "calc(infinity)"),
+        ("opacity", "calc(-infinity)", "calc(-infinity)"),
+        ("opacity", "calc(1 * NaN)", "calc(NaN)"),
+        ("opacity", "calc(1 * nan)", "calc(NaN)"),
+        ("opacity", "calc(1 * infinity / infinity)", "calc(NaN)"),
+        ("opacity", "calc(1 * 0 * infinity)", "calc(NaN)"),
+        ("opacity", "calc(1 * (infinity + -infinity))", "calc(NaN)"),
+        ("opacity", "calc(1 * (infinity - infinity))", "calc(NaN)"),
+        ("opacity", "calc(1 * infinity)", "calc(infinity)"),
+        ("opacity", "calc(1 * -infinity)", "calc(-infinity)"),
+        ("opacity", "calc(1 * iNFinIty)", "calc(infinity)"),
+        (
+            "opacity",
+            "calc(1 * (infinity + infinity))",
+            "calc(infinity)",
+        ),
+        (
+            "opacity",
+            "calc(1 * (-infinity + -infinity))",
+            "calc(-infinity)",
+        ),
+        ("opacity", "calc(1 * 1/infinity)", "calc(0)"),
+        ("opacity", "calc(1 * infinity * infinity)", "calc(infinity)"),
+        (
+            "opacity",
+            "calc(1 * -infinity * -infinity)",
+            "calc(infinity)",
+        ),
+        ("opacity", "calc(1 * max(INFinity*3, 0))", "calc(infinity)"),
+        ("opacity", "calc(1 * min(inFInity*4, 0))", "calc(0)"),
+        ("opacity", "calc(1 * max(nAn*2, 0))", "calc(NaN)"),
+        ("opacity", "calc(1 * min(nan*3, 0))", "calc(NaN)"),
+        (
+            "opacity",
+            "calc(1 * clamp(-INFINITY*20, 0, infiniTY*10))",
+            "calc(0)",
+        ),
+        ("opacity", "calc(1 * max(NaN, min(0,10)))", "calc(NaN)"),
+        ("opacity", "calc(1 * clamp(NaN, 0, 10))", "calc(NaN)"),
+        ("opacity", "calc(1 * max(0, min(10, NaN)))", "calc(NaN)"),
+        ("opacity", "calc(1 * clamp(0, 10, NaN))", "calc(NaN)"),
+        ("opacity", "calc(1 * max(0, min(NaN, 10)))", "calc(NaN)"),
+        ("opacity", "calc(1 * clamp(0, NaN, 10))", "calc(NaN)"),
+        (
+            "opacity",
+            "calc(1 * clamp(-Infinity, 0, infinity))",
+            "calc(0)",
+        ),
+        (
+            "opacity",
+            "calc(1 * clamp(-inFinity, infinity, 10))",
+            "calc(10)",
+        ),
+        ("width", "calc(1px * NaN)", "calc(NaN * 1px)"),
+        ("width", "calc(1% * NaN)", "calc(NaN * 1%)"),
+        ("width", "calc(1in * NaN)", "calc(NaN * 1px)"),
+        ("width", "calc(1cm * NaN)", "calc(NaN * 1px)"),
+        ("width", "calc(1mm * NaN)", "calc(NaN * 1px)"),
+        ("width", "calc(1q * NaN)", "calc(NaN * 1px)"),
+        ("width", "calc(1pt * NaN)", "calc(NaN * 1px)"),
+        ("width", "calc(1pc * NaN)", "calc(NaN * 1px)"),
+        ("width", "calc(1px * nan)", "calc(NaN * 1px)"),
+        (
+            "width",
+            "calc(1px * infinity / infinity)",
+            "calc(NaN * 1px)",
+        ),
+        ("width", "calc(1px * 0 * infinity)", "calc(NaN * 1px)"),
+        (
+            "width",
+            "calc(1px * (infinity + -infinity))",
+            "calc(NaN * 1px)",
+        ),
+        (
+            "width",
+            "calc(1px * (-infinity + infinity))",
+            "calc(NaN * 1px)",
+        ),
+        (
+            "width",
+            "calc(1px * (infinity - infinity))",
+            "calc(NaN * 1px)",
+        ),
+        ("width", "calc(1px * infinity)", "calc(infinity * 1px)"),
+        ("width", "calc(1px * -infinity)", "calc(-infinity * 1px)"),
+        ("width", "calc(1% * infinity)", "calc(infinity * 1%)"),
+        ("width", "calc(1% * -infinity)", "calc(-infinity * 1%)"),
+        ("width", "calc(1px * iNFinIty)", "calc(infinity * 1px)"),
+        (
+            "width",
+            "calc(1px * (infinity + infinity))",
+            "calc(infinity * 1px)",
+        ),
+        (
+            "width",
+            "calc(1px * (-infinity + -infinity))",
+            "calc(-infinity * 1px)",
+        ),
+        ("width", "calc(1px * 1/infinity)", "calc(0px)"),
+        (
+            "width",
+            "calc(1px * infinity * infinity)",
+            "calc(infinity * 1px)",
+        ),
+        (
+            "width",
+            "calc(1px * -infinity * -infinity)",
+            "calc(infinity * 1px)",
+        ),
+        (
+            "width",
+            "calc(1 * max(INFinity*3px, 0px))",
+            "calc(infinity * 1px)",
+        ),
+        ("width", "calc(1 * min(inFInity*4px, 0px))", "calc(0px)"),
+        ("width", "calc(1 * max(nAn*2px, 0px))", "calc(NaN * 1px)"),
+        ("width", "calc(1 * min(nan*3px, 0px))", "calc(NaN * 1px)"),
+        (
+            "width",
+            "calc(1 * clamp(-INFINITY*20px, 0px, infiniTY*10px))",
+            "calc(0px)",
+        ),
+        (
+            "width",
+            "calc(1px * max(0, min(10, NaN)))",
+            "calc(NaN * 1px)",
+        ),
+        ("width", "calc(1px * clamp(NaN, 0, 10))", "calc(NaN * 1px)"),
+        (
+            "width",
+            "calc(1 * min(NaN * 1pt, NaN * 1cm))",
+            "calc(NaN * 1px)",
+        ),
+        (
+            "width",
+            "calc(1 * max(NaN * 1cm, NaN * 2Q))",
+            "calc(NaN * 1px)",
+        ),
+        (
+            "width",
+            "calc(1 * min(NaN * 2px, NaN * 4em))",
+            "calc(1 * min(NaN * 1px, NaN * 1em))",
+        ),
+        (
+            "width",
+            "calc(1 * clamp(NaN * 2em, NaN * 4px, NaN * 8pt))",
+            "calc(1 * clamp(NaN * 1em, NaN * 1px, NaN * 1px))",
+        ),
+        (
+            "transform",
+            "rotate(calc(1deg * NaN))",
+            "rotate(calc(NaN * 1deg))",
+        ),
+        (
+            "transform",
+            "rotate(calc(1rad * infinity))",
+            "rotate(calc(infinity * 1deg))",
+        ),
+        (
+            "transform",
+            "rotate(calc(1deg * 1/infinity))",
+            "rotate(calc(0deg))",
+        ),
+        ("transition-duration", "calc(1s * NaN)", "calc(NaN * 1s)"),
+        ("transition-duration", "calc(1ms * NaN)", "calc(NaN * 1s)"),
+        (
+            "transition-duration",
+            "calc(1s * infinity)",
+            "calc(infinity * 1s)",
+        ),
+        ("transition-duration", "calc(1s * 1/infinity)", "calc(0s)"),
+        ("opacity", "pow(1,1)", "calc(1)"),
+        ("opacity", "hypot(1)", "calc(1)"),
+        ("opacity", "sqrt(1)", "calc(1)"),
+        ("opacity", "calc(pow(1,1) - 0.5)", "calc(0.5)"),
+        ("opacity", "calc(hypot(1) * 0.5)", "calc(0.5)"),
+        ("opacity", "calc(sqrt(1) - 1)", "calc(0)"),
+        ("letter-spacing", "hypot(2px, 40%)", "hypot(2px, 40%)"),
+        (
+            "background-image",
+            "image-set(url(\"\") calc(1x * NaN))",
+            "image-set(url(\"\") calc(NaN * 1dppx))",
+        ),
+        (
+            "background-image",
+            "image-set(url(\"\") calc(1dppx * infinity / infinity))",
+            "image-set(url(\"\") calc(NaN * 1dppx))",
+        ),
+        (
+            "background-image",
+            "image-set(url(\"\") calc(1dppx * 0 * infinity))",
+            "image-set(url(\"\") calc(NaN * 1dppx))",
+        ),
+        (
+            "background-image",
+            "image-set(url(\"\") calc(1dppx * infinity))",
+            "image-set(url(\"\") calc(infinity * 1dppx))",
+        ),
+        (
+            "background-image",
+            "image-set(url(\"\") calc(1dppx * -infinity))",
+            "image-set(url(\"\") calc(-infinity * 1dppx))",
+        ),
+        (
+            "background-image",
+            "image-set(url(\"\") calc(1dppx * 1/infinity))",
+            "image-set(url(\"\") calc(0dppx))",
+        ),
+    ] {
+        let mut style = InlineStyle::default();
+        if !style.set(name, written, "") {
+            wrong.push(format!("{name}: {written} was not accepted"));
+            continue;
+        }
+        if style.value(name) != text {
+            wrong.push(format!("{name}: {written} gave {}", style.value(name)));
+            continue;
+        }
+        // The canonical text is a fixed point and parses back to itself.
+        assert!(!style.set(name, text, ""), "{name}: {text}");
+        let again = InlineStyle::parse(&style.css_text()).unwrap();
+        assert_eq!(again.css_text(), style.css_text(), "{name}: {text}");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

@@ -42,7 +42,9 @@
 //!
 //! Limits: nesting deeper than [`MAX_DEPTH`] or more than [`MAX_TERMS`] operands is invalid, and
 //! so is a value with more than [`MAX_PARTS`] nested expressions.
-//! Division by zero is invalid. All arithmetic is finite: coefficients saturate at ±[`BIG`].
+//! Division by zero is invalid. Finite coefficients saturate at ±[`BIG`]; NaN and infinities
+//! propagate through arithmetic and are range-checked (NaN to 0, infinities clamped) when the
+//! value is used.
 
 use crate::tokenizer::Token;
 use crate::values::unit_lin;
@@ -58,7 +60,28 @@ pub(crate) const MAX_PARTS: usize = 128;
 const BIG: f64 = 1e30;
 
 pub(crate) fn sane(v: f64) -> f64 {
-    if v.is_nan() { 0.0 } else { v.clamp(-BIG, BIG) }
+    if v.is_nan() || v.is_infinite() {
+        v
+    } else {
+        v.clamp(-BIG, BIG)
+    }
+}
+
+/// `min(a, b)`, propagating NaN (CSS Values 4 §10.10: `min()`/`max()` with a NaN are NaN).
+pub(crate) fn nan_min(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.min(b)
+    }
+}
+
+pub(crate) fn nan_max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.max(b)
+    }
 }
 
 /// One coefficient per unit; the value is `px + em*font-size + ... + pct% of the basis`.
@@ -159,8 +182,15 @@ impl Lin {
         self.zip(o, |a, b| a + b)
     }
     fn scale(self, k: f64) -> Lin {
-        let mut l = self.zip(Lin::default(), |a, _| a * k);
-        l.pct_seen = sane(self.pct_seen * k.abs());
+        // Zero coefficients stay zero even when `k` is NaN or infinite; `0 * infinity`
+        // would otherwise turn every unit of a dimension into NaN.
+        let mul = |a: f64| if a == 0.0 { 0.0 } else { a * k };
+        let mut l = self.zip(Lin::default(), |a, _| mul(a));
+        l.pct_seen = if self.pct_seen == 0.0 {
+            0.0
+        } else {
+            sane(self.pct_seen * k.abs())
+        };
         l
     }
     /// `self <= o` for every non-negative value of every unit (and of `size` and of an
@@ -474,10 +504,12 @@ impl SCalc {
             v += t.op.of(args) * t.k;
         }
         for h in &self.hi {
-            v = v.min(at(h)?);
+            let bound = at(h)?;
+            v = nan_min(v, bound);
         }
         for l in &self.lo {
-            v = v.max(at(l)?);
+            let bound = at(l)?;
+            v = nan_max(v, bound);
         }
         Some(if v.is_nan() {
             0.0
@@ -1544,11 +1576,18 @@ impl Parser<'_> {
         self.pos += 1;
         match tok {
             Token::Number { value, .. } => Some(CalcValue::Number(sane(value))),
-            Token::Percentage(p) => Some(CalcValue::Dim(SCalc::plain(Lin {
-                pct: sane(p),
-                pct_seen: sane(p).abs().max(f64::MIN_POSITIVE),
-                ..Lin::default()
-            }))),
+            Token::Percentage(p) => {
+                let p = sane(p);
+                Some(CalcValue::Dim(SCalc::plain(Lin {
+                    pct: p,
+                    pct_seen: if p.is_nan() {
+                        p
+                    } else {
+                        p.abs().max(f64::MIN_POSITIVE)
+                    },
+                    ..Lin::default()
+                })))
+            }
             Token::Dimension { value, unit, .. } => {
                 let v = sane(value);
                 match unit.to_ascii_lowercase().as_str() {
