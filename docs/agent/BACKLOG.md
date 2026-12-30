@@ -6753,6 +6753,22 @@ counts other failing pages that match the same area, not all of which need have 
   transitions interpolate through the normalized superellipse parameter. Painting the shaped
   corners is the separate `Paint corner-shape borders, clips and shadows` task. Tests:
   `crates/lode-css/tests/corner_shape.rs`.
+- [ ] Mask `location.ancestorOrigins` by the iframe referrer policy (privacy fix for #933)
+  `location.ancestorOrigins` (#933) lists every ancestor window's origin. An embedder that
+  framed a page with `<iframe referrerpolicy="no-referrer">` therefore still exposes its
+  origin, which the Referer header hides. Implement the HTML "internal ancestor origin objects
+  list creation steps" (HTML, document lifecycle, "initialize the document object"): at document
+  creation take the parent document's own internal list and the iframe element's referrer
+  policy; when the policy is `no-referrer`, or `same-origin` and the parent is cross-origin with
+  the new document, append an opaque origin (serialized `"null"`) for the parent, and also for
+  each further ancestor that is same origin with the parent; otherwise append the parent's origin
+  and copy the parent's list. Compute the list once when the document is created and store it with
+  the window entry (later navigations of an ancestor must not change it; frames without an
+  `iframe` container use the default policy), keeping the 256-origin cap. Tests in
+  `lodestone/tests/frame_access.rs` for `no-referrer`, `same-origin` (same- and cross-origin
+  parent), a masked middle frame with an unmasked grandparent, an ancestor navigating after the
+  child loaded, and the existing nearest-first order; update `docs/SECURITY_MODEL.md` and the
+  feature note.
 - [ ] Serialize `NaN`, `infinity` and constants folded by math functions
   CSS Values 4 §10.13: `calc(1px * NaN)` serializes as `calc(NaN * 1px)`, infinities as
   `calc(infinity * 1px)`, and `pow(1,1)`, `hypot()`, `sqrt()` with constant arguments as `calc(1)`.
