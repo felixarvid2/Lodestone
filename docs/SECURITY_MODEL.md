@@ -335,8 +335,9 @@ In place or being built:
     adversarial pages.
   - Math functions: nesting 16 and 64 operands per `calc()`, `min()`, `max()`, `clamp()`, `round()`,
     `mod()`, `rem()`, `abs()` or `sign()`; the extra `round()`/`mod()`/`rem()`/`abs()` term of a
-    length is one boxed node (no recursion), NaN and infinite results are clamped where used.
-    Division by zero is invalid. Inside `calc-size()` the `<calc-sum>` has the same 16-level and
+    length is one boxed node (no recursion), NaN and infinite results are clamped where used
+    (NaN becomes 0 and infinities clamp to the property's range); division by zero gives ±infinity
+    or NaN (not a panic or an unbounded value). Inside `calc-size()` the `<calc-sum>` has the same 16-level and
     64-term caps, a nested `calc-size()` basis is at most 8 deep (`MAX_CALC_SIZE_DEPTH`, also
     checked while layout resolves a basis), and resolved values are clamped to ±1e7 px. A grid
     track resolves a `calc-size()` breadth once (a definite basis at track setup, an intrinsic

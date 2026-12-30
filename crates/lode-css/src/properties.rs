@@ -3651,9 +3651,11 @@ fn parse_font_size(toks: &[Token]) -> Option<FontSizeValue> {
 /// clamped to the `i32` range; fractions and exponents are invalid.
 fn parse_math_depth(toks: &[Token]) -> Option<MathDepthValue> {
     let integer = |tok: &Token| match tok {
-        Token::Number { value, is_int } if *is_int && value.is_finite() => {
-            Some((*value).clamp(i32::MIN as f64, i32::MAX as f64) as i32)
-        }
+        Token::Number { value, is_int } if *is_int => Some(if value.is_nan() {
+            0
+        } else {
+            value.clamp(i32::MIN as f64, i32::MAX as f64) as i32
+        }),
         _ => None,
     };
     match toks {
@@ -5523,14 +5525,14 @@ fn parse_text_decoration(toks: &[Token]) -> Option<DecorationShorthand> {
     ))
 }
 
-/// `opacity`: a number or percentage, clamped to `0..=1`.
+/// `opacity`: a number or percentage, clamped to `0..=1`; NaN becomes 0.
 pub(crate) fn parse_opacity(tok: &Token) -> Option<f32> {
     let v = match tok {
         Token::Number { value, .. } => *value as f32,
         Token::Percentage(p) => *p as f32 / 100.0,
         _ => return None,
     };
-    Some(if v.is_nan() { 1.0 } else { v.clamp(0.0, 1.0) })
+    Some(if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) })
 }
 
 /// `shape-image-threshold`: an `<opacity-value>` (a number, percentage or `calc()` number),
@@ -5608,8 +5610,13 @@ fn parse_zoom(toks: &[Token]) -> Option<crate::Zoom> {
 /// number with a fraction or exponent is invalid.
 fn parse_z_index(tok: &Token) -> Option<Option<i32>> {
     match tok {
-        Token::Number { value, is_int } if *is_int && value.is_finite() => {
-            Some(Some((*value).clamp(i32::MIN as f64, i32::MAX as f64) as i32))
+        Token::Number { value, is_int } if *is_int => {
+            let v = if value.is_nan() {
+                0.0
+            } else {
+                value.clamp(i32::MIN as f64, i32::MAX as f64)
+            };
+            Some(Some(v as i32))
         }
         _ => (kw(tok)? == "auto").then_some(None),
     }
@@ -8576,10 +8583,14 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             let Token::Number { value, is_int } = one()? else {
                 return None;
             };
-            if !*is_int || !value.is_finite() {
+            if !*is_int {
                 return None;
             }
-            let n = (*value).clamp(i32::MIN as f64, i32::MAX as f64) as i32;
+            let n = if value.is_nan() {
+                0
+            } else {
+                value.clamp(i32::MIN as f64, i32::MAX as f64) as i32
+            };
             spec(out, Prop::Order, Value::Order(n));
         }
         "flex-grow" => spec(out, Prop::FlexGrow, Value::Number(flex_factor(one()?)?)),

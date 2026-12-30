@@ -493,10 +493,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   **Implemented**.
 - `calc()`, `min()`, `max()` and `clamp()` for lengths, percentages and numbers, in width, height,
   min/max sizes, margin, padding, border widths, font-size, line-height and border-radius.
-  **Implemented**. Caps: nesting 16, 64 operands; division by zero is invalid. Specified values
+  **Implemented**. Caps: nesting 16, 64 operands; division by zero gives an infinity or NaN
+  (CSS Values 4 §10.9), clamped at computed-value time (§10.12). Specified values
   serialize math functions canonically (CSS Values 4 §10.13): simplified, nested `calc()`
   flattened, absolute units in px, terms sorted number, percentage and dimensions alphabetically,
-  with `min()`/`max()`/`clamp()` arguments without an inner `calc()`. Not supported:
+  with `min()`/`max()`/`clamp()` arguments without an inner `calc()`, and `1 *` kept before a
+  NaN- or infinity-containing product. Not supported:
   calc in some non-length properties.
 - `progress()` (CSS Values 5): **Implemented**. `progress(<value>, <start>, <end>)` in
   `calc()` and the other math contexts returns a number clamped to 0..1; a zero range returns 0
@@ -517,8 +519,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Arguments of a length `round()`/`mod()`/`rem()`/`abs()` must be plain sums (no nested
   `min()`/`round()`/...), only one such term fits in a sum, and it cannot be an argument of
   `min()`/`max()`/`clamp()` (all invalid). `sign()` of a length is accepted only for a single unit
-  (e.g. `sign(-3em)`; `sign(10% - 3px)` is invalid). NaN becomes 0 and infinity the largest length where a
-  value is used; `calc(1 / 0)` stays invalid. Scalar functions include `pow()`, `sqrt()`, `hypot()`, `log()`, `exp()`,
+  (e.g. `sign(-3em)`; `sign(10% - 3px)` is invalid). At computed-value time NaN becomes 0 and
+  infinities clamp to the property's range, including when a NaN propagates across mixed-unit
+  sums, bounds and terms; division by zero is accepted everywhere (`calc(1 / 0)` is infinity).
+  Scalar functions include `pow()`, `sqrt()`, `hypot()`, `log()`, `exp()`,
   trigonometric and inverse functions. Numbers in trigonometry are radians. Angles retain
   their type through arithmetic and can be used in transforms. Dimensional `atan2()` and
   `hypot()` require comparable units. These calls use the same term and depth budgets.

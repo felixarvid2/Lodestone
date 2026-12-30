@@ -374,8 +374,6 @@ fn invalid_expressions_drop_the_declaration() {
         "calc(1px + 2)",
         "calc(1px * 2px)",
         "calc(2 / 1px)",
-        "calc(1px / 0)",
-        "calc(1px / (1 - 1))",
         "calc(1px+2px)",
         "calc(1px, 2px)",
         "calc(1px))",
@@ -484,26 +482,80 @@ fn huge_numbers_saturate_and_never_become_nan() {
 }
 
 #[test]
-fn division_by_zero_is_invalid_not_infinite() {
-    for bad in [
-        "calc(1px / 0)",
-        "calc(1px / 0.0)",
-        "calc(1px / -0)",
-        "calc(10% / 0)",
-        "calc(1 / 0 * 1px)",
-        "calc(1px / 1e-400)",
-        "min(1px, 2px / 0)",
-        "clamp(1px, 5px / 0, 9px)",
-    ] {
-        assert_eq!(w(bad), LengthPercentageAuto::Auto, "{bad}");
-    }
+fn division_by_zero_is_infinite_and_clamps() {
+    // CSS Values 4 §10.9: division by zero gives an infinity (0 / 0 NaN), which clamps to the
+    // property's range at computed-value time (§10.12).
+    let max = 1e7f32;
+    assert_eq!(w("calc(1px / 0)"), px(max));
+    assert_eq!(w("calc(1px / 0.0)"), px(max));
+    assert_eq!(w("calc(1px / -0)"), px(-max));
+    assert_eq!(w("calc(1 / 0 * 1px)"), px(max));
+    assert_eq!(w("calc(1px / 1e-400)"), px(max));
+    assert_eq!(w("calc(1px / (1 - 1))"), px(max));
+    assert_eq!(w("calc(10% / 0)"), LengthPercentageAuto::Percent(max));
+    assert_eq!(w("calc(0px / 0)"), px(0.0));
+    // Bounds and other terms see the infinity.
+    assert_eq!(w("min(1px, 2px / 0)"), px(1.0));
+    assert_eq!(w("clamp(1px, 5px / 0, 9px)"), px(9.0));
     assert_eq!(
         one("line-height: calc(1 / 0)").line_height,
-        LineHeight::Normal
+        LineHeight::Px(max)
     );
     // Multiplying by zero is fine.
     assert_eq!(w("calc(0 * 100%)"), px(0.0));
     assert_eq!(w("calc(0 * min(1%, 2px))"), px(0.0));
+}
+
+#[test]
+fn computed_values_replace_nan_and_clamp_infinities() {
+    // CSS Values 4 §10.12: NaN becomes 0 and infinities clamp to the property's range.
+    assert_eq!(w("calc(1px / NaN)"), px(0.0));
+    assert_eq!(w("calc(NaN * 1px)"), px(0.0));
+    // NaN propagates across mixed-unit sums and through bounds and terms.
+    assert_eq!(w("calc(1px + NaN * 1em)"), px(0.0));
+    assert_eq!(w("calc(1em * NaN + 2px)"), px(0.0));
+    assert_eq!(w("calc(1px * NaN + 1px)"), px(0.0));
+    assert_eq!(w("calc(0px * NaN + 1px)"), px(0.0));
+    assert_eq!(w("min(NaN * 1px, 1px)"), px(0.0));
+    assert_eq!(w("min(1px, NaN * 1px)"), px(0.0));
+    assert_eq!(w("max(NaN * 1px, 1px)"), px(0.0));
+    assert_eq!(w("clamp(1px, NaN * 1px, 3px)"), px(0.0));
+    assert_eq!(w("calc(1px / 0 * 0)"), px(0.0));
+    assert_eq!(w("calc(1px / 0 - 1px / 0)"), px(0.0));
+    // Infinities clamp to the largest length, with their sign.
+    assert_eq!(w("calc(infinity * 1px)"), px(1e7));
+    assert_eq!(w("calc(-infinity * 1px)"), px(-1e7));
+    assert_eq!(w("calc(1px / 0 + 1px / 0)"), px(1e7));
+    assert_eq!(w("calc(1em / 0)"), px(1e7));
+    assert_eq!(w("calc(50% / 0)"), LengthPercentageAuto::Percent(1e7));
+    // A NaN length term still lets the percentage part compute.
+    assert_eq!(
+        w("calc(50% + 1px / NaN)"),
+        LengthPercentageAuto::Percent(50.0)
+    );
+    // Other property ranges clamp too.
+    assert_eq!(one("opacity: calc(NaN)").opacity, 0.0);
+    assert_eq!(one("opacity: calc(1 / 0)").opacity, 1.0);
+    assert_eq!(one("opacity: calc(-1 / 0)").opacity, 0.0);
+    assert_eq!(one("font-size: calc(1px / 0)").font_size, 10_000.0);
+    assert_eq!(one("z-index: calc(infinity)").z_index, Some(i32::MAX));
+    assert_eq!(one("z-index: calc(-infinity)").z_index, Some(i32::MIN));
+    assert_eq!(one("z-index: calc(NaN)").z_index, Some(0));
+    assert_eq!(one("order: calc(1 / 0)").order, i32::MAX);
+    assert_eq!(one("flex-grow: calc(NaN)").flex_grow, 0.0);
+    assert_eq!(
+        one("transition-duration: calc(1s / 0)")
+            .transition
+            .unwrap()
+            .duration,
+        vec![1e7]
+    );
+    // A NaN time becomes 0, equal to the default `transition-duration`, so it is not kept.
+    assert!(
+        one("transition-duration: calc(1s * NaN)")
+            .transition
+            .is_none()
+    );
 }
 
 #[test]
