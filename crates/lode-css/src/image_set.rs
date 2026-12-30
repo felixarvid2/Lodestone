@@ -15,7 +15,8 @@
 //! most [`crate::background::MAX_URL_LEN`] bytes and type strings of at most
 //! [`MAX_IMAGE_SET_TYPE_BYTES`] bytes; a longer list or string makes the declaration
 //! invalid. A resolution must be a finite positive `<dimension>` in `dppx`/`x`, `dpi` or
-//! `dpcm`.
+//! `dpcm`; a math function is evaluated and range-checked too (NaN, zero, negative or an
+//! infinity makes the declaration invalid).
 
 use std::sync::Arc;
 
@@ -165,6 +166,17 @@ fn parse_option(toks: &[Token]) -> Option<ImageSetOption> {
                     return None;
                 }
                 i += 1;
+            }
+            Token::Function(name) if crate::fold::is_math(name) => {
+                let (end, closed) = skip_block(toks, i);
+                if !closed {
+                    return None;
+                }
+                let r = crate::fold::resolution(&toks[i..end])?;
+                if resolution.replace(r).is_some() {
+                    return None;
+                }
+                i = end;
             }
             Token::Function(name) if name.eq_ignore_ascii_case("type") => {
                 let (end, closed) = skip_block(toks, i);

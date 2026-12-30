@@ -5,7 +5,7 @@
 //! a value, its math functions that are a single number or dimension are replaced with that, and
 //! the value is parsed again.
 
-use crate::calc::{CalcValue, Lin, parse_math};
+use crate::calc::{CalcValue, parse_math};
 use crate::parser::skip_block;
 use crate::tokenizer::Token;
 
@@ -54,7 +54,7 @@ fn number(v: f64, fit: Fit) -> Token {
     let v = if fit.no_zero && v == 0.0 { 1.0 } else { v };
     Token::Number {
         value: v,
-        is_int: v.fract() == 0.0,
+        is_int: !v.is_finite() || v.fract() == 0.0,
     }
 }
 
@@ -95,6 +95,48 @@ pub(crate) fn seconds(toks: &[Token]) -> Option<f64> {
     }
 }
 
+/// The value of a math function over resolutions, in `dppx` (CSS Values 4 §10; a `<resolution>`
+/// is a dimension or a math function). `None` when the result is not a positive finite
+/// resolution (NaN, zero, negative or infinite are invalid, not a default).
+pub(crate) fn resolution(toks: &[Token]) -> Option<f32> {
+    if toks.iter().any(|t| match t {
+        Token::Dimension { unit, .. } => matches!(
+            unit.to_ascii_lowercase().as_str(),
+            "deg" | "grad" | "rad" | "turn"
+        ),
+        _ => false,
+    }) {
+        // A genuine angle cannot mix with a resolution; mapping resolution units to `deg` below
+        // would otherwise let `calc(1dppx + 1deg)` type-check as one.
+        return None;
+    }
+    let mut any = false;
+    let toks: Vec<Token> = toks
+        .iter()
+        .map(|t| match t {
+            Token::Dimension { value, unit, .. } => {
+                let k = match unit.to_ascii_lowercase().as_str() {
+                    "dppx" | "x" => 1.0,
+                    "dpi" => 1.0 / 96.0,
+                    "dpcm" => 2.54 / 96.0,
+                    _ => return Some(t.clone()),
+                };
+                any = true;
+                Some(Token::Dimension {
+                    value: value * k,
+                    is_int: false,
+                    unit: "deg".into(),
+                })
+            }
+            t => Some(t.clone()),
+        })
+        .collect::<Option<_>>()?;
+    match parse_math(&toks)? {
+        CalcValue::Angle(v) if any && v.is_finite() && v > 0.0 => Some(v as f32),
+        _ => None,
+    }
+}
+
 /// The one token that the math function `toks` stands for.
 fn single(toks: &[Token], fit: Fit) -> Option<Token> {
     if let Some(s) = seconds(toks) {
@@ -118,26 +160,17 @@ fn single(toks: &[Token], fit: Fit) -> Option<Token> {
     if !c.is_plain() {
         return None;
     }
-    let v = c.value;
-    let px = Lin {
-        px: v.px,
-        ..Lin::default()
-    };
-    let percent = Lin {
-        pct: v.pct,
-        pct_seen: v.pct_seen,
-        ..Lin::default()
-    };
-    if v == px {
-        Some(dimension(v.px, "px", fit))
-    } else if v == percent {
-        Some(Token::Percentage(if fit.clamp {
-            v.pct.max(0.0)
+    // Comparisons with `==` fail for NaN coefficients, so classify by the single unit present.
+    if let Some(pct) = c.percentage() {
+        return Some(Token::Percentage(if fit.clamp {
+            pct.max(0.0)
         } else {
-            v.pct
-        }))
-    } else {
-        None
+            pct
+        }));
+    }
+    match c.single_unit() {
+        Some((0, v)) => Some(dimension(v, "px", fit)),
+        _ => None,
     }
 }
 
@@ -647,6 +680,16 @@ fn product_value(children: &[Node]) -> ProductFold {
     }
 }
 
+/// Whether a node contains a NaN or infinite value.
+fn contains_non_finite(node: &Node) -> bool {
+    match node {
+        Node::Value(v) => !v.value.is_finite(),
+        Node::Negate(inner) | Node::Invert(inner) => contains_non_finite(inner),
+        Node::Sum(children) | Node::Product(children) => children.iter().any(contains_non_finite),
+        Node::Func { args, .. } => args.iter().any(contains_non_finite),
+    }
+}
+
 fn simplify_product(mut children: Vec<Node>) -> Option<Node> {
     if children.is_empty() {
         return None;
@@ -717,11 +760,17 @@ fn simplify_product(mut children: Vec<Node>) -> Option<Node> {
         children.push(first);
         children.push(second);
     }
-    // Multiplication by one leaves the other factor (as Chromium serializes it).
+    // Multiplication by one leaves the other factor (as Chromium serializes it), but a product
+    // with a NaN or infinity keeps its `1 *` (CSS Values 4 §10.13, e.g.
+    // `calc(1 * min(NaN * 1px, NaN * 1em))`).
     if children.len() > 1
         && let Some(pos) = children.iter().position(
             |c| matches!(c, Node::Value(Val { value, unit: Unit::Number }) if *value == 1.0),
         )
+        && !children
+            .iter()
+            .enumerate()
+            .any(|(i, c)| i != pos && contains_non_finite(c))
     {
         children.remove(pos);
         if children.len() == 1 {
@@ -1346,6 +1395,14 @@ mod tests {
             ("round(infinity * 1px, 5px)", "calc(infinity * 1px)"),
             ("calc(1px + 1% * NaN)", "calc(NaN * 1% + 1px)"),
             ("calc(2px - infinity * 1%)", "calc(-infinity * 1% + 2px)"),
+            (
+                "calc(1 * min(NaN * 1px, NaN * 1em))",
+                "calc(1 * min(NaN * 1px, NaN * 1em))",
+            ),
+            (
+                "calc(1 * min(infinity * 1px, 1em))",
+                "calc(1 * min(infinity * 1px, 1em))",
+            ),
         ] {
             assert_eq!(canon(input).as_deref(), Some(want), "{input}");
         }

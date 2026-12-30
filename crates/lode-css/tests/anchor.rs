@@ -1125,7 +1125,6 @@ fn anchor_size_in_math_functions_invalid_values_are_ignored() {
         "calc(anchor-size(--a, ) + 1px)",
         "clamp(anchor-size(--a), 2px)",
         "calc()",
-        "calc(anchor-size(--a) / 0)",
     ] {
         let s = one(&format!(
             "{keep}width: {bad}; margin-top: {bad}; top: {bad}"
@@ -1134,6 +1133,11 @@ fn anchor_size_in_math_functions_invalid_values_are_ignored() {
         assert_eq!(s.margin.top, LengthPercentageAuto::Px(4.0), "{bad}");
         assert_eq!(s.inset.top, LengthPercentageAuto::Px(5.0), "{bad}");
     }
+    // Division by zero is an infinity (CSS Values 4 §10.9), so this is a valid anchor calc.
+    assert!(matches!(
+        one("width: calc(anchor-size(--a) / 0)").width,
+        LengthPercentageAuto::Calc(_)
+    ));
     // A negative fallback is rejected in a sizing property and allowed in a margin/inset.
     let s = one("width: calc(anchor-size(--a, -5px) + 1px); \
          margin-left: calc(anchor-size(--a, -5px) + 1px); \

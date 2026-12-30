@@ -765,10 +765,11 @@ impl Linear {
     }
 }
 
-/// A coefficient as `f32`, finite and within ±[`cascade::MAX_LENGTH`].
+/// A coefficient as `f32`, finite and within ±[`cascade::MAX_LENGTH`]: NaN becomes 0 and
+/// infinities clamp to the range.
 fn clamp_f32(v: f64) -> f32 {
     let m = f64::from(cascade::MAX_LENGTH);
-    if !v.is_finite() {
+    if v.is_nan() {
         0.0
     } else {
         v.clamp(-m, m) as f32
@@ -839,8 +840,8 @@ impl TermOp {
         let mut args = args.into_iter();
         match self {
             TermOp::Sum => args.sum(),
-            TermOp::Min => args.reduce(f64::min).unwrap_or(0.0),
-            TermOp::Max => args.reduce(f64::max).unwrap_or(0.0),
+            TermOp::Min => args.reduce(calc::nan_min).unwrap_or(0.0),
+            TermOp::Max => args.reduce(calc::nan_max).unwrap_or(0.0),
             TermOp::Nl(op) => {
                 let (a, b) = (args.next().unwrap_or(0.0), args.next().unwrap_or(0.0));
                 calc::sane(calc::eval_nl(op, a, b))
@@ -879,12 +880,9 @@ pub struct Hypot {
 
 impl Hypot {
     fn at(&self, base: f32) -> f32 {
-        if self.k == 0.0 {
-            return 0.0;
-        }
         let args: Vec<f64> = self.args.iter().map(|l| f64::from(l.at(base))).collect();
         let r = calc::hypot_f64(&args) * f64::from(self.k);
-        if r.is_nan() { 0.0 } else { r as f32 }
+        r as f32
     }
 }
 
@@ -919,7 +917,7 @@ impl Nl {
     fn at(&self, base: f32) -> f32 {
         let (a, b) = (f64::from(self.a.at(base)), f64::from(self.b.at(base)));
         let r = calc::eval_nl(self.op, a, b) * f64::from(self.k);
-        if r.is_nan() { 0.0 } else { r as f32 }
+        r as f32
     }
 }
 
@@ -1011,17 +1009,19 @@ impl Calc {
 
     /// The value for `resolve()`, which a power of a length can take beyond the largest length.
     fn unclamped(&self, base: f32) -> f64 {
-        let mut v = self.value.at(base)
-            + self.nl.map_or(0.0, |n| n.at(base))
-            + self.hypot.as_deref().map_or(0.0, |h| h.at(base))
-            + self.term.as_deref().map_or(0.0, |t| t.at(base));
+        let mut v = f64::from(
+            self.value.at(base)
+                + self.nl.map_or(0.0, |n| n.at(base))
+                + self.hypot.as_deref().map_or(0.0, |h| h.at(base))
+                + self.term.as_deref().map_or(0.0, |t| t.at(base)),
+        );
         for h in self.hi.iter().flatten() {
-            v = v.min(h.at(base));
+            v = calc::nan_min(v, f64::from(h.at(base)));
         }
         for l in self.lo.iter().flatten() {
-            v = v.max(l.at(base));
+            v = calc::nan_max(v, f64::from(l.at(base)));
         }
-        if v.is_nan() { 0.0 } else { f64::from(v) }
+        if v.is_nan() { 0.0 } else { v }
     }
 }
 

@@ -1593,7 +1593,8 @@ pub(crate) fn lin_px(l: &Lin, ctx: &Ctx) -> f32 {
     linear(l, ctx).px
 }
 
-fn linear(l: &Lin, ctx: &Ctx) -> Linear {
+/// The px part and the percentage coefficient of `l`, units resolved in f64 without clamping.
+fn linear_f64(l: &Lin, ctx: &Ctx) -> (f64, f64) {
     if l.ch != 0.0 || l.ex != 0.0 || l.lh != 0.0 {
         crate::values::note_font_unit();
     }
@@ -1614,11 +1615,43 @@ fn linear(l: &Lin, ctx: &Ctx) -> Linear {
         + l.cqb * cqb
         + l.cqmin * cqi.min(cqb)
         + l.cqmax * cqi.max(cqb);
+    (px, l.pct)
+}
+
+fn linear(l: &Lin, ctx: &Ctx) -> Linear {
+    let (px, percent) = linear_f64(l, ctx);
     Linear {
         px: clamp_length(px as f32),
-        percent: clamp_length(l.pct as f32),
+        percent: clamp_length(percent as f32),
         anchor: std::array::from_fn(|i| clamp_length(l.anchor[i] as f32)),
     }
+}
+
+/// `v` clamped to the computed length range: NaN becomes 0, infinities clamp to ±MAX_LENGTH.
+fn clamp_length_f64(v: f64) -> f32 {
+    let max = f64::from(MAX_LENGTH);
+    if v.is_nan() {
+        0.0
+    } else {
+        v.clamp(-max, max) as f32
+    }
+}
+
+/// Evaluates `c` with units resolved against `ctx` (and percentages against `base`, `None`
+/// when the basis is unknown). `None` when the expression is not evaluable this way (anchors,
+/// `size`, or an unknown percentage basis).
+fn scalc_f64(c: &SCalc, ctx: &Ctx, base: Option<f64>) -> Option<f64> {
+    if c.has_anchor() || c.has_size() {
+        return None;
+    }
+    let at = |l: &Lin| -> Option<f64> {
+        let (px, pct) = linear_f64(l, ctx);
+        if pct != 0.0 && base.is_none() {
+            return None;
+        }
+        Some(px + pct / 100.0 * base.unwrap_or(0.0))
+    };
+    c.eval_with(&at)
 }
 
 /// Drops the lines that cannot matter: for a `min` side (`keep_small`) any line that is at
@@ -1697,6 +1730,13 @@ fn computed_calc_with(c: &SCalc, ctx: &Ctx, anchors: &[crate::AnchorTerm]) -> Ca
 }
 
 pub(crate) fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
+    if !c.has_anchor()
+        && !c.has_percent()
+        && !c.has_size()
+        && let Some(v) = scalc_f64(c, ctx, None)
+    {
+        return Resolved::Px(clamp_length_f64(v));
+    }
     let calc = computed_calc(c, ctx);
     if c.has_anchor() {
         Resolved::Calc(calc)
@@ -1711,6 +1751,9 @@ pub(crate) fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
 
 /// A computed `calc()` against a known basis (font-size and line-height percentages).
 pub(crate) fn calc_px(c: &SCalc, ctx: &Ctx, base: f32) -> f32 {
+    if let Some(v) = scalc_f64(c, ctx, Some(f64::from(base))) {
+        return clamp_length_f64(v);
+    }
     match resolve_calc(c, ctx) {
         Resolved::Px(p) => p,
         Resolved::Percent(p) => p / 100.0 * base,
