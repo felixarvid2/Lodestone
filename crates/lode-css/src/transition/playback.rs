@@ -67,6 +67,18 @@ impl<P, V> Run<P, V> {
         values: [String; 2],
         budget: &mut usize,
     ) -> WebAnimation {
+        let time = at.map_or(0., |n| f64::from(self.elapsed(n) + self.delay));
+        self.snapshot_at(name, time, values, budget)
+    }
+
+    /// The snapshot with an explicit local time, in seconds.
+    pub(super) fn snapshot_at(
+        &self,
+        name: &str,
+        time: f64,
+        values: [String; 2],
+        budget: &mut usize,
+    ) -> WebAnimation {
         let easing = self.timing.to_css();
         let mut computed = Vec::new();
         for (i, value) in values.into_iter().enumerate() {
@@ -86,7 +98,7 @@ impl<P, V> Run<P, V> {
             transition: true,
             scroll: false,
             pseudo: String::new(),
-            time: at.map_or(0., |n| f64::from(self.elapsed(n) + self.delay)),
+            time,
             rate: self.control.as_ref().map_or(1., |c| f64::from(c.rate)),
             paused: self.paused(),
             cancelled: false,
@@ -107,6 +119,18 @@ impl<P, V> Run<P, V> {
             edited: false,
         }
     }
+
+    /// The snapshot carried by an event's `animation` attribute. The budget is per event and
+    /// bounded like one getAnimations() row.
+    pub(super) fn event_snapshot(
+        &self,
+        name: &str,
+        time: f64,
+        values: [String; 2],
+    ) -> Box<WebAnimation> {
+        let mut budget = 65536;
+        Box::new(self.snapshot_at(name, time, values, &mut budget))
+    }
 }
 impl Rec {
     pub(super) fn control(
@@ -123,15 +147,13 @@ impl Rec {
             };
             changed = true;
             if c.cancelled || c.timeline_null {
-                events.push(TransitionEvent {
-                    node: key.0,
-                    pseudo: key.1,
-                    kind: TransitionEventKind::Cancel,
-                    property: prop_name(r.prop),
-                    custom_property: None,
-                    animation_name: None,
-                    elapsed: r.cancel_elapsed(now),
-                });
+                let event = r.transition_event(
+                    key,
+                    TransitionEventKind::Cancel,
+                    r.cancel_elapsed(now),
+                    r.local_time(now),
+                );
+                events.push(event);
                 return false;
             }
             let old_e = r.active_at(now);
@@ -147,15 +169,13 @@ impl Rec {
             };
             changed = true;
             if c.cancelled || c.timeline_null {
-                events.push(TransitionEvent {
-                    node: key.0,
-                    pseudo: key.1,
-                    kind: TransitionEventKind::Cancel,
-                    property: "",
-                    custom_property: Some(r.prop.0.clone()),
-                    animation_name: None,
-                    elapsed: r.cancel_elapsed(now),
-                });
+                let event = r.variable_event(
+                    key,
+                    TransitionEventKind::Cancel,
+                    r.cancel_elapsed(now),
+                    r.local_time(now),
+                );
+                events.push(event);
                 return false;
             }
             let old_e = r.active_at(now);
@@ -183,12 +203,12 @@ fn push(
         out.push((offset, name.to_owned(), value, easing));
     }
 }
-fn text(p: Prop, v: &AnimValue) -> String {
+pub(super) fn text(p: Prop, v: &AnimValue) -> String {
     let mut style = ComputedStyle::default();
     write(&mut style, p, v);
     computed_property_value(&style, prop_name(p), None).unwrap_or_default()
 }
-fn variable(v: &CustomValue) -> String {
+pub(super) fn variable(v: &CustomValue) -> String {
     match v {
         CustomValue::Tokens(t) => tokens_text(&t.tokens),
         _ => String::new(),

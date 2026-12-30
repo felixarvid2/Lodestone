@@ -159,6 +159,8 @@ pub(super) struct EventData {
     pub related: GcRefCell<Option<JsObject>>,
     /// `CustomEvent.detail`.
     pub detail: GcRefCell<JsValue>,
+    /// `AnimationEvent.animation` and `TransitionEvent.animation` (`null` or an `Animation`).
+    pub animation: GcRefCell<JsValue>,
     /// For an event of [`RECORDS`]: which one, and the values of its members.
     #[unsafe_ignore_trace]
     record: Cell<Option<usize>>,
@@ -175,6 +177,7 @@ impl EventData {
             current: GcRefCell::new(None),
             related: GcRefCell::new(None),
             detail: GcRefCell::new(JsValue::null()),
+            animation: GcRefCell::new(JsValue::null()),
             record: Cell::new(None),
             values: GcRefCell::new(Vec::new()),
         }
@@ -434,6 +437,14 @@ pub enum HostEventKind {
     Focus,
 }
 
+/// The CSS animation or transition an engine-dispatched `AnimationEvent` or `TransitionEvent`
+/// belongs to: the same `CSSAnimation` or `CSSTransition` object `getAnimations()` returns.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostAnimation {
+    pub node: NodeId,
+    pub animation: lode_dom::WebAnimation,
+}
+
 /// A trusted event the host dispatches ([`crate::JsContext::dispatch_event`]): plain data, no
 /// engine handle. Members that do not belong to the `kind` are ignored.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -487,6 +498,8 @@ pub struct HostEvent {
     pub animation: Option<(String, f64)>,
     /// A transition event's `pseudoElement` (`::before`, ...; empty for the element itself).
     pub pseudo_element: String,
+    /// The animation object of a transition or animation event.
+    pub event_animation: Option<Box<HostAnimation>>,
 }
 
 impl HostEvent {
@@ -645,6 +658,12 @@ pub(super) fn create_host_event(
     let data = EventData::new(st);
     *data.detail.borrow_mut() = error;
     *data.related.borrow_mut() = related;
+    if let Some(info) = &h.event_animation
+        && matches!(kind, Kind::Animation | Kind::Transition)
+    {
+        *data.animation.borrow_mut() =
+            super::motion::event_animation(shared, ctx, info.node, &info.animation)?;
+    }
     let protos = &shared.protos.events;
     let proto = match h.type_.as_str() {
         // Both are `PageTransitionEvent`.
@@ -835,6 +854,22 @@ fn str_member(d: &Option<JsObject>, name: &str, ctx: &mut Context) -> JsResult<O
     }
 }
 
+/// The `Animation?` member `animation` of `AnimationEventInit` and `TransitionEventInit`.
+fn animation_member(d: &Option<JsObject>, iface: &str, ctx: &mut Context) -> JsResult<JsValue> {
+    let Some(v) = member(d, "animation", ctx)? else {
+        return Ok(JsValue::null());
+    };
+    if v.is_null() {
+        return Ok(v);
+    }
+    if v.as_object().is_none() || !super::motion::is_animation(ctx, &v)? {
+        return Err(type_error(format!(
+            "Failed to construct '{iface}': member animation is not of type 'Animation'."
+        )));
+    }
+    Ok(v)
+}
+
 fn event_init(d: &Option<JsObject>, st: &mut EvState, ctx: &mut Context) -> JsResult<()> {
     st.bubbles = bool_member(d, "bubbles", ctx)?;
     st.cancelable = bool_member(d, "cancelable", ctx)?;
@@ -940,6 +975,7 @@ fn construct(
     event_init(&d, &mut st, ctx)?;
     let mut related = None;
     let mut detail = JsValue::null();
+    let mut event_animation = JsValue::null();
     match kind {
         Kind::Event => {}
         Kind::Error => {
@@ -960,11 +996,13 @@ fn construct(
         }
         // `TransitionEventInit`, in WebIDL order.
         Kind::Animation => {
+            event_animation = animation_member(&d, iface, ctx)?;
             st.property_name = str_member(&d, "animationName", ctx)?.unwrap_or_default();
             st.elapsed_time = finite_member(&d, "elapsedTime", 0., ctx)?;
             st.pseudo_element = str_member(&d, "pseudoElement", ctx)?.unwrap_or_default();
         }
         Kind::Transition => {
+            event_animation = animation_member(&d, iface, ctx)?;
             st.elapsed_time = finite_member(&d, "elapsedTime", 0.0, ctx)?;
             st.property_name = str_member(&d, "propertyName", ctx)?.unwrap_or_default();
             st.pseudo_element = str_member(&d, "pseudoElement", ctx)?.unwrap_or_default();
@@ -1077,6 +1115,7 @@ fn construct(
     let data = EventData::new(st);
     *data.related.borrow_mut() = related;
     *data.detail.borrow_mut() = detail;
+    *data.animation.borrow_mut() = event_animation;
     Ok(JsObject::from_proto_and_data(proto, data).into())
 }
 
@@ -1834,6 +1873,13 @@ fn transition_event_members(b: &mut ConstructorBuilder<'_>) {
             |_, st| js_str(&st.pseudo_element),
         )
     });
+    getter(b, "animation", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Transition,
+            |e, _| e.animation.borrow().clone(),
+        )
+    });
 }
 
 fn animation_event_members(b: &mut ConstructorBuilder<'_>) {
@@ -1856,6 +1902,13 @@ fn animation_event_members(b: &mut ConstructorBuilder<'_>) {
             this,
             |k| k == Kind::Animation,
             |_, st| js_str(&st.pseudo_element),
+        )
+    });
+    getter(b, "animation", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Animation,
+            |e, _| e.animation.borrow().clone(),
         )
     });
 }

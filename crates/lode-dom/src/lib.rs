@@ -569,7 +569,7 @@ fn log_size(records: &[Mutation]) -> usize {
 
 /// A bounded Web Animations input. Only the style engine interprets declarations.
 /// This is separate from the element's attributes and from author stylesheets.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct WebAnimation {
     pub id: u32,
     pub revision: u32,

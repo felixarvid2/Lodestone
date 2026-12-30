@@ -1643,6 +1643,68 @@ fn animation_events_include_elapsed_pseudo_and_constructor() {
 }
 
 #[test]
+fn transition_and_animation_events_carry_their_animation_objects() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>body{margin:0}
+            #a{width:20px;height:10px;transition:width 1s linear}
+            #b{width:20px;height:10px;transition:height 1s linear}
+            @keyframes k{to{opacity:0}}
+            #c{animation:k 1s linear}
+            </style><div id=a></div><div id=b></div><div id=c></div><script>
+            setTimeout(function(){
+              var a=document.getElementById('a');
+              ['transitionrun','transitionstart','transitionend'].forEach(function(t){
+                a.addEventListener(t,function(e){
+                  console.log([t,e.animation instanceof CSSTransition,e.animation.transitionProperty,
+                    e.animation===window.__tr].join('/'));
+                });
+              });
+              a.style.width='120px';
+              var an=a.getAnimations();window.__tr=an[0];
+              console.log('tr/'+an.length+'/'+(an[0] instanceof CSSTransition)+'/'+an[0].transitionProperty);
+              var b=document.getElementById('b');
+              b.addEventListener('transitionrun',function(e){
+                console.log(['b',e.animation instanceof CSSTransition,e.animation.transitionProperty,
+                  e.animation.effect.getTiming().duration].join('/'));
+              });
+              b.style.height='80px';
+              var c=document.getElementById('c');
+              ['animationstart','animationend'].forEach(function(t){
+                c.addEventListener(t,function(e){
+                  console.log([t,e.animation instanceof CSSAnimation,e.animation.animationName,
+                    e.animation===window.__ca].join('/'));
+                });
+              });
+              var cn=c.getAnimations();window.__ca=cn[0];
+              console.log('an/'+cn.length+'/'+(cn[0] instanceof CSSAnimation)+'/'+cn[0].animationName);
+            },0);
+            </script>"#,
+            true,
+        );
+        let t = Instant::now();
+        let mut log = Vec::new();
+        for time in [0, 100, 1500] {
+            v.pump(t + ms(time));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(
+            log,
+            [
+                "tr/1/true/width",
+                "an/1/true/k",
+                "animationstart/true/k/true",
+                "transitionrun/true/width/true",
+                "transitionstart/true/width/true",
+                "b/true/height/1000",
+                "transitionend/true/width/true",
+                "animationend/true/k/true",
+            ]
+        );
+    });
+}
+
+#[test]
 fn a_target_without_a_listener_for_the_end_of_an_animation_gets_it_under_its_old_name() {
     big_stack(|| {
         let mut v = load(

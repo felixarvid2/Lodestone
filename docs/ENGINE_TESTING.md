@@ -274,7 +274,10 @@ lays out once. `a_stylesheet_edit_starts_transitions_from_the_old_styles` and
 `a_media_change_starts_transitions_from_the_old_styles` check that a full restyle transitions
 from the replaced styles; `an_inherited_property_transitions_to_the_parents_after_change_value`
 (`lode-css`) that a child inheriting an animated `color` is not restarted each frame; and
-`transition_events` (`lode-js`, `dom_events.rs`) the `TransitionEvent` interface.
+`transition_events` (`lode-js`, `dom_events.rs`) the `TransitionEvent` interface, and
+`transition_and_animation_events_carry_an_animation_member` (`dom_events.rs`) and
+`transition_and_animation_events_carry_their_animation_objects` (`lodestone`, `transitions.rs`)
+the `animation` member of both event types, including host-dispatched events.
 
 The `relayout` and `restyle` fuzz targets (`lode-fuzz`) declare transitions of a few frames in
 some documents and `style` values (`RELAYOUT_TRANSITION_CSS`, `RESTYLE_TRANSITION_CSS`, `*

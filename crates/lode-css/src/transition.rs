@@ -3284,6 +3284,9 @@ pub struct TransitionEvent {
     pub animation_name: Option<Arc<str>>,
     /// Seconds.
     pub elapsed: f32,
+    /// The `CSSAnimation` or `CSSTransition` snapshot the event's `animation` attribute
+    /// returns (CSS Animations 2; CSS Transitions 2 §6.1).
+    pub animation: Box<lode_dom::WebAnimation>,
 }
 
 #[derive(Clone, Debug)]
@@ -3377,6 +3380,41 @@ impl<P, V> Run<P, V> {
     }
 }
 impl Run {
+    /// The local time, in seconds, at `at` (the active time plus the delay).
+    fn local_time(&self, at: Option<Instant>) -> f64 {
+        f64::from(self.active_at(at) + self.delay)
+    }
+    /// The `CSSTransition` snapshot an event carries, at local time `time`.
+    fn transition_snapshot(&self, time: f64) -> Box<lode_dom::WebAnimation> {
+        self.event_snapshot(
+            prop_name(self.prop),
+            time,
+            [
+                playback::text(self.prop, &self.from),
+                playback::text(self.prop, &self.to),
+            ],
+        )
+    }
+    fn transition_event(
+        &self,
+        (el, which): Target,
+        kind: TransitionEventKind,
+        elapsed: f32,
+        time: f64,
+    ) -> TransitionEvent {
+        let mut animation = self.transition_snapshot(time);
+        animation.pseudo = crate::animation::pseudo_name(which).into();
+        TransitionEvent {
+            custom_property: None,
+            animation_name: None,
+            node: el,
+            pseudo: which,
+            kind,
+            property: prop_name(self.prop),
+            elapsed,
+            animation,
+        }
+    }
     fn value(&self, now: Option<Instant>) -> AnimValue {
         let p = self.output(now);
         if let Some(shown) = shown_between(&self.from, &self.to) {
@@ -3401,22 +3439,17 @@ impl Run {
     /// Queues the events of a newly created transition and marks them sent: `transitionrun`
     /// always, and `transitionstart` when it already is in its active phase (a negative delay).
     fn queue_start(&mut self, (el, which): Target, starts: &mut Vec<TransitionEvent>) {
-        let event = |kind, elapsed| TransitionEvent {
-            custom_property: None,
-            animation_name: None,
-            node: el,
-            pseudo: which,
-            kind,
-            property: prop_name(self.prop),
-            elapsed,
-        };
+        let at_start = self.at_start();
         if !self.run_sent {
             self.run_sent = true;
-            starts.push(event(TransitionEventKind::Run, self.at_start()));
+            let event = self.transition_event((el, which), TransitionEventKind::Run, at_start, 0.0);
+            starts.push(event);
         }
         if self.delay <= 0.0 && !self.start_sent {
             self.start_sent = true;
-            starts.push(event(TransitionEventKind::Start, self.at_start()));
+            let event =
+                self.transition_event((el, which), TransitionEventKind::Start, at_start, 0.0);
+            starts.push(event);
         }
     }
     /// Queues the events of a Web Animations control change (`old_e` and `new_e` are the
@@ -3429,18 +3462,12 @@ impl Run {
         new_e: f32,
         events: &mut Vec<TransitionEvent>,
     ) -> bool {
-        let event = |kind, elapsed| TransitionEvent {
-            custom_property: None,
-            animation_name: None,
-            node: el,
-            pseudo: which,
-            kind,
-            property: prop_name(self.prop),
-            elapsed,
-        };
+        let time = f64::from(new_e + self.delay);
         if !self.run_sent {
             self.run_sent = true;
-            events.push(event(TransitionEventKind::Run, self.at_start()));
+            let event =
+                self.transition_event((el, which), TransitionEventKind::Run, self.at_start(), time);
+            events.push(event);
         }
         let phase = |e: f32| {
             if e < 0.0 {
@@ -3454,20 +3481,56 @@ impl Run {
         let (old, new) = (phase(old_e), phase(new_e));
         if new_e >= 0.0 && !self.start_sent {
             self.start_sent = true;
-            events.push(event(TransitionEventKind::Start, self.at_start()));
+            let event = self.transition_event(
+                (el, which),
+                TransitionEventKind::Start,
+                self.at_start(),
+                time,
+            );
+            events.push(event);
         } else if old == 2 && new <= 1 {
             // Seeking back out of the after phase enters the active interval at its end.
-            events.push(event(TransitionEventKind::Start, self.duration));
+            let event =
+                self.transition_event((el, which), TransitionEventKind::Start, self.duration, time);
+            events.push(event);
         }
         if new == 2 {
-            events.push(event(TransitionEventKind::End, self.duration));
+            let event =
+                self.transition_event((el, which), TransitionEventKind::End, self.duration, time);
+            events.push(event);
             return false;
         }
         if new == 0 && old >= 1 {
             // Seeking back out of the active interval before its start ends it.
-            events.push(event(TransitionEventKind::End, 0.0));
+            let event = self.transition_event((el, which), TransitionEventKind::End, 0.0, time);
+            events.push(event);
         }
         true
+    }
+}
+/// One queued phase event of a transition run, with its `CSSTransition` snapshot.
+#[allow(clippy::too_many_arguments)]
+fn run_event<P, V>(
+    run: &Run<P, V>,
+    (el, which): Target,
+    name: &'static str,
+    custom: Option<Arc<str>>,
+    kind: TransitionEventKind,
+    elapsed: f32,
+    time: f64,
+    values: &[String; 2],
+) -> TransitionEvent {
+    let mut animation = run.event_snapshot(custom.as_deref().unwrap_or(name), time, values.clone());
+    animation.pseudo = crate::animation::pseudo_name(which).into();
+    TransitionEvent {
+        custom_property: custom.clone(),
+        animation_name: None,
+        node: el,
+        pseudo: which,
+        kind,
+        property: name,
+        elapsed,
+        animation,
     }
 }
 impl<P, V> Run<P, V> {
@@ -3478,6 +3541,7 @@ impl<P, V> Run<P, V> {
         name: &'static str,
         custom: Option<Arc<str>>,
         events: &mut Vec<TransitionEvent>,
+        values: &[String; 2],
     ) -> bool {
         if self.start.is_none() {
             self.start = Some(now);
@@ -3487,23 +3551,33 @@ impl<P, V> Run<P, V> {
             c.anchor.get_or_insert(now);
         }
         let at_start = (-self.delay).max(0.0).min(self.duration);
-        let event = |kind, elapsed| TransitionEvent {
-            custom_property: custom.clone(),
-            animation_name: None,
-            node: el,
-            pseudo: which,
-            kind,
-            property: name,
-            elapsed,
-        };
+        let time = f64::from(self.active_at(Some(now)) + self.delay);
         if !self.run_sent {
             self.run_sent = true;
-            events.push(event(TransitionEventKind::Run, at_start));
+            events.push(run_event(
+                self,
+                (el, which),
+                name,
+                custom.clone(),
+                TransitionEventKind::Run,
+                at_start,
+                time,
+                values,
+            ));
         }
         let e = self.elapsed(now);
         if e >= 0.0 && !self.start_sent {
             self.start_sent = true;
-            events.push(event(TransitionEventKind::Start, at_start));
+            events.push(run_event(
+                self,
+                (el, which),
+                name,
+                custom.clone(),
+                TransitionEventKind::Start,
+                at_start,
+                time,
+                values,
+            ));
         }
         if self.control.as_ref().map_or(e >= self.duration, |c| {
             if c.rate < 0. {
@@ -3512,7 +3586,16 @@ impl<P, V> Run<P, V> {
                 c.rate > 0. && e >= self.duration
             }
         }) {
-            events.push(event(TransitionEventKind::End, self.duration));
+            events.push(run_event(
+                self,
+                (el, which),
+                name,
+                custom,
+                TransitionEventKind::End,
+                self.duration,
+                time,
+                values,
+            ));
 
             return false;
         }
@@ -4144,15 +4227,13 @@ impl Transitions {
                     let old = rec.running.remove(i);
                     self.running -= 1;
                     touched = true;
-                    self.events.push(TransitionEvent {
-                        custom_property: None,
-                        animation_name: None,
-                        node: el,
-                        pseudo: which,
-                        kind: TransitionEventKind::Cancel,
-                        property: prop_name(p),
-                        elapsed: old.cancel_elapsed(at),
-                    });
+                    let event = old.transition_event(
+                        (el, which),
+                        TransitionEventKind::Cancel,
+                        old.cancel_elapsed(at),
+                        old.local_time(at),
+                    );
+                    self.events.push(event);
                     let current = old.current.clone();
                     if current == after {
                         new_after.push((p, after));
@@ -4198,15 +4279,13 @@ impl Transitions {
         rec.running.retain(|r| {
             let keep = tracked.contains(&r.prop);
             if !keep {
-                events.push(TransitionEvent {
-                    custom_property: None,
-                    animation_name: None,
-                    node: el,
-                    pseudo: which,
-                    kind: TransitionEventKind::Cancel,
-                    property: prop_name(r.prop),
-                    elapsed: r.cancel_elapsed(at),
-                });
+                let event = r.transition_event(
+                    (el, which),
+                    TransitionEventKind::Cancel,
+                    r.cancel_elapsed(at),
+                    r.local_time(at),
+                );
+                events.push(event);
             }
             keep
         });
@@ -4284,15 +4363,13 @@ impl Transitions {
                             r.cancel(key, at, &mut self.events);
                         }
                         for r in &rec.running {
-                            self.events.push(TransitionEvent {
-                                custom_property: None,
-                                animation_name: None,
-                                node: key.0,
-                                pseudo: key.1,
-                                kind: TransitionEventKind::Cancel,
-                                property: prop_name(r.prop),
-                                elapsed: r.cancel_elapsed(at),
-                            });
+                            let event = r.transition_event(
+                                key,
+                                TransitionEventKind::Cancel,
+                                r.cancel_elapsed(at),
+                                r.local_time(at),
+                            );
+                            self.events.push(event);
                         }
                     }
                     changed.push(key);
@@ -4348,7 +4425,8 @@ impl Transitions {
             let mut touched = false;
             let events = &mut self.events;
             rec.custom.retain_mut(|r| {
-                if !r.advance(now, key, "", Some(r.prop.0.clone()), events) {
+                let values = [playback::variable(&r.from), playback::variable(&r.to)];
+                if !r.advance(now, key, "", Some(r.prop.0.clone()), events, &values) {
                     touched = true;
                     finished += 1;
                     return false;
@@ -4361,7 +4439,11 @@ impl Transitions {
                 true
             });
             rec.running.retain_mut(|r| {
-                if !r.advance(now, (el, which), prop_name(r.prop), None, events) {
+                let values = [
+                    playback::text(r.prop, &r.from),
+                    playback::text(r.prop, &r.to),
+                ];
+                if !r.advance(now, (el, which), prop_name(r.prop), None, events, &values) {
                     touched = true;
                     finished += 1;
                     return false;

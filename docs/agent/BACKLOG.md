@@ -6722,13 +6722,20 @@ counts other failing pages that match the same area, not all of which need have 
   `object` (always null); `HTMLFrameElement.contentWindow` and `contentDocument` are null. Tests
   in `crates/lode-js/tests/interfaces.rs` and the `lode-js` `agent` unit test
   `get_svg_document_returns_a_same_origin_svg_content_document`.
-- [ ] `animation` attribute on `AnimationEvent` and `TransitionEvent`
+- [x] `animation` attribute on `AnimationEvent` and `TransitionEvent`
   CSS Animations 2 and CSS Transitions 2 add `readonly attribute Animation? animation` to both event
   interfaces and an `animation` member (default null) to their init dictionaries. Chromium, Firefox
   and Safari have it. Events the engine dispatches carry the same `CSSAnimation` or `CSSTransition`
   object that `getAnimations()` returns; constructed events return the given object, and a value
   that is not an `Animation` throws `TypeError`. Failing pages:
   `css/css-transitions/events-008.html` (0 of 3 cases pass).
+  Done: both event interfaces expose `animation` (`null` default); the constructors read the
+  nullable `animation` member, brand-check it against `Animation` and throw `TypeError` otherwise.
+  Engine transition and animation events carry a snapshot from lode-css; lode-js reuses the
+  existing `CSSAnimation`/`CSSTransition` object for that row, or builds one from the snapshot when
+  the row has ended, so event objects and `getAnimations()` share identity. Tests:
+  `lode-js/tests/dom_events.rs::transition_and_animation_events_carry_an_animation_member` and
+  `lodestone/tests/transitions.rs::transition_and_animation_events_carry_their_animation_objects`.
 - [ ] `corner-shape` longhands, logical forms and shorthands (tag: corner-shape)
   CSS Borders 4 §3.3: `corner-shape` with `round | scoop | bevel | notch | square | squircle |
   superellipse()`, the four physical and logical corner longhands, the side shorthands, their

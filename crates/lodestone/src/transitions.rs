@@ -395,6 +395,10 @@ impl View {
                 ));
             }
             event.pseudo_element = crate::transitions::pseudo_name(e.pseudo).to_owned();
+            event.event_animation = Some(Box::new(lode_js::dom::HostAnimation {
+                node: e.node,
+                animation: *e.animation,
+            }));
             self.run_in_page(|host, doc| {
                 if doc.get(e.node).is_some() {
                     host.dispatch(doc, lode_js::dom::HostTarget::Node(e.node), &event);

@@ -144,37 +144,62 @@ impl Variable {
         at: Option<Instant>,
         events: &mut Vec<TransitionEvent>,
     ) {
-        events.push(TransitionEvent {
-            node: key.0,
-            pseudo: key.1,
-            kind: TransitionEventKind::Cancel,
-            property: "",
-            custom_property: Some(self.prop.0.clone()),
-            animation_name: None,
-            elapsed: self.cancel_elapsed(at),
-        });
+        let event = self.variable_event(
+            key,
+            TransitionEventKind::Cancel,
+            self.cancel_elapsed(at),
+            self.local_time(at),
+        );
+        events.push(event);
     }
-    /// Queues the events of a newly created custom property transition (CSS Transitions 1 §6):
-    /// `transitionrun` always, and `transitionstart` when a negative delay already starts it.
-    pub(super) fn queue_start(&mut self, (el, which): Target, starts: &mut Vec<TransitionEvent>) {
-        let name = self.prop.0.clone();
-        let at = self.at_start();
-        let event = |kind, elapsed| TransitionEvent {
+    /// The local time, in seconds, at `at` (the active time plus the delay).
+    pub(super) fn local_time(&self, at: Option<Instant>) -> f64 {
+        f64::from(self.active_at(at) + self.delay)
+    }
+    /// The `CSSTransition` snapshot for a custom property transition, at local time `time`.
+    fn variable_snapshot(&self, time: f64) -> Box<lode_dom::WebAnimation> {
+        self.event_snapshot(
+            self.prop.0.as_ref(),
+            time,
+            [
+                super::playback::variable(&self.from),
+                super::playback::variable(&self.to),
+            ],
+        )
+    }
+    pub(super) fn variable_event(
+        &self,
+        (el, which): Target,
+        kind: TransitionEventKind,
+        elapsed: f32,
+        time: f64,
+    ) -> TransitionEvent {
+        let mut animation = self.variable_snapshot(time);
+        animation.pseudo = crate::animation::pseudo_name(which).into();
+        TransitionEvent {
             node: el,
             pseudo: which,
             kind,
             property: "",
-            custom_property: Some(name.clone()),
+            custom_property: Some(self.prop.0.clone()),
             animation_name: None,
             elapsed,
-        };
+            animation,
+        }
+    }
+    /// Queues the events of a newly created custom property transition (CSS Transitions 1 §6):
+    /// `transitionrun` always, and `transitionstart` when a negative delay already starts it.
+    pub(super) fn queue_start(&mut self, (el, which): Target, starts: &mut Vec<TransitionEvent>) {
+        let at = self.at_start();
         if !self.run_sent {
             self.run_sent = true;
-            starts.push(event(TransitionEventKind::Run, at));
+            let event = self.variable_event((el, which), TransitionEventKind::Run, at, 0.0);
+            starts.push(event);
         }
         if self.delay <= 0.0 && !self.start_sent {
             self.start_sent = true;
-            starts.push(event(TransitionEventKind::Start, at));
+            let event = self.variable_event((el, which), TransitionEventKind::Start, at, 0.0);
+            starts.push(event);
         }
     }
     /// Queues the phase events of a Web Animations control change (seek, finish, pause, clearing
@@ -186,19 +211,12 @@ impl Variable {
         new_e: f32,
         events: &mut Vec<TransitionEvent>,
     ) -> bool {
-        let name = self.prop.0.clone();
-        let event = |kind, elapsed| TransitionEvent {
-            node: el,
-            pseudo: which,
-            kind,
-            property: "",
-            custom_property: Some(name.clone()),
-            animation_name: None,
-            elapsed,
-        };
+        let time = f64::from(new_e + self.delay);
         if !self.run_sent {
             self.run_sent = true;
-            events.push(event(TransitionEventKind::Run, self.at_start()));
+            let event =
+                self.variable_event((el, which), TransitionEventKind::Run, self.at_start(), time);
+            events.push(event);
         }
         let phase = |e: f32| {
             if e < 0.0 {
@@ -212,16 +230,27 @@ impl Variable {
         let (old, new) = (phase(old_e), phase(new_e));
         if new_e >= 0.0 && !self.start_sent {
             self.start_sent = true;
-            events.push(event(TransitionEventKind::Start, self.at_start()));
+            let event = self.variable_event(
+                (el, which),
+                TransitionEventKind::Start,
+                self.at_start(),
+                time,
+            );
+            events.push(event);
         } else if old == 2 && new <= 1 {
-            events.push(event(TransitionEventKind::Start, self.duration));
+            let event =
+                self.variable_event((el, which), TransitionEventKind::Start, self.duration, time);
+            events.push(event);
         }
         if new == 2 {
-            events.push(event(TransitionEventKind::End, self.duration));
+            let event =
+                self.variable_event((el, which), TransitionEventKind::End, self.duration, time);
+            events.push(event);
             return false;
         }
         if new == 0 && old >= 1 {
-            events.push(event(TransitionEventKind::End, 0.0));
+            let event = self.variable_event((el, which), TransitionEventKind::End, 0.0, time);
+            events.push(event);
         }
         true
     }
