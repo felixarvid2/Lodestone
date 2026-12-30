@@ -342,14 +342,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `content`, 256 stops per gradient with the shared calculation caps, and 4 MiB of generated
     text per document (later pseudo-elements generate no box; computed items are charged 32 bytes
     each there). `::first-letter` (also `:first-letter`) wraps the first letter of a block container's first
-    line in an inline box (leading and trailing punctuation included, preceding white space skipped,
-    `::before` text counts, plain block children entered; not inline-blocks, tables, flex/grid, list
-    items); the allowed properties are font, color, line-height, text-transform, letter/word-spacing,
-    text-decoration, text-shadow, vertical-align, background, margin, padding, border and
-    border-radius, `initial-letter` and `float` (a floated letter becomes a block-level float
-    with an anonymous block for the rest, so following lines wrap beside it and a block
-    formatting context grows to include it); punctuation of scripts beyond Latin, General
-    Punctuation, CJK and fullwidth forms is not recognised.
+    line in an inline box (CSS Pseudo-Elements 4 §2.2 with the full Unicode 16.0.0 punctuation
+    table: preceding punctuation of every P* category and preceding space separators Zs other
+    than U+3000, following punctuation of P* except Ps and Pd with intervening Zs other than
+    U+3000 and the word separators U+0020 and U+00A0, combining marks; collapsible preceding white
+    space skipped and preserved space separators kept, any number of punctuation characters,
+    `::before` text counts, plain block children entered; not inline-blocks, tables, flex/grid,
+    list items); the allowed properties are font, color, line-height, text-transform,
+    letter/word-spacing, text-decoration, text-shadow, vertical-align, background, margin,
+    padding, border and border-radius, `initial-letter` and `float` (a floated letter becomes a
+    block-level float with an anonymous block for the rest, so following lines wrap beside it
+    and a block formatting context grows to include it).
     `::first-line` (also `:first-line`; CSS Pseudo 4 §2.1, CSS 2.1 §5.12.1) styles the first
     formatted line of a block container (`block`, `list-item`, `flow-root`, `inline-block`,
     `table-cell`, `table-caption`; not inline) and of its first in-flow plain block child,
