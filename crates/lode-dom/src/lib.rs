@@ -680,6 +680,10 @@ pub struct Document {
     /// The `Text` nodes that are CDATA sections. Only XML documents and script make them, so
     /// they are kept beside the arena: text nodes are many and stay as they are.
     cdata_sections: NodeMap<()>,
+    /// Exact UTF-16 data of text, comment and processing-instruction nodes whose data has
+    /// unpaired surrogates. Their [`NodeData`] string keeps the UTF-8 view the engine uses
+    /// (each unpaired surrogate is U+FFFD); nodes without one pay nothing here.
+    character_data_utf16: NodeMap<Box<[u16]>>,
     validation: validation::Registry,
     edit_range: Option<positions::PositionHandle>,
     highlights: Vec<(std::sync::Arc<str>, positions::HighlightRange)>,
@@ -759,6 +763,23 @@ struct AttributeStart {
     column: u32,
 }
 
+/// The UTF-8 view of UTF-16 code units, with U+FFFD for each unpaired surrogate, and whether
+/// there was one.
+fn decode_utf16_view(units: &[u16]) -> (String, bool) {
+    let mut text = String::with_capacity(units.len());
+    let mut lone = false;
+    for unit in char::decode_utf16(units.iter().copied()) {
+        match unit {
+            Ok(c) => text.push(c),
+            Err(_) => {
+                lone = true;
+                text.push(char::REPLACEMENT_CHARACTER);
+            }
+        }
+    }
+    (text, lone)
+}
+
 impl Default for Document {
     fn default() -> Self {
         Self::new()
@@ -779,6 +800,7 @@ impl Document {
             xml_namespaces: NodeMap::default(),
             canvases: NodeMap::default(),
             cdata_sections: NodeMap::default(),
+            character_data_utf16: NodeMap::default(),
             validation: Default::default(),
             edit_range: None,
             highlights: vec![],
@@ -1369,6 +1391,7 @@ impl Document {
             self.xml_namespaces.remove(&id);
             self.canvases.remove(&id);
             self.cdata_sections.remove(&id);
+            self.character_data_utf16.remove(&id);
             self.validation.forget(id);
             self.canvas_epochs.remove(&id);
             self.forget_invoker(id);
@@ -1454,13 +1477,26 @@ impl Document {
         previous: Option<NodeId>,
         next: Option<NodeId>,
     ) {
-        self.record_change(m, old, previous, next, None);
+        self.record_change(m, old, None, previous, next, None);
+    }
+
+    /// Like [`Document::record_detail`], with exact UTF-16 old text for observers.
+    fn record_text_detail(
+        &mut self,
+        m: Mutation,
+        old: Option<&str>,
+        old_utf16: Option<&[u16]>,
+        previous: Option<NodeId>,
+        next: Option<NodeId>,
+    ) {
+        self.record_change(m, old, old_utf16, previous, next, None);
     }
 
     fn record_change(
         &mut self,
         m: Mutation,
         old: Option<&str>,
+        old_utf16: Option<&[u16]>,
         previous: Option<NodeId>,
         next: Option<NodeId>,
         attribute: Option<observations::AttributeName>,
@@ -1517,7 +1553,7 @@ impl Document {
         self.shadow_change(&m);
         self.note_change(&m);
         self.react(&m, old);
-        self.observe_change(&m, old, previous, next, attribute);
+        self.observe_change(&m, old, old_utf16, previous, next, attribute);
         self.log_only(m);
     }
 
@@ -1744,7 +1780,7 @@ impl Document {
                     self.reset_canvas(id, name)
                 }
                 self.react(&change, Some(&value));
-                self.observe_change(&change, Some(&value), None, None, observed);
+                self.observe_change(&change, Some(&value), None, None, None, observed);
                 return true;
             }
             local = a.prefix.is_some().then(|| a.name.to_ascii_lowercase());
@@ -1764,7 +1800,7 @@ impl Document {
         };
         let opened = name.eq_ignore_ascii_case("open") && old.is_none();
         let regroup = name.eq_ignore_ascii_case("name");
-        self.record_change(change, old.as_deref(), None, None, observed);
+        self.record_change(change, old.as_deref(), None, None, None, observed);
         self.log_local_name(id, local);
         if (opened || regroup)
             && self.is_details(id)
@@ -1824,7 +1860,7 @@ impl Document {
                 None
             }
         };
-        self.record_change(change, old.as_deref(), None, None, observed);
+        self.record_change(change, old.as_deref(), None, None, None, observed);
         self.log_local_name(id, local);
         true
     }
@@ -1873,6 +1909,7 @@ impl Document {
                         name: removed.name.to_ascii_lowercase(),
                     },
                     Some(&removed.value),
+                    None,
                     None,
                     None,
                     observed,
@@ -1936,6 +1973,25 @@ impl Document {
     ) -> bool {
         self.text_changed(id, offset, count, added);
         let text = text.into();
+        let is_char = matches!(
+            self.get(id).map(|n| &n.data),
+            Some(NodeData::Text(_) | NodeData::Comment(_) | NodeData::ProcessingInstruction { .. })
+        );
+        if !is_char {
+            return false;
+        }
+        // A string set from Rust is well formed: any old exact UTF-16 side entry is gone.
+        let old_units = self.character_data_utf16.remove(&id);
+        let same = match &old_units {
+            Some(units) => units.iter().copied().eq(text.encode_utf16()),
+            None => matches!(
+                self.data(id),
+                NodeData::Text(t)
+                    | NodeData::Comment(t)
+                    | NodeData::ProcessingInstruction { data: t, .. }
+                    if *t == text
+            ),
+        };
         let Some(
             NodeData::Text(t)
             | NodeData::Comment(t)
@@ -1945,11 +2001,83 @@ impl Document {
             return false;
         };
         let change = Mutation::Text { node: id };
-        if *t != text {
+        if !same {
             let old = std::mem::replace(t, text);
-            self.record_detail(change, Some(&old), None, None);
+            self.record_text_detail(change, Some(&old), old_units.as_deref(), None, None);
         } else {
-            self.observe_change(&change, Some(&text), None, None, None);
+            self.observe_change(&change, Some(&text), old_units.as_deref(), None, None, None);
+            if let Some(units) = old_units {
+                self.character_data_utf16.insert(id, units);
+            }
+        }
+        true
+    }
+
+    /// The exact UTF-16 data of character-data node `id`, when it has unpaired surrogates.
+    /// `None` when [`NodeData`] already holds the exact text: the common case.
+    pub fn data_utf16(&self, id: NodeId) -> Option<&[u16]> {
+        self.character_data_utf16.get(&id).map(|units| &**units)
+    }
+
+    /// Sets the character data of a text, comment or processing-instruction node from UTF-16
+    /// code units, keeping unpaired surrogates for script in a side table while the layout's
+    /// [`NodeData`] string holds U+FFFD for each one.
+    pub fn set_text_utf16(
+        &mut self,
+        id: NodeId,
+        units: &[u16],
+        offset: usize,
+        count: usize,
+        added: usize,
+    ) -> bool {
+        let (old_view, old_units) = {
+            let Some(node) = self.get(id) else {
+                return false;
+            };
+            let view = match &node.data {
+                NodeData::Text(t) | NodeData::Comment(t) => t.clone(),
+                NodeData::ProcessingInstruction { data: t, .. } => t.clone(),
+                _ => return false,
+            };
+            let old_units = self
+                .character_data_utf16
+                .get(&id)
+                .map(|units| units.to_vec());
+            (view, old_units)
+        };
+        let same = match &old_units {
+            Some(old) => old.as_slice() == units,
+            None => old_view.encode_utf16().eq(units.iter().copied()),
+        };
+        let (new_view, lone) = decode_utf16_view(units);
+        self.text_changed(id, offset, count, added);
+        let Some(
+            NodeData::Text(t)
+            | NodeData::Comment(t)
+            | NodeData::ProcessingInstruction { data: t, .. },
+        ) = self.get_mut(id).map(|n| &mut n.data)
+        else {
+            return false;
+        };
+        *t = new_view.clone();
+        if lone {
+            self.character_data_utf16
+                .insert(id, units.to_vec().into_boxed_slice());
+        } else {
+            self.character_data_utf16.remove(&id);
+        }
+        let change = Mutation::Text { node: id };
+        if same {
+            self.observe_change(
+                &change,
+                Some(&new_view),
+                old_units.as_deref(),
+                None,
+                None,
+                None,
+            );
+        } else {
+            self.record_text_detail(change, Some(&old_view), old_units.as_deref(), None, None);
         }
         true
     }
@@ -1960,14 +2088,40 @@ impl Document {
         if self.is_cdata_section(id) {
             return false;
         }
+        if !matches!(self.get(id).map(|n| &n.data), Some(NodeData::Text(_))) {
+            return false;
+        }
+        if text.is_empty() {
+            return true;
+        }
+        if let Some(units) = self.character_data_utf16.remove(&id) {
+            let old_view = match self.data(id) {
+                NodeData::Text(t) => t.clone(),
+                _ => return false,
+            };
+            let mut next = units.to_vec();
+            next.extend(text.encode_utf16());
+            let (view, lone) = decode_utf16_view(&next);
+            self.record_text_detail(
+                Mutation::Text { node: id },
+                Some(&old_view),
+                Some(&units),
+                None,
+                None,
+            );
+            self.nodes[id.index()].data = NodeData::Text(view);
+            if lone {
+                self.character_data_utf16
+                    .insert(id, next.into_boxed_slice());
+            }
+            return true;
+        }
         match self.get_mut(id).map(|n| &mut n.data) {
             Some(NodeData::Text(t)) => {
-                if !text.is_empty() {
-                    let mut value = std::mem::take(t);
-                    self.record_detail(Mutation::Text { node: id }, Some(&value), None, None);
-                    value.push_str(text);
-                    self.nodes[id.index()].data = NodeData::Text(value);
-                }
+                let mut value = std::mem::take(t);
+                self.record_detail(Mutation::Text { node: id }, Some(&value), None, None);
+                value.push_str(text);
+                self.nodes[id.index()].data = NodeData::Text(value);
                 true
             }
             _ => false,
@@ -2124,6 +2278,13 @@ impl Document {
     /// `None` for a document or a doctype. The children stay behind, and `from` holds nothing
     /// after it.
     pub fn take_node(&mut self, source: &mut Document, from: NodeId) -> Option<NodeId> {
+        if matches!(
+            source.data(from),
+            NodeData::Document | NodeData::Doctype { .. }
+        ) {
+            return None;
+        }
+        let utf16 = source.character_data_utf16.remove(&from);
         let data = match &mut source.nodes[from.index()].data {
             NodeData::Document | NodeData::Doctype { .. } => return None,
             NodeData::ShadowRoot(init) => {
@@ -2139,6 +2300,9 @@ impl Document {
         let id = self.push(data);
         if cdata {
             self.cdata_sections.insert(id, ());
+        }
+        if let Some(units) = utf16 {
+            self.character_data_utf16.insert(id, units);
         }
         Some(id)
     }
@@ -2159,11 +2323,33 @@ impl Document {
         self.push(NodeData::Text(text.into()))
     }
 
+    /// Creates a detached text node from UTF-16 code units; see [`Document::set_text_utf16`].
+    pub fn create_text_utf16(&mut self, units: &[u16]) -> NodeId {
+        self.push_units(units, NodeData::Text)
+    }
+
     /// Creates a detached CDATA section: a text node that is marked as one, so everything that
     /// reads text reads it.
     pub fn create_cdata_section(&mut self, text: impl Into<String>) -> NodeId {
         let id = self.create_text(text);
         self.cdata_sections.insert(id, ());
+        id
+    }
+
+    /// Creates a detached CDATA section from UTF-16 code units.
+    pub fn create_cdata_section_utf16(&mut self, units: &[u16]) -> NodeId {
+        let id = self.create_text_utf16(units);
+        self.cdata_sections.insert(id, ());
+        id
+    }
+
+    fn push_units(&mut self, units: &[u16], make: impl FnOnce(String) -> NodeData) -> NodeId {
+        let (view, lone) = decode_utf16_view(units);
+        let id = self.push(make(view));
+        if lone {
+            self.character_data_utf16
+                .insert(id, units.to_vec().into_boxed_slice());
+        }
         id
     }
 
@@ -2178,6 +2364,11 @@ impl Document {
         self.push(NodeData::Comment(text.into()))
     }
 
+    /// Creates a detached comment node from UTF-16 code units.
+    pub fn create_comment_utf16(&mut self, units: &[u16]) -> NodeId {
+        self.push_units(units, NodeData::Comment)
+    }
+
     /// Creates a detached processing instruction node.
     pub fn create_processing_instruction(
         &mut self,
@@ -2187,6 +2378,19 @@ impl Document {
         self.push(NodeData::ProcessingInstruction {
             target: target.into(),
             data: data.into(),
+        })
+    }
+
+    /// Creates a detached processing instruction node from UTF-16 data units.
+    pub fn create_processing_instruction_utf16(
+        &mut self,
+        target: impl Into<String>,
+        units: &[u16],
+    ) -> NodeId {
+        let target = target.into();
+        self.push_units(units, |data| NodeData::ProcessingInstruction {
+            target,
+            data,
         })
     }
 
@@ -3550,6 +3754,40 @@ mod tests {
         let again = d.create_element("input", vec![Attribute::new("type", "text")]);
         assert_eq!(again.index(), input.index());
         assert_eq!(forms::current_text(&d, again), "", "no inherited value");
+    }
+
+    #[test]
+    fn unpaired_surrogates_stay_in_a_side_table_off_the_layout_view() {
+        let mut d = Document::new();
+        let ordinary = d.create_text("plain");
+        assert!(
+            d.data_utf16(ordinary).is_none(),
+            "no side entry for well-formed text"
+        );
+        let lone = d.create_text_utf16(&[0xD800]);
+        assert_eq!(d.data(lone), &NodeData::Text("\u{FFFD}".into()));
+        assert_eq!(d.data_utf16(lone), Some(&[0xD800][..]));
+        // Joining a low surrogate into a pair yields well-formed text and drops the entry.
+        assert!(d.set_text_utf16(lone, &[0xD800, 0xDC00], 0, 1, 1));
+        assert_eq!(d.data(lone), &NodeData::Text("𐀀".into()));
+        assert!(d.data_utf16(lone).is_none());
+        // A Rust string replaces exact data and drops any old side entry.
+        assert!(d.set_text_utf16(lone, &[0xD800], 0, 2, 1));
+        assert!(d.set_text(lone, "x"));
+        assert!(d.data_utf16(lone).is_none());
+        // Appending to affected text keeps the exact units.
+        let c = d.create_text_utf16(&[0xD83C]);
+        assert!(d.append_text_data(c, "!"));
+        assert_eq!(d.data_utf16(c), Some(&[0xD83C, 0x21][..]));
+        assert_eq!(d.data(c), &NodeData::Text("\u{FFFD}!".into()));
+        // Moving a node between documents carries its side entry.
+        let mut other = Document::new();
+        let moved = other.take_node(&mut d, c).unwrap();
+        assert!(d.data_utf16(c).is_none());
+        assert_eq!(other.data_utf16(moved), Some(&[0xD83C, 0x21][..]));
+        // Freeing a detached component drops the entry.
+        assert_eq!(other.collect(), 1);
+        assert!(other.data_utf16(moved).is_none());
     }
 
     #[test]

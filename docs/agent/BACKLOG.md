@@ -6808,12 +6808,13 @@ counts other failing pages that match the same area, not all of which need have 
   `css/css-multicol/column-balancing-with-span-and-oof-001.html`,
   `css/css-multicol/multicol-fill-auto-004.html` and 2 more in the sample.
   Done: segments before a spanner are always balanced (also with `column-fill: auto`), `column-fill: auto` with an auto height fills one column sequentially instead of balancing, out-of-flow boxes are excluded from the column height and balance, and ruby annotations holding only atomic inline boxes ignore `line-height` so their strut no longer adds height; layout tests cover all three multicol cases.
-- [ ] Surrogate pairs in `CharacterData`
+- [x] Surrogate pairs in `CharacterData`
   A lone surrogate written by `replaceData()`, `splitText()` or `data` becomes U+FFFD here, so later
   edits cannot join it again. Keep text as UTF-16 where scripts can see it, or keep lone surrogates
   aside, without changing the layout's UTF-8 view. Measure memory before choosing; a side table for
   affected nodes is enough. Failing pages: `dom/nodes/CharacterData-surrogates.html` (2 of 8 cases
   pass), `dom/nodes/CharacterData-data.html` (14 of 16 cases pass).
+  Done: text, comment and processing-instruction data with unpaired surrogates keep exact UTF-16 in a per-node `Document` side table while the layout's UTF-8 view holds U+FFFD; `data`, `length`, `substringData`, all edits, `splitText`, `wholeText`, `textContent`, `normalize`, clone/adopt/import, `isEqualNode`, `MutationObserver` oldValue, `innerHTML`/serialization and `CharacterData.data = null/undefined` preserve and rejoin surrogate halves. Covered by `platform::character_data_split_and_join_surrogate_pairs` and a `lode-dom` side-table test; the WPT surrogate page's eight cases and data page's sixteen now pass locally.
 - [ ] SMIL: `setCurrentTime()` and value animation with `animVal` (tag: smil-time)
   Most of the 70 failing `svg/animations` pages step the clock with
   `SVGSVGElement.pauseAnimations()` and `setCurrentTime()` and then read `animVal` or a computed

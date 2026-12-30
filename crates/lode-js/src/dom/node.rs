@@ -92,11 +92,10 @@ impl Texts {
                 kept[..=at].rotate_right(1);
                 return kept[0].2.clone().into();
             }
-            let Some(text) = text_content(d, id) else {
+            let Some(made) = text_content(d, id) else {
                 return JsValue::null();
             };
-            let made = JsString::from(text.as_str());
-            if text.len() >= Self::LONG {
+            if made.len() >= Self::LONG {
                 kept.retain(|(_, at, _)| *at == revision);
                 kept.truncate(Self::KEPT - 1);
                 kept.insert(0, (id, revision, made.clone()));
@@ -119,15 +118,17 @@ pub(super) fn get_text_content(
     shared.texts.get(&shared, id)
 }
 
-pub(super) fn text_content(doc: &Document, id: NodeId) -> Option<String> {
+pub(super) fn text_content(doc: &Document, id: NodeId) -> Option<JsString> {
     match doc.data(id) {
         NodeData::Document | NodeData::Doctype { .. } => None,
         NodeData::Element(_) | NodeData::TemplateContents | NodeData::ShadowRoot(_) => {
-            let mut s = String::new();
+            let mut parts = Vec::new();
             let mut at = visible_children(doc, id).next();
             while let Some(n) = at {
-                if let NodeData::Text(text) = doc.data(n) {
-                    s.push_str(text)
+                if matches!(doc.data(n), NodeData::Text(_))
+                    && let Some(part) = crate::dom::tree::character::data_js(doc, n)
+                {
+                    parts.push(part);
                 }
                 at = visible_children(doc, n).next().or_else(|| {
                     let mut current = n;
@@ -140,10 +141,9 @@ pub(super) fn text_content(doc: &Document, id: NodeId) -> Option<String> {
                     None
                 });
             }
-            Some(s)
+            Some(JsString::concat_array(&parts))
         }
-        NodeData::Text(t) | NodeData::Comment(t) => Some(t.clone()),
-        NodeData::ProcessingInstruction { data, .. } => Some(data.clone()),
+        _ => crate::dom::tree::character::data_js(doc, id),
     }
 }
 

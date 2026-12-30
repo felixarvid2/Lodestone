@@ -22,6 +22,9 @@ pub struct Observation {
     pub attribute_namespace: Option<String>,
     pub ancestors: Vec<NodeId>,
     pub old_value: Option<String>,
+    /// Exact UTF-16 old data when the text had unpaired surrogates; `old_value` holds its
+    /// U+FFFD view.
+    pub old_utf16: Option<Box<[u16]>>,
     pub previous_sibling: Option<NodeId>,
     pub next_sibling: Option<NodeId>,
 }
@@ -155,6 +158,7 @@ impl Document {
         &mut self,
         change: &Mutation,
         old: Option<&str>,
+        old_utf16: Option<&[u16]>,
         previous: Option<NodeId>,
         next: Option<NodeId>,
         attribute: Option<AttributeName>,
@@ -190,6 +194,7 @@ impl Document {
             | Mutation::State { .. } => return,
         };
         let bytes = log.bytes + extra + old.map_or(0, str::len);
+        let bytes = bytes + old_utf16.map_or(0, |units| units.len() * 2);
         if bytes > MAX_BYTES {
             return;
         }
@@ -232,6 +237,7 @@ impl Document {
                 attribute_namespace,
                 ancestors,
                 old_value: old.map(str::to_owned),
+                old_utf16: old_utf16.map(|units| units.to_vec().into_boxed_slice()),
                 previous_sibling: previous,
                 next_sibling: next,
             });
