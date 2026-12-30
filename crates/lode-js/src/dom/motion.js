@@ -5,6 +5,8 @@
     const get=P.weakMapGet, set=P.weakMapSet, state=new P.WeakMap(), effects=new P.WeakMap();
     const origins=new P.WeakMap(), str=P.String, page=P.page;
     const array=()=>P.setPrototypeOf([],null), live=array();
+    // Number of values per animation row built by `list` in motion.rs.
+    const ROW=18, ops=["replace","add","accumulate"];
     const invalid=()=>{throw new P.TypeError("Invalid animation input")};
     const fail=k=>{throw new P.DOMException(k,k)};
     const quota=()=>fail("QuotaExceededError");
@@ -475,8 +477,43 @@
     }
     // A CSS animation's play state follows its computed style: after a style change cancels
     // or pauses it, the same Animation object reports it (Web Animations 1 §5.2.3).
-    // Number of values per animation row built by `list` in motion.rs.
-    const ROW=18;
+    function stateForRow(rows,i,quiet){
+        const pseudo=rows[i+17]||"";
+        let found=null;
+        for(let j=0;j<live.length;j++){
+            const s=live[j];
+            if(s.last===rows[i]&&s.css===rows[i+1]&&s.slot===rows[i+2]&&s.transition===rows[i+12]&&(s.pseudo??"")===pseudo){found=s;break;}
+        }
+        if(!found){
+            const e=new KeyframeEffect(rows[i],null,{__proto__:null,delay:rows[i+6],duration:rows[i+7],iterations:rows[i+8],
+                direction:rows[i+9],fill:rows[i+10],easing:rows[i+11],composite:ops[rows[i+15]]});
+            if(pseudo)effect(e).pseudo=pseudo;
+            const a=P.setPrototypeOf(new Animation(e),rows[i+12]?CSSTransition.prototype:CSSAnimation.prototype);
+            found=anim(a);found.transition=rows[i+12];found.css=rows[i+1];found.slot=rows[i+2];found.last=rows[i];
+            found.pseudo=pseudo;found.hold=rows[i+3];found.rate=rows[i+4];found.paused=rows[i+5];found.scroll=rows[i+14];
+            if(!found.scroll&&!found.paused&&found.rate)found.start=now(found)-found.hold/found.rate;
+            remember(found);
+            if(!quiet){if(!found.scroll&&!found.paused)wake();if(!found.transition)pendingTask(found);}
+        }
+        if(found.effect){
+            const e=effect(found.effect);
+            if(found.css!==null&&!found.transition){
+                e.timing.delay=rows[i+6];e.timing.duration=rows[i+7];
+                e.timing.iterations=rows[i+8];e.timing.direction=rows[i+9];
+                e.timing.fill=rows[i+10];e.timing.easing=rows[i+11];
+                found.paused=rows[i+5];found.rate=rows[i+4];
+                if(found.paused){found.hold=rows[i+3];found.start=null;}
+                else if(!found.scroll&&found.rate){found.hold=rows[i+3];found.start=now(found)-found.hold/found.rate;}
+            }
+            if(!e.edited){
+                computed(e.keys,rows[i+13]);
+                const own=rows[i+16],frames=e.keys.frames;
+                for(let j=0;j<own.length;j+=2)for(let k=0;k<frames.length;k++)
+                    if(frames[k].computedOffset===own[j])frames[k].composite=ops[own[j+1]];
+            }
+        }
+        return found;
+    }
     function styleSync(s){
         if(s.css===null||s.transition||!s.last)return;
         // Subtree, so the owner's pseudo-element rows are listed; rows of other elements are skipped.
@@ -495,42 +532,8 @@
     }
     function animations(root,subtree){
         const rows=list(root,subtree),result=[];
-        const ops=["replace","add","accumulate"];
         for(let i=0;i<rows.length;i+=ROW){
-            const pseudo=rows[i+17]||"";
-            let found=null;
-            for(let j=0;j<live.length;j++){
-                const s=live[j];
-                if(s.last===rows[i]&&s.css===rows[i+1]&&s.slot===rows[i+2]&&s.transition===rows[i+12]&&(s.pseudo??"")===pseudo){found=s;break;}
-            }
-            if(!found){
-                const e=new KeyframeEffect(rows[i],null,{__proto__:null,delay:rows[i+6],duration:rows[i+7],iterations:rows[i+8],
-                    direction:rows[i+9],fill:rows[i+10],easing:rows[i+11],composite:ops[rows[i+15]]});
-                if(pseudo)effect(e).pseudo=pseudo;
-                const a=P.setPrototypeOf(new Animation(e),rows[i+12]?CSSTransition.prototype:CSSAnimation.prototype);
-                found=anim(a);found.transition=rows[i+12];found.css=rows[i+1];found.slot=rows[i+2];found.last=rows[i];
-                found.pseudo=pseudo;found.hold=rows[i+3];found.rate=rows[i+4];found.paused=rows[i+5];found.scroll=rows[i+14];
-                if(!found.scroll&&!found.paused&&found.rate)found.start=now(found)-found.hold/found.rate;
-                remember(found);if(!found.scroll&&!found.paused)wake();
-                if(!found.transition)pendingTask(found);
-            }
-            if(found.effect){
-                const e=effect(found.effect);
-                if(found.css!==null&&!found.transition){
-                    e.timing.delay=rows[i+6];e.timing.duration=rows[i+7];
-                    e.timing.iterations=rows[i+8];e.timing.direction=rows[i+9];
-                    e.timing.fill=rows[i+10];e.timing.easing=rows[i+11];
-                    found.paused=rows[i+5];found.rate=rows[i+4];
-                    if(found.paused){found.hold=rows[i+3];found.start=null;}
-                    else if(!found.scroll&&found.rate){found.hold=rows[i+3];found.start=now(found)-found.hold/found.rate;}
-                }
-                if(!e.edited){
-                    computed(e.keys,rows[i+13]);
-                    const own=rows[i+16],frames=e.keys.frames;
-                    for(let j=0;j<own.length;j+=2)for(let k=0;k<frames.length;k++)
-                        if(frames[k].computedOffset===own[j])frames[k].composite=ops[own[j+1]];
-                }
-            }
+            const found=stateForRow(rows,i);
             prop(result,result.length,found.obj);
         }
         for(let i=0;i<live.length;i++){
@@ -540,6 +543,13 @@
             if(root===s.last||(subtree&&P.containsNode(root,s.last)))prop(result,result.length,s.obj);
         }
         return result;
+    }
+    // The Animation object of a host transition or animation event. The row is the native
+    // snapshot; an existing object for the same row is reused so getAnimations() and all
+    // events of one animation see one object.
+    function eventAnimation(row){return stateForRow(row,0,true).obj;}
+    function isAnimation(v){
+        return v!==null&&(typeof v==="object"||typeof v==="function")&&get(state,v)!==undefined;
     }
     method(P.ElementPrototype,"animate",function animate(frames,options){
         valid(this);
@@ -552,4 +562,5 @@
     method(P.ShadowRootPrototype,"getAnimations",function getAnimations(){P.shadowHost(this);return animations(this,true);});
     const classes=[Animation,AnimationEffect,KeyframeEffect,AnimationTimeline,DocumentTimeline,CSSAnimation,CSSTransition,AnimationPlaybackEvent];
     for(let i=0;i<classes.length;i++)share(P.global,classes[i].name,{__proto__:null,value:classes[i],writable:true,configurable:true});
+    return {__proto__:null,eventAnimation,isAnimation};
 })

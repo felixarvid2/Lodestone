@@ -148,7 +148,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   infinite repeats, direction, fill and pause/resume. Changing the list matches names from
   right to left. The clock comes from `View::pump`, including for iframe documents and
   `::before`, `::after` and `::marker`. Script can edit `CSSKeyframesRule` and
-  `CSSKeyframeRule`, read the sampled style and listen for the four `AnimationEvent` types.
+  `CSSKeyframeRule`, read the sampled style and listen for the four `AnimationEvent` types
+  (each carrying its `CSSAnimation` object in `animation`).
   Registered custom properties animate by computed type in transitions and keyframes: list
   syntaxes (`+`, `#`) interpolate item by item when both lists have the same length, colours
   interpolate premultiplied in sRGB, transform functions and lists interpolate function-wise

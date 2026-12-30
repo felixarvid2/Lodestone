@@ -1,7 +1,7 @@
 //! Web Animations. The binding owns JS identity and promises. Only bounded,
 //! validated timing data and keyframe declarations cross into the document.
 use super::{cssom, events, illegal, lazy, this_document, this_element, wrap};
-use boa_engine::{Context, JsResult, JsString, JsValue, object::builtins::JsArray};
+use boa_engine::{Context, JsObject, JsResult, JsString, JsValue, object::builtins::JsArray};
 
 fn clock(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(crate::event_loop::frame_ms(ctx).into())
@@ -91,6 +91,52 @@ fn send(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::undefined())
 }
 
+fn build_row(
+    shared: &std::rc::Rc<super::Shared>,
+    ctx: &mut Context,
+    node: lode_dom::NodeId,
+    v: &lode_dom::WebAnimation,
+) -> JsResult<Vec<JsValue>> {
+    let Some((name, slot)) = v.css.clone() else {
+        return Ok(Vec::new());
+    };
+    let mut points = Vec::<JsValue>::new();
+    for (offset, property, value, easing) in &v.computed {
+        points.extend([
+            f64::from(*offset).into(),
+            JsString::from(property.as_str()).into(),
+            JsString::from(value.as_str()).into(),
+            JsString::from(easing.as_str()).into(),
+        ]);
+    }
+    Ok(vec![
+        wrap(shared, node)?,
+        JsString::from(name).into(),
+        (slot as u32).into(),
+        (v.time * 1000.).into(),
+        v.rate.into(),
+        v.paused.into(),
+        (v.delay * 1000.).into(),
+        (v.duration * 1000.).into(),
+        v.iterations.into(),
+        JsString::from(v.direction.as_str()).into(),
+        JsString::from(v.fill.as_str()).into(),
+        JsString::from(v.easing.as_str()).into(),
+        v.transition.into(),
+        JsArray::from_iter(points, ctx).into(),
+        v.scroll.into(),
+        v.default_op.into(),
+        JsArray::from_iter(
+            v.composition
+                .iter()
+                .flat_map(|&(offset, op)| [f64::from(offset).into(), op.into()]),
+            ctx,
+        )
+        .into(),
+        JsString::from(v.pseudo.as_str()).into(),
+    ])
+}
+
 fn list(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let shared = events::shared_of(ctx)?;
     let target = a.first().ok_or_else(illegal)?;
@@ -109,7 +155,9 @@ fn list(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     };
     let mut out = Vec::new();
     for (node, v) in rows {
-        let Some((name, slot)) = v.css else { continue };
+        if v.css.is_none() {
+            continue;
+        }
         // Without `subtree`, an element lists only its own animation, not its generated boxes'.
         if !v.pseudo.is_empty() && !subtree && root.is_some() {
             continue;
@@ -120,43 +168,58 @@ fn list(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         {
             continue;
         }
-        let mut points = Vec::<JsValue>::new();
-        for (offset, property, value, easing) in v.computed {
-            points.extend([
-                f64::from(offset).into(),
-                JsString::from(property).into(),
-                JsString::from(value).into(),
-                JsString::from(easing).into(),
-            ]);
-        }
-        out.extend([
-            wrap(&shared, node)?,
-            JsString::from(name).into(),
-            (slot as u32).into(),
-            (v.time * 1000.).into(),
-            v.rate.into(),
-            v.paused.into(),
-            (v.delay * 1000.).into(),
-            (v.duration * 1000.).into(),
-            v.iterations.into(),
-            JsString::from(v.direction).into(),
-            JsString::from(v.fill).into(),
-            JsString::from(v.easing).into(),
-            v.transition.into(),
-            JsArray::from_iter(points, ctx).into(),
-            v.scroll.into(),
-            v.default_op.into(),
-            JsArray::from_iter(
-                v.composition
-                    .iter()
-                    .flat_map(|&(offset, op)| [f64::from(offset).into(), op.into()]),
-                ctx,
-            )
-            .into(),
-            JsString::from(v.pseudo).into(),
-        ]);
+        out.extend(build_row(&shared, ctx, node, &v)?);
     }
     Ok(JsArray::from_iter(out, ctx).into())
+}
+
+/// The context's `ensure` function of the motion binding.
+struct MotionApi(JsObject);
+
+fn api(ctx: &mut Context) -> JsResult<Option<JsObject>> {
+    let Some(ensure) = ctx.get_data::<MotionApi>().map(|m| m.0.clone()) else {
+        return Ok(None);
+    };
+    Ok(ensure.call(&JsValue::undefined(), &[], ctx)?.as_object())
+}
+
+/// Whether `v` is an `Animation` object of this context, for the `animation` dictionary member
+/// and the interface brand check.
+pub(super) fn is_animation(ctx: &mut Context, v: &JsValue) -> JsResult<bool> {
+    let Some(api) = api(ctx)? else {
+        return Ok(false);
+    };
+    let check = api
+        .get(JsString::from("isAnimation"), ctx)?
+        .as_callable()
+        .ok_or_else(illegal)?
+        .clone();
+    Ok(check
+        .call(&JsValue::undefined(), std::slice::from_ref(v), ctx)?
+        .to_boolean())
+}
+
+/// The `CSSAnimation` or `CSSTransition` object of the event described by `animation`.
+pub(super) fn event_animation(
+    shared: &std::rc::Rc<super::Shared>,
+    ctx: &mut Context,
+    node: lode_dom::NodeId,
+    animation: &lode_dom::WebAnimation,
+) -> JsResult<JsValue> {
+    let Some(api) = api(ctx)? else {
+        return Ok(JsValue::null());
+    };
+    let fields = build_row(shared, ctx, node, animation)?;
+    if fields.is_empty() {
+        return Ok(JsValue::null());
+    }
+    let row = JsArray::from_iter(fields, ctx);
+    let find = api
+        .get(JsString::from("eventAnimation"), ctx)?
+        .as_callable()
+        .ok_or_else(illegal)?
+        .clone();
+    find.call(&JsValue::undefined(), &[row.into()], ctx)
 }
 
 fn valid(_: &JsValue, a: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
@@ -195,7 +258,7 @@ pub(super) static BINDING: lazy::Binding = lazy::Binding {
 };
 pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, p: &super::Protos) -> JsResult<()> {
     let g = ctx.global_object();
-    lazy.defer(
+    let ensure = lazy.defer(
         ctx,
         &BINDING,
         &[
@@ -222,5 +285,6 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, p: &super::Protos) -
             ),
         ],
     )?;
+    ctx.insert_data(MotionApi(ensure));
     Ok(())
 }

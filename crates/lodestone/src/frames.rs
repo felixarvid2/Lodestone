@@ -2100,6 +2100,10 @@ impl FrameSet {
                         ));
                     }
                     event.pseudo_element = crate::transitions::pseudo_name(e.pseudo).to_owned();
+                    event.event_animation = Some(Box::new(lode_js::dom::HostAnimation {
+                        node: e.node,
+                        animation: *e.animation,
+                    }));
                     let target = lode_js::dom::HostTarget::Node(e.node);
                     if let Some(window) = d.window_id()
                         && budget.shared.contains(&window)

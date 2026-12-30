@@ -1892,6 +1892,60 @@ fn transition_events() {
     });
 }
 
+/// `AnimationEvent.animation` and `TransitionEvent.animation`: the init dictionaries accept an
+/// `Animation` or null, default null, and reject anything else with a `TypeError`.
+#[test]
+fn transition_and_animation_events_carry_an_animation_member() {
+    big_stack(|| {
+        let (_f, mut c) = ready();
+        yes(
+            &mut c,
+            "var a = new Animation(); \
+             var t = new TransitionEvent('transitionend', {animation: a}); \
+             var n = new AnimationEvent('animationend', {animation: a}); \
+             t.animation === a && n.animation === a \
+             && new TransitionEvent('x').animation === null \
+             && new AnimationEvent('x').animation === null \
+             && new TransitionEvent('x', {animation: null}).animation === null \
+             && new AnimationEvent('x', {animation: null}).animation === null",
+        );
+        yes(
+            &mut c,
+            "class A extends Animation {}; var s = new A(); \
+             new AnimationEvent('x', {animation: s}).animation === s",
+        );
+        for src in [
+            "new TransitionEvent('x', {animation: {}})",
+            "new TransitionEvent('x', {animation: 1})",
+            "new AnimationEvent('x', {animation: 'a'})",
+            "new AnimationEvent('x', {animation: Object.create(Animation.prototype)})",
+            "new TransitionEvent('x', {animation: new KeyframeEffect(null, null)})",
+        ] {
+            assert!(
+                thrown(&mut c, src).contains("TypeError"),
+                "{src}: {}",
+                thrown(&mut c, src)
+            );
+        }
+        assert!(
+            thrown(
+                &mut c,
+                "Object.getOwnPropertyDescriptor(AnimationEvent.prototype, 'animation')\
+                 .get.call(new TransitionEvent('x'))"
+            )
+            .contains("Illegal invocation")
+        );
+        assert!(
+            thrown(
+                &mut c,
+                "Object.getOwnPropertyDescriptor(TransitionEvent.prototype, 'animation')\
+                 .get.call(new AnimationEvent('x'))"
+            )
+            .contains("Illegal invocation")
+        );
+    });
+}
+
 /// UI Events legacy `initCompositionEvent()` and `TextEvent` with `initTextEvent()`.
 #[test]
 fn composition_and_text_events_have_legacy_initialisers() {

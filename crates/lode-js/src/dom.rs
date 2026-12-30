@@ -176,7 +176,7 @@ use lode_dom::{Document, Namespace, NodeData, NodeId};
 
 pub(crate) use errors::describe as describe_exception;
 pub use event_handlers::{HANDLER_EVENTS, is_handler_attribute};
-pub use event_types::{HostEvent, HostEventKind};
+pub use event_types::{HostAnimation, HostEvent, HostEventKind};
 pub use events::{
     EventReports, HostTarget, MAX_DISPATCH_DEPTH, MAX_EVENT_TYPE_BYTES, MAX_LISTENERS_PER_TARGET,
     MAX_LISTENERS_TOTAL, MAX_PENDING_REPORTS,

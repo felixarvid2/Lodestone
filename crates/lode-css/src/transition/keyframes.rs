@@ -47,6 +47,47 @@ pub(super) struct Stack {
     pub(super) values: Vec<(Prop, AnimValue)>,
 }
 
+/// The `WebAnimation` snapshot of one CSS animation at local time `time` (seconds, or 0 for a
+/// scroll-driven one), as both `getAnimations()` and its events report it.
+fn web_animation(
+    e: &Effect,
+    pseudo: &str,
+    time: f64,
+    budget: &mut usize,
+) -> lode_dom::WebAnimation {
+    lode_dom::WebAnimation {
+        id: e.control.as_ref().map_or(0, |c| c.id),
+        revision: 0,
+        css: Some((e.name.to_string(), e.slot)),
+        time: if e.scroll.is_some() { 0. } else { time },
+        scroll: e.scroll.is_some(),
+        rate: e.rate(),
+        paused: e.paused,
+        cancelled: false,
+        timeline_null: false,
+        delay: e.delay,
+        duration: e.duration,
+        iterations: e.iterations,
+        iteration_start: e.iteration_start,
+        direction: e.direction.into(),
+        fill: e.fill.into(),
+        easing: e.timing.to_css(),
+        default_op: e.composite.code(),
+        iteration_accumulate: false,
+        composition: e
+            .composition
+            .iter()
+            .map(|&(offset, op)| (offset, op.code()))
+            .collect(),
+        frames: Vec::new(),
+        transition: false,
+        edited: false,
+        end_delay: e.end_delay,
+        pseudo: pseudo.into(),
+        computed: super::playback::points(e, budget),
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Playing {
     effect: Effect,
@@ -129,8 +170,10 @@ impl Playing {
         events: &mut Vec<TransitionEvent>,
         kind: TransitionEventKind,
         elapsed: f64,
+        time: f64,
     ) {
         if !self.effect.script() && events.len() < MAX_QUEUED_EVENTS {
+            let mut budget = 65536;
             events.push(TransitionEvent {
                 node: key.0,
                 pseudo: key.1,
@@ -144,16 +187,24 @@ impl Playing {
                 } else {
                     elapsed.clamp(0., f64::from(f32::MAX)) as f32
                 },
+                animation: Box::new(web_animation(
+                    &self.effect,
+                    crate::animation::pseudo_name(key.1),
+                    time,
+                    &mut budget,
+                )),
             });
         }
     }
     fn cancel(&self, key: Target, at: Option<Instant>, events: &mut Vec<TransitionEvent>) {
         if self.phase != Phase::After {
+            let elapsed = (self.local(at) - self.effect.delay).clamp(0., self.duration());
             self.emit(
                 key,
                 events,
                 TransitionEventKind::AnimationCancel,
-                (self.local(at) - self.effect.delay).clamp(0., self.duration()),
+                elapsed,
+                self.local(at),
             );
         }
     }
@@ -257,24 +308,34 @@ impl Playing {
             (overall.floor(), overall.fract())
         };
         match (self.phase, phase) {
-            (Phase::Before, Phase::Active | Phase::After) => {
-                self.emit(key, events, AnimationStart, (-delay).clamp(0., duration))
-            }
+            (Phase::Before, Phase::Active | Phase::After) => self.emit(
+                key,
+                events,
+                AnimationStart,
+                (-delay).clamp(0., duration),
+                local,
+            ),
             (Phase::After, Phase::Active | Phase::Before) => {
-                self.emit(key, events, AnimationStart, duration)
+                self.emit(key, events, AnimationStart, duration, local)
             }
             // Coalesce skipped iterations, even after a huge clock jump.
             (Phase::Active, Phase::Active) if iteration != self.iteration => {
-                self.emit(key, events, AnimationIteration, iteration * one)
+                self.emit(key, events, AnimationIteration, iteration * one, local)
             }
             _ => {}
         }
         if self.phase != phase {
             if phase == Phase::After {
-                self.emit(key, events, AnimationEnd, duration);
+                self.emit(key, events, AnimationEnd, duration, local);
             }
             if phase == Phase::Before {
-                self.emit(key, events, AnimationEnd, (-delay).clamp(0., duration));
+                self.emit(
+                    key,
+                    events,
+                    AnimationEnd,
+                    (-delay).clamp(0., duration),
+                    local,
+                );
             }
         }
         self.phase = phase;
@@ -815,41 +876,7 @@ impl Transitions {
                 }
                 rows.push((
                     node,
-                    lode_dom::WebAnimation {
-                        id: e.control.as_ref().map_or(0, |c| c.id),
-                        revision: 0,
-                        css: Some((e.name.to_string(), e.slot)),
-                        time: if scroll {
-                            0.
-                        } else {
-                            run.local(self.last_frame)
-                        },
-                        scroll,
-                        rate: e.rate(),
-                        paused: e.paused,
-                        cancelled: false,
-                        timeline_null: false,
-                        delay: e.delay,
-                        duration: e.duration,
-                        iterations: e.iterations,
-                        iteration_start: e.iteration_start,
-                        direction: e.direction.into(),
-                        fill: e.fill.into(),
-                        easing: e.timing.to_css(),
-                        default_op: e.composite.code(),
-                        iteration_accumulate: false,
-                        composition: e
-                            .composition
-                            .iter()
-                            .map(|&(offset, op)| (offset, op.code()))
-                            .collect(),
-                        frames: Vec::new(),
-                        transition: false,
-                        edited: false,
-                        end_delay: e.end_delay,
-                        pseudo: pseudo.into(),
-                        computed: super::playback::points(e, &mut budget),
-                    },
+                    web_animation(e, pseudo, run.local(self.last_frame), &mut budget),
                 ));
             }
         }
