@@ -3219,6 +3219,9 @@ Window names accept up to 4,096 UTF-8 bytes and survive only a same-origin,
 non-opaque document change. A beforeunload handler can request a host
 confirmation only after trusted activation and with modals enabled. A
 missing answer permits navigation. Only an explicit Cancel keeps the page.
+`location.ancestorOrigins` walks at most 256 ancestor windows (nearest first)
+and returns the one cached `DOMStringList` of that `Location`; a
+`DOMStringList` holds at most 65,536 items.
 
 ### View input and autofocus
 

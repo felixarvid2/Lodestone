@@ -60,6 +60,10 @@ const MAX_QUEUED_BYTES: usize = 64 << 20;
 /// Messages delivered in one pump; the rest wait for the next.
 pub(crate) const MAX_DELIVERED_PER_PUMP: usize = 64;
 
+/// The most ancestor origins `location.ancestorOrigins` lists (nearest first); the same cap as
+/// `lode_js::dom::navigation::MAX_ANCESTOR_ORIGINS`. Further ancestors are not walked.
+const MAX_ANCESTOR_ORIGINS: usize = 256;
+
 /// The most permission decisions a view records (see [`crate::View::permission_decisions`]);
 /// older ones are dropped first.
 pub const MAX_PERMISSION_DECISIONS: usize = 256;
@@ -1179,6 +1183,25 @@ impl WindowsHost for ContextWindows {
         self.tree.borrow().top.unwrap_or(self.own)
     }
 
+    fn ancestor_origins(&self) -> Vec<String> {
+        let tree = self.tree.borrow();
+        let mut origins = Vec::new();
+        let mut id = self.own;
+        // A chain is at most as long as the tree is large; guard against a cycle anyway, and
+        // stop at the cap so a hostile tree cannot make the list unbounded.
+        for _ in 0..tree.windows.len().min(MAX_ANCESTOR_ORIGINS) {
+            let Some(parent) = tree.windows.get(&id).and_then(|entry| entry.parent) else {
+                break;
+            };
+            let Some(entry) = tree.windows.get(&parent) else {
+                break;
+            };
+            origins.push(entry.origin.ascii_serialization());
+            id = parent;
+        }
+        origins
+    }
+
     fn length_of(&self, id: WindowId) -> usize {
         let tree = self.tree.borrow();
         tree.frames.keys().filter(|(p, _)| *p == id).count()
@@ -1625,6 +1648,57 @@ mod tests {
             .map(|w| t.transient_activation(w.id(), now))
             .collect()
         }
+    }
+
+    #[test]
+    fn ancestor_origins_are_the_parents_nearest_first_and_capped() {
+        let f = fixture();
+        assert_eq!(f.top.context().ancestor_origins(), Vec::<String>::new());
+        assert_eq!(f.same.context().ancestor_origins(), ["https://a.test"]);
+        assert_eq!(
+            f.deep.context().ancestor_origins(),
+            ["https://a.test", "https://a.test"]
+        );
+        assert_eq!(f.cross.context().ancestor_origins(), ["https://a.test"]);
+        assert_eq!(
+            f.back.context().ancestor_origins(),
+            ["https://b.test", "https://a.test"]
+        );
+        assert_eq!(
+            f.cross_child.context().ancestor_origins(),
+            ["https://b.test", "https://a.test"]
+        );
+        assert_eq!(f.sandboxed.context().ancestor_origins(), ["https://a.test"]);
+        let mut doc = lode_dom::Document::new();
+        let iframe = doc.create_element("iframe", vec![]);
+        let opaque_child = WindowTree::register(
+            &f.tree,
+            Some((f.sandboxed.id(), iframe)),
+            at(origin("https://c.test/")),
+        );
+        assert_eq!(
+            opaque_child.context().ancestor_origins(),
+            ["null", "https://a.test"]
+        );
+
+        let tree = WindowTree::new_tree(Rc::new(crate::AllowAll));
+        let mut doc = lode_dom::Document::new();
+        let mut parent: Option<WindowId> = None;
+        let mut handles = Vec::new();
+        for _ in 0..300 {
+            let iframe = doc.create_element("iframe", vec![]);
+            let handle = WindowTree::register(
+                &tree,
+                parent.map(|p| (p, iframe)),
+                at(origin("https://a.test/")),
+            );
+            parent = Some(handle.id());
+            handles.push(handle);
+        }
+        assert_eq!(
+            handles.last().unwrap().context().ancestor_origins().len(),
+            256
+        );
     }
 
     #[test]

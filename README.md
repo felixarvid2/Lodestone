@@ -277,7 +277,7 @@ and highlighting does not change it.
   Scripts can read and write `innerHTML` and `outerHTML`, insert adjacent nodes, and parse separate
   inert HTML documents with `DOMParser` (1 MiB of HTML per call). Scripts parsed from HTML fragments stay inert.
   Scripts can also read and set live input and textarea values and input checkedness.
-  `location`, `history`, `popstate` and `hashchange` support client-side routing. History edits take
+  `location` (including `location.ancestorOrigins`, up to 256 ancestor origins), `history`, `popstate` and `hashchange` support client-side routing. History edits take
   effect immediately. `View::pump` runs pending loads, traversals and form submissions. Forms expose
   `submit()` and `requestSubmit()` and follow CSP `form-action`, including on redirects.
   Web origins get in-memory `localStorage` per engine and `sessionStorage` per view. Configure
