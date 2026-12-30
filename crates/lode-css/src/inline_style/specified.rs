@@ -145,6 +145,191 @@ fn length(name: &str) -> bool {
         || name.starts_with("scroll-margin")
         || name.starts_with("scroll-padding")
         || name.starts_with("border-") && (name.ends_with("-width") || name.ends_with("-radius"))
+        || name == "corner"
+        || name.starts_with("corner-")
+}
+
+/// Whether a serialized part of a corner value is a `<corner-shape-value>`.
+fn is_corner_shape(part: &str) -> bool {
+    let lower = part.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "round" | "bevel" | "squircle" | "scoop" | "square" | "notch"
+    ) || lower.starts_with("superellipse(")
+}
+
+/// The corner shorthand kind of `property`: shape-only and number of corners.
+fn corner_kind(property: &str) -> Option<(bool, usize)> {
+    Some(match property {
+        "corner-shape" => (true, 4),
+        "corner-top-shape"
+        | "corner-right-shape"
+        | "corner-bottom-shape"
+        | "corner-left-shape"
+        | "corner-block-start-shape"
+        | "corner-block-end-shape"
+        | "corner-inline-start-shape"
+        | "corner-inline-end-shape" => (true, 2),
+        "corner" => (false, 4),
+        "corner-top"
+        | "corner-right"
+        | "corner-bottom"
+        | "corner-left"
+        | "corner-block-start"
+        | "corner-block-end"
+        | "corner-inline-start"
+        | "corner-inline-end" => (false, 2),
+        "corner-top-left"
+        | "corner-top-right"
+        | "corner-bottom-right"
+        | "corner-bottom-left"
+        | "corner-start-start"
+        | "corner-start-end"
+        | "corner-end-start"
+        | "corner-end-end" => (false, 1),
+        _ => return None,
+    })
+}
+
+fn collapse_corner(parts: &[&str]) -> String {
+    let mut v = parts.to_vec();
+    if v.len() == 4 && v[1] == v[3] {
+        v.pop();
+    }
+    if v.len() == 3 && v[0] == v[2] {
+        v.pop();
+    }
+    if v.len() == 2 && v[0] == v[1] {
+        v.pop();
+    }
+    v.join(" ")
+}
+
+fn expand_corner_parts(parts: &[&str], n: usize) -> Option<Vec<String>> {
+    Some(match (n, parts) {
+        (1, [a]) => vec![(*a).to_owned()],
+        (2, [a]) => vec![(*a).to_owned(), (*a).to_owned()],
+        (2, [a, b]) => vec![(*a).to_owned(), (*b).to_owned()],
+        (4, [a]) => vec![(*a).to_owned(); 4],
+        (4, [a, b]) => vec![
+            (*a).to_owned(),
+            (*b).to_owned(),
+            (*a).to_owned(),
+            (*b).to_owned(),
+        ],
+        (4, [a, b, c]) => vec![
+            (*a).to_owned(),
+            (*b).to_owned(),
+            (*c).to_owned(),
+            (*b).to_owned(),
+        ],
+        (4, [a, b, c, d]) => vec![
+            (*a).to_owned(),
+            (*b).to_owned(),
+            (*c).to_owned(),
+            (*d).to_owned(),
+        ],
+        _ => return None,
+    })
+}
+
+/// Canonical text of a corner sizing or shaping shorthand (CSS Borders 4 §3.8, §3.9): the
+/// shape block first, then the radius block. Initial components are omitted; both omitted is
+/// `0px`.
+fn whole_corner(property: &str, parts: &[&str]) -> Option<String> {
+    let (shape_only, n) = corner_kind(property)?;
+    let mut shapes: Vec<&str> = Vec::new();
+    let mut h: Vec<&str> = Vec::new();
+    let mut v: Vec<&str> = Vec::new();
+    let mut slash = false;
+    // Each component kind: 1 = shape, 2 = radius or slash.
+    let mut blocks: Vec<u8> = Vec::new();
+    for &part in parts {
+        let kind = if part == "/" || !is_corner_shape(part) {
+            2
+        } else {
+            1
+        };
+        if blocks.last() != Some(&kind) {
+            blocks.push(kind);
+        }
+        if part == "/" {
+            if slash || h.is_empty() {
+                return None;
+            }
+            slash = true;
+        } else if kind == 1 {
+            shapes.push(part);
+        } else if slash {
+            v.push(part);
+        } else {
+            h.push(part);
+        }
+    }
+    if blocks.len() > 2 || (slash && (h.is_empty() || v.is_empty())) {
+        return None;
+    }
+    let shape = if shapes.is_empty() || shapes.iter().all(|s| s.eq_ignore_ascii_case("round")) {
+        None
+    } else {
+        let vals = expand_corner_parts(&shapes, n)?;
+        Some(collapse_corner(
+            &vals.iter().map(String::as_str).collect::<Vec<_>>(),
+        ))
+    };
+    if shape_only {
+        if shapes.is_empty() {
+            return None;
+        }
+        let vals = expand_corner_parts(&shapes, n)?;
+        return Some(collapse_corner(
+            &vals.iter().map(String::as_str).collect::<Vec<_>>(),
+        ));
+    }
+    let zero = |s: &str| s == "0px" || s == "0";
+    let radius = if (h.is_empty() && v.is_empty())
+        || (h.iter().all(|s| zero(s)) && v.iter().all(|s| zero(s)))
+    {
+        None
+    } else if n == 1 {
+        if slash {
+            if h.len() != 1 || v.len() != 1 {
+                return None;
+            }
+            let (a, b) = (h[0], v[0]);
+            Some(if a == b {
+                a.to_owned()
+            } else {
+                format!("{a} {b}")
+            })
+        } else {
+            match h.as_slice() {
+                [a] => Some((*a).to_owned()),
+                [a, b] => Some(if a == b {
+                    (*a).to_owned()
+                } else {
+                    format!("{a} {b}")
+                }),
+                _ => return None,
+            }
+        }
+    } else {
+        let hs = expand_corner_parts(&h, n)?;
+        let vs = if slash {
+            expand_corner_parts(&v, n)?
+        } else {
+            hs.clone()
+        };
+        let ht = collapse_corner(&hs.iter().map(String::as_str).collect::<Vec<_>>());
+        let vt = collapse_corner(&vs.iter().map(String::as_str).collect::<Vec<_>>());
+        Some(if ht == vt { ht } else { format!("{ht} / {vt}") })
+    };
+    match (shape, radius) {
+        (Some(s), Some(r)) => Some(format!("{s} {r}")),
+        (Some(s), None) => Some(s),
+        (None, Some(r)) => Some(r),
+        (None, None) => Some("0px".into()),
+    }
 }
 
 /// The unit that a zero has among the arguments of `function`.
@@ -438,6 +623,7 @@ fn has_parts(property: &str) -> bool {
             | "gap"
             | "overflow"
             | "overscroll"
+            | "corner"
             | "place"
             | "scale"
     )
@@ -445,6 +631,9 @@ fn has_parts(property: &str) -> bool {
 
 /// The text of a value of these parts where that is not the parts as they are.
 fn whole(property: &str, parts: &[&str]) -> Option<String> {
+    if corner_kind(property).is_some() {
+        return whole_corner(property, parts);
+    }
     let simple = |parts: &[&str]| !parts.iter().any(|p| *p == "/" || p.ends_with(','));
     Some(match property {
         "flex" => match shorthand::longhands(property, &parts.join(" ")) {

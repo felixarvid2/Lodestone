@@ -856,7 +856,7 @@ pub(crate) fn parse(name: &str, toks: &[Token]) -> Option<Vec<(Prop, TransitionV
 // ---- values ----
 
 /// The properties that interpolate (see the module documentation).
-pub const ANIMATABLE_COUNT: usize = 81;
+pub const ANIMATABLE_COUNT: usize = 85;
 pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::Color,
     Prop::BackgroundColor,
@@ -907,6 +907,10 @@ pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::BorderTopRightRadius,
     Prop::BorderBottomRightRadius,
     Prop::BorderBottomLeftRadius,
+    Prop::CornerTopLeftShape,
+    Prop::CornerTopRightShape,
+    Prop::CornerBottomRightShape,
+    Prop::CornerBottomLeftShape,
     Prop::FontSize,
     Prop::FontWeight,
     Prop::LineHeight,
@@ -1017,6 +1021,10 @@ fn prop_name(p: Prop) -> &'static str {
         Prop::BorderTopRightRadius => "border-top-right-radius",
         Prop::BorderBottomRightRadius => "border-bottom-right-radius",
         Prop::BorderBottomLeftRadius => "border-bottom-left-radius",
+        Prop::CornerTopLeftShape => "corner-top-left-shape",
+        Prop::CornerTopRightShape => "corner-top-right-shape",
+        Prop::CornerBottomRightShape => "corner-bottom-right-shape",
+        Prop::CornerBottomLeftShape => "corner-bottom-left-shape",
         Prop::FontSize => "font-size",
         Prop::FontWeight => "font-weight",
         Prop::LineHeight => "line-height",
@@ -1082,6 +1090,8 @@ pub enum AnimValue {
     Clip(Option<[Option<f32>; 4]>),
     /// One corner of `border-radius`.
     Radius(LengthPercentage, LengthPercentage),
+    /// One corner shape (`corner-*-shape`, CSS Borders 4 §3.9.6).
+    CornerShape(crate::CornerShape),
     LineHeight(crate::LineHeight),
     Gap(crate::Gap),
     /// `transform-origin`, `perspective-origin`.
@@ -1136,6 +1146,26 @@ fn corner(r: &mut crate::BorderRadius, p: Prop) -> &mut crate::CornerRadius {
         Prop::BorderTopRightRadius => &mut r.top_right,
         Prop::BorderBottomRightRadius => &mut r.bottom_right,
         _ => &mut r.bottom_left,
+    }
+}
+
+/// The corner shape that `p` names.
+fn corner_shape(s: &mut crate::CornerShapes, p: Prop) -> &mut crate::CornerShape {
+    match p {
+        Prop::CornerTopLeftShape => &mut s.top_left,
+        Prop::CornerTopRightShape => &mut s.top_right,
+        Prop::CornerBottomRightShape => &mut s.bottom_right,
+        _ => &mut s.bottom_left,
+    }
+}
+
+/// The corner shape that `p` names, by value.
+fn corner_shape_at(s: &crate::CornerShapes, p: Prop) -> crate::CornerShape {
+    match p {
+        Prop::CornerTopLeftShape => s.top_left,
+        Prop::CornerTopRightShape => s.top_right,
+        Prop::CornerBottomRightShape => s.bottom_right,
+        _ => s.bottom_left,
     }
 }
 
@@ -1258,6 +1288,10 @@ pub(crate) fn read(s: &ComputedStyle, p: Prop) -> Option<AnimValue> {
             let c = corner(&mut s.border_radius.clone(), p).clone();
             V::Radius(c.horizontal, c.vertical)
         }
+        Prop::CornerTopLeftShape
+        | Prop::CornerTopRightShape
+        | Prop::CornerBottomRightShape
+        | Prop::CornerBottomLeftShape => V::CornerShape(corner_shape_at(&s.corner_shape, p)),
         Prop::FontSize => V::Number(s.font_size),
         Prop::FontWeight => V::Number(f32::from(s.font_weight)),
         Prop::LineHeight => V::LineHeight(s.line_height),
@@ -1602,6 +1636,13 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
                 vertical: y.clone(),
             }
         }
+        (
+            Prop::CornerTopLeftShape
+            | Prop::CornerTopRightShape
+            | Prop::CornerBottomRightShape
+            | Prop::CornerBottomLeftShape,
+            V::CornerShape(k),
+        ) => *corner_shape(&mut s.corner_shape, p) = *k,
         (Prop::FontSize, V::Number(n)) => s.font_size = n.max(0.),
         (Prop::FontWeight, V::Number(n)) => s.font_weight = n.clamp(1., 1000.).round() as u16,
         (Prop::LineHeight, V::LineHeight(h)) => s.line_height = *h,
@@ -2438,6 +2479,9 @@ fn interpolate_with(
         }
         (V::Radius(xa, ya), V::Radius(xb, yb)) => {
             V::Radius(lerp_non_negative(xa, xb, p)?, lerp_non_negative(ya, yb, p)?)
+        }
+        (V::CornerShape(a), V::CornerShape(b)) => {
+            V::CornerShape(crate::CornerShape::mix(*a, *b, p))
         }
         (V::LineHeight(crate::LineHeight::Px(x)), V::LineHeight(crate::LineHeight::Px(y))) => {
             V::LineHeight(crate::LineHeight::Px(lerp(*x, *y, p).max(0.)))

@@ -386,6 +386,10 @@ pub(crate) enum Prop {
     Ry,
     X,
     Y,
+    CornerTopLeftShape,
+    CornerTopRightShape,
+    CornerBottomRightShape,
+    CornerBottomLeftShape,
     D,
 }
 
@@ -719,6 +723,10 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::Ry,
     Prop::X,
     Prop::Y,
+    Prop::CornerTopLeftShape,
+    Prop::CornerTopRightShape,
+    Prop::CornerBottomRightShape,
+    Prop::CornerBottomLeftShape,
     Prop::D,
 ];
 
@@ -747,6 +755,15 @@ pub(crate) const CORNER_PROPS: [Prop; 4] = [
     Prop::BorderTopRightRadius,
     Prop::BorderBottomRightRadius,
     Prop::BorderBottomLeftRadius,
+];
+
+/// Corner shapes in `corner-shape` shorthand order (top-left, top-right, bottom-right,
+/// bottom-left).
+pub(crate) const CORNER_SHAPE_PROPS: [Prop; 4] = [
+    Prop::CornerTopLeftShape,
+    Prop::CornerTopRightShape,
+    Prop::CornerBottomRightShape,
+    Prop::CornerBottomLeftShape,
 ];
 
 impl Prop {
@@ -1174,6 +1191,8 @@ pub(crate) enum Value {
     TextIndent(Lp, bool, bool),
     /// Horizontal and vertical radius of one corner.
     Radius(Lp, Lp),
+    /// One corner shape (`corner-*-shape`, CSS Borders 4 §3.7).
+    CornerShape(crate::CornerShape),
     /// Horizontal and vertical `border-spacing`; lengths only, never negative.
     Spacing(Lp, Lp),
     /// A length; percentages are not allowed.
@@ -3045,6 +3064,48 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "border-bottom-right-radius" => vec![Prop::BorderBottomRightRadius],
         "border-bottom-left-radius" => vec![Prop::BorderBottomLeftRadius],
         "border-radius" => CORNER_PROPS.to_vec(),
+        "corner-top-left-shape" => vec![Prop::CornerTopLeftShape],
+        "corner-top-right-shape" => vec![Prop::CornerTopRightShape],
+        "corner-bottom-right-shape" => vec![Prop::CornerBottomRightShape],
+        "corner-bottom-left-shape" => vec![Prop::CornerBottomLeftShape],
+        "corner-shape" => CORNER_SHAPE_PROPS.to_vec(),
+        "corner-top-shape" => vec![Prop::CornerTopLeftShape, Prop::CornerTopRightShape],
+        "corner-right-shape" => vec![Prop::CornerTopRightShape, Prop::CornerBottomRightShape],
+        "corner-bottom-shape" => vec![Prop::CornerBottomLeftShape, Prop::CornerBottomRightShape],
+        "corner-left-shape" => vec![Prop::CornerTopLeftShape, Prop::CornerBottomLeftShape],
+        "corner-top-left" => vec![Prop::CornerTopLeftShape, Prop::BorderTopLeftRadius],
+        "corner-top-right" => vec![Prop::CornerTopRightShape, Prop::BorderTopRightRadius],
+        "corner-bottom-right" => vec![Prop::CornerBottomRightShape, Prop::BorderBottomRightRadius],
+        "corner-bottom-left" => vec![Prop::CornerBottomLeftShape, Prop::BorderBottomLeftRadius],
+        "corner-top" => vec![
+            Prop::CornerTopLeftShape,
+            Prop::CornerTopRightShape,
+            Prop::BorderTopLeftRadius,
+            Prop::BorderTopRightRadius,
+        ],
+        "corner-right" => vec![
+            Prop::CornerTopRightShape,
+            Prop::CornerBottomRightShape,
+            Prop::BorderTopRightRadius,
+            Prop::BorderBottomRightRadius,
+        ],
+        "corner-bottom" => vec![
+            Prop::CornerBottomLeftShape,
+            Prop::CornerBottomRightShape,
+            Prop::BorderBottomLeftRadius,
+            Prop::BorderBottomRightRadius,
+        ],
+        "corner-left" => vec![
+            Prop::CornerTopLeftShape,
+            Prop::CornerBottomLeftShape,
+            Prop::BorderTopLeftRadius,
+            Prop::BorderBottomLeftRadius,
+        ],
+        "corner" => {
+            let mut v = CORNER_SHAPE_PROPS.to_vec();
+            v.extend(CORNER_PROPS);
+            v
+        }
         _ => return None,
     })
 }
@@ -5813,6 +5874,349 @@ fn parse_display_pair(toks: &[Token]) -> Option<Display> {
     })
 }
 
+/// Parses one `<corner-shape-value>` (CSS Borders 4 §3.7): a keyword or `superellipse()`.
+pub(crate) fn parse_corner_shape_component(part: &[Token]) -> Option<crate::CornerShape> {
+    use crate::CornerShape;
+    if let [Token::Ident(name)] = part {
+        return match name.to_ascii_lowercase().as_str() {
+            "round" => Some(CornerShape::Superellipse(1.0)),
+            "bevel" => Some(CornerShape::Superellipse(0.0)),
+            "squircle" => Some(CornerShape::Superellipse(2.0)),
+            "scoop" => Some(CornerShape::Superellipse(-1.0)),
+            "square" => Some(CornerShape::Square),
+            "notch" => Some(CornerShape::Notch),
+            _ => None,
+        };
+    }
+    let [Token::Function(name), inner @ .., Token::RParen] = part else {
+        return None;
+    };
+    if !name.eq_ignore_ascii_case("superellipse") {
+        return None;
+    }
+    let k = match inner {
+        [Token::Ident(i)] if i.eq_ignore_ascii_case("infinity") => {
+            return Some(CornerShape::Square);
+        }
+        [Token::Ident(i)] if i.eq_ignore_ascii_case("-infinity") => {
+            return Some(CornerShape::Notch);
+        }
+        [Token::Number { value, .. }] => *value,
+        _ => match crate::calc::parse_math(inner)? {
+            crate::calc::CalcValue::Number(n) => n,
+            _ => return None,
+        },
+    };
+    Some(if k.is_nan() {
+        CornerShape::Superellipse(0.0)
+    } else if k == f64::INFINITY {
+        CornerShape::Square
+    } else if k == f64::NEG_INFINITY {
+        CornerShape::Notch
+    } else if k > f64::from(f32::MAX) {
+        CornerShape::Superellipse(f32::MAX)
+    } else if k < f64::from(-f32::MAX) {
+        CornerShape::Superellipse(-f32::MAX)
+    } else {
+        CornerShape::Superellipse(k as f32)
+    })
+}
+
+/// The components of a corner sizing or shaping shorthand value.
+struct CornerParts<'a> {
+    /// Shape components with their values.
+    shapes: Vec<(&'a [Token], crate::CornerShape)>,
+    /// Radius components before `/` (or all of them without a slash).
+    horizontal: Vec<(&'a [Token], Lp)>,
+    /// Radius components after `/`.
+    vertical: Vec<(&'a [Token], Lp)>,
+    slash: bool,
+}
+
+/// Splits the components of a `corner`, `corner-*` or `corner-*-shape` value into its shape
+/// block and its radius block, in either order (`<shape> || <radius>`). A slash separates the
+/// horizontal and vertical radii and belongs to the radius block. Returns `None` for
+/// interleaved blocks, a slash without both radius sides, or unknown components.
+fn corner_parts(toks: &[Token]) -> Option<CornerParts<'_>> {
+    let comps = components(toks)?;
+    if comps.is_empty() {
+        return None;
+    }
+    // 1 for a shape, 2 for a radius or slash.
+    let mut kinds: Vec<(u8, &[Token])> = Vec::with_capacity(comps.len());
+    for comp in comps {
+        let is_slash = matches!(comp, [Token::Delim('/')]);
+        let kind = if is_slash || parse_corner_shape_component(comp).is_none() {
+            2
+        } else {
+            1
+        };
+        kinds.push((kind, comp));
+    }
+    let mut runs = 0u8;
+    let mut prev = 0;
+    for &(k, _) in &kinds {
+        if k != prev {
+            runs += 1;
+            prev = k;
+        }
+    }
+    if runs > 2 {
+        return None;
+    }
+    let mut slash_at = None;
+    for (i, &(_, comp)) in kinds.iter().enumerate() {
+        if matches!(comp, [Token::Delim('/')]) && slash_at.replace(i).is_some() {
+            return None;
+        }
+    }
+    if let Some(i) = slash_at {
+        let is_radius = |j: usize| {
+            kinds
+                .get(j)
+                .is_some_and(|(k, c)| *k == 2 && !matches!(c, [Token::Delim('/')]))
+        };
+        if i == 0 || i + 1 >= kinds.len() || !is_radius(i - 1) || !is_radius(i + 1) {
+            return None;
+        }
+    }
+    let mut shapes = Vec::new();
+    let mut horizontal = Vec::new();
+    let mut vertical = Vec::new();
+    for (i, &(kind, comp)) in kinds.iter().enumerate() {
+        if matches!(comp, [Token::Delim('/')]) {
+            continue;
+        }
+        if kind == 1 {
+            shapes.push((comp, parse_corner_shape_component(comp)?));
+        } else {
+            let lp = parse_lp(comp, false)?;
+            if slash_at.is_some_and(|s| i > s) {
+                vertical.push((comp, lp));
+            } else {
+                horizontal.push((comp, lp));
+            }
+        }
+    }
+    Some(CornerParts {
+        shapes,
+        horizontal,
+        vertical,
+        slash: slash_at.is_some(),
+    })
+}
+
+/// Expands `values` to `n` corners (1, 2 or 4) by the corner-copy rules.
+fn expand_corners<T: Clone>(values: &[T], n: usize) -> Option<Vec<T>> {
+    Some(match (n, values) {
+        (1, [a]) => vec![a.clone()],
+        (2, [a]) => vec![a.clone(), a.clone()],
+        (2, [a, b]) => vec![a.clone(), b.clone()],
+        (4, [a]) => vec![a.clone(), a.clone(), a.clone(), a.clone()],
+        (4, [a, b]) => vec![a.clone(), b.clone(), a.clone(), b.clone()],
+        (4, [a, b, c]) => vec![a.clone(), b.clone(), c.clone(), b.clone()],
+        (4, [a, b, c, d]) => vec![a.clone(), b.clone(), c.clone(), d.clone()],
+        _ => return None,
+    })
+}
+
+/// Parses the radius block of a corner shorthand into one `(horizontal, vertical)` pair per
+/// corner; `None` when the shorthand omits the radius component (initial `0px`).
+fn corner_radii(parts: &CornerParts<'_>, n: usize) -> Option<Option<Vec<(Lp, Lp)>>> {
+    if parts.horizontal.is_empty() && parts.vertical.is_empty() && !parts.slash {
+        return Some(None);
+    }
+    if n == 1 {
+        // `<border-top-left-radius>`: one or two values, or `h / v` with one on each side.
+        if parts.slash {
+            if parts.horizontal.len() != 1 || parts.vertical.len() != 1 {
+                return None;
+            }
+            return Some(Some(vec![(
+                parts.horizontal[0].1.clone(),
+                parts.vertical[0].1.clone(),
+            )]));
+        }
+        let h = &parts.horizontal;
+        if h.is_empty() || h.len() > 2 {
+            return None;
+        }
+        let vertical = if h.len() == 2 {
+            h[1].1.clone()
+        } else {
+            h[0].1.clone()
+        };
+        return Some(Some(vec![(h[0].1.clone(), vertical)]));
+    }
+    let h: Vec<Lp> = parts.horizontal.iter().map(|(_, v)| v.clone()).collect();
+    if h.is_empty() || h.len() > n {
+        return None;
+    }
+    let h = expand_corners(&h, n)?;
+    let v = if parts.slash {
+        let v: Vec<Lp> = parts.vertical.iter().map(|(_, v)| v.clone()).collect();
+        if v.is_empty() || v.len() > n {
+            return None;
+        }
+        expand_corners(&v, n)?
+    } else {
+        h.clone()
+    };
+    Some(Some(h.into_iter().zip(v).collect()))
+}
+
+/// The two corners of a logical side shorthand's value, as token lists per corner: the shape
+/// block and the radius block expanded in start/end order. Used by `logical.rs` to map a
+/// logical side shorthand to physical longhands per flow.
+pub(crate) struct CornerSidePieces {
+    pub shapes: Option<[Vec<Token>; 2]>,
+    pub horizontal: Option<[Vec<Token>; 2]>,
+    pub vertical: Option<[Vec<Token>; 2]>,
+}
+
+/// Splits a `corner-*-shape` side shorthand value into its two shape components.
+pub(crate) fn corner_side_shapes(toks: &[Token]) -> Option<[Vec<Token>; 2]> {
+    let parts = corner_parts(toks)?;
+    if parts.slash || !parts.horizontal.is_empty() {
+        return None;
+    }
+    if parts.shapes.is_empty() || parts.shapes.len() > 2 {
+        return None;
+    }
+    let vals: Vec<Vec<Token>> = parts.shapes.iter().map(|(t, _)| t.to_vec()).collect();
+    expand_corners(&vals, 2)?.try_into().ok()
+}
+
+/// Splits a `corner-<side>` sizing shorthand value into per-corner shape and radius tokens.
+pub(crate) fn corner_side_pieces(toks: &[Token]) -> Option<CornerSidePieces> {
+    let parts = corner_parts(toks)?;
+    let shapes = if parts.shapes.is_empty() {
+        None
+    } else {
+        if parts.shapes.len() > 2 {
+            return None;
+        }
+        let vals: Vec<Vec<Token>> = parts.shapes.iter().map(|(t, _)| t.to_vec()).collect();
+        Some(expand_corners(&vals, 2)?.try_into().ok()?)
+    };
+    let (horizontal, vertical) =
+        if parts.horizontal.is_empty() && parts.vertical.is_empty() && !parts.slash {
+            (None, None)
+        } else {
+            if parts.horizontal.is_empty() || parts.horizontal.len() > 2 {
+                return None;
+            }
+            let h: Vec<Vec<Token>> = parts.horizontal.iter().map(|(t, _)| t.to_vec()).collect();
+            let h_exp = expand_corners(&h, 2)?;
+            let v_exp = if parts.slash {
+                if parts.vertical.is_empty() || parts.vertical.len() > 2 {
+                    return None;
+                }
+                let v: Vec<Vec<Token>> = parts.vertical.iter().map(|(t, _)| t.to_vec()).collect();
+                expand_corners(&v, 2)?
+            } else {
+                h_exp.clone()
+            };
+            (Some(h_exp.try_into().ok()?), Some(v_exp.try_into().ok()?))
+        };
+    if shapes.is_none() && horizontal.is_none() {
+        return None;
+    }
+    Some(CornerSidePieces {
+        shapes,
+        horizontal,
+        vertical,
+    })
+}
+
+/// Parses `corner`, `corner-<side>` and `corner-<corner>` (CSS Borders 4 §3.9).
+fn parse_corner_sizing(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
+    let (shape_props, radius_props): (&[Prop], &[Prop]) = match name {
+        "corner-top-left" => (&[Prop::CornerTopLeftShape], &[Prop::BorderTopLeftRadius]),
+        "corner-top-right" => (&[Prop::CornerTopRightShape], &[Prop::BorderTopRightRadius]),
+        "corner-bottom-right" => (
+            &[Prop::CornerBottomRightShape],
+            &[Prop::BorderBottomRightRadius],
+        ),
+        "corner-bottom-left" => (
+            &[Prop::CornerBottomLeftShape],
+            &[Prop::BorderBottomLeftRadius],
+        ),
+        "corner-top" => (
+            &[Prop::CornerTopLeftShape, Prop::CornerTopRightShape],
+            &[Prop::BorderTopLeftRadius, Prop::BorderTopRightRadius],
+        ),
+        "corner-right" => (
+            &[Prop::CornerTopRightShape, Prop::CornerBottomRightShape],
+            &[Prop::BorderTopRightRadius, Prop::BorderBottomRightRadius],
+        ),
+        "corner-bottom" => (
+            &[Prop::CornerBottomLeftShape, Prop::CornerBottomRightShape],
+            &[Prop::BorderBottomLeftRadius, Prop::BorderBottomRightRadius],
+        ),
+        "corner-left" => (
+            &[Prop::CornerTopLeftShape, Prop::CornerBottomLeftShape],
+            &[Prop::BorderTopLeftRadius, Prop::BorderBottomLeftRadius],
+        ),
+        "corner" => (&CORNER_SHAPE_PROPS, &CORNER_PROPS),
+        _ => return None,
+    };
+    let n = shape_props.len();
+    let parts = corner_parts(toks)?;
+    let shapes_exp = if parts.shapes.is_empty() {
+        None
+    } else {
+        if parts.shapes.len() > n {
+            return None;
+        }
+        let vals: Vec<crate::CornerShape> = parts.shapes.iter().map(|(_, s)| *s).collect();
+        Some(expand_corners(&vals, n)?)
+    };
+    let radii_exp = corner_radii(&parts, n)?;
+    if shapes_exp.is_none() && radii_exp.is_none() {
+        return None;
+    }
+    for (i, &p) in shape_props.iter().enumerate() {
+        let shape = shapes_exp
+            .as_ref()
+            .map_or(crate::CornerShape::ROUND, |v| v[i]);
+        spec(out, p, Value::CornerShape(shape));
+    }
+    let zero = Lp::Len(Length::Px(0.0));
+    for (i, &p) in radius_props.iter().enumerate() {
+        let (h, v) = radii_exp
+            .as_ref()
+            .map_or((zero.clone(), zero.clone()), |r| r[i].clone());
+        spec(out, p, Value::Radius(h, v));
+    }
+    Some(())
+}
+
+/// Parses `corner-shape` and the physical `corner-*-shape` shorthands (CSS Borders 4 §3.8).
+fn parse_corner_shape_shorthand(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
+    let props: &[Prop] = match name {
+        "corner-shape" => &CORNER_SHAPE_PROPS,
+        "corner-top-shape" => &[Prop::CornerTopLeftShape, Prop::CornerTopRightShape],
+        "corner-right-shape" => &[Prop::CornerTopRightShape, Prop::CornerBottomRightShape],
+        "corner-bottom-shape" => &[Prop::CornerBottomLeftShape, Prop::CornerBottomRightShape],
+        "corner-left-shape" => &[Prop::CornerTopLeftShape, Prop::CornerBottomLeftShape],
+        _ => return None,
+    };
+    let parts = corner_parts(toks)?;
+    if parts.slash || !parts.horizontal.is_empty() {
+        return None;
+    }
+    let n = props.len();
+    if parts.shapes.is_empty() || parts.shapes.len() > n {
+        return None;
+    }
+    let vals: Vec<crate::CornerShape> = parts.shapes.iter().map(|(_, s)| *s).collect();
+    for (p, s) in props.iter().copied().zip(expand_corners(&vals, n)?) {
+        spec(out, p, Value::CornerShape(s));
+    }
+    Some(())
+}
+
 fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
     let one = || if let [t] = toks { Some(t) } else { None };
     let lp_one = |allow_negative: bool| parse_lp(toks, allow_negative);
@@ -6151,6 +6555,35 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             );
             spec(out, Prop::PositionTryOrder, Value::PositionTryOrder(order));
         }
+        "corner-top-left-shape"
+        | "corner-top-right-shape"
+        | "corner-bottom-right-shape"
+        | "corner-bottom-left-shape" => {
+            let p = longhands_of(name)?[0];
+            let parts = components(toks)?;
+            let [part] = parts.as_slice() else {
+                return None;
+            };
+            spec(
+                out,
+                p,
+                Value::CornerShape(parse_corner_shape_component(part)?),
+            );
+        }
+        "corner-shape"
+        | "corner-top-shape"
+        | "corner-right-shape"
+        | "corner-bottom-shape"
+        | "corner-left-shape" => parse_corner_shape_shorthand(name, toks, out)?,
+        "corner"
+        | "corner-top"
+        | "corner-right"
+        | "corner-bottom"
+        | "corner-left"
+        | "corner-top-left"
+        | "corner-top-right"
+        | "corner-bottom-right"
+        | "corner-bottom-left" => parse_corner_sizing(name, toks, out)?,
         "border-top-left-radius"
         | "border-top-right-radius"
         | "border-bottom-right-radius"

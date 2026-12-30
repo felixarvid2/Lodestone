@@ -21,9 +21,9 @@ use crate::filter::SpecFilter;
 use crate::font_feature_values::FontFeatureValues;
 use crate::parser::{MAX_LAYERS, parse_declarations};
 use crate::properties::{
-    CORNER_PROPS, DeclKind, DeclValue, Declaration, FontSizeValue, FontWeightValue,
-    LineHeightValue, MathDepthValue, PROP_COUNT, Prop, SIDES, Side, SpecBreadth, SpecCalcSize,
-    SpecCalcSizeBasis, SpecSize, SpecTemplate, SpecTrack, ThicknessValue, Value,
+    CORNER_PROPS, CORNER_SHAPE_PROPS, DeclKind, DeclValue, Declaration, FontSizeValue,
+    FontWeightValue, LineHeightValue, MathDepthValue, PROP_COUNT, Prop, SIDES, Side, SpecBreadth,
+    SpecCalcSize, SpecCalcSizeBasis, SpecSize, SpecTemplate, SpecTrack, ThicknessValue, Value,
 };
 use crate::registered::Registry;
 use crate::selector::{
@@ -5243,6 +5243,25 @@ fn compute_element_into(
                 _ => parent.border_radius.bottom_left.clone(),
             },
             _ => CornerRadius::ZERO,
+        };
+    }
+    let shapes = [
+        &mut s.corner_shape.top_left,
+        &mut s.corner_shape.top_right,
+        &mut s.corner_shape.bottom_right,
+        &mut s.corner_shape.bottom_left,
+    ];
+    for (corner, p) in shapes.into_iter().zip(CORNER_SHAPE_PROPS) {
+        *corner = match act(cascaded, p) {
+            Act::Value(Value::CornerShape(v)) => *v,
+            // Not inherited: `inherit` takes the parent's, everything else the initial value.
+            Act::Inherit => match p {
+                Prop::CornerTopLeftShape => parent.corner_shape.top_left,
+                Prop::CornerTopRightShape => parent.corner_shape.top_right,
+                Prop::CornerBottomRightShape => parent.corner_shape.bottom_right,
+                _ => parent.corner_shape.bottom_left,
+            },
+            _ => crate::CornerShape::ROUND,
         };
     }
     s.text_overflow = match act(cascaded, Prop::TextOverflow) {

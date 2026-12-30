@@ -68,6 +68,13 @@ Last updated: 2026-12-28
   option greyed (`option:disabled`, overridable by author rules) and a hovered row with a hover
   highlight that leaves the selection unchanged; click and keyboard selection skip group label
   rows, and clicking a label changes no selection.
+- Corner shaping (`corner-shape`, CSS Borders 4 §3.7–3.9): the four physical `corner-*-shape`
+  and four logical `corner-*-*-shape` longhands accept `round | scoop | bevel | notch | square |
+  squircle | superellipse()` (with `calc()`, `infinity` and `-infinity`), compute and serialize
+  as `superellipse(K)`, and interpolate through the normalized superellipse parameter in
+  transitions. The `corner-shape` and side shorthands and the `corner` / `corner-*` sizing and
+  shaping shorthands (physical and logical) set both the shapes and the corner radii; painting
+  the shaped corners is not implemented yet.
 - The CSS `contain` property (CSS Containment 2): `none | strict | content | [ size ||
   inline-size || layout || style || paint ]`, with `layout` and `paint` establishing a
   formatting context, stacking context and positioned containing block, `paint` clipping to
