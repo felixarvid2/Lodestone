@@ -6973,7 +6973,7 @@ counts other failing pages that match the same area, not all of which need have 
   include strokes; targets outside the root's containing block chain do not intersect; `delay`,
   `trackVisibility`, `scrollMargin` and `isVisible` are exposed (`isVisible` false, occlusion not
   tracked). Tests in `crates/lodestone/tests/intersection_observer.rs`.
-- [ ] `sign()`, `abs()` and `progress()` of relative lengths in every numeric property
+- [x] `sign()`, `abs()` and `progress()` of relative lengths in every numeric property
   `calc(10 + (sign(2cqw - 10px) * 5))` is a number whose value needs layout units. It is refused in
   `animation-duration`, `border-image-outset`, `counter-increment`, `counter-set`, `scale`,
   `font-size-adjust`, `aspect-ratio`, `filter` functions, `z-index` and `@property` initial values.
@@ -6983,6 +6983,16 @@ counts other failing pages that match the same area, not all of which need have 
   `css/css-values/hypot-pow-sqrt-computed.html` (107 of 127 cases pass),
   `css/css-properties-values-api/register-property-sign-mixed-lengths.html` (0 of 6 cases pass) and
   2 more in the sample.
+  Done: a shared `SpecNumber` (known, deferred, deferred percentage) keeps math numbers in the
+  calculation tree until computed-value time and resolves them with the element's units and the
+  existing depth/term caps; used by z-index, order, opacity, flex-grow/shrink, -webkit-box-flex,
+  tab-size, shape-image-threshold, font-stretch, line-height, scale, font-size-adjust,
+  aspect-ratio, border-image-outset/width, counter-reset/increment/set, filter amounts,
+  animation-duration/delay and animation-iteration-count, and registered `<number>` computed
+  values. Time math accepts other dimensions inside `sign()`/`progress()`. Tests:
+  `lode-css/tests/deferred_numbers.rs`. Not supported: registered initial values still require
+  absolute units (computational independence); transition-duration/delay math still folds only
+  known values.
 - [ ] `document.all`
   `HTMLAllCollection` with `length`, `item()`, `namedItem()` and calls; `typeof document.all` must
   be `undefined` and it compares equal to null, which needs an `[[IsHTMLDDA]]` object. If the engine

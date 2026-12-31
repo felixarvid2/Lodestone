@@ -45,6 +45,8 @@ mod counters;
 mod css;
 #[path = "custom_properties.rs"]
 mod custom_properties;
+#[path = "deferred_numbers.rs"]
+mod deferred_numbers;
 #[path = "details.rs"]
 mod details;
 #[path = "emphasis.rs"]

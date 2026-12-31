@@ -83,6 +83,14 @@ fn clamp_to(v: f32, min: f32, max: f32) -> f32 {
     if v.is_nan() { 0.0 } else { v.clamp(min, max) }
 }
 
+/// A computed `<integer>` from a number: NaN becomes 0, the value rounds to the nearest integer
+/// with ties toward +infinity (CSS Values 4 §10.12) and clamps to the `i32` range.
+fn int_value(n: &crate::values::SpecNumber, ctx: &Ctx) -> Option<i32> {
+    let v = n.resolve_f64(ctx)?;
+    let v = if v.is_nan() { 0.0 } else { (v + 0.5).floor() };
+    Some(v.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32)
+}
+
 pub(crate) fn clamp_length(v: f32) -> f32 {
     clamp_to(v, -MAX_LENGTH, MAX_LENGTH)
 }
@@ -1452,6 +1460,17 @@ fn compute_animation(
         }
         _ => {}
     }
+    if let Some(a) = &mut out {
+        for (i, slot) in a.lists.iter_mut().enumerate() {
+            if let Some(list) = slot {
+                *list = list
+                    .iter()
+                    .map(|p| p.resolve(ctx, i == 1))
+                    .collect::<Vec<_>>()
+                    .into();
+            }
+        }
+    }
     out.map(Arc::new)
 }
 
@@ -1640,7 +1659,7 @@ fn clamp_length_f64(v: f64) -> f32 {
 /// Evaluates `c` with units resolved against `ctx` (and percentages against `base`, `None`
 /// when the basis is unknown). `None` when the expression is not evaluable this way (anchors,
 /// `size`, or an unknown percentage basis).
-fn scalc_f64(c: &SCalc, ctx: &Ctx, base: Option<f64>) -> Option<f64> {
+pub(crate) fn scalc_f64(c: &SCalc, ctx: &Ctx, base: Option<f64>) -> Option<f64> {
     if c.has_anchor() || c.has_size() {
         return None;
     }
@@ -1822,7 +1841,9 @@ fn compute_border_image(
         Act::Inherit => b.width = parent.border_image.width.clone(),
         Act::Value(Value::BorderImageWidth(v)) => {
             b.width = v.each_ref().map(|w| match w {
-                SpecWidth::Number(n) => BorderImageWidth::Number(clamp_non_negative(*n)),
+                SpecWidth::Number(n) => {
+                    BorderImageWidth::Number(clamp_non_negative(n.resolve(ctx)))
+                }
                 SpecWidth::Auto => BorderImageWidth::Auto,
                 SpecWidth::Lp(l) => BorderImageWidth::Length(match resolve_lp(l, ctx) {
                     LengthPercentage::Px(p) => LengthPercentage::Px(clamp_non_negative(p)),
@@ -1839,7 +1860,9 @@ fn compute_border_image(
         Act::Inherit => b.outset = parent.border_image.outset,
         Act::Value(Value::BorderImageOutset(v)) => {
             b.outset = v.each_ref().map(|o| match o {
-                SpecOutset::Number(n) => BorderImageOutset::Number(clamp_non_negative(*n)),
+                SpecOutset::Number(n) => {
+                    BorderImageOutset::Number(clamp_non_negative(n.resolve(ctx)))
+                }
                 SpecOutset::Len(l) => BorderImageOutset::Px(clamp_non_negative(l.resolve(ctx))),
                 SpecOutset::Calc(Lp::Calc(c)) => {
                     BorderImageOutset::Px(clamp_non_negative(calc_px(c, ctx, 0.0)))
@@ -1905,7 +1928,9 @@ fn compute_mask_border(
         Act::Inherit => b.width = parent.mask_border.width.clone(),
         Act::Value(Value::BorderImageWidth(v)) => {
             b.width = v.each_ref().map(|w| match w {
-                SpecWidth::Number(n) => BorderImageWidth::Number(clamp_non_negative(*n)),
+                SpecWidth::Number(n) => {
+                    BorderImageWidth::Number(clamp_non_negative(n.resolve(ctx)))
+                }
                 SpecWidth::Auto => BorderImageWidth::Auto,
                 SpecWidth::Lp(l) => BorderImageWidth::Length(match resolve_lp(l, ctx) {
                     LengthPercentage::Px(p) => LengthPercentage::Px(clamp_non_negative(p)),
@@ -1922,7 +1947,9 @@ fn compute_mask_border(
         Act::Inherit => b.outset = parent.mask_border.outset,
         Act::Value(Value::BorderImageOutset(v)) => {
             b.outset = v.each_ref().map(|o| match o {
-                SpecOutset::Number(n) => BorderImageOutset::Number(clamp_non_negative(*n)),
+                SpecOutset::Number(n) => {
+                    BorderImageOutset::Number(clamp_non_negative(n.resolve(ctx)))
+                }
                 SpecOutset::Len(l) => BorderImageOutset::Px(clamp_non_negative(l.resolve(ctx))),
                 SpecOutset::Calc(Lp::Calc(c)) => {
                     BorderImageOutset::Px(clamp_non_negative(calc_px(c, ctx, 0.0)))
@@ -3484,11 +3511,6 @@ fn compute_element_into(
         Act::Value(Value::FontKerning(v)) => *v,
         Act::Value(_) => parent.font_kerning,
     };
-    s.font_stretch = match act(cascaded, Prop::FontStretch) {
-        Act::Initial => 100.,
-        Act::Value(Value::Number(v)) => *v,
-        _ => parent.font_stretch,
-    };
     s.font_optical_sizing = match act(cascaded, Prop::FontOpticalSizing) {
         Act::Inherit => parent.font_optical_sizing,
         Act::Initial => FontOpticalSizing::Auto,
@@ -3501,12 +3523,32 @@ fn compute_element_into(
         Act::Value(Value::FontVariationSettings(v)) => v.clone(),
         Act::Value(_) => parent.font_variation_settings.clone(),
     };
+    // `unit_ratios` reads the element's optical sizing and variation settings, so build the
+    // context that resolves these two properties after they are known.
+    let ctx = Ctx::with_ratios(fs, rem, vp, unit_ratios(fonts, s))
+        .with_cq(cq)
+        .with_lh(line_height_px(fonts, parent));
+    s.font_stretch = match act(cascaded, Prop::FontStretch) {
+        Act::Initial => 100.,
+        Act::Value(Value::Number(v)) => v.resolve(&ctx).max(0.0),
+        _ => parent.font_stretch,
+    };
     s.font_size_adjust = match act(cascaded, Prop::FontSizeAdjust) {
         Act::Inherit => parent.font_size_adjust,
         Act::Initial => FontSizeAdjust::None,
-        Act::Value(Value::FontSizeAdjust(v)) => *v,
+        Act::Value(Value::FontSizeAdjust(v)) => match v {
+            crate::font_features::SpecSizeAdjust::None => FontSizeAdjust::None,
+            crate::font_features::SpecSizeAdjust::FromFont(m) => FontSizeAdjust::FromFont(*m),
+            crate::font_features::SpecSizeAdjust::Ratio(m, n) => {
+                m.with_ratio(clamp_non_negative(n.resolve(&ctx)).min(crate::MAX_SIZE_ADJUST))
+            }
+        },
         Act::Value(_) => parent.font_size_adjust,
     };
+    // All font properties are now set; rebuild the context so `ch`/`ex` and `lh` see them.
+    let ctx = Ctx::with_ratios(fs, rem, vp, unit_ratios(fonts, s))
+        .with_cq(cq)
+        .with_lh(line_height_px(fonts, parent));
     s.font_variant_numeric = match act(cascaded, Prop::FontVariantNumeric) {
         Act::Inherit => parent.font_variant_numeric,
         Act::Initial => FontVariantNumeric::default(),
@@ -3579,9 +3621,6 @@ fn compute_element_into(
             FontSizeAdjust::None
         };
     }
-    let ctx = Ctx::with_ratios(fs, rem, vp, unit_ratios(fonts, s))
-        .with_cq(cq)
-        .with_lh(line_height_px(fonts, parent));
     // Before every other property: they can use `lh`.
     s.line_height = match act(cascaded, Prop::LineHeight) {
         Act::Inherit => match pextra.line_height_factor {
@@ -3595,7 +3634,7 @@ fn compute_element_into(
         Act::Value(Value::LineHeight(v)) => match v {
             LineHeightValue::Normal => LineHeight::Normal,
             LineHeightValue::Number(n) => {
-                let n = clamp_non_negative(*n);
+                let n = clamp_non_negative(n.resolve(&ctx));
                 x.line_height_factor = Some(n);
                 LineHeight::Px(n * fs)
             }
@@ -3885,7 +3924,7 @@ fn compute_element_into(
         },
         flex: match act(cascaded, Prop::WebkitBoxFlex) {
             Act::Inherit => parent.webkit_flex.flex,
-            Act::Value(Value::Number(v)) => *v,
+            Act::Value(Value::Number(v)) => clamp_non_negative(v.resolve(&ctx)),
             Act::Initial | Act::Value(_) => 0.0,
         },
     };
@@ -3946,7 +3985,7 @@ fn compute_element_into(
     s.tab_size = match act(cascaded, Prop::TabSize) {
         Act::Inherit => parent.tab_size,
         Act::Initial => TabSize::Count(8.0),
-        Act::Value(Value::Number(n)) => TabSize::Count(clamp_non_negative(*n)),
+        Act::Value(Value::Number(n)) => TabSize::Count(clamp_non_negative(n.resolve(&ctx))),
         Act::Value(Value::Lp(Lp::Len(l))) => TabSize::Length(clamp_non_negative(l.resolve(&ctx))),
         Act::Value(Value::Lp(Lp::Calc(c))) => {
             TabSize::Length(clamp_non_negative(calc_px(c, &ctx, 0.0)))
@@ -4198,7 +4237,7 @@ fn compute_element_into(
     s.opacity = match act(cascaded, Prop::Opacity) {
         Act::Inherit => parent.opacity,
         Act::Initial => 1.0,
-        Act::Value(Value::Opacity(o)) => clamp_to(*o, 0.0, 1.0),
+        Act::Value(Value::Opacity(o)) => clamp_to(o.resolve(&ctx), 0.0, 1.0),
         Act::Value(_) => 1.0,
     };
     s.zoom = match act(cascaded, Prop::Zoom) {
@@ -4319,7 +4358,7 @@ fn compute_element_into(
     s.z_index = match act(cascaded, Prop::ZIndex) {
         Act::Inherit => parent.z_index,
         Act::Initial => None,
-        Act::Value(Value::ZIndex(z)) => *z,
+        Act::Value(Value::ZIndex(z)) => z.as_ref().and_then(|n| int_value(n, &ctx)),
         Act::Value(_) => None,
     };
     let axis = |prop: Prop, parent: Overflow| match act(cascaded, prop) {
@@ -4337,13 +4376,13 @@ fn compute_element_into(
     s.flex_grow = match act(cascaded, Prop::FlexGrow) {
         Act::Inherit => parent.flex_grow,
         Act::Initial => 0.0,
-        Act::Value(Value::Number(n)) => clamp_non_negative(*n),
+        Act::Value(Value::Number(n)) => clamp_non_negative(n.resolve(&ctx)),
         Act::Value(_) => 0.0,
     };
     s.flex_shrink = match act(cascaded, Prop::FlexShrink) {
         Act::Inherit => parent.flex_shrink,
         Act::Initial => 1.0,
-        Act::Value(Value::Number(n)) => clamp_non_negative(*n),
+        Act::Value(Value::Number(n)) => clamp_non_negative(n.resolve(&ctx)),
         Act::Value(_) => 1.0,
     };
     s.flex_basis = match act(cascaded, Prop::FlexBasis) {
@@ -4524,7 +4563,7 @@ fn compute_element_into(
     };
     s.order = match act(cascaded, Prop::Order) {
         Act::Inherit => parent.order,
-        Act::Value(Value::Order(v)) => *v,
+        Act::Value(Value::Order(v)) => int_value(v, &ctx).unwrap_or(0),
         Act::Initial | Act::Value(_) => 0,
     };
     s.justify_content = match act(cascaded, Prop::JustifyContent) {
@@ -5078,7 +5117,9 @@ fn compute_element_into(
     };
     let scale = match act(cascaded, Prop::Scale) {
         Act::Inherit => parent.scale(),
-        Act::Value(Value::Scale(v)) => *v,
+        Act::Value(Value::Scale(v)) => v
+            .as_ref()
+            .map(|a| std::array::from_fn(|i| a[i].resolve(&ctx))),
         Act::Initial | Act::Value(_) => None,
     };
     s.individual_transforms = None;
@@ -5189,7 +5230,12 @@ fn compute_element_into(
                 parent.aspect_ratio_auto,
                 parent.aspect_ratio_terms,
             ),
-            Act::Value(Value::AspectRatio(Some(r), auto)) => (Some(r.value), *auto, r.terms),
+            Act::Value(Value::AspectRatio(Some(r), auto)) => {
+                match crate::aspect::resolve_ratio(r, &ctx) {
+                    Some(r) => (Some(r.value), *auto, r.terms),
+                    None => (None, false, [0.0, 1.0]),
+                }
+            }
             Act::Initial | Act::Value(_) => (None, false, [0.0, 1.0]),
         };
     let resolve_filters = |list: &[SpecFilter]| {
@@ -5202,6 +5248,9 @@ fn compute_element_into(
         list.iter()
             .map(|f| match f {
                 SpecFilter::Plain(f) => *f,
+                SpecFilter::Amount { kind, max, value } => {
+                    kind.make(clamp_to(value.resolve(&ctx), 0.0, *max))
+                }
                 SpecFilter::Blur(b) => FilterFunction::Blur(clamp_non_negative(px(b))),
                 SpecFilter::DropShadow { color, x, y, blur } => FilterFunction::DropShadow {
                     offset_x: clamp_length(px(x)),
@@ -5254,7 +5303,7 @@ fn compute_element_into(
     };
     s.shape_image_threshold = match act(cascaded, Prop::ShapeImageThreshold) {
         Act::Inherit => parent.shape_image_threshold,
-        Act::Value(Value::Number(v)) => *v,
+        Act::Value(Value::Number(v)) => clamp_to(v.resolve(&ctx), 0.0, 1.0),
         Act::Initial | Act::Value(_) => 0.0,
     };
     s.shape_margin = match act(cascaded, Prop::ShapeMargin) {
@@ -5384,7 +5433,14 @@ fn compute_element_into(
     };
     let counter_ops = |p: Prop, from: &Vec<crate::CounterOp>| match act(cascaded, p) {
         Act::Inherit => from.clone(),
-        Act::Value(Value::CounterOps(v)) => v.clone(),
+        Act::Value(Value::CounterOps(v)) => v
+            .iter()
+            .map(|o| crate::CounterOp {
+                name: o.name.clone(),
+                value: o.value.as_ref().map(|n| int_value(n, &ctx).unwrap_or(0)),
+                reversed: o.reversed,
+            })
+            .collect(),
         Act::Initial | Act::Value(_) => Vec::new(),
     };
     s.counter_reset = counter_ops(Prop::CounterReset, &parent.counter_reset).into();

@@ -97,6 +97,15 @@ pub struct CounterOp {
     pub reversed: bool,
 }
 
+/// A specified counter entry: its integer may be a math function over relative units, resolved
+/// at computed-value time.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SpecCounterOp {
+    pub name: Arc<str>,
+    pub value: Option<crate::values::SpecNumber>,
+    pub reversed: bool,
+}
+
 /// The computed `quotes` (inherited).
 #[derive(Clone, Debug, PartialEq, Default)]
 pub enum Quotes {
@@ -145,46 +154,66 @@ pub(crate) fn parse_counter_ops(
     toks: &[Token],
     default: i32,
     allow_reversed: bool,
-) -> Option<Vec<CounterOp>> {
+) -> Option<Vec<SpecCounterOp>> {
     if let [Token::Ident(k)] = toks
         && k.eq_ignore_ascii_case("none")
     {
         return Some(Vec::new());
     }
+    let parts = crate::values::components(toks)?;
+    if parts.is_empty() {
+        return None;
+    }
     let mut out = Vec::new();
     let mut i = 0;
-    while i < toks.len() {
-        let (name, reversed, after) = match &toks[i] {
-            Token::Function(f) => {
+    while i < parts.len() {
+        let part = parts[i];
+        let (name, reversed) = match part {
+            [Token::Ident(_)] => (counter_name(&part[0])?, false),
+            [Token::Function(f), .., Token::RParen] => {
                 if !allow_reversed || !f.eq_ignore_ascii_case("reversed") {
                     return None;
                 }
-                let (end, closed) = crate::parser::skip_block(toks, i);
-                if !closed {
-                    return None;
-                }
-                let inner = &toks[i + 1..end - 1];
+                let inner = &part[1..part.len() - 1];
                 let [Token::Ident(_)] = inner else {
                     return None;
                 };
-                (counter_name(&inner[0])?, true, end)
+                (counter_name(&inner[0])?, true)
             }
-            t => (counter_name(t)?, false, i + 1),
+            _ => return None,
         };
-        i = after;
-        let mut value = if reversed { None } else { Some(default) };
-        if let Some(Token::Number {
-            value: v,
-            is_int: true,
-        }) = toks.get(i)
-        {
-            value = Some(v.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32);
-            i += 1;
+        i += 1;
+        let mut value = if reversed {
+            None
+        } else {
+            Some(crate::values::SpecNumber::Known(f64::from(default)))
+        };
+        if let Some(next) = parts.get(i) {
+            match next {
+                [
+                    Token::Number {
+                        value: v,
+                        is_int: true,
+                    },
+                ] => {
+                    value = Some(crate::values::SpecNumber::Known(
+                        v.clamp(f64::from(i32::MIN), f64::from(i32::MAX)),
+                    ));
+                    i += 1;
+                }
+                [Token::Function(_), ..] => {
+                    if let Some(n) = crate::values::SpecNumber::from_math(next) {
+                        value = Some(n);
+                        i += 1;
+                    }
+                }
+                _ => {}
+            }
         }
         if out.len() == MAX_COUNTER_ENTRIES {
             return None;
         }
-        out.push(CounterOp {
+        out.push(SpecCounterOp {
             name,
             value,
             reversed,

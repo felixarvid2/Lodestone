@@ -367,11 +367,22 @@ pub(crate) fn parse_variation_settings(toks: &[Token]) -> Option<Vec<FontVariati
     Some(out)
 }
 
+/// A specified `font-size-adjust` value: the ratio may be a math function over relative units,
+/// resolved at computed-value time.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SpecSizeAdjust {
+    None,
+    FromFont(FontAspect),
+    Ratio(FontAspect, crate::values::SpecNumber),
+}
+
 /// Parse an optional metric followed by a nonnegative number or `from-font`.
-pub(crate) fn parse_size_adjust(toks: &[Token]) -> Option<FontSizeAdjust> {
+pub(crate) fn parse_size_adjust(toks: &[Token]) -> Option<SpecSizeAdjust> {
     use FontAspect::*;
     let (metric, parts) = match toks {
-        [Token::Ident(k)] if k.eq_ignore_ascii_case("none") => return Some(FontSizeAdjust::None),
+        [Token::Ident(k)] if k.eq_ignore_ascii_case("none") => {
+            return Some(SpecSizeAdjust::None);
+        }
         [Token::Ident(k), rest @ ..] if !rest.is_empty() => (
             match k.to_ascii_lowercase().as_str() {
                 "ex-height" => ExHeight,
@@ -386,14 +397,17 @@ pub(crate) fn parse_size_adjust(toks: &[Token]) -> Option<FontSizeAdjust> {
         _ => (ExHeight, toks),
     };
     if matches!(parts,[Token::Ident(v)] if v.eq_ignore_ascii_case("from-font")) {
-        return Some(FontSizeAdjust::FromFont(metric));
+        let _ = metric;
+        return Some(SpecSizeAdjust::FromFont(metric));
     }
     let ratio = match parts {
-        [Token::Number { value, .. }] if value.is_finite() && *value >= 0.0 => *value as f32,
-        [Token::Function(_), ..] => crate::values::parse_calc_number(parts)?.max(0.0),
+        [Token::Number { value, .. }] if value.is_finite() && *value >= 0.0 => {
+            crate::values::SpecNumber::Known(*value)
+        }
+        [Token::Function(_), ..] => crate::values::SpecNumber::from_math(parts)?,
         _ => return None,
     };
-    Some(metric.with_ratio(ratio.min(MAX_SIZE_ADJUST)))
+    Some(SpecSizeAdjust::Ratio(metric, ratio))
 }
 
 /// Adds one `font-variant-ligatures` keyword `k` (lower-case) to `v`: `none` (turning all

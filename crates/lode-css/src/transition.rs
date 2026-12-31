@@ -151,7 +151,7 @@ pub const MAX_RUNNING_PER_DOCUMENT: usize = 4096;
 /// dropped (a script that restarts and cancels transitions in a loop without a frame).
 pub const MAX_QUEUED_EVENTS: usize = 4 * MAX_RUNNING_PER_DOCUMENT;
 /// Longest duration or delay kept, in seconds (larger values are clamped).
-const MAX_TIME_S: f32 = 1.0e7;
+pub(crate) const MAX_TIME_S: f32 = 1.0e7;
 
 /// The pseudo-elements that transition like elements, in the order their events come after
 /// their element's (the tree order of their boxes).
