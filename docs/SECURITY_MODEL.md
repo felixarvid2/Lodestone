@@ -3930,9 +3930,9 @@ these facts:
     binding installs on first use. The window and visual viewport still receive resize events
     without a query listener. Orientation observation starts when the page reads the orientation.
   - Resize and intersection observers together allow 1024 active observers and 4096 targets per
-    realm. An intersection observer takes at most 256 thresholds and a root margin of at most
-    256 trimmed UTF-16 units. Geometry sampling uses the native rectangle values and dispatch
-    transfers only complete batches of entries to callbacks.
+    realm. An intersection observer takes at most 256 thresholds and root and scroll margins of
+    at most 256 trimmed UTF-16 units each. Geometry sampling uses the native rectangle values
+    and dispatch transfers only complete batches of entries to callbacks.
   - Timers, animation frames and promise jobs run from `View::pump` (4096 live timers and 512
     queued frame callbacks, as in `LoopLimits`): a pump starts at most **100 tasks** and stops
     starting tasks (and cuts a frame) after **16 ms** of wall-clock time

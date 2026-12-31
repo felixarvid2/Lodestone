@@ -829,10 +829,10 @@ fn intersections_follow_view_scrolling_clips_and_threshold_crossings() {
                 &mut v,
                 r#"var box=document.querySelector('div'), io=new IntersectionObserver(([e])=>{
            console.log([e.isIntersecting,e.intersectionRatio,e.rootBounds.bottom].join(','));
-        },{rootMargin:'0px 0px 2.5%', threshold:[1,0.5,0]});
+        },{rootMargin:'0px 0px 10px', threshold:[1,0.5,0]});
         console.log(io.rootMargin+' '+io.thresholds.join(','));io.observe(box);"#
             ),
-            "0px 0px 2.5% 0px 0,0.5,1"
+            "0px 0px 10px 0px 0,0.5,1"
         );
         assert_eq!(sample(&mut v), ["false,0,310"]);
         for (y, expected) in [

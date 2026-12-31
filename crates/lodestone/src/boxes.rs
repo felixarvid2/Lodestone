@@ -20,6 +20,8 @@ pub(crate) struct Boxes {
     lines: OnceCell<NodeMap<Vec<Line>>>,
     /// Where the elements in an inline `<svg>` are, by the outermost one.
     pub(crate) svgs: RefCell<NodeMap<Rc<Shapes>>>,
+    /// As [`Self::svgs`], counting the strokes of shapes (for `IntersectionObserver`).
+    pub(crate) svgs_stroked: RefCell<NodeMap<Rc<Shapes>>>,
 }
 
 /// Where the rendered elements in an inline `<svg>` are.
@@ -63,6 +65,7 @@ impl Boxes {
     pub(crate) fn repainted(self) -> Boxes {
         Boxes {
             svgs: RefCell::default(),
+            svgs_stroked: RefCell::default(),
             ..self
         }
     }

@@ -257,6 +257,8 @@ mod inline_look;
 mod inline_relative;
 #[path = "inline_svg.rs"]
 mod inline_svg;
+#[path = "intersection_observer.rs"]
+mod intersection_observer;
 #[path = "justify.rs"]
 mod justify;
 #[path = "keyboard.rs"]

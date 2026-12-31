@@ -2536,7 +2536,7 @@ fn the_members_of_interfaces_are_enumerable() {
             );
             assert_eq!(
                 wrapped,
-                "disconnect,observe,root,rootMargin,takeRecords,thresholds,unobserve \
+                "delay,disconnect,observe,root,rootMargin,scrollMargin,takeRecords,thresholds,trackVisibility,unobserve \
                  disconnect,observe,takeRecords"
             );
         }
