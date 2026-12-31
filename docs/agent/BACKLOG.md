@@ -6994,13 +6994,19 @@ counts other failing pages that match the same area, not all of which need have 
   absolute units (computational independence); transition-duration/delay math still folds only
   known values; transform function numbers, column-count, orphans/widows, hue-rotate and
   font-weight still require a number known at parse time.
-- [ ] `document.all`
+- [x] `document.all`
   `HTMLAllCollection` with `length`, `item()`, `namedItem()` and calls; `typeof document.all` must
   be `undefined` and it compares equal to null, which needs an `[[IsHTMLDDA]]` object. If the engine
   has no such hook, implement the collection behind it, note what is missing, and stop there.
   Failing pages:
   `html/obsolete/requirements-for-implementations/other-elements-attributes-and-apis/document-all.html`
   (0 of 2 cases pass).
+  Done: `document.all` returns a live `HTMLAllCollection` (indexed access, `length`, `item`,
+  `namedItem`, named properties for IDs and all-named element names, returned multi-match
+  `HTMLCollection`, and the legacy call operation through a callable proxy) on every document;
+  tests in `crates/lode-js/tests/html_all_collection.rs`. The engine has no hook for the
+  `[[IsHTMLDDA]]` slot, so `typeof document.all`, truthiness and loose equality to `null` stay as
+  for a callable object (the failing page is still 0 of 2).
 - [ ] `stretch` and `stretch()` sizes
   CSS Sizing 4 §4: `width | height | min-* | max-*: stretch` fills the containing block less
   margins; against an indefinite size it acts as `auto` (`none` for maximums). Margins collapse as

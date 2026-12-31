@@ -1,4 +1,4 @@
-//! Supported property names for HTMLCollection. Object.keys asks for
+//! Supported property names for HTMLCollection and HTMLAllCollection. Object.keys asks for
 //! a descriptor for every name returned by ownKeys, even non-enumerable
 //! ones. Keep first matches for one enumeration to avoid rescanning the
 //! entire subtree for every descriptor.
@@ -58,16 +58,29 @@ impl Slot {
 
 pub(super) fn candidates(obj: &JsObject, ctx: &Context) -> JsResult<Vec<PropertyKey>> {
     let c = obj.downcast_ref::<Collection>().ok_or_else(illegal)?;
+    candidates_of(&c, ctx)
+}
+
+/// The supported property names of a live collection and the first element
+/// each names.
+pub(super) fn candidates_of(c: &Collection, ctx: &Context) -> JsResult<Vec<PropertyKey>> {
     let Collection::Live {
-        interface: Interface::HtmlCollection,
+        interface,
         root,
         src,
         names,
         ..
-    } = &*c
+    } = c
     else {
         return Ok(Vec::new());
     };
+    if !matches!(
+        interface,
+        Interface::HtmlCollection | Interface::HtmlAllCollection
+    ) {
+        return Ok(Vec::new());
+    }
+    let all_named_only = *interface == Interface::HtmlAllCollection;
     let (root, shared) = this_wrapper(root)?;
     read(&shared, root, |doc| {
         let mut keys = Vec::new();
@@ -77,7 +90,9 @@ pub(super) fn candidates(obj: &JsObject, ctx: &Context) -> JsResult<Vec<Property
             let Some(el) = doc.element(node) else {
                 continue;
             };
-            let name = if el.namespace == Namespace::Html {
+            let name = if el.namespace == Namespace::Html
+                && (!all_named_only || super::ALL_NAMED.contains(&el.name.as_str()))
+            {
                 el.attr("name")
             } else {
                 None
@@ -101,13 +116,16 @@ pub(super) fn candidates(obj: &JsObject, ctx: &Context) -> JsResult<Vec<Property
             }
         }
         // Form association and selectedness can change without a tree edit.
-        if !matches!(
-            src,
-            Source::Controls { .. }
-                | Source::Html {
-                    kind: HtmlList::Selected
-                }
-        ) {
+        // The first-match index is only for HTMLCollection's name predicate.
+        if !all_named_only
+            && !matches!(
+                src,
+                Source::Controls { .. }
+                    | Source::Html {
+                        kind: HtmlList::Selected
+                    }
+            )
+        {
             let registry = super::unwrap_data(ctx)?;
             names.save(
                 &registry.names,

@@ -10,7 +10,7 @@ use boa_engine::{
 };
 use lode_dom::{NodeId, forms};
 
-use super::collections::{HtmlList, Source, live_list};
+use super::collections::{HtmlList, Source, live_list, new_all_collection};
 use super::{
     Builder, Shared, accessor, arg_string, cssom, events, getter, illegal, lazy, lookup, markup,
     method, node, read, this_document, this_element, tree, type_error, wrap_opt, written,
@@ -91,6 +91,15 @@ pub(super) fn document_members(b: &mut Builder<'_>) {
             Ok(JsValue::undefined())
         },
     );
+    getter(b, "all", |this, _, ctx| {
+        let (id, shared) = this_document(this)?;
+        super::part(
+            this,
+            ctx,
+            |parts| &mut parts.all,
+            |ctx| new_all_collection(ctx, &shared, id),
+        )
+    });
     getter(b, "scrollingElement", |t, _, _| {
         let (id, s) = this_document(t)?;
         let element = read(&s, id, |d| {
