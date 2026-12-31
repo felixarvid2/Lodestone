@@ -135,7 +135,16 @@ Last updated: 2026-12-28
   `auto`, and resolve `justify-self`'s `left`, `right`, `self-start` and `self-end` against the
   containing block's and item's directions (CSS Box Alignment 3 §6.1). A non-`stretch` effective
   alignment makes an `auto` width shrink to fit; auto margins take precedence and overflow
-  follows `safe` / `unsafe`; floats and out-of-flow boxes stay unaligned.
+  follows `safe` / `unsafe`; floats stay unaligned.
+- An absolutely positioned box with both insets set in an axis is aligned in its inset-modified
+  containing block by `justify-self` (the containing block's inline axis) and `align-self` (its
+  block axis) (CSS Position 3 §4.3, CSS Box Alignment 3 §6.1.2, §6.2.2): `normal` and `stretch`
+  stretch an `auto` size of a non-replaced, non-table box (a replaced or table box keeps
+  its fit-content size), while `start`, `center`, `end`,
+  `baseline` and `last baseline` give it a fit-content size and align it by the containing
+  block's writing mode and direction; `self-start` and `self-end` follow the box's own writing
+  mode and direction and `left` / `right` are physical, in all writing-mode and direction
+  combinations. Overflow alignment follows the default and `safe` rules in a later step.
 - `<canvas>` is a replaced element while scripting is enabled (HTML §4.12.5): its intrinsic size
   is the `width` / `height` attribute pair parsed as non-negative integers (default 300 x 150),
   CSS sizing and `object-fit` / `object-position` work as for `<img>`, and it paints
