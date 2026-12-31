@@ -343,10 +343,14 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
   button box's style and paint; `crates/lodestone/tests/form_controls_part5.rs` and `cssom.rs`
   check author styles, hover, incremental restyle, `display: none` and `getComputedStyle`.
 - Scroll snapping considers at most 4,096 targets per document (`MAX_SNAP_TARGETS`), built in
-  one iterative walk of the DOM and the layout tree; wheel, key and fragment snaps clamp every
-  offset to the scrollable overflow. `hostile_scroll_snap_properties` in
-  `crates/lode-fuzz/tests/regressions.rs` feeds huge, negative and `calc()` padding and
-  margins with every snap axis and stop on 300 nested scroll containers under the budget.
+  one iterative walk of the DOM and the layout tree; wheel, key, fragment and after-layout
+  re-snaps clamp every offset to the scrollable overflow. The re-snap walks only the old and
+  new snap groups and their positions, bounded by the same targets and containers.
+  `hostile_scroll_snap_properties` in `crates/lode-fuzz/tests/regressions.rs` feeds huge,
+  negative and `calc()` padding and margins with every snap axis and stop on 300 nested scroll
+  containers under the budget. `crates/lodestone/tests/scroll_snap.rs` covers targets moved by
+  layout, lost alignment, proximity, smooth behavior, focused/targeted preference and an
+  animated `scroll-snap-align`.
 - Anchor functions inside math functions and nested anchor fallbacks are bounded: at most
   `lode_css::MAX_CALC_ANCHORS` (8) anchor terms per math function and at most
   `lode_css::MAX_ANCHOR_DEPTH` (8) nested anchor functions per value (a deeper value is

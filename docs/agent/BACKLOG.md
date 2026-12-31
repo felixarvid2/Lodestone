@@ -6909,7 +6909,7 @@ counts other failing pages that match the same area, not all of which need have 
   lengths, colours, point lists and path data, with `by` always additive; point-list and path
   data interpolation/addition for identical structures (paths bounded by `MAX_PATH_COMMANDS`,
   1024 commands). Malformed-input and bounded parser tests in `lode-css` (`smil::tests`).
-- [ ] `scroll-snap` positions follow animated `scroll-snap-align` and re-snap after layout
+- [x] `scroll-snap` positions follow animated `scroll-snap-align` and re-snap after layout
   CSS Scroll Snap 1 §5.4: when the content or layout changes, a container that was snapped to an
   element that still exists stays snapped to it; if the element or its `scroll-snap-align` is gone,
   it snaps to the nearest one. The jump is immediate, also with `scroll-behavior: smooth`. Prefer
@@ -6918,6 +6918,13 @@ counts other failing pages that match the same area, not all of which need have 
   `css/css-scroll-snap/resnap-on-snap-alignment-change-smooth.html` (0 of 3 cases pass),
   `css/css-scroll-snap/snap-after-relayout/changing-scroll-snap-align.html` (0 of 3 cases pass) and
   14 more in the sample.
+  Done: `scroll-snap-align` is a discrete animatable property (transitions with `allow-discrete`
+  and keyframes). `SnapData` keeps each position's target and prefers the focused element, then
+  the `:target` element, among boxes at one position; `refresh_scroll` in the page and frame
+  documents re-snaps immediately after layout: a container on a target follows that target when
+  it still aligns and snaps to the nearest position (ignoring proximity) when it is gone, and
+  cancels an in-flight smooth scroll for the moved axis. Tests in
+  `crates/lodestone/tests/scroll_snap.rs` and `crates/lode-css/tests/animation.rs`.
 - [ ] Absolutely positioned boxes: `align-self` and `justify-self` with insets
   CSS Positioned Layout 3 §4.4 and CSS Box Alignment 3 §5.1: with both insets set, the box is
   aligned inside the inset-modified containing block; `normal` and `stretch` stretch only an `auto`

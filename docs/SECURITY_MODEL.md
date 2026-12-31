@@ -3125,7 +3125,9 @@ of the layout tree, one snap position per applicable axis and target; each
 scroll event walks only the snap containers of the document and clamps
 every offset to the scrollable overflow area. All arithmetic is finite
 and the proximity threshold is half the snapport on that axis
-(`SNAP_PROXIMITY_FRACTION`).
+(`SNAP_PROXIMITY_FRACTION`). A re-snap after layout walks only the old
+and new snap groups and their positions, bounded by the same 4,096 targets
+and the scroll containers, keeping every offset clamped and finite.
 
 ### Custom text highlights
 

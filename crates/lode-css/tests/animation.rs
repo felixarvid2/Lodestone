@@ -864,3 +864,39 @@ fn a_resting_animation_keeps_its_values_when_others_are_restyled() {
     assert!(changed.contains(&target), "{changed:?}");
     assert_eq!(opacity(&running), 16.0);
 }
+
+#[test]
+fn scroll_snap_align_animates_discretely() {
+    let (d, _body, _scroller, target) = animation_doc();
+    let sheet = parse_stylesheet(
+        "@keyframes snapmoves { from { scroll-snap-align: start } to { scroll-snap-align: end } } \
+         #t { animation: snapmoves linear; animation-timeline: scroll(root); }",
+        Origin::Author,
+    );
+    let styles = compute_styles(&d, &[&sheet]);
+    let state = |offset_y: f32| {
+        vec![ScrollTimelineState {
+            node: None,
+            offset_x: 0.0,
+            offset_y,
+            range_x: 0.0,
+            range_y: 100.0,
+        }]
+    };
+    let start = ScrollSnapAlign {
+        block: SnapAlign::Start,
+        inline: SnapAlign::Start,
+    };
+    let end = ScrollSnapAlign {
+        block: SnapAlign::End,
+        inline: SnapAlign::End,
+    };
+    for (offset, want) in [(25.0, start), (49.0, start), (50.0, end), (75.0, end)] {
+        let ov = scroll_animation_overrides(&d, &styles, &[&sheet], &state(offset));
+        assert_eq!(
+            ov.value(target, "scroll-snap-align"),
+            Some(&AnimValue::ScrollSnapAlign(want)),
+            "offset {offset}"
+        );
+    }
+}

@@ -5123,8 +5123,13 @@ impl FrameDoc {
     }
 
     /// Recomputes the scroll containers, the snap positions and the sticky flag from `layout`
-    /// and re-clamps the offsets (unknown containers and zero offsets are dropped).
+    /// and re-clamps the offsets (unknown containers and zero offsets are dropped). A container
+    /// that was snapped to a target stays on it when the layout moved it, and otherwise snaps
+    /// to the nearest position (CSS Scroll Snap 1 §5.4); the jump is immediate.
     fn refresh_scroll(&mut self) {
+        let old_snaps = std::mem::take(&mut self.snaps);
+        let old_offsets = self.offsets.clone();
+        let old_viewport = (self.scroll_x, self.scroll_y);
         self.has_viewport_effects = lode_layout::has_viewport_effects(&self.layout);
         let list = lode_layout::scroll_containers(&self.layout);
         self.scroll_order = list.iter().map(|c| c.node).collect();
@@ -5140,14 +5145,38 @@ impl FrameDoc {
         let root = self.document.document_element();
         self.scroll_dirs
             .retain(|n, _| Some(*n) == root || scrollers.contains_key(n));
-        self.snaps = crate::scroll::build_snaps(
+        let targeted = self.document.target().or_else(|| {
+            let fragment = self.url.fragment().filter(|f| !f.is_empty())?;
+            crate::fragment::indicated_element(&self.document, fragment)
+        });
+        let new_snaps = crate::scroll::build_snaps(
             &self.styles,
             &self.document,
             &self.layout,
             scrollers,
             (self.size.width, self.size.height),
             true,
+            targeted,
         );
+        let mut viewport = (
+            self.scroll_x.clamp(0.0, self.max_scroll_x()),
+            self.scroll_y.clamp(0.0, self.max_scroll()),
+        );
+        let moved = crate::scroll::SnapData::resnap(
+            &old_snaps,
+            &new_snaps,
+            (&old_offsets, old_viewport),
+            &mut self.offsets,
+            &mut viewport,
+            scrollers,
+            (self.document.focus(), targeted),
+        );
+        self.scroll_x = viewport.0;
+        self.scroll_y = viewport.1;
+        self.snaps = new_snaps;
+        if !moved.is_empty() {
+            self.stale = true;
+        }
         if self.author.iter().any(|s| s.has_scroll_state_queries()) {
             let view = crate::ScrollView {
                 scroll_x: self.scroll_x,
