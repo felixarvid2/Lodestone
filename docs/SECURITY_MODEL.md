@@ -222,13 +222,15 @@ In place or being built:
     per axis, `FALLBACK_TRACKS`) and the re-layouts of stretched items may spend 600 000 units of
     layout work, a box counting 1 and text 1 per fragment plus 1 per 4 glyphs
     (`MAX_GRID_RELAYOUT_WORK`; afterwards only the item's height is set). Stretched-item
-    re-layouts also count against the flex budget (65 536 per pass). Grid item measuring layouts
-    (auto-height measurements and stretched-item re-layouts) together may spend 30 000 units of
-    layout work per pass, a box counting 1 and text 1 per fragment plus 1 per 4 glyphs, counted
-    once for every box actually laid out even through nested grids (`MAX_GRID_MEASURE_WORK`);
-    once it is spent, further measurements use the cached item size or zero height and further
-    stretched items keep their measured layout with the new height set, so the total measuring
-    work no longer grows with the nesting depth. Content intrinsic widths are memoized per box,
+    re-layouts also count against the flex budget (65 536 per pass). Nested grid item
+    measuring layouts (auto-height measurements and stretched-item re-layouts that run while
+    another grid is measuring one of its items) together may spend 150 000 units of layout work
+    per pass, a box counting 1 and text 1 per fragment plus 1 per 4 glyphs
+    (`MAX_GRID_MEASURE_WORK`); once it is spent, further nested measurements use the cached item
+    size or zero height and further nested stretched items keep their measured layout with the
+    new height set, so the total measuring work no longer grows with the nesting depth. A grid
+    that is not inside another grid's measuring is never charged or cut short, so a large flat
+    grid (thousands of items) keeps its layout. Content intrinsic widths are memoized per box,
     so nested grids are measured once. Lengths, `fr` factors and gaps are clamped and
     NaN-guarded like other lengths. The `grid` / `grid-template` shorthands reuse the track,
     line-name and area caps above (a row of `grid-template` counts as a row track, at most

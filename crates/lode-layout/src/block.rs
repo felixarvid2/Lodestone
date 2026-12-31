@@ -2557,9 +2557,11 @@ pub(crate) struct BlockLayout<'a, T> {
     /// Layout work (boxes and text) the measuring and re-layouts of grid items may still spend
     /// in this layout pass ([`crate::grid::MAX_GRID_MEASURE_WORK`]).
     pub grid_measure_work: Cell<usize>,
-    /// Whether a grid measuring layout is running: the work done now is charged to
-    /// [`Self::grid_measure_work`].
-    pub grid_measure_active: Cell<bool>,
+    /// How many grid measuring layouts are running inside each other. Work done while two or
+    /// more are running (a grid measured while measuring an item of another grid) is charged
+    /// to [`Self::grid_measure_work`]; a grid that is not inside another grid's measuring is
+    /// never charged or cut short.
+    pub grid_measure_depth: Cell<u32>,
     /// The parent tracks of the subgrid boxes being laid out, innermost last
     /// ([`crate::grid::SubgridContext`]).
     pub subgrid: std::cell::RefCell<Vec<crate::grid::SubgridContext>>,
@@ -3670,7 +3672,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     ) -> Box<BlockState<'b>> {
         self.block_layouts.set(self.block_layouts.get() + 1);
         self.blocks_begun.set(self.blocks_begun.get() + 1);
-        if self.grid_measure_active.get() {
+        if self.grid_measure_depth.get() >= 2 {
             self.grid_measure_work
                 .set(self.grid_measure_work.get().saturating_sub(1));
         }
@@ -4982,7 +4984,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             .sum();
         self.block_layouts
             .set(self.block_layouts.get().saturating_add(text_work));
-        if self.grid_measure_active.get() {
+        if self.grid_measure_depth.get() >= 2 {
             self.grid_measure_work
                 .set(self.grid_measure_work.get().saturating_sub(text_work));
         }
