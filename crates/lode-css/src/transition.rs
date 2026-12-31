@@ -863,7 +863,7 @@ pub(crate) fn parse(name: &str, toks: &[Token]) -> Option<Vec<(Prop, TransitionV
 // ---- values ----
 
 /// The properties that interpolate (see the module documentation).
-pub const ANIMATABLE_COUNT: usize = 85;
+pub const ANIMATABLE_COUNT: usize = 86;
 pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::Color,
     Prop::BackgroundColor,
@@ -951,6 +951,7 @@ pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::PointerEvents,
     Prop::OverflowX,
     Prop::OverflowY,
+    Prop::ScrollSnapAlign,
 ];
 // Transforms, filters and shadows are animatable too; kept out of the array above so the array's
 // length stays a simple constant to check.
@@ -1062,6 +1063,7 @@ fn prop_name(p: Prop) -> &'static str {
         Prop::PointerEvents => "pointer-events",
         Prop::OverflowX => "overflow-x",
         Prop::OverflowY => "overflow-y",
+        Prop::ScrollSnapAlign => "scroll-snap-align",
         Prop::TextShadow => "text-shadow",
         Prop::BackdropFilter => "backdrop-filter",
         _ => "",
@@ -1112,6 +1114,8 @@ pub enum AnimValue {
     Overflow(crate::Overflow),
     /// `caret-color`; `None` is `auto`.
     CaretColor(Option<Color>),
+    /// `scroll-snap-align` (CSS Scroll Snap 1 §2.2); discrete.
+    ScrollSnapAlign(crate::ScrollSnapAlign),
     FlexBasis(crate::FlexBasis),
     VerticalAlign(crate::VerticalAlign),
 }
@@ -1338,6 +1342,7 @@ pub(crate) fn read(s: &ComputedStyle, p: Prop) -> Option<AnimValue> {
         Prop::VerticalAlign => V::VerticalAlign(s.vertical_align.clone()),
         Prop::OverflowX => V::Overflow(s.overflow_x),
         Prop::OverflowY => V::Overflow(s.overflow_y),
+        Prop::ScrollSnapAlign => V::ScrollSnapAlign(s.scroll_snap_align),
         // A text shadow is a box shadow without spread.
         Prop::TextShadow => V::Shadows(
             s.text_shadow
@@ -1693,6 +1698,7 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
         (Prop::VerticalAlign, V::VerticalAlign(v)) => s.vertical_align = v.clone(),
         (Prop::OverflowX, V::Overflow(v)) => s.overflow_x = *v,
         (Prop::OverflowY, V::Overflow(v)) => s.overflow_y = *v,
+        (Prop::ScrollSnapAlign, V::ScrollSnapAlign(v)) => s.scroll_snap_align = *v,
         (Prop::BackdropFilter, V::Filters(f)) => *s.backdrop_filter = f.clone(),
         (Prop::TextShadow, V::Shadows(list)) => {
             s.text_shadow = list

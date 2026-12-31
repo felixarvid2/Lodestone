@@ -73,6 +73,14 @@ pub(crate) const MAX_SNAP_TARGETS: usize = 4096;
 /// snapport's size on that axis (the UA-defined threshold of CSS Scroll Snap 1 §6.1).
 pub(crate) const SNAP_PROXIMITY_FRACTION: f32 = 0.5;
 
+/// What [`Page::refresh_scroll`] did: the viewport offset after re-snapping, and whether a
+/// re-snap changed an offset.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RefreshScroll {
+    pub(crate) scroll_y: f32,
+    pub(crate) moved: bool,
+}
+
 /// The snap positions of each snap container of a document.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SnapData {
@@ -81,6 +89,13 @@ pub(crate) struct SnapData {
     groups: HashMap<Option<NodeId>, SnapGroup>,
     /// Each snap target's snap position per axis and the scroll snap container it belongs to.
     targets: HashMap<NodeId, TargetSnap>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SnapPosition {
+    offset: f32,
+    stop: ScrollSnapStop,
+    target: NodeId,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -94,9 +109,10 @@ struct TargetSnap {
 struct SnapGroup {
     strict_x: Option<ScrollSnapStrictness>,
     strict_y: Option<ScrollSnapStrictness>,
-    /// `(offset, stop)` snap positions per axis, clamped to the scroll range.
-    x: Vec<(f32, ScrollSnapStop)>,
-    y: Vec<(f32, ScrollSnapStop)>,
+    /// Snap positions per axis, clamped to the scroll range, sorted by offset and preferring
+    /// the focused element, then the targeted one, among targets at the same position.
+    x: Vec<SnapPosition>,
+    y: Vec<SnapPosition>,
     /// The snapport: the port inset by `scroll-padding` (for the viewport, the viewport).
     region: Rect,
     max_x: f32,
@@ -262,6 +278,7 @@ pub(crate) fn build_snaps(
     scrollers: &NodeMap<ScrollContainer>,
     viewport: (f32, f32),
     viewport_x: bool,
+    targeted: Option<NodeId>,
 ) -> SnapData {
     let mut groups: HashMap<Option<NodeId>, SnapGroup> = HashMap::new();
     let root = document.document_element();
@@ -396,14 +413,43 @@ pub(crate) fn build_snaps(
         if g.strict_y.is_some() && t.align.block != SnapAlign::None {
             let pos = align_position(t.align.block, area, g.region, false, false);
             let pos = clamp_offset(pos, g.max_y);
-            g.y.push((pos, t.stop));
+            g.y.push(SnapPosition {
+                offset: pos,
+                stop: t.stop,
+                target: t.node,
+            });
             entry.y = Some(pos);
         }
         if g.strict_x.is_some() && t.align.inline != SnapAlign::None {
             let pos = align_position(t.align.inline, area, g.region, true, g.rtl);
             let pos = clamp_offset(pos, g.max_x);
-            g.x.push((pos, t.stop));
+            g.x.push(SnapPosition {
+                offset: pos,
+                stop: t.stop,
+                target: t.node,
+            });
             entry.x = Some(pos);
+        }
+    }
+    // At one snap position, prefer the focused element, then the targeted one (CSS Scroll
+    // Snap 1 §5.4); otherwise keep tree order.
+    let focus = document.focus();
+    let rank = |target: NodeId| -> u8 {
+        if Some(target) == focus {
+            0
+        } else if Some(target) == targeted {
+            1
+        } else {
+            2
+        }
+    };
+    for g in groups.values_mut() {
+        for list in [&mut g.x, &mut g.y] {
+            list.sort_by(|a, b| {
+                a.offset
+                    .total_cmp(&b.offset)
+                    .then_with(|| rank(a.target).cmp(&rank(b.target)))
+            });
         }
     }
     SnapData {
@@ -414,7 +460,7 @@ pub(crate) fn build_snaps(
 
 fn snap_axis(
     strict: Option<ScrollSnapStrictness>,
-    positions: &[(f32, ScrollSnapStop)],
+    positions: &[SnapPosition],
     before: f32,
     after: f32,
     port: f32,
@@ -432,8 +478,9 @@ fn snap_axis(
         }
         let delta = after - before;
         let mut stop_at: Option<f32> = None;
-        for &(p, stop) in positions {
-            if stop != ScrollSnapStop::Always {
+        for pos in positions {
+            let p = pos.offset;
+            if pos.stop != ScrollSnapStop::Always {
                 continue;
             }
             let crossed = if delta > 0.0 {
@@ -470,11 +517,12 @@ fn snap_axis(
                 p < before
             }
     };
-    let any_ahead = positions.iter().any(|&(p, _)| ahead(p));
+    let any_ahead = positions.iter().any(|pos| ahead(pos.offset));
     let mut best = after;
     let mut best_d = f32::INFINITY;
     let mut found = false;
-    for &(p, _) in positions {
+    for pos in positions {
+        let p = pos.offset;
         if any_ahead && !ahead(p) {
             continue;
         }
@@ -496,7 +544,143 @@ fn snap_axis(
     best
 }
 
+/// Whether two snap offsets name the same position (the tolerance `snapped_states` uses).
+fn same_offset(a: f32, b: f32) -> bool {
+    (a - b).abs() <= 1e-3
+}
+
+/// The position nearest to `after` among `positions`, preferring the first one at a tie.
+fn nearest_position(positions: &[SnapPosition], after: f32) -> Option<f32> {
+    let mut best = after;
+    let mut best_d = f32::INFINITY;
+    let mut found = false;
+    for pos in positions {
+        let p = pos.offset;
+        let d = (p - after).abs();
+        if !found || d < best_d || (d == best_d && p < best) {
+            best = p;
+            best_d = d;
+            found = true;
+        }
+    }
+    found.then_some(best)
+}
+
+/// The new offset for one axis after a layout or style change when the container was snapped
+/// to the target at `old_offset`: stay on that target when it still aligns on this axis, and
+/// otherwise snap to the nearest position (CSS Scroll Snap 1 §5.4).
+fn resnap_axis(
+    older: &[SnapPosition],
+    newer: &[SnapPosition],
+    old_offset: f32,
+    current: f32,
+    focus: Option<NodeId>,
+    targeted: Option<NodeId>,
+) -> Option<f32> {
+    // Among the boxes aligned at the old offset, prefer the focused element, then the targeted
+    // one (CSS Scroll Snap 1 §5.4).
+    let mut fallback = None;
+    let mut chosen = None;
+    for p in older.iter().filter(|p| same_offset(p.offset, old_offset)) {
+        if Some(p.target) == focus {
+            chosen = Some(p.target);
+            break;
+        }
+        if Some(p.target) == targeted && chosen.is_none() {
+            chosen = Some(p.target);
+        }
+        if fallback.is_none() {
+            fallback = Some(p.target);
+        }
+    }
+    let target = chosen.or(fallback)?;
+    if let Some(pos) = newer.iter().find(|p| p.target == target) {
+        return Some(pos.offset);
+    }
+    nearest_position(newer, current)
+}
+
 impl SnapData {
+    /// Re-snaps after a layout or style change. `old` holds the positions before the change
+    /// and `old_offsets` / `old_viewport` the offsets they were at; `self` holds the new
+    /// positions and the current offsets are in `offsets` / `viewport`. A container that was
+    /// snapped to a target stays on it when the target still exists and aligns on that axis;
+    /// otherwise it snaps to the nearest position. The change is immediate (CSS Scroll Snap 1
+    /// §5.4). Returns the containers whose offset changed (the viewport is `None`).
+    pub(crate) fn resnap(
+        old: &SnapData,
+        new: &SnapData,
+        (old_offsets, old_viewport): (&NodeMap<(f32, f32)>, (f32, f32)),
+        offsets: &mut NodeMap<(f32, f32)>,
+        viewport: &mut (f32, f32),
+        scrollers: &NodeMap<ScrollContainer>,
+        (focus, targeted): (Option<NodeId>, Option<NodeId>),
+    ) -> Vec<Option<NodeId>> {
+        let mut moved = Vec::new();
+        for (&key, old_group) in &old.groups {
+            let Some(new_group) = new.groups.get(&key) else {
+                continue;
+            };
+            let old_off = match key {
+                Some(n) => old_offsets.get(&n).copied().unwrap_or((0.0, 0.0)),
+                None => old_viewport,
+            };
+            let cur = match key {
+                Some(n) => offsets.get(&n).copied().unwrap_or((0.0, 0.0)),
+                None => *viewport,
+            };
+            let mut to = cur;
+            if new_group.strict_x.is_some()
+                && let Some(x) = resnap_axis(
+                    &old_group.x,
+                    &new_group.x,
+                    old_off.0,
+                    cur.0,
+                    focus,
+                    targeted,
+                )
+            {
+                to.0 = x;
+            }
+            if new_group.strict_y.is_some()
+                && let Some(y) = resnap_axis(
+                    &old_group.y,
+                    &new_group.y,
+                    old_off.1,
+                    cur.1,
+                    focus,
+                    targeted,
+                )
+            {
+                to.1 = y;
+            }
+            to = match key {
+                Some(n) => match scrollers.get(&n) {
+                    Some(c) => c.clamp(to),
+                    None => continue,
+                },
+                None => (
+                    clamp_offset(to.0, new_group.max_x),
+                    clamp_offset(to.1, new_group.max_y),
+                ),
+            };
+            if to != cur {
+                moved.push(key);
+                match key {
+                    Some(n) => {
+                        if to == (0.0, 0.0) {
+                            offsets.remove(&n);
+                        } else {
+                            offsets.insert(n, to);
+                        }
+                    }
+                    None => *viewport = to,
+                }
+            }
+        }
+        moved
+    }
+
     /// Whether the viewport (the root element's `scroll-snap-type`) snaps.
     pub(crate) fn snaps_viewport(&self) -> bool {
         self.groups.contains_key(&None)
@@ -1179,8 +1363,13 @@ impl Page {
     }
 
     /// Refresh containers, sticky state and snap positions, then clamp surviving offsets.
-    /// `scroll_y` is the viewport's vertical offset, for scroll-state queries.
-    pub(crate) fn refresh_scroll(&mut self, scroll_y: f32) {
+    /// `scroll_y` is the viewport's vertical offset, for scroll-state queries. A container
+    /// that was snapped to a target stays on it when the layout moved it, and otherwise
+    /// snaps to the nearest position (CSS Scroll Snap 1 §5.4); the jump is immediate.
+    pub(crate) fn refresh_scroll(&mut self, scroll_y: f32) -> RefreshScroll {
+        let old_snaps = std::mem::take(&mut self.snaps);
+        let old_offsets = self.offsets.clone();
+        let old_viewport = (self.scroll_x, scroll_y);
         self.scroll_x = clamp_offset(self.scroll_x, self.max_scroll_x());
         self.has_viewport_effects = lode_layout::has_viewport_effects(&self.layout);
         let list = lode_layout::scroll_containers(&self.layout);
@@ -1197,14 +1386,38 @@ impl Page {
         let root = self.document.document_element();
         self.scroll_dirs
             .retain(|n, _| Some(*n) == root || scrollers.contains_key(n));
-        self.snaps = build_snaps(
+        let targeted = self.document.target().or_else(|| {
+            let fragment = self.url.fragment().filter(|f| !f.is_empty())?;
+            crate::fragment::indicated_element(&self.document, fragment)
+        });
+        let new_snaps = build_snaps(
             &self.styles,
             &self.document,
             &self.layout,
             scrollers,
             (self.layout.viewport.width, self.layout.viewport.height),
             true,
+            targeted,
         );
+        let max_y =
+            lode_layout::scroll_range(self.layout.document_height, self.layout.viewport.height);
+        let mut viewport = (self.scroll_x, clamp_offset(scroll_y, max_y));
+        let moved = SnapData::resnap(
+            &old_snaps,
+            &new_snaps,
+            (&old_offsets, old_viewport),
+            &mut self.offsets,
+            &mut viewport,
+            scrollers,
+            (self.document.focus(), targeted),
+        );
+        self.scroll_x = viewport.0;
+        self.snaps = new_snaps;
+        let moved_any = !moved.is_empty();
+        for key in moved {
+            self.smooth.cancel_key(key);
+        }
+        let scroll_y = viewport.1;
         self.apply_reveal();
         self.refresh_find();
         if self.author.iter().any(|s| s.has_scroll_state_queries()) {
@@ -1223,6 +1436,10 @@ impl Page {
             {
                 self.dirty.restyle_all();
             }
+        }
+        RefreshScroll {
+            scroll_y,
+            moved: moved_any,
         }
     }
 

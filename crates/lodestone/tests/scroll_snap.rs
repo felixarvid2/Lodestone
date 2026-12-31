@@ -293,3 +293,170 @@ fn horizontal_end_and_center_alignments() {
     wheel(&mut v, 10.0, 10.0, 50.0, 0.0);
     assert_eq!(offset(&mut v, "box"), Some((70.0, 0.0)));
 }
+
+/// The page snap targets of [RELAYOUT_PAGE]: a at 0, b at 100 and c at 200, with a long tail.
+const RELAYOUT_MOVE: &str = "<!DOCTYPE html><style>body{margin:0}\
+    html{scroll-snap-type:y mandatory}\
+    .s{height:100px;scroll-snap-align:start}\
+    </style>\
+    <div class=s id=a></div><div class=s id=b></div><div class=s id=c></div>\
+    <div style=\"height:600px\"></div>";
+
+#[test]
+fn a_target_moved_by_layout_keeps_the_container_snapped_to_it() {
+    let mut v = view(RELAYOUT_MOVE);
+    wheel_y(&mut v, 60.0);
+    assert_eq!(v.scroll_y(), 100.0);
+    // `a` grows by 50 px: `b` moves to 150, and the page stays snapped to `b`.
+    v.mutate(|d| {
+        let a = d.element_by_id("a").unwrap();
+        assert!(d.set_attribute(a, "style", "height:150px"));
+    });
+    v.render();
+    assert_eq!(v.scroll_y(), 150.0);
+}
+
+#[test]
+fn a_target_that_loses_its_alignment_resnaps_to_the_nearest_position() {
+    // a at 0, b at 100 (50 px tall) and c at 150: b is removed as a snap target and the nearest
+    // position to 100 is c at 150.
+    let html = "<!DOCTYPE html><style>body{margin:0}\
+        html{scroll-snap-type:y mandatory}\
+        .s{scroll-snap-align:start}\
+        </style>\
+        <div class=s id=a style=\"height:100px\"></div>\
+        <div class=s id=b style=\"height:50px\"></div>\
+        <div class=s id=c style=\"height:100px\"></div>\
+        <div style=\"height:600px\"></div>";
+    let mut v = view(html);
+    wheel_y(&mut v, 60.0);
+    assert_eq!(v.scroll_y(), 100.0);
+    v.mutate(|d| {
+        let b = d.element_by_id("b").unwrap();
+        assert!(d.set_attribute(b, "style", "height:50px;scroll-snap-align:none"));
+    });
+    v.render();
+    assert_eq!(v.scroll_y(), 150.0);
+}
+
+#[test]
+fn a_resnap_snaps_even_when_proximity_would_not() {
+    let html = "<!DOCTYPE html><style>body{margin:0}\
+        html{scroll-snap-type:y proximity}\
+        .s{scroll-snap-align:start}\
+        </style>\
+        <div class=s id=a style=\"height:400px\"></div>\
+        <div class=s id=b style=\"height:200px\"></div>\
+        <div class=s id=c style=\"height:400px\"></div>\
+        <div style=\"height:600px\"></div>";
+    let mut v = view(html);
+    v.scroll_page_to(400.0);
+    assert_eq!(v.scroll_y(), 400.0);
+    v.mutate(|d| {
+        let b = d.element_by_id("b").unwrap();
+        assert!(d.set_attribute(b, "style", "height:200px;scroll-snap-align:none"));
+    });
+    v.render();
+    // c is at 600, 200 px away: more than half the 200 px snapport, but a re-snap snaps.
+    assert_eq!(v.scroll_y(), 600.0);
+}
+
+#[test]
+fn a_resnap_is_immediate_with_smooth_scroll_behavior() {
+    let html = "<!DOCTYPE html><style>body{margin:0}\
+        #box{width:100px;height:100px;overflow:auto;scroll-snap-type:y mandatory;\
+             scroll-behavior:smooth}\
+        </style>\
+        <div id=box><div id=a style=\"height:100px\"></div>\
+        <div id=b style=\"height:50px;scroll-snap-align:start\"></div>\
+        <div style=\"height:400px\"></div></div>";
+    let mut v = view(html);
+    let scroller = handle(&mut v, "box");
+    assert_eq!(
+        v.set_scroll_offset_of(scroller, 0.0, 100.0),
+        Some((0.0, 100.0))
+    );
+    // b now ends at 150, so its `end` snap position is 150 - 100 = 50.
+    v.mutate(|d| {
+        let b = d.element_by_id("b").unwrap();
+        assert!(d.set_attribute(b, "style", "height:50px;scroll-snap-align:end"));
+    });
+    v.render();
+    assert_eq!(offset(&mut v, "box"), Some((0.0, 50.0)));
+}
+
+#[test]
+fn an_animated_scroll_snap_align_moves_the_snap_position() {
+    use std::time::{Duration, Instant};
+    let html = "<!DOCTYPE html><style>body{margin:0}\
+        #box{width:100px;height:100px;overflow:auto;scroll-snap-type:y mandatory}\
+        .i{scroll-snap-align:start}\
+        #b{height:50px;transition:scroll-snap-align 1s linear allow-discrete}\
+        </style>\
+        <div id=box><div class=i id=a style=\"height:100px\"></div>\
+        <div class=i id=b></div><div class=i id=c style=\"height:250px\"></div></div>";
+    let mut v = view(html);
+    let scroller = handle(&mut v, "box");
+    assert_eq!(
+        v.set_scroll_offset_of(scroller, 0.0, 100.0),
+        Some((0.0, 100.0))
+    );
+    let t0 = Instant::now();
+    v.pump(t0);
+    v.mutate(|d| {
+        let b = d.element_by_id("b").unwrap();
+        assert!(d.set_attribute(
+            b,
+            "style",
+            "height:50px;scroll-snap-align:end;\
+             transition:scroll-snap-align 1s linear allow-discrete"
+        ));
+    });
+    v.pump(t0);
+    assert_eq!(offset(&mut v, "box"), Some((0.0, 100.0)));
+    // The discrete transition flips at half the duration: b ends at 150, so end puts it at 50.
+    v.pump(t0 + Duration::from_millis(600));
+    assert_eq!(offset(&mut v, "box"), Some((0.0, 50.0)));
+}
+
+/// Two snap targets at the same position, `g` first in tree order and `f` second.
+fn duplicates(f_tag: &str) -> String {
+    format!(
+        "<!DOCTYPE html><style>body{{margin:0}}\
+         #box{{position:relative;width:100px;height:100px;overflow:auto;\
+              scroll-snap-type:y mandatory}}\
+         .t{{position:absolute;left:0;width:20px;height:20px;scroll-snap-align:start}}\
+         #g{{top:100px}}#f{{top:100px}}\
+         </style><div id=box><div class=t id=g></div>\
+         <{f_tag} id=f class=t tabindex=0></{f_tag}>\
+         <div style=\"height:600px\"></div></div>"
+    )
+}
+
+#[test]
+fn a_resnap_prefers_the_targeted_box_among_aligned_boxes() {
+    let mut v = view_at(&duplicates("div"), "https://example.test/#f");
+    assert_eq!(offset(&mut v, "box"), Some((0.0, 100.0)));
+    v.mutate(|d| {
+        let f = d.element_by_id("f").unwrap();
+        assert!(d.set_attribute(f, "style", "top:200px"));
+    });
+    v.render();
+    // `f` is the :target: the container follows it rather than staying on `g` at 100.
+    assert_eq!(offset(&mut v, "box"), Some((0.0, 200.0)));
+}
+
+#[test]
+fn a_resnap_prefers_the_focused_box_among_aligned_boxes() {
+    let mut v = view(&duplicates("a"));
+    press(&mut v, Key::Tab);
+    assert_eq!(v.focused_id().as_deref(), Some("f"));
+    v.render();
+    assert_eq!(offset(&mut v, "box"), Some((0.0, 100.0)));
+    v.mutate(|d| {
+        let f = d.element_by_id("f").unwrap();
+        assert!(d.set_attribute(f, "style", "top:200px"));
+    });
+    v.render();
+    assert_eq!(offset(&mut v, "box"), Some((0.0, 200.0)));
+}

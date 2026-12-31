@@ -94,6 +94,11 @@ impl Scrolls {
     pub(crate) fn cancel(&mut self) {
         self.motions.clear()
     }
+    /// Stops a smooth scroll of `node` (`None` for the page) when one is running: a re-snap
+    /// after layout is immediate.
+    pub(crate) fn cancel_key(&mut self, node: Option<NodeId>) {
+        self.motions.retain(|m| m.node != node);
+    }
     /// Whether a smooth scroll of box `id` from `current` to `to` (clamped to its scrollable
     /// overflow) may go to a compositor: it is a scroll layer of the last paint, and on an axis
     /// the user cannot scroll (where the compositor does not move it) it stays.
