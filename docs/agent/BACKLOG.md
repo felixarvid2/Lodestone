@@ -6896,10 +6896,19 @@ counts other failing pages that match the same area, not all of which need have 
   animated values part of the style-sharing inputs; a SMIL clock mutation restyles and redraws
   inline `<svg>`. Tests in `lode-css` (`svg.rs`, `share_tests.rs`), `lode-svg` (`tests.rs`) and
   `lodestone` (`smil.rs`).
-- [ ] SMIL: `calcMode` `spline`/`paced`, `keyTimes`, `keySplines` and `additive="sum"` (tag: smil-time)
+- [x] SMIL: `calcMode` `spline`/`paced`, `keyTimes`, `keySplines` and `additive="sum"` (tag: smil-time)
   Implement the remaining `calcMode` controls, `keyTimes` normalisation and validation, cubic
   Bézier `keySplines`, paced distance-based placement (for path/shape lists) and the `sum`
   additive sandwich, for `<animate>` and `<set>`, with malformed-input tests and caps.
+  Done: `calcMode` `spline` (cubic Bézier easing per interval from `keySplines` with the bounded
+  bisection in `transition::cubic_bezier`) and `paced` (Euclidean distance over numbers, lengths,
+  colours, point lists and path parameters, falling back to linear); validated `keyTimes`
+  (count, 0..1, non-decreasing, endpoints, discrete first 0) and `keySplines` (count and
+  0..1 control points, required for spline), ignored for paced/other modes as SMIL says;
+  `additive="sum"` sandwich over lower-priority animations and the base value for numbers,
+  lengths, colours, point lists and path data, with `by` always additive; point-list and path
+  data interpolation/addition for identical structures (paths bounded by `MAX_PATH_COMMANDS`,
+  1024 commands). Malformed-input and bounded parser tests in `lode-css` (`smil::tests`).
 - [ ] `scroll-snap` positions follow animated `scroll-snap-align` and re-snap after layout
   CSS Scroll Snap 1 §5.4: when the content or layout changes, a container that was snapped to an
   element that still exists stays snapped to it; if the element or its `scroll-snap-align` is gone,

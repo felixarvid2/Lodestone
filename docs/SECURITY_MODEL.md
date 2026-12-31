@@ -104,10 +104,15 @@ In place or being built:
   animation elements, at most 64 per id); the cascade and `lode-svg` snapshots build it once per
   pass and look every element up in it, so a pass costs one scan plus the elements, not the
   elements times the document (`animVal` builds one per call). A document without SVG
-  `<animate>` or `<set>` elements skips the scan. Clock values are clamped to 0..=1e9 seconds; numbers, lengths
-  and colours are parsed strictly without recursion or allocation proportional to hostile input.
-  Moving or pausing the clock logs one mutation, which restyles the document and redraws inline
-  `<svg>` (bounded by the document's size).
+  `<animate>` or `<set>` elements skips the scan. Clock values are clamped to 0..=1e9 seconds;
+  numbers, lengths, colours, `keyTimes` and `keySplines` lists are parsed strictly and linearly
+  in the attribute length with the value cap, `keySplines` cubic Bézier inversion uses the
+  bounded 64-step bisection of `transition::cubic_bezier`, and point lists and path data are
+  parsed iteratively with at most 1024 path commands (`MAX_PATH_COMMANDS`) per value; no
+  recursion and no allocation proportional to hostile input beyond the value caps, and paced
+  distances are computed over at most the value count. Moving or pausing the clock logs one
+  mutation, which restyles the document and redraws inline `<svg>` (bounded by the document's
+  size).
 - `<details>` (`details.rs`): the click target walk goes at most 256 ancestors up (`MAX_ANCESTORS`);
   a toggle and the load-time exclusivity pass walk the document once (O(nodes), no new cap); box
   generation scans each `details` element's children once to find its first `summary` and wrap the
