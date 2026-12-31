@@ -176,11 +176,17 @@
 //!   that `grid-template-areas` adds beyond the template are sized by `grid-auto-*`.
 //! - Spanning items distribute their extra space as §11.5.1 does (equally up to growth limits,
 //!   then beyond), but §11.5's "limited min-content contribution" is not used.
-//! - The minimum contribution of an item with `min-width: auto` / `min-height: auto` is its
-//!   automatic minimum size (§6.6: in the columns the definite `width` when there is one, else
-//!   the min-content width; in the rows the height of the item's layout at an auto height; 0
-//!   when `overflow` is not `visible`), but only for items that span a track with an `auto`
-//!   minimum and no flexible track (browser rule); every other item uses its `min-*` value.
+//! - The minimum contribution of an item follows §11.5 and §6.6: when its preferred size in
+//!   the axis is definite it is the min-content contribution; otherwise the used minimum size
+//!   as preferred size. With `min-*: auto` that is the content-based minimum size (the
+//!   min-content size, clamped by a definite maximum size and, when it spans only tracks with
+//!   a fixed maximum, by the stretch fit into their summed maxima and gutters; border, padding
+//!   and margin are added afterwards), only for items that span a track with an `auto` minimum
+//!   and no flexible track, and 0 content when `overflow` is not `visible`; explicit `min-*`
+//!   values are used as they are. An orthogonal vertical item (a vertical writing mode in a
+//!   horizontal grid) takes its row-axis content sizes from the intrinsic sizes of its
+//!   transposed copy, which are its inline-axis sizes; vertical grid containers themselves are
+//!   still laid out in the horizontal axes (see [`crate::vertical`]).
 //! - An item's auto block size with an `aspect-ratio` is its used inline size over the ratio
 //!   (CSS Box Sizing 4 §7), so a row's contribution to an auto row and the item's own height
 //!   follow the ratio (clamped by `min-height` / `max-height`); see [`crate::aspect`].
@@ -221,12 +227,12 @@
 //!   edge).
 //!
 //! Per layout pass, [`MAX_GRID_TRACK_BUDGET`] tracks may be created by all grids together
-//! (afterwards [`FALLBACK_TRACKS`] per axis) and the measuring layouts of grid items (their
-//! auto-height measurements and the stretch re-layouts) may spend [`MAX_GRID_MEASURE_WORK`]
-//! units of layout work together, a box counting 1 and text like the flex re-layouts, counted
-//! once per box laid out even through nesting (afterwards a measurement uses the cached item
-//! size or zero height, and a stretch re-layout keeps the measured layout and only sets the
-//! height). This bounds the work of nested grids whose subtrees would otherwise be laid out
+//! (afterwards [`FALLBACK_TRACKS`] per axis) and the measuring layouts of grid items nested in
+//! another grid's measuring (their auto-height measurements and the stretch re-layouts) may
+//! spend [`MAX_GRID_MEASURE_WORK`] units of layout work together, a box counting 1 and text
+//! like the flex re-layouts (afterwards a nested measurement uses the cached item size or zero
+//! height, and a nested stretch re-layout keeps the measured layout and only sets the height);
+//! a grid outside any other grid's measuring is never charged or cut short. This bounds the work of nested grids whose subtrees would otherwise be laid out
 //! again at every level. The stretch re-layouts also stay within [`MAX_GRID_RELAYOUT_WORK`] and
 //! the flex re-layout budget.
 //!
@@ -281,13 +287,14 @@ pub(crate) const MAX_GRID_TRACK_BUDGET: usize = 2_000_000;
 /// stretched grid items may spend per layout pass, besides the flex budget of re-layouts.
 /// The count alone does not bound the time: each re-layout lays out a whole subtree.
 pub(crate) const MAX_GRID_RELAYOUT_WORK: usize = 600_000;
-/// Layout work (boxes laid out plus text) of grid item measuring layouts (their auto-height
-/// measurements and the re-layouts of stretched items) per layout pass. Counted once per box
-/// laid out, however deeply the grids are nested; once it is spent, further measuring uses the
-/// cached item size (see [`BlockLayout::measure_auto`]) or zero height, and further stretched
-/// items keep their measured layout with the new height set. Bounds hostile nesting of grids
-/// whose subtrees are measured again at every level.
-pub(crate) const MAX_GRID_MEASURE_WORK: usize = 30_000;
+/// Layout work (boxes laid out plus text) of nested grid item measuring layouts (auto-height
+/// measurements and re-layouts of stretched items run while another grid is measuring one of
+/// its items) per layout pass. Once it is spent, further nested measuring uses the cached item
+/// size (see [`BlockLayout::measure_auto`]) or zero height, and further nested stretched items
+/// keep their measured layout with the new height set. A grid that is not inside another
+/// grid's measuring is never charged or cut short, so a large flat grid keeps its layout.
+/// Bounds hostile nesting of grids whose subtrees are measured again at every level.
+pub(crate) const MAX_GRID_MEASURE_WORK: usize = 60_000;
 /// Tracks per axis of a grid once the pass's track budget is spent (items beyond overlap).
 pub(crate) const FALLBACK_TRACKS: usize = 32;
 /// Items of nested subgrids that one grid layout looks at while it sizes its columns, all
@@ -552,9 +559,11 @@ fn shift_contrib(c: Contrib, e: f32) -> Contrib {
     Contrib {
         min_content: finite(c.min_content + e),
         max_content: finite(c.max_content + e),
-        minimum_auto: finite(c.minimum_auto + e),
+        auto_content: c.auto_content,
+        edges: finite(c.edges + e),
         minimum_other: finite(c.minimum_other + e),
         auto_min: c.auto_min,
+        preferred_definite: c.preferred_definite,
     }
 }
 
@@ -563,9 +572,11 @@ fn edge_contrib(e: f32) -> Contrib {
     Contrib {
         min_content: e,
         max_content: e,
-        minimum_auto: e,
+        auto_content: 0.0,
+        edges: e,
         minimum_other: e,
         auto_min: false,
+        preferred_definite: false,
     }
 }
 
@@ -1578,12 +1589,18 @@ impl Trk {
 pub(crate) struct Contrib {
     pub min_content: f32,
     pub max_content: f32,
-    /// The minimum contribution when the automatic minimum size applies.
-    pub minimum_auto: f32,
+    /// The content-box part of the content-based minimum size (the size suggestion of §6.6),
+    /// before the clamp to a fixed track maximum is applied.
+    pub auto_content: f32,
+    /// Border, padding and margin, added to the minimum contribution after that clamp.
+    pub edges: f32,
     /// The minimum contribution otherwise (`min-*` value, or 0 content for a clipping item).
     pub minimum_other: f32,
     /// `min-*` is `auto` and the item does not clip: the automatic minimum size may apply.
     pub auto_min: bool,
+    /// The preferred size in this axis is definite: the minimum contribution is the item's
+    /// min-content contribution (§11.5), not its automatic minimum.
+    pub preferred_definite: bool,
 }
 
 /// An item as the sizing sees it: the tracks it spans and its contributions.
@@ -1807,26 +1824,42 @@ fn apply_calc_plans(tracks: &mut [Trk], calcs: &[TrackCalcs], avail: Option<f32>
     }
 }
 
-/// The minimum contribution of `it` (§6.6): the automatic minimum size only for an item that
-/// spans an `auto`-minimum track and, when it spans several tracks, no flexible one. In tracks
-/// that all have a fixed maximum, that size is at most what they can hold.
+/// The minimum contribution of `it` (§11.5 and §6.6): when the item's preferred size is
+/// definite it is the min-content contribution; otherwise the used minimum size as preferred
+/// size. With `min-*: auto` that is the content-based minimum size, which only applies for an
+/// item that spans an `auto`-minimum track and, when it spans several tracks, no flexible one.
+/// Its content-box suggestion is clamped to the stretch fit into the grid area's maximum size
+/// when every spanned track has a fixed maximum (the sum of those maxima and the gutters);
+/// border, padding and margin are added after that clamp.
 fn minimum(tracks: &[Trk], it: &SItem, gap: f32) -> f32 {
-    let sp = &tracks[it.start..it.start + it.span];
-    let applies = it.c.auto_min
-        && sp.iter().any(|t| t.min == Fun::Auto)
-        && (it.span == 1 || !sp.iter().any(|t| t.flexible().is_some()));
-    if applies {
-        let mut room = gap * (it.span - 1) as f32;
-        for t in sp {
-            match t.max {
-                Fun::Fixed(v) => room += v,
-                _ => return it.c.minimum_auto,
-            }
-        }
-        it.c.minimum_auto.min(room.max(it.c.minimum_other))
-    } else {
-        it.c.minimum_other
+    if it.c.preferred_definite {
+        return it.c.min_content;
     }
+    if it.c.auto_min {
+        let sp = &tracks[it.start..it.start + it.span];
+        let applies = sp.iter().any(|t| t.min == Fun::Auto)
+            && (it.span == 1 || !sp.iter().any(|t| t.flexible().is_some()));
+        if applies {
+            let mut room = gap * (it.span - 1) as f32;
+            let mut fixed = true;
+            for t in sp {
+                match t.max {
+                    Fun::Fixed(v) => room += v,
+                    _ => {
+                        fixed = false;
+                        break;
+                    }
+                }
+            }
+            let content = if fixed {
+                it.c.auto_content.min(room)
+            } else {
+                it.c.auto_content
+            };
+            return finite(non_negative(content) + it.c.edges);
+        }
+    }
+    it.c.minimum_other
 }
 
 /// Splits `space` equally over the `eligible` tracks, none getting more than its cap (the
@@ -2330,19 +2363,47 @@ fn column_contribution(
     let min_auto = matches!(st.min_width, LengthPercentageAuto::Auto);
     let minimum_other = finite(if min_auto { 0.0 } else { lo } + edges);
     let auto_min = min_auto && !scrolls;
-    // The content-based minimum size of a grid item is its specified size suggestion when it
-    // has one (Grid 1 §6.6), not the smaller of it and the min-content size as for flex items.
-    let automatic = definite.unwrap_or(intr.min).min(hi);
+    // The content size suggestion of the content-based minimum size is the min-content size,
+    // clamped by a definite maximum size (§6.6). The specified size suggestion (the definite
+    // preferred size) only matters when the preferred size is definite, where the minimum
+    // contribution is the min-content contribution ([`minimum`]).
+    let content_suggestion = non_negative(intr.min).min(hi);
     Contrib {
         min_content: finite(clamp(definite.unwrap_or(intr.min)) + edges),
         max_content: finite(clamp(definite.unwrap_or(intr.max)) + edges),
-        minimum_auto: if auto_min {
-            finite(non_negative(automatic) + edges)
-        } else {
-            minimum_other
-        },
+        auto_content: finite(content_suggestion),
+        edges: finite(edges),
         minimum_other,
         auto_min,
+        preferred_definite: definite.is_some(),
+    }
+}
+
+/// The contributions of a laid-out box to the row sizing from its natural content heights
+/// (`min_natural` for the min-content and automatic-minimum parts, `max_natural` for the
+/// max-content part).
+fn row_contribution_sizes(
+    scrolls: bool,
+    st: &ComputedStyle,
+    min_natural: f32,
+    max_natural: f32,
+    pv: f32,
+    margins: f32,
+) -> Contrib {
+    let edges = pv + margins;
+    let definite = content_size(&st.height, None, pv, st.box_sizing);
+    let (lo, hi) = size_limits(st, st.min_height.clone(), st.max_height.clone(), None, pv);
+    let min_auto = matches!(st.min_height, LengthPercentageAuto::Auto);
+    let minimum_other = finite(if min_auto { 0.0 } else { lo } + edges);
+    let auto_min = min_auto && !scrolls;
+    Contrib {
+        min_content: finite(non_negative(min_natural) + edges),
+        max_content: finite(non_negative(max_natural) + edges),
+        auto_content: finite(non_negative(min_natural).min(hi)),
+        edges: finite(edges),
+        minimum_other,
+        auto_min,
+        preferred_definite: definite.is_some(),
     }
 }
 
@@ -2354,19 +2415,7 @@ fn row_contribution(
     pv: f32,
     margins: f32,
 ) -> Contrib {
-    let edges = pv + margins;
-    let outer = finite(non_negative(natural) + edges);
-    let (lo, _) = size_limits(st, st.min_height.clone(), st.max_height.clone(), None, pv);
-    let min_auto = matches!(st.min_height, LengthPercentageAuto::Auto);
-    let minimum_other = finite(if min_auto { 0.0 } else { lo } + edges);
-    let auto_min = min_auto && !scrolls;
-    Contrib {
-        min_content: outer,
-        max_content: outer,
-        minimum_auto: if auto_min { outer } else { minimum_other },
-        minimum_other,
-        auto_min,
-    }
+    row_contribution_sizes(scrolls, st, natural, natural, pv, margins)
 }
 
 /// A grid item while the container is laid out.
@@ -2406,6 +2455,8 @@ struct GItem<'b> {
     last_group_after: f32,
     /// Content height of the item's layout at its used width with an auto height.
     natural: f32,
+    /// The item's writing mode is orthogonal to the grid container's.
+    orthogonal: bool,
     /// That layout, unless it was measured earlier in the pass (see
     /// [`BlockLayout::measure_auto`]).
     measured: Option<Box<Measured<'b>>>,
@@ -2622,7 +2673,7 @@ fn row_lanes_baselines(items: &mut [GItem<'_>]) {
         if shift > 0.0 {
             it.row.min_content = finite(it.row.min_content + shift);
             it.row.max_content = finite(it.row.max_content + shift);
-            it.row.minimum_auto = finite(it.row.minimum_auto + shift);
+            it.row.edges = finite(it.row.edges + shift);
             it.row.minimum_other = finite(it.row.minimum_other + shift);
         }
     }
@@ -3107,14 +3158,23 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         self.grid_final(&mut setup, &rows, cs, area)
     }
 
-    /// Runs the measuring layout `f`, charging the boxes and text it lays out to the pass-wide
-    /// measuring budget ([`MAX_GRID_MEASURE_WORK`]).
+    /// Runs the measuring layout `f` one grid measuring level deeper. The boxes and text laid
+    /// out while two or more levels run are charged to the pass-wide measuring budget
+    /// ([`MAX_GRID_MEASURE_WORK`]).
     #[inline(never)]
     fn charged_grid_measure<R>(&self, f: impl FnOnce() -> R) -> R {
-        let previous = self.grid_measure_active.replace(true);
+        let depth = self.grid_measure_depth.get();
+        self.grid_measure_depth.set(depth.saturating_add(1));
         let result = f();
-        self.grid_measure_active.set(previous);
+        self.grid_measure_depth.set(depth);
         result
+    }
+
+    /// Whether the pass's measuring budget is spent and this measurement would be nested in
+    /// another grid's measuring (only those are cut short; a grid that is not inside another
+    /// grid's measuring always measures its items).
+    fn grid_measure_spent(&self) -> bool {
+        self.grid_measure_depth.get() >= 1 && self.grid_measure_work.get() == 0
     }
 
     /// Measures `node` at `width` with an auto height while the pass's measuring budget lasts
@@ -3128,7 +3188,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         cbw: f32,
         cb_height: Option<f32>,
     ) -> (ItemSize, Option<Box<Measured<'b>>>) {
-        if self.grid_measure_work.get() == 0 {
+        if self.grid_measure_spent() {
             let size = self
                 .cached_item_size(node, width, cbw, cb_height)
                 .unwrap_or(ItemSize {
@@ -3564,9 +3624,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             it.width = used_width(it, cbw);
             let (size, m) = self.grid_measure_auto(it.node, it.width, cbw, None);
             it.natural = non_negative(size.height);
-            it.row = row_contribution(
-                self.scrolls_content(it.node),
-                &it.node.style,
+            it.row = self.item_row_contribution(
+                it.node,
+                it.orthogonal,
                 it.natural,
                 it.pv,
                 it.margin_sum(0, 2),
@@ -4423,6 +4483,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             last_base: None,
             last_group_after: 0.0,
             natural: 0.0,
+            orthogonal: cs.writing_mode != st.writing_mode,
             measured: None,
         }
     }
@@ -4953,9 +5014,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     self.grid_measure_auto(item.node, item.width, item_w, None)
                 });
                 let natural = non_negative(size.height);
-                let c = row_contribution(
-                    self.scrolls_content(item.node),
-                    &item.node.style,
+                let c = self.item_row_contribution(
+                    item.node,
+                    item.orthogonal,
                     natural,
                     item.pv,
                     item.margin_sum(0, 2),
@@ -5009,6 +5070,35 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         out
     }
 
+    /// The row contribution of the item `node`. An orthogonal item whose writing mode is
+    /// vertical has its inline axis along the grid's rows (the container is horizontal): its
+    /// content heights are the transposed box's intrinsic inline sizes, not the height of a
+    /// horizontal layout.
+    fn item_row_contribution(
+        &self,
+        node: &BoxNode,
+        orthogonal: bool,
+        natural: f32,
+        pv: f32,
+        margins: f32,
+    ) -> Contrib {
+        let st = &node.style;
+        if orthogonal
+            && self.vertical_item_eligible(node)
+            && let Some(intr) = self.vertical_inline_intrinsic(node)
+        {
+            return row_contribution_sizes(
+                self.scrolls_content(node),
+                st,
+                non_negative(intr.min),
+                non_negative(intr.max),
+                pv,
+                margins,
+            );
+        }
+        row_contribution(self.scrolls_content(node), st, natural, pv, margins)
+    }
+
     /// Lays one item out at its used width (auto height) and records its row contributions.
     #[inline(never)]
     fn grid_measure_item(
@@ -5027,13 +5117,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         });
         let natural = non_negative(size.height);
         it.natural = natural;
-        it.row = row_contribution(
-            self.scrolls_content(it.node),
-            &it.node.style,
-            natural,
-            it.pv,
-            it.margin_sum(0, 2),
-        );
+        it.row =
+            self.item_row_contribution(it.node, it.orthogonal, natural, it.pv, it.margin_sum(0, 2));
         // Baseline sharing (Box Alignment 3 §9.3): an item with `align-self: baseline` or
         // `last baseline` and no auto block margins joins the group of its start row. Without
         // a baseline of its own it uses the bottom of its border box (as flex items do).
@@ -5246,7 +5331,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if relayout || pct || rerun {
             let budget = self.flex_budget.get();
             let work = self.grid_relayout_work.get();
-            if budget > 0 && work > 0 && self.grid_measure_work.get() > 0 {
+            if budget > 0 && work > 0 && !self.grid_measure_spent() {
                 self.flex_budget.set(budget - 1);
                 let cb_height = area_h.filter(|_| it.pct_height);
                 let before = self.block_layouts.get();

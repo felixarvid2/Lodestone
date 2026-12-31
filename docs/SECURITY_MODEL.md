@@ -100,16 +100,19 @@ In place or being built:
 - SMIL value animation (`lode-css/src/smil.rs`): one element lookup evaluates at most 64
   animation elements (`MAX_ANIMATIONS`), each with at most 1024 values (`MAX_VALUES`) of at most
   4096 bytes (`MAX_VALUE_BYTES`), and child and `href` scans visit at most 16384 nodes
-  (`MAX_SCAN_NODES`); the cascade, `lode-svg` snapshots and `animVal` use the same bounded lookup
-  (`animated_attributes` / `animated_attribute`), and a document without SVG `<animate>` or
-  `<set>` elements skips the scan. Clock values are clamped to 0..=1e9 seconds; numbers, lengths,
-  colours, `keyTimes` and `keySplines` lists are parsed strictly and linearly in the attribute
-  length with the value cap, `keySplines` cubic Bézier inversion uses the bounded 64-step
-  bisection of `transition::cubic_bezier`, and point lists and path data are parsed iteratively
-  with at most 1024 path commands (`MAX_PATH_COMMANDS`) per value; no recursion and no allocation
-  proportional to hostile input beyond the value caps, and paced distances are computed over at
-  most the value count. Moving or pausing the clock logs one mutation, which restyles the
-  document and redraws inline `<svg>` (bounded by the document's size).
+  (`MAX_SCAN_NODES`). The document scan for `href` animations builds a `SmilHrefIndex` (id to
+  animation elements, at most 64 per id); the cascade and `lode-svg` snapshots build it once per
+  pass and look every element up in it, so a pass costs one scan plus the elements, not the
+  elements times the document (`animVal` builds one per call). A document without SVG
+  `<animate>` or `<set>` elements skips the scan. Clock values are clamped to 0..=1e9 seconds;
+  numbers, lengths, colours, `keyTimes` and `keySplines` lists are parsed strictly and linearly
+  in the attribute length with the value cap, `keySplines` cubic Bézier inversion uses the
+  bounded 64-step bisection of `transition::cubic_bezier`, and point lists and path data are
+  parsed iteratively with at most 1024 path commands (`MAX_PATH_COMMANDS`) per value; no
+  recursion and no allocation proportional to hostile input beyond the value caps, and paced
+  distances are computed over at most the value count. Moving or pausing the clock logs one
+  mutation, which restyles the document and redraws inline `<svg>` (bounded by the document's
+  size).
 - `<details>` (`details.rs`): the click target walk goes at most 256 ancestors up (`MAX_ANCESTORS`);
   a toggle and the load-time exclusivity pass walk the document once (O(nodes), no new cap); box
   generation scans each `details` element's children once to find its first `summary` and wrap the
@@ -226,13 +229,17 @@ In place or being built:
     per axis, `FALLBACK_TRACKS`) and the re-layouts of stretched items may spend 600 000 units of
     layout work, a box counting 1 and text 1 per fragment plus 1 per 4 glyphs
     (`MAX_GRID_RELAYOUT_WORK`; afterwards only the item's height is set). Stretched-item
-    re-layouts also count against the flex budget (65 536 per pass). Grid item measuring layouts
-    (auto-height measurements and stretched-item re-layouts) together may spend 30 000 units of
-    layout work per pass, a box counting 1 and text 1 per fragment plus 1 per 4 glyphs, counted
-    once for every box actually laid out even through nested grids (`MAX_GRID_MEASURE_WORK`);
-    once it is spent, further measurements use the cached item size or zero height and further
-    stretched items keep their measured layout with the new height set, so the total measuring
-    work no longer grows with the nesting depth. Content intrinsic widths are memoized per box,
+    re-layouts also count against the flex budget (65 536 per pass). Nested grid item
+    measuring layouts (auto-height measurements and stretched-item re-layouts that run while
+    another grid is measuring one of its items) together may spend 60 000 units of layout work
+    per pass, a box counting 1 and text 1 per fragment plus 1 per 4 glyphs
+    (`MAX_GRID_MEASURE_WORK`); once it is spent, further nested measurements use the cached item
+    size or zero height and further nested stretched items keep their measured layout with the
+    new height set, so the total measuring work no longer grows with the nesting depth. A grid
+    that is not inside another grid's measuring is never charged or cut short, so a large flat
+    grid (thousands of items) keeps its layout; a grid of more than about a thousand items that
+    each contain a grid of their own can spend the budget, and its later inner grids then
+    measure as empty (a known limit). Content intrinsic widths are memoized per box,
     so nested grids are measured once. Lengths, `fr` factors and gaps are clamped and
     NaN-guarded like other lengths. The `grid` / `grid-template` shorthands reuse the track,
     line-name and area caps above (a row of `grid-template` counts as a row track, at most
@@ -3923,9 +3930,9 @@ these facts:
     binding installs on first use. The window and visual viewport still receive resize events
     without a query listener. Orientation observation starts when the page reads the orientation.
   - Resize and intersection observers together allow 1024 active observers and 4096 targets per
-    realm. An intersection observer takes at most 256 thresholds and a root margin of at most
-    256 trimmed UTF-16 units. Geometry sampling uses the native rectangle values and dispatch
-    transfers only complete batches of entries to callbacks.
+    realm. An intersection observer takes at most 256 thresholds and root and scroll margins of
+    at most 256 trimmed UTF-16 units each. Geometry sampling uses the native rectangle values
+    and dispatch transfers only complete batches of entries to callbacks.
   - Timers, animation frames and promise jobs run from `View::pump` (4096 live timers and 512
     queued frame callbacks, as in `LoopLimits`): a pump starts at most **100 tasks** and stops
     starting tasks (and cuts a frame) after **16 ms** of wall-clock time

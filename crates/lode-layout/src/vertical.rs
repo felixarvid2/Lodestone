@@ -1108,6 +1108,37 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         Some(placed)
     }
 
+    /// Whether `b` is a vertical box this module can lay out (see [`eligible`]), so an
+    /// orthogonal grid item's transposed copy has a meaningful intrinsic inline size.
+    pub(crate) fn vertical_item_eligible(&self, b: &BoxNode) -> bool {
+        let mode = b.style.writing_mode;
+        if !mode.is_vertical() {
+            return false;
+        }
+        let mut budget = Budget {
+            boxes: 0,
+            items: 0,
+            text: 0,
+        };
+        eligible(b, mode, self.doc, &mut budget, 0)
+    }
+
+    /// The min-content and max-content sizes of the inline axis of the vertical box `b` (its
+    /// physical height), measured by laying its transposed copy out in the horizontal axes.
+    /// Used as the row-axis contribution of an orthogonal grid item. `None` outside a vertical
+    /// writing mode or when the subtree cannot be transposed.
+    pub(crate) fn vertical_inline_intrinsic(
+        &self,
+        b: &BoxNode,
+    ) -> Option<crate::intrinsic::Intrinsic> {
+        let mode = b.style.writing_mode;
+        if !mode.is_vertical() {
+            return None;
+        }
+        let transposed = transpose(b, mode, None)?;
+        Some(self.measure_intrinsic(&transposed, true))
+    }
+
     /// Lays out the vertical block container `b` (see the module comment) in normal flow of a
     /// horizontal parent whose content box is `cb`, after content ending at `y` with `incoming`
     /// margins. `None` when `b` is not supported here; the caller lays it out horizontally.

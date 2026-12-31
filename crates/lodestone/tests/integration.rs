@@ -191,6 +191,8 @@ mod grid;
 mod grid_baseline;
 #[path = "grid_lanes.rs"]
 mod grid_lanes;
+#[path = "grid_measure_budget.rs"]
+mod grid_measure_budget;
 #[path = "grid_part2.rs"]
 mod grid_part2;
 #[path = "grid_part3.rs"]
@@ -255,6 +257,8 @@ mod inline_look;
 mod inline_relative;
 #[path = "inline_svg.rs"]
 mod inline_svg;
+#[path = "intersection_observer.rs"]
+mod intersection_observer;
 #[path = "justify.rs"]
 mod justify;
 #[path = "keyboard.rs"]

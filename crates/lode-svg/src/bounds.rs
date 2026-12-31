@@ -47,6 +47,15 @@ fn mapped(t: Transform, [l, u, r, d]: Edges) -> Edges {
 /// The elements of the snapshot of an inline `<svg>` made by [`crate::inline::marked_source`]
 /// whose box is `size` px that are rendered, by their marks.
 pub fn places(source: &str, size: (f32, f32)) -> Option<Vec<(usize, Place)>> {
+    places_with_strokes(source, size, false)
+}
+
+/// Like [`places`], with the strokes of the shapes counted when `strokes` is true.
+pub fn places_with_strokes(
+    source: &str,
+    size: (f32, f32),
+    strokes: bool,
+) -> Option<Vec<(usize, Place)>> {
     if !(size.0 > 0. && size.1 > 0. && size.0.is_finite() && size.1.is_finite()) {
         return None;
     }
@@ -73,6 +82,7 @@ pub fn places(source: &str, size: (f32, f32)) -> Option<Vec<(usize, Place)>> {
         }
     }
     let mut scene = Scene::new(ids, style::rules(root, None)?, 0, 0);
+    scene.strokes = strokes;
     let outer = Style::default().cascade(root, &scene.rules, &mut scene.bytes_left)?;
     let sp = Space {
         depth: 1,
@@ -200,9 +210,6 @@ impl<'a> Scene<'a> {
             }
             _ => return Some(None),
         };
-        if name != "text" {
-            record(n, own, sp, out);
-        }
         let shape = matches!(
             name,
             "rect" | "path" | "circle" | "ellipse" | "line" | "polyline" | "polygon"
@@ -213,6 +220,9 @@ impl<'a> Scene<'a> {
             0.
         };
         let own = own.map(|[l, t, r, b]| [l - more, t - more, r + more, b + more]);
+        if name != "text" {
+            record(n, own, sp, out);
+        }
         Some(own.and_then(|b| into(around, sp, b)))
     }
 

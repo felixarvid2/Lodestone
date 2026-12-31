@@ -32,7 +32,7 @@ use std::time::Instant;
 
 use lode_dom::{Document, MutationBatch, NodeId};
 use lode_js::dom::cssom::CaretQuery;
-use lode_js::{Geometry, LayoutError, LayoutHost, Pseudo, VisiblePart};
+use lode_js::{Geometry, LayoutError, LayoutHost, Pseudo, ScrollMargin, VisiblePart};
 use lode_layout::{LayoutTree, Point};
 use lode_text::FontContext;
 
@@ -499,7 +499,21 @@ impl LayoutHost for FrameLayout {
         node: NodeId,
         root: Option<NodeId>,
     ) -> Result<VisiblePart, LayoutError> {
-        self.with_fresh(doc, |h| h.snapshot().visible_part(node, root))
+        self.with_fresh(doc, |h| {
+            h.snapshot().visible_part(node, root, Default::default())
+        })
+    }
+
+    fn visible_part_with_scroll_margin(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+        root: Option<NodeId>,
+        scroll_margin: [ScrollMargin; 4],
+    ) -> Result<VisiblePart, LayoutError> {
+        self.with_fresh(doc, |h| {
+            h.snapshot().visible_part(node, root, scroll_margin)
+        })
     }
     fn scroll_to(
         &mut self,

@@ -19,6 +19,7 @@
     const sort = K.sort, join = K.join;
     const min = K.min, max = K.max, round = K.round;
     const trim = K.trim, data = K.rectData;
+    const floor = P.floor, EPS = 1e-3;
     const list=()=>P.setPrototypeOf([],null), publish=a=>P.setPrototypeOf(a,P.arrayPrototype);
     const document=P.page;
     const match = P.regexpExec, stringify = K.String;
@@ -86,21 +87,42 @@
         }
     }
     const pixels={__proto__:null,px:1,in:96,cm:96/2.54,mm:96/25.4,q:96/101.6,pt:96/72,pc:16,"%":1};
-    function margins(value) {
+    function margins(value, name) {
         const text = trim(stringify(value));
-        if (text.length > 256) throw new Exception("Invalid rootMargin", "SyntaxError");
-        // A captured String.split would still invoke a replaced RegExp @@split.
-        const parts = match(/^(\S+)(?:\s+(\S+))?(?:\s+(\S+))?(?:\s+(\S+))?$/, text);
-        if (!parts) throw new Exception("Invalid rootMargin", "SyntaxError");
-        const result = list();
-        for (let i = 1; i < 5 && parts[i] !== undefined; ++i) {
-            const m = match(/^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(px|in|cm|mm|q|pt|pc|%)$/i, parts[i]);
-            const n = m ? number(m[1])*pixels[P.lower(m[2])] : NaN;
-            if (!finite(n)) throw new Exception("Invalid rootMargin", "SyntaxError");
-            P.arrayPush(result,{__proto__:null,n,unit:m[2] === "%" ? "%" : "px"});
+        if (text.length > 256) throw new Exception("Invalid " + name, "SyntaxError");
+        let parts = null;
+        if (text.length) {
+            // A captured String.split would still invoke a replaced RegExp @@split.
+            parts = match(/^(\S+)(?:\s+(\S+))?(?:\s+(\S+))?(?:\s+(\S+))?$/, text);
+            if (!parts) throw new Exception("Invalid " + name, "SyntaxError");
         }
+        const result = list();
+        if (parts) for (let i = 1; i < 5 && parts[i] !== undefined; ++i) {
+            const m = match(/^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(px|in|cm|mm|q|pt|pc|%)$/i, parts[i]);
+            if (!m) throw new Exception("Invalid " + name, "SyntaxError");
+            const percent = m[2] === "%";
+            const raw = number(m[1]) * pixels[P.lower(m[2])];
+            if (!finite(raw)) throw new Exception("Invalid " + name, "SyntaxError");
+            // Absolute lengths become floored CSS pixels (IntersectionObserver §2.2 parse a margin).
+            const n = percent ? number(m[1]) : floor(raw);
+            if (!finite(n)) throw new Exception("Invalid " + name, "SyntaxError");
+            P.arrayPush(result,{__proto__:null,n:n === 0 ? 0 : n,unit:percent ? "%" : "px"});
+        }
+        if (!result.length) P.arrayPush(result,{__proto__:null,n:0,unit:"px"});
         const t=result[0], r=result[1]??t, b=result[2]??t, l=result[3]??r;
         return P.setPrototypeOf([t,r,b,l],null);
+    }
+    function serializeMargin(m) {
+        const strings = list();
+        for (let i = 0; i < 4; ++i) strings[i] = m[i].n + m[i].unit;
+        return join(strings, " ");
+    }
+    function expand(rect, m, zoom) {
+        const side = (i, len) => m[i].unit === "%" ? len * m[i].n / 100 : m[i].n * zoom;
+        const l = side(3, rect.width), r = side(1, rect.width);
+        const t = side(0, rect.height), b = side(2, rect.height);
+        return {__proto__:null,x:rect.x - l,y:rect.y - t,
+            width:max(0, rect.width + l + r),height:max(0, rect.height + t + b)};
     }
     function thresholds(value) {
         const result = list();
@@ -137,16 +159,24 @@
             const s = init(this, callback, true);
             s.root = options?.root ?? null;
             if (s.root !== null && s.root !== document) validate(s.root);
-            const margin=options?.rootMargin;
-            s.margin = margins(margin===undefined?"0px":margin);
-            const strings = list();
-            for (let i = 0; i < 4; ++i) strings[i] = s.margin[i].n + s.margin[i].unit;
-            s.rootMargin = join(strings, " ");
+            const margin = options?.rootMargin;
+            s.margin = margins(margin===undefined?"0px":margin, "rootMargin");
+            s.rootMargin = serializeMargin(s.margin);
+            const scroll = options?.scrollMargin;
+            s.scrollMarginParts = margins(scroll===undefined?"0px":scroll, "scrollMargin");
+            s.scrollMargin = serializeMargin(s.scrollMarginParts);
             s.thresholds = thresholds(options?.threshold ?? 0);
+            s.trackVisibility = !!options?.trackVisibility;
+            let delay = number(options?.delay ?? 0) | 0;
+            if (s.trackVisibility && delay < 100) delay = 100;
+            s.delay = delay;
         }
         get root() { return state(this,true).root; }
         get rootMargin() { return state(this,true).rootMargin; }
+        get scrollMargin() { return state(this,true).scrollMargin; }
         get thresholds() { return state(this,true).thresholds; }
+        get delay() { return state(this,true).delay; }
+        get trackVisibility() { return state(this,true).trackVisibility; }
         observe(target) { observe(this, target); }
         takeRecords() { return take(state(this,true)); }
     }
@@ -161,13 +191,14 @@
             this.#d = {__proto__:null, target: init.target, time: +init.time,
                 rootBounds: root == null ? null : box(root), boundingClientRect: box(init.boundingClientRect),
                 intersectionRect: box(init.intersectionRect), isIntersecting: !!init.isIntersecting,
-                intersectionRatio: +init.intersectionRatio};
+                isVisible: !!init.isVisible, intersectionRatio: +init.intersectionRatio};
             validate(this.#d.target);
         }
         get boundingClientRect() { return this.#d.boundingClientRect; }
         get intersectionRatio() { return this.#d.intersectionRatio; }
         get intersectionRect() { return this.#d.intersectionRect; }
         get isIntersecting() { return this.#d.isIntersecting; }
+        get isVisible() { return this.#d.isVisible; }
         get rootBounds() { return this.#d.rootBounds; }
         get target() { return this.#d.target; }
         get time() { return this.#d.time; }
@@ -221,37 +252,66 @@
             devicePixelContentBoxSize: boxSize(pw,ph)});
     }
     function port(node, g) {
-        if (node == null || node === document) return data(new Rect(0,0,g[2],g[3]));
+        if (node == null || node === document)
+            return {__proto__:null,x:0,y:0,width:g[2],height:g[3]};
         const r = data(rect(node));
-        if (!g[17] && !g[18]) return r;
+        // A table's overflow applies to its wrapper, so its grid box has no content clip.
+        if (g[22] || (!g[17] && !g[18]))
+            return {__proto__:null,x:r.x,y:r.y,width:r.width,height:r.height};
         const z = g[20];
-        return data(new Rect(r.x+g[0]*z,r.y+g[1]*z,g[2]*z,g[3]*z));
+        return {__proto__:null,x:r.x+g[0]*z,y:r.y+g[1]*z,width:g[2]*z,height:g[3]*z};
     }
     function bounds(s) {
-        const p = port(s.root, metrics(s.root === document ? null : s.root));
-        const margin = i => s.margin[i].n * (s.margin[i].unit === "%" ? p.width/100 : 1);
-        return new Rect(p.x-margin(3),p.y-margin(0),max(0,p.width+margin(1)+margin(3)),
-                        max(0,p.height+margin(0)+margin(2)));
+        const implicit = s.root === null || s.root === document;
+        let p, zoom = 1, scrolls = true;
+        if (implicit) {
+            const g = metrics(null);
+            p = port(null, g);
+        } else {
+            const g = metrics(s.root);
+            p = port(s.root, g);
+            zoom = g[20];
+            scrolls = !g[22] && g[23];
+        }
+        let out = expand(p, s.margin, zoom);
+        // A scrollable root's clip rect takes the scroll margin as well (after the root margin).
+        if (scrolls) out = expand(out, s.scrollMarginParts, zoom);
+        return new Rect(out.x, out.y, out.width, out.height);
     }
     function intersect(s, target, record, rootBounds, b, time) {
         // Left, top, width and height of the target, the edges its scrolling and clipping
-        // ancestors below the root leave, and whether it has a box.
-        const r = visible(target, s.root === document ? null : s.root ?? null);
+        // ancestors below the root leave, whether it has a box and whether it is in the root's
+        // containing block chain.
+        const rootNode = s.root === document ? null : s.root ?? null;
+        const m = s.scrollMarginParts;
+        const r = visible(target, rootNode,
+            m[0].n, m[0].unit === "%", m[1].n, m[1].unit === "%",
+            m[2].n, m[2].unit === "%", m[3].n, m[3].unit === "%");
+        const tr = r[0]+r[2], tb = r[1]+r[3];
         const x = max(b.left,r[0],r[4]), y = max(b.top,r[1],r[5]);
-        const right = min(b.right,r[0]+r[2],r[6]), bottom = min(b.bottom,r[1]+r[3],r[7]);
-        const hit = r[8] && right >= x && bottom >= y && contains(document,target) &&
-            s.root !== target && (!s.root || contains(s.root,target));
+        const right = min(b.right,tr,r[6]), bottom = min(b.bottom,tb,r[7]);
+        const geometric = r[8] && r[9] && right >= x && bottom >= y &&
+            contains(document,target) && s.root !== target;
         const area = r[2]*r[3];
-        const fraction = area ? (hit?(right-x)*(bottom-y)/area:0) : hit ? 1 : 0;
-        let index = 0;
-        while (index < s.thresholds.length && fraction >= s.thresholds[index]) ++index;
-        const key = hit ? index : -1;
-        if (key === record.last) return;
-        record.last = key;
+        let fraction = 0, index = 0, left = x, top = y, width = 0, height = 0;
+        if (geometric) {
+            // A fully visible target has ratio exactly 1: its edges agree up to the layout
+            // precision of the boxes, and the clipped width is not recomputed from them.
+            if (x <= r[0]+EPS && y <= r[1]+EPS && right >= tr-EPS && bottom >= tb-EPS) {
+                left = r[0]; top = r[1]; width = r[2]; height = r[3];
+            } else {
+                width = max(0,right-x); height = max(0,bottom-y);
+            }
+            fraction = area ? min(1, width*height/area) : 1;
+            while (index < s.thresholds.length && fraction >= s.thresholds[index]) ++index;
+        }
+        if (index === record.last) return;
+        record.last = index;
+        const intersecting = geometric && index > 0;
         const boundingClientRect = new Rect(r[0],r[1],r[2],r[3]);
-        const intersectionRect = hit ? new Rect(x,y,right-x,bottom-y) : new Rect();
+        const intersectionRect = geometric ? new Rect(left,top,width,height) : new Rect();
         return new IntersectionObserverEntry({__proto__:null,target, time, rootBounds, boundingClientRect, intersectionRect,
-                isIntersecting: !!hit, intersectionRatio: fraction}, token);
+                isIntersecting: intersecting, isVisible: false, intersectionRatio: fraction}, token);
     }
     // Snapshot every target before the first callback. Callback-triggered
     // relayouts are sampled on a later pump, without recursive delivery.
@@ -262,7 +322,12 @@
             const rootBounds = s.intersection ? bounds(s) : null;
             const b = rootBounds ? data(rootBounds) : null;
             each(s.nodes, (record,target) => {
-                const entry = b ? intersect(s,target,record,rootBounds,b,time) : resize(target,record);
+                let entry;
+                if (b) {
+                    if (s.delay > 0 && record.at !== undefined && time - record.at < s.delay) return;
+                    record.at = time;
+                    entry = intersect(s,target,record,rootBounds,b,time);
+                } else entry = resize(target,record);
                 if (entry) P.arrayPush(s.queue,entry);
             });
             if (s.queue.length) put(pending,obj,s);
