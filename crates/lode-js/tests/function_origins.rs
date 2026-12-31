@@ -633,13 +633,13 @@ fn error_events_show_the_page_url_and_no_muted_position() {
         };
         assert_eq!(
             host,
-            "TypeError: cannot read property 'x' of null\n    \
+            "TypeError: Cannot read properties of null (reading 'x')\n    \
              at <anonymous> (cross-origin script)\n    at <eval> (https://a.test/lib.js:2:5)"
         );
         assert_eq!(
             log(&mut l),
-            "event:TypeError: cannot read property 'x' of null,https://a.test/lib.js,2,5,other|\
-             onerror:TypeError: cannot read property 'x' of null,https://a.test/lib.js,other"
+            "event:TypeError: Cannot read properties of null (reading 'x'),https://a.test/lib.js,2,5,other|\
+             onerror:TypeError: Cannot read properties of null (reading 'x'),https://a.test/lib.js,other"
         );
         clear(&mut l);
         // The page's own error: its URL and position everywhere.
@@ -650,8 +650,8 @@ fn error_events_show_the_page_url_and_no_muted_position() {
         );
         assert_eq!(
             log(&mut l),
-            "event:TypeError: cannot read property 'y' of null,https://a.test/lib.js,2,7,other|\
-             onerror:TypeError: cannot read property 'y' of null,https://a.test/lib.js,other"
+            "event:TypeError: Cannot read properties of null (reading 'y'),https://a.test/lib.js,2,7,other|\
+             onerror:TypeError: Cannot read properties of null (reading 'y'),https://a.test/lib.js,other"
         );
     });
 }

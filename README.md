@@ -4,8 +4,10 @@
 
 Lodestone is a new browser engine written in Rust. HTML and CSS parsing, the DOM, style
 computation, layout and painting are implemented in this repository. It does not use Chromium,
-Blink, CEF, WebKit or a system WebView. Lodestone is an independent engine; it does not reuse code
-from or copy the architecture of other browser engines.
+Blink, CEF, WebKit or a system WebView. Lodestone is an independent engine; it does not
+copy the architecture of other browser engines or reuse their code, with one exception: two parts of
+[its JavaScript engine](https://github.com/felixarvid2/JavaScript-lodestone) are adapted from the
+[Sanderling](https://github.com/sanderlingbrowser/sanderling) browser's (see [Licence](#licence)).
 
 The engine is at an early stage. It is not a general-purpose browser engine and must not be used
 for general web browsing.
@@ -546,3 +548,6 @@ Font License 1.1; Open Sans: Apache 2.0); see `crates/lode-text/fonts/README.md`
 and keeps its license, in `crates/lode-js/src/dom/web/intl/LICENSE-CLDR`. The tables in
 `crates/lode-av1` (`tables.rs`, `cdf_tables.rs`, `qmatrix.bin`) come from the AV1 Bitstream &
 Decoding Process Specification of the Alliance for Open Media.
+The JavaScript engine is MIT-licensed. How it ends exponential searches of regular expressions and
+finds names for error messages is adapted from Sanderling (Copyright (c) 2026, Jabberwocky238,
+BSD-3-Clause); its `NOTICE` and `LICENSES/` have the texts.
