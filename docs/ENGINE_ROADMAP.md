@@ -260,7 +260,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `auto`; `left` and `right` are physical, `start` and `end` follow the containing block's
   direction and `self-start` and `self-end` the item's. A non-`stretch` effective alignment makes
   an `auto` width shrink to fit, auto margins take precedence, overflow follows `safe` / `unsafe`;
-  floats and out-of-flow boxes stay unaligned. Vertical writing modes are not tested.
+  floats stay unaligned. Vertical writing modes are not tested.
+- Absolutely positioned boxes with both insets set in an axis are aligned in the inset-modified
+  containing block by `justify-self` (the containing block's inline axis) and `align-self` (its
+  block axis) (CSS Position 3 §4.3, CSS Box Alignment 3 §6.1.2, §6.2.2): `normal` and `stretch`
+  stretch an `auto` size of a non-replaced, non-table box (a replaced or table box keeps its
+  fit-content size), other values give it a fit-content size;
+  `start` / `end` / `baseline` / `last baseline` follow the containing block's writing mode and
+  direction, `self-start` / `self-end` the box's own, and `left` / `right` are physical. Overflow
+  alignment follows the default and `safe` rules in a later step.
 - Selectors: type, universal, id, class, attribute selectors (`[attr]`, `=`, `~=`, `|=`, `^=`, `$=`,
   `*=`, identifier or string values, `i`/`s` flags; empty values never match `^=`, `$=`, `*=`;
   names match ASCII case-insensitively except inert XML elements, which are case-sensitive;

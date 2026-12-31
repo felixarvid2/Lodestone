@@ -63,3 +63,202 @@ console.log(own, has.join());
         );
     });
 }
+
+/// The expected `(x, y, width, height)` of an absolutely positioned box with `inset: 0` in a
+/// 40x40 containing block and a 20x20 content child, for one self-alignment value on `prop`
+/// (`"justify-self"` or `"align-self"`). `container` and `item` are the given writing mode and
+/// direction. The rules are CSS Positioned Layout 3 §4.1, §4.3 and CSS Box Alignment 3 §6.1.2,
+/// §6.2.2.
+fn expected_abspos(
+    prop: &str,
+    value: &str,
+    container: (&str, bool),
+    item: (&str, bool),
+) -> (u32, u32, u32, u32) {
+    let (cwm, crtl) = container;
+    let (iwm, irtl) = item;
+    let c_vertical = cwm != "horizontal-tb";
+    let axis_vertical = if prop == "justify-self" {
+        c_vertical
+    } else {
+        !c_vertical
+    };
+    let start_is_min = |wm: &str, rtl: bool| {
+        let inline = axis_vertical == (wm != "horizontal-tb");
+        if inline { !rtl } else { wm != "vertical-rl" }
+    };
+    let start = |wm: &str, rtl: bool| if start_is_min(wm, rtl) { 0 } else { 1 };
+    let (cs, is) = (start(cwm, crtl), start(iwm, irtl));
+    // `normal`/`stretch` fill an auto size; the other alignment values shrink to fit and place
+    // the box in the remaining space.
+    let (offset, size) = match value {
+        "stretch" => (0, 40),
+        "center" => (10, 20),
+        "start" | "baseline" => (cs * 20, 20),
+        "end" | "last baseline" => ((1 - cs) * 20, 20),
+        "self-start" => (is * 20, 20),
+        "self-end" => ((1 - is) * 20, 20),
+        "left" => (0, 20),
+        "right" => (20, 20),
+        _ => unreachable!(),
+    };
+    // The other axis is `normal`, so its auto size stretches to the containing block.
+    if axis_vertical {
+        (0, offset, 40, size)
+    } else {
+        (offset, 0, size, 40)
+    }
+}
+
+fn abspos_self_alignment(prop: &str, values: &[&str]) {
+    let modes = ["horizontal-tb", "vertical-lr", "vertical-rl"];
+    let dirs = [false, true];
+    let mut html = String::from(
+        "<!DOCTYPE html><style>body{margin:0}\
+         .c{position:absolute;left:0;top:0;width:40px;height:40px;padding:0;border:0}\
+         .i{position:absolute;inset:0;margin:0}.i>b{display:block;width:20px;height:20px;margin:0}\
+         </style>",
+    );
+    let mut expected = Vec::new();
+    for cwm in modes {
+        for crtl in dirs {
+            for iwm in modes {
+                for irtl in dirs {
+                    for value in values {
+                        html.push_str(&format!(
+                            "<div class=c style='writing-mode:{cwm};direction:{}'><div class=i \
+                             style='writing-mode:{iwm};direction:{};{prop}:{value}'><b></b></div></div>",
+                            if crtl { "rtl" } else { "ltr" },
+                            if irtl { "rtl" } else { "ltr" },
+                        ));
+                        expected.push(expected_abspos(prop, value, (cwm, crtl), (iwm, irtl)));
+                    }
+                }
+            }
+        }
+    }
+    html.push_str(
+        "<script>console.log([...document.querySelectorAll('.c')].map(c=>{\
+         const r=c.firstElementChild.getBoundingClientRect(),b=c.getBoundingClientRect();\
+         return [r.x-b.x,r.y-b.y,r.width,r.height].map(v=>Math.round(v)).join(' ');\
+         }).join(';'));</script>",
+    );
+    let expected = expected
+        .iter()
+        .map(|(x, y, w, h)| format!("{x} {y} {w} {h}"))
+        .collect::<Vec<_>>()
+        .join(";");
+    big_stack(move || {
+        let engine = Engine::new(EngineConfig {
+            scripting: true,
+            ..EngineConfig::default()
+        });
+        let config = ViewConfig {
+            width: 800,
+            height: 600,
+            scale_factor: 1.0,
+        };
+        let mut v = engine.create_view(config, Box::new(AllowAll));
+        v.load_html(&html, Url::parse("https://a.test/").unwrap());
+        let log: Vec<_> = v
+            .drain_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                ViewEvent::Console { message, .. } => Some(message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(log, [expected]);
+    });
+}
+
+#[test]
+fn abspos_justify_self_aligns_in_the_containing_block_inline_axis() {
+    abspos_self_alignment(
+        "justify-self",
+        &[
+            "start",
+            "center",
+            "end",
+            "baseline",
+            "last baseline",
+            "self-start",
+            "self-end",
+            "left",
+            "right",
+            "stretch",
+        ],
+    );
+}
+
+#[test]
+fn abspos_align_self_aligns_in_the_containing_block_block_axis() {
+    abspos_self_alignment(
+        "align-self",
+        &[
+            "start",
+            "center",
+            "end",
+            "baseline",
+            "last baseline",
+            "self-start",
+            "self-end",
+            "stretch",
+        ],
+    );
+}
+
+/// `normal` and `stretch` only stretch an `auto` size; a specified size stays as specified and
+/// the box falls back to the flow-start edge (CSS Position 3 §4.1, §4.3).
+#[test]
+fn abspos_stretch_keeps_a_specified_size_and_starts() {
+    let cases = [
+        ("horizontal-tb", "ltr", "justify-self:stretch", "0 0 10 10"),
+        ("horizontal-tb", "rtl", "justify-self:stretch", "30 0 10 10"),
+        ("vertical-lr", "ltr", "justify-self:stretch", "0 0 10 10"),
+        ("vertical-rl", "ltr", "justify-self:stretch", "30 0 10 10"),
+        ("horizontal-tb", "ltr", "justify-self:center", "15 0 10 10"),
+        ("horizontal-tb", "rtl", "justify-self:center", "15 0 10 10"),
+        ("horizontal-tb", "ltr", "align-self:center", "0 15 10 10"),
+    ];
+    let mut html = String::from(
+        "<!DOCTYPE html><style>body{margin:0}\
+         .c{position:absolute;left:0;top:0;width:40px;height:40px;padding:0;border:0}\
+         .i{position:absolute;inset:0;margin:0;width:10px;height:10px}</style>",
+    );
+    for (wm, dir, style, _) in cases {
+        html.push_str(&format!(
+            "<div class=c style='writing-mode:{wm};direction:{dir}'><div class=i \
+             style='writing-mode:{wm};direction:{dir};{style}'></div></div>"
+        ));
+    }
+    html.push_str(
+        "<script>console.log([...document.querySelectorAll('.c')].map(c=>{\
+         const r=c.firstElementChild.getBoundingClientRect(),b=c.getBoundingClientRect();\
+         return [r.x-b.x,r.y-b.y,r.width,r.height].map(v=>Math.round(v)).join(' ');\
+         }).join(';'));</script>",
+    );
+    let expected = cases.iter().map(|c| c.3).collect::<Vec<_>>().join(";");
+    big_stack(move || {
+        let engine = Engine::new(EngineConfig {
+            scripting: true,
+            ..EngineConfig::default()
+        });
+        let config = ViewConfig {
+            width: 800,
+            height: 600,
+            scale_factor: 1.0,
+        };
+        let mut v = engine.create_view(config, Box::new(AllowAll));
+        v.load_html(&html, Url::parse("https://a.test/").unwrap());
+        let log: Vec<_> = v
+            .drain_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                ViewEvent::Console { message, .. } => Some(message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(log, [expected]);
+    });
+}

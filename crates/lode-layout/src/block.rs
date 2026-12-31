@@ -2072,6 +2072,53 @@ fn self_alignment(a: Option<AlignItems>, table: bool) -> Option<f32> {
     }
 }
 
+/// The share of the free space before the start edge of `mode` along the physical `axis`: `0` at
+/// the min side (left or top) and `1` at the max side.
+fn axis_start(axis: AnchorAxis, mode: (WritingMode, Direction)) -> f32 {
+    if area_start_is_min(axis, mode) {
+        0.0
+    } else {
+        1.0
+    }
+}
+
+/// The share of the free space of an out-of-flow box's inset-modified containing block along a
+/// physical axis for a self-alignment value (CSS Position 3 §4.3, CSS Box Alignment 3 §6.1.2 and
+/// §6.2.2): `0` at the physical min side (left or top) and `1` at the max side. `None` when an
+/// auto size is stretched. `start` and `end` follow the containing block's writing mode and
+/// direction, `self-start` and `self-end` the box's own, and `left` / `right` the physical sides.
+fn abs_alignment(
+    a: Option<AlignItems>,
+    table: bool,
+    axis: AnchorAxis,
+    container: (WritingMode, Direction),
+    item: (WritingMode, Direction),
+) -> Option<f32> {
+    let (c_start, i_start) = (axis_start(axis, container), axis_start(axis, item));
+    match a {
+        None | Some(AlignItems::Stretch) => table.then_some(c_start),
+        Some(AlignItems::AnchorCenter | AlignItems::Center | AlignItems::SafeCenter) => Some(0.5),
+        Some(
+            AlignItems::End
+            | AlignItems::FlexEnd
+            | AlignItems::FlowEnd
+            | AlignItems::SafeEnd
+            | AlignItems::SafeFlexEnd
+            | AlignItems::LastBaseline,
+        ) => Some(1.0 - c_start),
+        Some(AlignItems::SelfStart) => Some(i_start),
+        Some(AlignItems::SelfEnd) => Some(1.0 - i_start),
+        Some(AlignItems::Left) => Some(0.0),
+        Some(AlignItems::Right) => Some(1.0),
+        Some(
+            AlignItems::Start
+            | AlignItems::FlexStart
+            | AlignItems::FlowStart
+            | AlignItems::Baseline,
+        ) => Some(c_start),
+    }
+}
+
 /// The effective `justify-self` of a block-level box in normal flow: its own, or its containing
 /// block's `justify-items` when it is `auto`, with `left`, `right`, `self-start` and `self-end`
 /// resolved against the item's and the container's directions (CSS Box Alignment 3 §6.1).
@@ -6459,18 +6506,24 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             )
         });
         // Between two offsets `justify-self` and `align-self` place the box in the space they
-        // leave (CSS Position 3 §4.1), and then an `auto` size is not stretched. A table never is.
+        // leave (CSS Position 3 §4.1, §4.3), and then an `auto` size is not stretched. A table
+        // never is. The axes are the containing block's, the box's own writing mode is used for
+        // `self-start` / `self-end`.
         let cb_style = owner.and_then(|n| self.styles.get(n));
-        let rtl = cb_style.is_some_and(|s| s.direction == lode_css::Direction::Rtl);
+        let cb_mode = cb_style.map_or((WritingMode::HorizontalTb, Direction::Ltr), |s| {
+            (s.writing_mode, s.direction)
+        });
+        let rtl = cb_mode.1 == Direction::Rtl;
         // An explicit anchor-center also works without a position-area.
         // Look up the scoped anchor once. Leave the other axis on its normal
         // static/inset path and defer vertical alignment until height is known.
         let (inline, block) = (style.justify_self, style.align_self);
-        let (horizontal, vertical) = if cb_style.is_some_and(|s| s.writing_mode.is_vertical()) {
+        let (horizontal, vertical) = if cb_mode.0.is_vertical() {
             (block, inline)
         } else {
             (inline, block)
         };
+        let own_mode = (style.writing_mode, style.direction);
         let centered = Some(AlignItems::AnchorCenter);
         let anchor = if pa.is_none() && (horizontal == centered || vertical == centered) {
             anchors.filter(|idx| idx.owner == owner).and_then(|idx| {
@@ -6492,17 +6545,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let cy = anchor
             .filter(|_| vertical == centered)
             .map(|r| r.y + r.height / 2.);
-        let upright = pa.is_none() && !cb_style.is_some_and(|s| s.writing_mode.is_vertical());
         let is_table = matches!(style.display, Display::Table | Display::InlineTable);
-        let own_h = (left.is_some() && right.is_some() && upright)
+        let own_h = (pa.is_none() && left.is_some() && right.is_some())
             .then(|| {
-                let own = style.direction == lode_css::Direction::Rtl;
-                let a = style.justify_self.map(|a| a.in_direction(own, rtl));
-                self_alignment(a, is_table)
+                abs_alignment(
+                    horizontal,
+                    is_table,
+                    AnchorAxis::Horizontal,
+                    cb_mode,
+                    own_mode,
+                )
             })
             .flatten();
-        let own_v = (top.is_some() && bottom.is_some() && upright)
-            .then(|| self_alignment(style.align_self, is_table))
+        let own_v = (pa.is_none() && top.is_some() && bottom.is_some())
+            .then(|| abs_alignment(vertical, is_table, AnchorAxis::Vertical, cb_mode, own_mode))
             .flatten();
         let stretch_h = matches!(align, Some((AreaAlign::Stretch, _)));
         let stretch_v = matches!(align, Some((_, AreaAlign::Stretch)));
@@ -6660,12 +6716,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 }
             }
         }
-        // Both offsets are set: what is left over goes to the end side, or as `justify-self` has
-        // it.
-        if upright && inset_both && !auto_margins.0 {
+        // Both offsets are set: what is left over goes to the end side, or as the box's
+        // `justify-self` / `align-self` has it (CSS Position 3 §4.3). With no free space the box
+        // starts, as the overflow rules are resolved by the next step of alignment.
+        if pa.is_none() && inset_both && !auto_margins.0 {
             let free = cbw - ins_l - ins_r - hedges - ml - mr - width;
-            let f = own_h.filter(|_| free > 0.0).unwrap_or(0.0);
-            left = finite(ins_l + if rtl { 1.0 - f } else { f } * free);
+            let start = axis_start(AnchorAxis::Horizontal, cb_mode);
+            let f = own_h.filter(|_| free > 0.0).unwrap_or(start);
+            left = finite(ins_l + f * free);
         }
         // The static position of a flex or grid container's child: aligned in the container's
         // content box (Flexbox §4.1, Grid §9.2).

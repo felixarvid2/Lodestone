@@ -6925,7 +6925,7 @@ counts other failing pages that match the same area, not all of which need have 
   it still aligns and snaps to the nearest position (ignoring proximity) when it is gone, and
   cancels an in-flight smooth scroll for the moved axis. Tests in
   `crates/lodestone/tests/scroll_snap.rs` and `crates/lode-css/tests/animation.rs`.
-- [ ] Absolutely positioned boxes: `align-self` and `justify-self` with insets
+- [x] Absolutely positioned boxes: `align-self` and `justify-self` with insets
   CSS Positioned Layout 3 §4.4 and CSS Box Alignment 3 §5.1: with both insets set, the box is
   aligned inside the inset-modified containing block; `normal` and `stretch` stretch only an `auto`
   size, `start`, `center` and `end` shrink to fit and then align, all by the containing block's
@@ -6935,6 +6935,12 @@ counts other failing pages that match the same area, not all of which need have 
   `css/css-align/abspos/justify-self-vrl-ltr-vlr.html` (2 of 20 cases pass),
   `css/css-align/abspos/justify-self-vrl-ltr-vrl.html` (2 of 20 cases pass) and 15 more in the
   sample.
+  Done: `abs_geometry` resolves both physical axes by the containing block's writing mode and
+  direction (`justify-self` on its inline axis, `align-self` on its block axis), gives a non-stretch
+  value a fit-content auto size, and aligns `start` / `end` / `baseline` / `last baseline` by the
+  container, `self-start` / `self-end` by the box's own writing mode and `left` / `right` physically
+  in all nine writing-mode and direction combinations. Tests in
+  `crates/lodestone/tests/self_alignment.rs`.
 - [ ] Automatic minimum size of grid items
   CSS Grid 2 §6.6: the content-based minimum of an item in `minmax(auto, 0px)` tracks is the smaller
   of its specified size and content size, capped by a definite track maximum, for one or several
