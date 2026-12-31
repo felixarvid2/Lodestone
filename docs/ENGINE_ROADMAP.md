@@ -3554,7 +3554,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   pointers, a pin per wrapper released through the Boa finalizer plus an explicit sweep, stale
   wrappers throw) with the **core DOM bindings** (D17, `docs/design/JS_BINDINGS.md`; partial):
   `Node`, `CharacterData`, `Element`, `HTMLElement`, `Text`, `Comment`, `Document`, `DocumentType`,
-  `HTMLCollection`, `NodeList` and `DOMException` as globals with prototype chains and `instanceof`
+  `HTMLCollection`, `HTMLAllCollection`, `NodeList` and `DOMException` as globals with prototype
+  chains and `instanceof`
   (their constructors throw), `window` / `self` / `globalThis` as one object, `document`; `nodeType`,
   `nodeName`, `parentNode`, `firstChild`, `nextSibling`, `textContent` (get and set),
   `getAttribute`, `setAttribute`, `removeAttribute`, `getElementById`, `getElementsByTagName` /

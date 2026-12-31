@@ -31,6 +31,8 @@ mod file_inputs;
 mod frames;
 #[path = "function_origins.rs"]
 mod function_origins;
+#[path = "html_all_collection.rs"]
+mod html_all_collection;
 #[path = "inherited_traps.rs"]
 mod inherited_traps;
 #[path = "inline_style.rs"]

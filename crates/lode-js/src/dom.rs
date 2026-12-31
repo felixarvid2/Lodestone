@@ -343,6 +343,7 @@ struct Protos {
     template: JsObject,
     dom_exception: JsObject,
     html_collection: JsObject,
+    html_all_collection: JsObject,
     node_list: JsObject,
     /// `DOMStringList.prototype`.
     dom_string_list: JsObject,
@@ -581,6 +582,7 @@ struct Parts {
     dataset: Option<JsObject>,
     children: Option<JsObject>,
     child_nodes: Option<JsObject>,
+    all: Option<JsObject>,
 }
 
 /// The part `which` of the element with the wrapper `this`, made by `make` the first time.

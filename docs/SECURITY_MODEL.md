@@ -3507,11 +3507,13 @@ on the documents that scripts can create and modify.
 - Text: one text or comment node holds at most 16 MiB (`MAX_TEXT_BYTES`); more is
   `QuotaExceededError`. Element names for `createElement` are at most 1024 bytes
   (`InvalidCharacterError`).
-- HTMLCollection key enumeration counts each distinct nonempty ID or HTML name
-  once, including names hidden by other properties. More than 16 MiB of UTF-8 name
-  data in one enumeration throws `QuotaExceededError` before returning any keys.
-  Indexed and individual named reads remain available. A realm can retain one
-  collection's first-match index at a time. It holds no document or node pins.
+- HTMLCollection and HTMLAllCollection key enumeration counts each distinct
+  nonempty ID or HTML name once (for `HTMLAllCollection`, the name only on the
+  all-named HTML elements), including names hidden by other properties. More than
+  16 MiB of UTF-8 name data in one enumeration throws `QuotaExceededError` before
+  returning any keys. Indexed and individual named reads remain available. A
+  realm can retain one collection's first-match index (with a second-match flag
+  for `HTMLAllCollection`) at a time. It holds no document or node pins.
 - Repeated indexing of table, anchor, option and label lists keeps at most
   one computed list of node IDs per document, bounded by its live nodes.
   The list holds no pins or JavaScript objects. Selected options are recomputed

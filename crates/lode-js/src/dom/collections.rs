@@ -13,10 +13,12 @@
 //! walk in the same revision. Form control lists track association changes
 //! separately. Other state-dependent lists recompute on demand.
 
+mod all;
 pub(super) mod controls;
 mod cursor;
 mod indexed;
 pub(super) use indexed::reflect_describe;
+pub(super) use indexed::{reflect_define, reflect_delete, reflect_set};
 pub(super) mod members;
 mod names;
 
@@ -42,6 +44,7 @@ use super::{Builder, Shared, getter, illegal, method, type_error, wrap};
 /// later).
 struct Unwrap {
     handler: std::cell::OnceCell<JsObject>,
+    all_handler: std::cell::OnceCell<JsObject>,
     names: names::Last,
     targets: JsWeakMap,
     reflect_get: JsObject,
@@ -80,6 +83,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     indexed::install(ctx)?;
     ctx.insert_data(Rc::new(Unwrap {
         handler: std::cell::OnceCell::new(),
+        all_handler: std::cell::OnceCell::new(),
         names: names::Last::default(),
         targets,
         reflect_get,
@@ -112,6 +116,13 @@ pub(super) enum Source {
     },
     /// The elements with this name on the global object (see `named_window`).
     Window {
+        name: String,
+    },
+    /// Every element below the root (`document.all`).
+    All,
+    /// Elements that have this ID, or this name on an "all"-named element
+    /// (the `HTMLCollection` that `HTMLAllCollection.namedItem` returns).
+    NamedAll {
         name: String,
     },
     Links,
@@ -226,6 +237,8 @@ impl Source {
                     && matches!(e.name.as_str(), "a" | "area")
                     && e.attr("href").is_some()
             }
+            Source::All => true,
+            Source::NamedAll { name } => matches_all_name(doc, el, name),
             Source::Children { .. } | Source::Html { .. } | Source::Controls { .. } => true,
         }
     }
@@ -252,6 +265,8 @@ impl Source {
                 | Source::Class { .. }
                 | Source::Named { .. }
                 | Source::Window { .. }
+                | Source::All
+                | Source::NamedAll { .. }
                 | Source::Links
                 | Source::Children { .. }
         )
@@ -301,6 +316,8 @@ impl Source {
             | Source::Class { .. }
             | Source::Named { .. }
             | Source::Window { .. }
+            | Source::All
+            | Source::NamedAll { .. }
             | Source::Links => {
                 let mut walk = ElementsBelow::new(doc, root);
                 if let Some(prev) = after {
@@ -315,12 +332,32 @@ impl Source {
     }
 }
 
+/// The HTML elements whose `name` attribute gives an element an "all" name
+/// (HTML §2.6.4.1).
+pub(super) const ALL_NAMED: &[&str] = &[
+    "a", "button", "embed", "form", "frame", "frameset", "iframe", "img", "input", "map", "meta",
+    "object", "select", "textarea",
+];
+
+/// Whether `el` matches `name` in an `HTMLAllCollection`: it has that ID, or it
+/// is an "all"-named element with that name.
+fn matches_all_name(doc: &Document, el: NodeId, name: &str) -> bool {
+    let Some(e) = doc.element(el) else {
+        return false;
+    };
+    e.id() == Some(name)
+        || e.namespace == Namespace::Html
+            && ALL_NAMED.contains(&e.name.as_str())
+            && e.attr("name") == Some(name)
+}
+
 // The interface is independent of the public prototype (which can change)
 // and of how membership is computed. In particular an empty class query
 // is an HTMLCollection even though it uses the static representation.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Interface {
     HtmlCollection,
+    HtmlAllCollection,
     NodeList,
 }
 
@@ -382,7 +419,7 @@ impl Collection {
         let (id, shared) = super::this_wrapper(root)?;
         let found = super::read(&shared, id, |doc| {
             if let Some(hit) = names.lookup(&shared, id, doc, name) {
-                return hit;
+                return hit.map(|hit| hit.first);
             }
             if matches!(src, Source::Controls { group: None }) {
                 return shared
@@ -659,6 +696,32 @@ fn make(ctx: &mut Context, proto: &JsObject, data: Collection) -> JsResult<JsVal
         handler
     };
     Ok(ctx.host_proxy(&target, &handler)?.into())
+}
+
+/// The collection stored on the hidden host object behind an `HTMLAllCollection`
+/// proxy's target.
+fn backing_of(target: &JsObject, ctx: &mut Context) -> JsResult<Target> {
+    let value = unwrap_data(ctx)?.targets.get(target, ctx)?;
+    let object = value.as_object().ok_or_else(illegal)?;
+    let backing = ctx.host_object(&object)?;
+    if backing.downcast_ref::<Collection>().is_none() {
+        return Err(illegal());
+    }
+    Ok(backing)
+}
+
+/// The `HTMLAllCollection` of every element below `root` (`document.all`).
+pub(super) fn new_all_collection(
+    ctx: &mut Context,
+    shared: &Rc<Shared>,
+    root: NodeId,
+) -> JsResult<JsObject> {
+    all::new_all(ctx, shared, root)
+}
+
+/// `HTMLAllCollection.prototype`: `length`, `item`, `namedItem` and iteration.
+pub(super) fn html_all_collection_members(b: &mut Builder<'_>) {
+    all::members(b);
 }
 
 /// A live `HTMLCollection` of the elements named `name` below `root`.

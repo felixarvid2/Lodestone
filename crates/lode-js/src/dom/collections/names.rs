@@ -1,4 +1,4 @@
-//! Supported property names for HTMLCollection. Object.keys asks for
+//! Supported property names for HTMLCollection and HTMLAllCollection. Object.keys asks for
 //! a descriptor for every name returned by ownKeys, even non-enumerable
 //! ones. Keep first matches for one enumeration to avoid rescanning the
 //! entire subtree for every descriptor.
@@ -10,11 +10,19 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Weak;
 
+/// The first element with a supported name and whether a second element
+/// has the same name.
+#[derive(Clone, Copy)]
+pub(super) struct Hit {
+    pub(super) first: NodeId,
+    pub(super) many: bool,
+}
+
 struct Index {
     doc: Weak<Shared>,
     root: NodeId,
     revision: u64,
-    first: HashMap<String, NodeId>,
+    first: HashMap<String, Hit>,
 }
 
 type Entry = RefCell<Option<Index>>;
@@ -42,7 +50,7 @@ impl Slot {
         root: NodeId,
         d: &Document,
         name: &str,
-    ) -> Option<Option<NodeId>> {
+    ) -> Option<Option<Hit>> {
         let slot = self.0.get()?;
         let cache = slot.borrow();
         let index = cache.as_ref()?;
@@ -58,32 +66,53 @@ impl Slot {
 
 pub(super) fn candidates(obj: &JsObject, ctx: &Context) -> JsResult<Vec<PropertyKey>> {
     let c = obj.downcast_ref::<Collection>().ok_or_else(illegal)?;
+    candidates_of(&c, ctx)
+}
+
+/// The supported property names of a live collection and the first element
+/// each names.
+pub(super) fn candidates_of(c: &Collection, ctx: &Context) -> JsResult<Vec<PropertyKey>> {
     let Collection::Live {
-        interface: Interface::HtmlCollection,
+        interface,
         root,
         src,
         names,
         ..
-    } = &*c
+    } = c
     else {
         return Ok(Vec::new());
     };
+    if !matches!(
+        interface,
+        Interface::HtmlCollection | Interface::HtmlAllCollection
+    ) {
+        return Ok(Vec::new());
+    }
+    let all_named_only = *interface == Interface::HtmlAllCollection;
     let (root, shared) = this_wrapper(root)?;
     read(&shared, root, |doc| {
         let mut keys = Vec::new();
-        let mut first = HashMap::new();
+        let mut first: HashMap<String, Hit> = HashMap::new();
         let mut remaining = MAX_TEXT_BYTES;
         for node in src.iter(&shared, doc, root, None) {
             let Some(el) = doc.element(node) else {
                 continue;
             };
-            let name = if el.namespace == Namespace::Html {
+            let name = if el.namespace == Namespace::Html
+                && (!all_named_only || super::ALL_NAMED.contains(&el.name.as_str()))
+            {
                 el.attr("name")
             } else {
                 None
             };
             for key in [el.id(), name].into_iter().flatten() {
-                if key.is_empty() || first.contains_key(key) {
+                if key.is_empty() {
+                    continue;
+                }
+                if let Some(hit) = first.get_mut(key) {
+                    if hit.first != node {
+                        hit.many = true;
+                    }
                     continue;
                 }
                 remaining = remaining.checked_sub(key.len()).ok_or_else(|| {
@@ -92,7 +121,13 @@ pub(super) fn candidates(obj: &JsObject, ctx: &Context) -> JsResult<Vec<Property
                         "Collection names exceed the text limit",
                     )
                 })?;
-                first.insert(key.to_owned(), node);
+                first.insert(
+                    key.to_owned(),
+                    Hit {
+                        first: node,
+                        many: false,
+                    },
+                );
                 // Numeric names remain available to namedItem, while the
                 // corresponding property is exclusively an index.
                 if let k @ PropertyKey::String(_) = PropertyKey::from(JsString::from(key)) {
@@ -101,6 +136,9 @@ pub(super) fn candidates(obj: &JsObject, ctx: &Context) -> JsResult<Vec<Property
             }
         }
         // Form association and selectedness can change without a tree edit.
+        // The index is per collection and only used by the predicate that
+        // built it: HTMLCollection's generic name or HTMLAllCollection's
+        // all-name lookup.
         if !matches!(
             src,
             Source::Controls { .. }
