@@ -76,7 +76,9 @@ pub fn canvas_font(text: &str) -> Option<CanvasFont> {
             Value::FontFamily(family, names, list) => {
                 (font.family, font.names, font.list) = (family, names, list);
             }
-            Value::Number(n) if prop == crate::properties::Prop::FontStretch => font.stretch = n,
+            Value::Number(n) if prop == crate::properties::Prop::FontStretch => {
+                font.stretch = n.resolve(&ctx);
+            }
             _ => {}
         }
     }

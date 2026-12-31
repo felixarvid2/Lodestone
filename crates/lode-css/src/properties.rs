@@ -20,25 +20,26 @@ use crate::parser::skip_block;
 use crate::tokenizer::Token;
 use crate::transform::{SpecFn, parse_perspective_origin, parse_transform, parse_transform_origin};
 use crate::values::{
-    ColorValue, Length, Lp, Lpa, components, finite, parse_calc_lp, parse_calc_number, parse_color,
-    parse_length, parse_length_only, parse_lp, parse_lpa, parse_single_color,
+    ColorValue, Length, Lp, Lpa, SpecNumber, components, finite, parse_calc_lp, parse_color,
+    parse_length, parse_length_only, parse_lp, parse_lpa, parse_number_percent_spec,
+    parse_single_color,
 };
 use crate::{
     AlignContent, AlignItems, BackgroundAttachment, BackgroundBox, BackgroundRepeat, BlendMode,
     BorderCollapse, BorderStyle, BoxSizing, BreakBetween, BreakInside, CaptionSide, Clear, Cursor,
     Direction, Display, EmptyCells, FieldSizing, FlexDirection, FlexWrap, Float,
-    FontFeatureSetting, FontKerning, FontOpticalSizing, FontSizeAdjust, FontStyle,
-    FontVariantAlternates, FontVariantCaps, FontVariantEastAsian, FontVariantEmoji,
-    FontVariantLigatures, FontVariantNumeric, FontVariantPosition, FontVariationSetting,
-    GenericFamily, GridAutoFlow, GridLine, GridTemplateAreas, Hyphens, JustifyContent, LineBreak,
-    ListStylePosition, ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE,
-    MAX_GRID_LINE_NAMES, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, MAX_TEXT_OVERFLOW_BYTES,
-    NamedArea, Overflow, OverflowClipBox, OverflowWrap, PointerEvents, Position, ScrollbarGutter,
-    ScrollbarWidth, TableLayout, TextAlign, TextAlignLast, TextAutospace, TextCombineUpright,
-    TextDecorationLine, TextDecorationStyle, TextJustify, TextOrientation, TextOverflow,
-    TextOverflowSide, TextSpacingTrim, TextTransform, TextTransformExtra, TextWrapMode,
-    TextWrapStyle, UnicodeBidi, UserSelect, VerticalAlign, Visibility, WhiteSpace,
-    WhiteSpaceCollapse, WhiteSpaceTrim, WordBreak, WritingMode,
+    FontFeatureSetting, FontKerning, FontOpticalSizing, FontStyle, FontVariantAlternates,
+    FontVariantCaps, FontVariantEastAsian, FontVariantEmoji, FontVariantLigatures,
+    FontVariantNumeric, FontVariantPosition, FontVariationSetting, GenericFamily, GridAutoFlow,
+    GridLine, GridTemplateAreas, Hyphens, JustifyContent, LineBreak, ListStylePosition,
+    ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES,
+    MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, MAX_TEXT_OVERFLOW_BYTES, NamedArea, Overflow,
+    OverflowClipBox, OverflowWrap, PointerEvents, Position, ScrollbarGutter, ScrollbarWidth,
+    TableLayout, TextAlign, TextAlignLast, TextAutospace, TextCombineUpright, TextDecorationLine,
+    TextDecorationStyle, TextJustify, TextOrientation, TextOverflow, TextOverflowSide,
+    TextSpacingTrim, TextTransform, TextTransformExtra, TextWrapMode, TextWrapStyle, UnicodeBidi,
+    UserSelect, VerticalAlign, Visibility, WhiteSpace, WhiteSpaceCollapse, WhiteSpaceTrim,
+    WordBreak, WritingMode,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -961,7 +962,7 @@ pub(crate) enum FontWeightValue {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum LineHeightValue {
     Normal,
-    Number(f32),
+    Number(SpecNumber),
     Length(Length),
     Percent(f32),
     Calc(Arc<SCalc>),
@@ -1287,13 +1288,13 @@ pub(crate) enum Value {
     BorderImageOutset([SpecOutset; 4]),
     /// Horizontal and vertical `border-image-repeat`.
     BorderImageRepeat([crate::BorderImageRepeat; 2]),
-    /// Already clamped to `0..=1`.
-    Opacity(f32),
+    /// `opacity`: resolved and clamped to `0..=1` at computed-value time.
+    Opacity(SpecNumber),
     Position(Position),
     Float(Float),
     Clear(Clear),
     /// `None` is `auto`.
-    ZIndex(Option<i32>),
+    ZIndex(Option<SpecNumber>),
     Overflow(Overflow),
     /// `overflow-clip-margin`: the visual box and a non-negative length.
     OverflowAnchor(bool),
@@ -1331,12 +1332,13 @@ pub(crate) enum Value {
     RubyAlign(crate::RubyAlign),
     /// `orphans` / `widows`: a positive integer, clamped to `MAX_ORPHANS_WIDOWS`.
     FragmentLines(u32),
-    FontSizeAdjust(FontSizeAdjust),
+    FontSizeAdjust(crate::font_features::SpecSizeAdjust),
     /// A `font-synthesis-*` longhand: `true` is `auto`, `false` is `none`.
     FontSynthesis(bool),
     FlexDirection(FlexDirection),
-    /// `flex-grow` / `flex-shrink`: finite and >= 0.
-    Number(f32),
+    /// `flex-grow` / `flex-shrink`, `font-stretch`, `tab-size` numbers and similar: resolved at
+    /// computed-value time.
+    Number(SpecNumber),
     /// `flex-basis`: `None` is `content`.
     FlexBasis(Option<Lpa>),
     FlexWrap(FlexWrap),
@@ -1353,7 +1355,7 @@ pub(crate) enum Value {
     ColumnSpan(crate::ColumnSpan),
     BreakBetween(crate::BreakBetween),
     BreakInside(crate::BreakInside),
-    Order(i32),
+    Order(SpecNumber),
     JustifyContent(JustifyContent),
     AlignItems(AlignItems),
     /// `align-self`: `None` is `auto`.
@@ -1392,7 +1394,7 @@ pub(crate) enum Value {
     /// [`MAX_CONTENT_BYTES`]); gradients and `image-set()` are resolved by the cascade.
     Content(Option<Arc<[crate::content::SpecContentItem]>>),
     /// `counter-reset` / `counter-increment` / `counter-set`: empty for `none`.
-    CounterOps(Vec<crate::CounterOp>),
+    CounterOps(Vec<crate::content::SpecCounterOp>),
     Quotes(crate::Quotes),
     /// `transform`: empty for `none`.
     Transform(Vec<SpecFn>),
@@ -1401,7 +1403,7 @@ pub(crate) enum Value {
     /// `translate`, `rotate` and `scale`: `None` for `none`.
     Translate(Option<SpecTranslate>),
     Rotate(Option<crate::Rotate>),
-    Scale(Option<[f32; 3]>),
+    Scale(Option<[SpecNumber; 3]>),
     /// `perspective`: `None` for `none`, else the distance (non-negative length).
     Perspective(Option<Length>),
     /// `perspective-origin` (x, y).
@@ -1443,7 +1445,7 @@ pub(crate) enum Value {
     /// `image-orientation`.
     ImageOrientation(crate::ImageOrientation),
     /// `aspect-ratio`: `None` for `auto` (and the degenerate `0 / 0`), else width / height.
-    AspectRatio(Option<crate::aspect::Ratio>, bool),
+    AspectRatio(Option<crate::aspect::SpecRatio>, bool),
     /// `container-type`.
     ContainerType(crate::ContainerType),
     /// `container-name`: empty for `none`.
@@ -3792,7 +3794,7 @@ fn reset_font_longhands(out: &mut Out, stretch: Option<f32>) {
     spec(
         out,
         Prop::FontStretch,
-        Value::Number(stretch.unwrap_or(100.0)),
+        Value::Number(SpecNumber::known(stretch.unwrap_or(100.0))),
     );
     spec(
         out,
@@ -3807,7 +3809,7 @@ fn reset_font_longhands(out: &mut Out, stretch: Option<f32>) {
     spec(
         out,
         Prop::FontSizeAdjust,
-        Value::FontSizeAdjust(FontSizeAdjust::None),
+        Value::FontSizeAdjust(crate::font_features::SpecSizeAdjust::None),
     );
 }
 
@@ -5140,11 +5142,15 @@ fn parse_fit_tolerance(toks: &[Token]) -> Option<SpecFitTolerance> {
     Some(SpecFitTolerance::Size(parse_lp(toks, false)?))
 }
 
-/// A `flex-grow` / `flex-shrink` factor: a non-negative number (clamped to a sane maximum).
-fn flex_factor(tok: &Token) -> Option<f32> {
-    match tok {
-        Token::Number { value, .. } if *value >= 0.0 => Some((*value as f32).min(1e9)),
-        _ => None,
+/// A `flex-grow` / `flex-shrink` factor: a non-negative number or a math function. The
+/// computed value is clamped to a sane maximum in the cascade.
+fn flex_factor(toks: &[Token]) -> Option<SpecNumber> {
+    match toks {
+        [Token::Number { value, .. }] if *value >= 0.0 => {
+            Some(SpecNumber::Known(f64::from((*value as f32).min(1e9))))
+        }
+        [Token::Number { .. }] => None,
+        _ => SpecNumber::from_math(toks),
     }
 }
 
@@ -5230,11 +5236,23 @@ fn parse_flex_basis(toks: &[Token]) -> Option<Value> {
 
 /// The `flex` shorthand: `none | [ <grow> <shrink>? || <basis> ]`. An omitted grow or shrink
 /// is 1, an omitted basis `0%`.
-fn parse_flex(toks: &[Token]) -> Option<(f32, f32, Value)> {
+fn parse_flex(toks: &[Token]) -> Option<(SpecNumber, SpecNumber, Value)> {
     if let [t] = toks {
         match kw(t).as_deref() {
-            Some("none") => return Some((0.0, 0.0, Value::FlexBasis(Some(Lpa::Auto)))),
-            Some("auto") => return Some((1.0, 1.0, Value::FlexBasis(Some(Lpa::Auto)))),
+            Some("none") => {
+                return Some((
+                    SpecNumber::Known(0.0),
+                    SpecNumber::Known(0.0),
+                    Value::FlexBasis(Some(Lpa::Auto)),
+                ));
+            }
+            Some("auto") => {
+                return Some((
+                    SpecNumber::Known(1.0),
+                    SpecNumber::Known(1.0),
+                    Value::FlexBasis(Some(Lpa::Auto)),
+                ));
+            }
             _ => {}
         }
     }
@@ -5245,14 +5263,15 @@ fn parse_flex(toks: &[Token]) -> Option<(f32, f32, Value)> {
     let (mut grow, mut shrink, mut basis) = (None, None, None);
     let mut prev_grow = false;
     for p in parts {
-        let is_number = matches!(p, [Token::Number { .. }]);
+        let is_number = matches!(p, [Token::Number { .. }])
+            || (matches!(p.first(), Some(Token::Function(_))) && flex_factor(p).is_some());
         if is_number && grow.is_none() {
-            grow = Some(flex_factor(&p[0])?);
+            grow = Some(flex_factor(p)?);
             prev_grow = true;
             continue;
         }
         if is_number && shrink.is_none() && prev_grow {
-            shrink = Some(flex_factor(&p[0])?);
+            shrink = Some(flex_factor(p)?);
         } else if basis.is_none() {
             // A number here can only be a unitless `0` basis (rejected by `parse_lpa` otherwise).
             basis = Some(parse_flex_basis(p)?);
@@ -5262,8 +5281,8 @@ fn parse_flex(toks: &[Token]) -> Option<(f32, f32, Value)> {
         prev_grow = false;
     }
     Some((
-        grow.unwrap_or(1.0),
-        shrink.unwrap_or(1.0),
+        grow.unwrap_or(SpecNumber::Known(1.0)),
+        shrink.unwrap_or(SpecNumber::Known(1.0)),
         basis.unwrap_or(Value::FlexBasis(Some(Lpa::Percent(0.0)))),
     ))
 }
@@ -5309,8 +5328,8 @@ fn parse_max(toks: &[Token]) -> Option<Lpa> {
 fn parse_line_height(toks: &[Token]) -> Option<LineHeightValue> {
     let [tok] = toks else {
         // A calc() is either a number (a factor) or a length-percentage.
-        if let Some(n) = parse_calc_number(toks) {
-            return Some(LineHeightValue::Number(n.max(0.0)));
+        if let Some(n) = SpecNumber::from_math(toks) {
+            return Some(LineHeightValue::Number(n));
         }
         return Some(match parse_calc_lp(toks, true)? {
             Lp::Len(l) => LineHeightValue::Length(l),
@@ -5323,7 +5342,7 @@ fn parse_line_height(toks: &[Token]) -> Option<LineHeightValue> {
     }
     match tok {
         Token::Number { value, .. } if *value >= 0.0 => Some(LineHeightValue::Number(
-            crate::values::finite(*value as f32),
+            SpecNumber::known(crate::values::finite(*value as f32)),
         )),
         _ => Some(match parse_lp(toks, false)? {
             Lp::Len(l) => LineHeightValue::Length(l),
@@ -5537,13 +5556,8 @@ pub(crate) fn parse_opacity(tok: &Token) -> Option<f32> {
 
 /// `shape-image-threshold`: an `<opacity-value>` (a number, percentage or `calc()` number),
 /// clamped to `0..=1` (CSS Shapes 1 §4).
-fn parse_shape_image_threshold(toks: &[Token]) -> Option<f32> {
-    let v = match toks {
-        [Token::Number { value, .. }] => *value as f32,
-        [Token::Percentage(p)] => *p as f32 / 100.0,
-        _ => parse_calc_number(toks)?,
-    };
-    Some(if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) })
+fn parse_shape_image_threshold(toks: &[Token]) -> Option<SpecNumber> {
+    parse_number_percent_spec(toks)
 }
 
 /// `zoom`: `normal | reset | <number [0,∞]> | <percentage [0,∞]>` (CSS Viewport 1 §4;
@@ -5607,19 +5621,22 @@ fn parse_zoom(toks: &[Token]) -> Option<crate::Zoom> {
 }
 
 /// `z-index`: `auto` or an integer. Integers beyond the `i32` range are clamped to it; a
-/// number with a fraction or exponent is invalid.
-fn parse_z_index(tok: &Token) -> Option<Option<i32>> {
-    match tok {
-        Token::Number { value, is_int } if *is_int => {
-            let v = if value.is_nan() {
-                0.0
-            } else {
-                value.clamp(i32::MIN as f64, i32::MAX as f64)
-            };
-            Some(Some(v as i32))
+/// number with a fraction or exponent is invalid. A math function rounds at computed-value time
+/// (CSS Values 4 §10.12).
+fn parse_z_index(toks: &[Token]) -> Option<Option<SpecNumber>> {
+    if let [tok] = toks {
+        if kw(tok).as_deref() == Some("auto") {
+            return Some(None);
         }
-        _ => (kw(tok)? == "auto").then_some(None),
+        if let Token::Number {
+            value,
+            is_int: true,
+        } = tok
+        {
+            return Some(Some(SpecNumber::Known(*value)));
+        }
     }
+    SpecNumber::from_math(toks).map(Some)
 }
 
 fn overflow_keyword(tok: &Token) -> Option<Overflow> {
@@ -7026,7 +7043,11 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             if !width.is_finite() {
                 return None;
             }
-            spec(out, Prop::FontStretch, Value::Number(width));
+            spec(
+                out,
+                Prop::FontStretch,
+                Value::Number(SpecNumber::known(width)),
+            );
         }
         "font-optical-sizing" => spec(
             out,
@@ -7574,11 +7595,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             };
             spec(out, Prop::WebkitBoxDirection, Value::Flag(reverse));
         }
-        "-webkit-box-flex" => spec(
-            out,
-            Prop::WebkitBoxFlex,
-            Value::Number(flex_factor(one()?)?),
-        ),
+        "-webkit-box-flex" => spec(out, Prop::WebkitBoxFlex, Value::Number(flex_factor(toks)?)),
         "transform" => spec(
             out,
             Prop::Transform,
@@ -8021,11 +8038,11 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             // A non-negative number (a count of spaces) or a non-negative length (CSS Text 3 §4.2).
             match toks {
                 [Token::Number { value, .. }] if *value >= 0.0 => {
-                    spec(out, Prop::TabSize, Value::Number(*value as f32));
+                    spec(out, Prop::TabSize, Value::Number(SpecNumber::Known(*value)));
                 }
                 [Token::Number { .. } | Token::Percentage(_)] => return None,
                 [_] => spec(out, Prop::TabSize, Value::Lp(parse_lp(toks, false)?)),
-                _ => match parse_calc_number(toks) {
+                _ => match SpecNumber::from_math(toks) {
                     Some(n) => spec(out, Prop::TabSize, Value::Number(n)),
                     None => spec(out, Prop::TabSize, Value::Lp(parse_calc_lp(toks, false)?)),
                 },
@@ -8425,8 +8442,12 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 Value::TextDecorationThickness(thickness),
             );
         }
-        "opacity" => spec(out, Prop::Opacity, Value::Opacity(parse_opacity(one()?)?)),
-        "z-index" => spec(out, Prop::ZIndex, Value::ZIndex(parse_z_index(one()?)?)),
+        "opacity" => spec(
+            out,
+            Prop::Opacity,
+            Value::Opacity(parse_number_percent_spec(toks)?),
+        ),
+        "z-index" => spec(out, Prop::ZIndex, Value::ZIndex(parse_z_index(toks)?)),
         "zoom" => spec(out, Prop::Zoom, Value::Zoom(parse_zoom(toks)?)),
         "position" => {
             let v = match kw(one()?)?.as_str() {
@@ -8580,21 +8601,20 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             spec(out, Prop::ColumnGap, Value::Gap(parse_gap(toks)?))
         }
         "order" => {
-            let Token::Number { value, is_int } = one()? else {
-                return None;
-            };
-            if !*is_int {
-                return None;
-            }
-            let n = if value.is_nan() {
-                0
-            } else {
-                value.clamp(i32::MIN as f64, i32::MAX as f64) as i32
+            let n = match toks {
+                [
+                    Token::Number {
+                        value,
+                        is_int: true,
+                    },
+                ] => SpecNumber::Known(*value),
+                [Token::Number { .. }] => return None,
+                _ => SpecNumber::from_math(toks)?,
             };
             spec(out, Prop::Order, Value::Order(n));
         }
-        "flex-grow" => spec(out, Prop::FlexGrow, Value::Number(flex_factor(one()?)?)),
-        "flex-shrink" => spec(out, Prop::FlexShrink, Value::Number(flex_factor(one()?)?)),
+        "flex-grow" => spec(out, Prop::FlexGrow, Value::Number(flex_factor(toks)?)),
+        "flex-shrink" => spec(out, Prop::FlexShrink, Value::Number(flex_factor(toks)?)),
         "flex-basis" => spec(out, Prop::FlexBasis, parse_flex_basis(toks)?),
         "flex" => {
             let (grow, shrink, basis) = parse_flex(toks)?;
