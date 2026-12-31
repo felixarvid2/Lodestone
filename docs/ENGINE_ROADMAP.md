@@ -509,8 +509,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   serialize math functions canonically (CSS Values 4 §10.13): simplified, nested `calc()`
   flattened, absolute units in px, terms sorted number, percentage and dimensions alphabetically,
   with `min()`/`max()`/`clamp()` arguments without an inner `calc()`, and `1 *` kept before a
-  NaN- or infinity-containing product. Not supported:
-  calc in some non-length properties.
+  NaN- or infinity-containing product. A number or angle whose value needs relative units
+  (`calc(10 + sign(2cqw - 10px) * 5)`) is resolved at computed-value time in numeric properties
+  (z-index, order, opacity, flex factors, tab-size, line-height, scale, aspect-ratio,
+  font-size-adjust, border-image-outset/width, counter-increment/reset/set, filter amounts,
+  animation duration/delay/iteration-count and registered property values). Not yet resolved
+  there: transform function numbers such as `scale()`, `column-count`, `orphans`/`widows`,
+  `hue-rotate`, `font-weight` and `transition-duration`/`transition-delay`.
 - `progress()` (CSS Values 5): **Implemented**. `progress(<value>, <start>, <end>)` in
   `calc()` and the other math contexts returns a number clamped to 0..1; a zero range returns 0
   and NaN returns 0. Numbers, angles and compatible time, frequency and resolution literals fold at parse time. Length and percentage arguments
@@ -519,7 +524,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   arguments, wrong argument counts, non-plain expressions (bounded `min()`/`max()`/`clamp()` or
   `round()` terms) and non-collinear mixes are invalid at parse time. Not supported: ratios whose
   value depends on the used length or percentage basis (for example `progress(calc(10px + 5%),
-  0px, 100px)`), and length arguments that only become comparable after relative units resolve.
+  0px, 100px)`). Relative length arguments resolve at computed-value time in the numeric
+  properties listed under `calc()` above; the same properties are not yet supported elsewhere
+  (for example transform function numbers, `column-count`, `orphans`/`widows`, `hue-rotate`,
+  `font-weight` and `transition-duration`/`transition-delay`).
   Same math caps (16 nesting, 64 terms) as the other math functions.
 - Math functions part 2 (CSS Values 4 §10): `round()` (`nearest` default, `up`, `down`, `to-zero`; the
   step is optional only for numbers), `mod()`, `rem()`, `abs()`, `sign()` and the constants `e`, `pi`,
@@ -530,7 +538,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Arguments of a length `round()`/`mod()`/`rem()`/`abs()` must be plain sums (no nested
   `min()`/`round()`/...), only one such term fits in a sum, and it cannot be an argument of
   `min()`/`max()`/`clamp()` (all invalid). `sign()` of a length is accepted only for a single unit
-  (e.g. `sign(-3em)`; `sign(10% - 3px)` is invalid). At computed-value time NaN becomes 0 and
+  (e.g. `sign(-3em)`; `sign(10% - 3px)` is invalid). `sign()`, `abs()` and `progress()` of
+  relative lengths are numbers resolved at computed-value time in the numeric properties listed
+  under `calc()` above (not in transform function numbers, `column-count`, `orphans`/`widows`,
+  `hue-rotate`, `font-weight` or `transition-duration`/`transition-delay`). At
+  computed-value time NaN becomes 0 and
   infinities clamp to the property's range, including when a NaN propagates across mixed-unit
   sums, bounds and terms; division by zero is accepted everywhere (`calc(1 / 0)` is infinity).
   Scalar functions include `pow()`, `sqrt()`, `hypot()`, `log()`, `exp()`,

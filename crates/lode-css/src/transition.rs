@@ -151,7 +151,7 @@ pub const MAX_RUNNING_PER_DOCUMENT: usize = 4096;
 /// dropped (a script that restarts and cancels transitions in a loop without a frame).
 pub const MAX_QUEUED_EVENTS: usize = 4 * MAX_RUNNING_PER_DOCUMENT;
 /// Longest duration or delay kept, in seconds (larger values are clamped).
-const MAX_TIME_S: f32 = 1.0e7;
+pub(crate) const MAX_TIME_S: f32 = 1.0e7;
 
 /// The pseudo-elements that transition like elements, in the order their events come after
 /// their element's (the tree order of their boxes).
@@ -2245,6 +2245,7 @@ fn fin_scalc(c: &crate::calc::SCalc) -> crate::calc::SCalc {
             })
         }),
         anchors: c.anchors.clone(),
+        pct_only: c.pct_only,
     }
 }
 
@@ -2623,6 +2624,7 @@ fn public_calc_scalc(c: &Calc) -> crate::calc::SCalc {
             })
         }),
         anchors: Vec::new(),
+        pct_only: false,
     }
 }
 
@@ -2809,6 +2811,7 @@ fn interpolate_scalc(
         hypot: None,
         term: None,
         anchors: Vec::new(),
+        pct_only: false,
     })
 }
 
@@ -4897,6 +4900,7 @@ mod tests {
             hypot: None,
             term: None,
             anchors: Vec::new(),
+            pct_only: false,
         };
         let b = size_calc_size(CalcSizeBasis::Auto, bounded);
         assert!(interpolate_with(&a, &b, 0.5, false).is_none());

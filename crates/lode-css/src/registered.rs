@@ -101,8 +101,7 @@ use crate::parser::{find_semicolon, opens_block};
 use crate::tokenizer::{Token, tokenize};
 use crate::transform::{MAX_TRANSFORM_FUNCTIONS, SpecFn, parse_transform};
 use crate::values::{
-    ColorValue, Ctx, Length, Lp, components, parse_calc_lp, parse_calc_number, parse_length,
-    parse_single_color,
+    ColorValue, Ctx, Length, Lp, components, parse_calc_lp, parse_length, parse_single_color,
 };
 use crate::varmap::{Slot, VarValue};
 use crate::{LengthPercentage, Stylesheet, TransformFunction, Viewport};
@@ -1450,12 +1449,21 @@ fn compute_one(ty: &Type, c: &[Token], ctx: Option<&Ctx>) -> Option<Vec<Token>> 
         Type::Number => match single {
             Some(t @ Token::Number { value, .. }) if value.is_finite() => Some(vec![t.clone()]),
             Some(_) => None,
-            None => parse_calc_number(c).map(|n| {
-                vec![Token::Number {
-                    value: f64::from(n),
+            None => {
+                let n = match parse_math(c)? {
+                    CalcValue::Number(n) => f64::from(crate::values::finite(n as f32)),
+                    CalcValue::Later(scalc, Kind::Length(0)) => match resolve_calc(&scalc, ctx?) {
+                        Resolved::Px(p) => f64::from(p),
+                        Resolved::Percent(p) => f64::from(p),
+                        Resolved::Calc(_) => return None,
+                    },
+                    _ => return None,
+                };
+                Some(vec![Token::Number {
+                    value: n,
                     is_int: n.fract() == 0.0,
-                }]
-            }),
+                }])
+            }
         },
         Type::Integer => integer_value(c, ctx).map(|v| {
             vec![Token::Number {

@@ -73,19 +73,25 @@ pub(crate) fn seconds(toks: &[Token]) -> Option<f64> {
     let toks: Vec<Token> = toks
         .iter()
         .map(|t| match t {
-            Token::Dimension { value, unit, .. } => {
-                let s = match unit.to_ascii_lowercase().as_str() {
-                    "s" => *value,
-                    "ms" => *value / 1000.0,
-                    _ => return None,
-                };
-                any = true;
-                Some(Token::Dimension {
-                    value: s,
-                    is_int: false,
-                    unit: "deg".into(),
-                })
-            }
+            Token::Dimension { value, unit, .. } => match unit.to_ascii_lowercase().as_str() {
+                "s" => {
+                    any = true;
+                    Some(Token::Dimension {
+                        value: *value,
+                        is_int: false,
+                        unit: "deg".into(),
+                    })
+                }
+                "ms" => {
+                    any = true;
+                    Some(Token::Dimension {
+                        value: *value / 1000.0,
+                        is_int: false,
+                        unit: "deg".into(),
+                    })
+                }
+                _ => Some(t.clone()),
+            },
             t => Some(t.clone()),
         })
         .collect::<Option<_>>()?;

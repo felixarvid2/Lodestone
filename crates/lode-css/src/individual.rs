@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::tokenizer::Token;
 use crate::transform::{angle, number, rotate3d, translate_z_matrix};
-use crate::values::{Length, Lp, components, parse_lp};
+use crate::values::{Length, Lp, SpecNumber, components, parse_lp};
 use crate::{ComputedStyle, LengthPercentage, TransformFunction};
 
 /// A computed `translate`.
@@ -173,20 +173,22 @@ fn along(axis: [f32; 3], angle: f32) -> Rotate {
     }
 }
 
-/// `scale: none | [ <number> | <percentage> ]{1,3}`.
-pub(crate) fn parse_scale(toks: &[Token]) -> Option<Option<[f32; 3]>> {
+/// `scale: none | [ <number> | <percentage> ]{1,3}`. A math function is resolved at
+/// computed-value time.
+pub(crate) fn parse_scale(toks: &[Token]) -> Option<Option<[SpecNumber; 3]>> {
     if is_none(toks) {
         return Some(None);
     }
     let parts = components(toks)?;
     let one = |p: &[Token]| match p {
-        [Token::Percentage(v)] => Some(crate::values::finite((*v / 100.0) as f32)),
+        [Token::Percentage(v)] => Some(SpecNumber::Known(*v / 100.0)),
         [] => None,
-        p => number(p),
+        [Token::Number { value, .. }] => Some(SpecNumber::Known(*value)),
+        _ => crate::values::parse_number_percent_spec(p),
     };
     Some(Some(match parts.as_slice() {
-        [a] => [one(a)?, one(a)?, 1.0],
-        [a, b] => [one(a)?, one(b)?, 1.0],
+        [a] => [one(a)?, one(a)?, SpecNumber::Known(1.0)],
+        [a, b] => [one(a)?, one(b)?, SpecNumber::Known(1.0)],
         [a, b, c] => [one(a)?, one(b)?, one(c)?],
         _ => return None,
     }))

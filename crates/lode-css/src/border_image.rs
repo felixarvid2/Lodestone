@@ -8,13 +8,15 @@
 use crate::background::url_at;
 use crate::gradient::{SpecGradient, parse_gradient_call};
 use crate::tokenizer::Token;
-use crate::values::{Length, Lp, components, finite, parse_calc_lp, parse_length, parse_lp};
+use crate::values::{
+    Length, Lp, SpecNumber, components, finite, parse_calc_lp, parse_length, parse_lp,
+};
 use crate::{BorderImageRepeat, BorderImageSlice};
 
 /// A specified `border-image-width` side.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SpecWidth {
-    Number(f32),
+    Number(SpecNumber),
     Lp(Lp),
     Auto,
 }
@@ -22,7 +24,7 @@ pub(crate) enum SpecWidth {
 /// A specified `border-image-outset` side.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SpecOutset {
-    Number(f32),
+    Number(SpecNumber),
     Len(Length),
     /// A `calc()` without percentages.
     Calc(Lp),
@@ -96,18 +98,28 @@ fn slice_value(part: &[Token]) -> Option<BorderImageSlice> {
     }
 }
 
+/// A specified number for `border-image-width` / `-outset`: a non-negative literal or a math
+/// function over numbers (resolved at computed-value time).
+fn number_spec(part: &[Token]) -> Option<SpecNumber> {
+    match part {
+        [Token::Number { value, .. }] => (*value >= 0.0).then_some(SpecNumber::Known(*value)),
+        [Token::Function(_), ..] => SpecNumber::from_math(part),
+        _ => None,
+    }
+}
+
 fn width_value(part: &[Token]) -> Option<SpecWidth> {
     if keyword(part).as_deref() == Some("auto") {
         return Some(SpecWidth::Auto);
     }
-    if let Some(n) = number(part) {
+    if let Some(n) = number_spec(part) {
         return Some(SpecWidth::Number(n));
     }
     parse_lp(part, false).map(SpecWidth::Lp)
 }
 
 fn outset_value(part: &[Token]) -> Option<SpecOutset> {
-    if let Some(n) = number(part) {
+    if let Some(n) = number_spec(part) {
         return Some(SpecOutset::Number(n));
     }
     match part {
@@ -285,10 +297,10 @@ pub(crate) fn parse_box_image_shorthand(
         (
             crate::BorderImage::default().slice,
             [
-                SpecWidth::Number(1.0),
-                SpecWidth::Number(1.0),
-                SpecWidth::Number(1.0),
-                SpecWidth::Number(1.0),
+                SpecWidth::Number(SpecNumber::Known(1.0)),
+                SpecWidth::Number(SpecNumber::Known(1.0)),
+                SpecWidth::Number(SpecNumber::Known(1.0)),
+                SpecWidth::Number(SpecNumber::Known(1.0)),
             ],
         )
     };
@@ -301,10 +313,10 @@ pub(crate) fn parse_box_image_shorthand(
             }),
             width: width.unwrap_or(default_width),
             outset: outset.unwrap_or([
-                SpecOutset::Number(0.0),
-                SpecOutset::Number(0.0),
-                SpecOutset::Number(0.0),
-                SpecOutset::Number(0.0),
+                SpecOutset::Number(SpecNumber::Known(0.0)),
+                SpecOutset::Number(SpecNumber::Known(0.0)),
+                SpecOutset::Number(SpecNumber::Known(0.0)),
+                SpecOutset::Number(SpecNumber::Known(0.0)),
             ]),
             repeat: repeat.unwrap_or([BorderImageRepeat::Stretch; 2]),
         },

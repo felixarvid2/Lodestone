@@ -8710,6 +8710,9 @@ pub fn canvas_filter(text: &str, font_size: f32) -> Option<Vec<FilterFunction>> 
             .iter()
             .map(|f| match f {
                 SpecFilter::Plain(f) => *f,
+                SpecFilter::Amount { kind, max, value } => {
+                    kind.make(value.resolve(&ctx).clamp(0.0, *max))
+                }
                 SpecFilter::Blur(b) => FilterFunction::Blur(px(b).max(0.)),
                 SpecFilter::DropShadow { color, x, y, blur } => FilterFunction::DropShadow {
                     offset_x: px(x),
