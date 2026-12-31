@@ -71,6 +71,30 @@ pub struct Geometry {
     /// The element's effective zoom (1 for the viewport and the root's viewport metrics),
     /// for the observers' scaled client boxes.
     pub zoom: f32,
+    /// A table element: its `overflow` applies to the table wrapper, not its grid box.
+    pub table: bool,
+    /// `overflow-x` or `overflow-y` makes this a scroll container (`hidden`, `scroll`, `auto`).
+    pub scrolls: bool,
+}
+
+/// One side of an `IntersectionObserver` `scrollMargin`, unresolved (CSS px or a percentage of
+/// the scrollport size on that axis).
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct ScrollMargin {
+    pub percent: bool,
+    pub value: f64,
+}
+
+impl ScrollMargin {
+    /// The margin in CSS px for an undilated scrollport `width` and `height`; percentages resolve
+    /// against the axis they belong to (IntersectionObserver `apply scroll margin to a scrollport`).
+    pub fn resolve(self, reference: f64) -> f64 {
+        if self.percent {
+            reference * self.value / 100.0
+        } else {
+            self.value
+        }
+    }
 }
 
 /// The answer of [`LayoutHost::visible_part`], in CSS pixels relative to the viewport.
@@ -82,6 +106,8 @@ pub struct VisiblePart {
     pub clip: [f64; 4],
     /// Whether the element has a box or text at all.
     pub rendered: bool,
+    /// Whether the element is in the containing block chain of the root (true without one).
+    pub contained: bool,
 }
 
 impl Default for VisiblePart {
@@ -95,6 +121,7 @@ impl Default for VisiblePart {
                 f64::INFINITY,
             ],
             rendered: false,
+            contained: true,
         }
     }
 }
@@ -111,6 +138,8 @@ impl Default for Geometry {
             clips: [false; 2],
             fixed: false,
             zoom: 1.0,
+            table: false,
+            scrolls: false,
         }
     }
 }
@@ -253,6 +282,19 @@ pub trait LayoutHost {
             rendered: !self.client_rects(doc, node)?.is_empty(),
             ..VisiblePart::default()
         })
+    }
+
+    /// Like [`Self::visible_part`], expanding the clip rect of every scroll container between
+    /// the target and `root` (and of the root itself) by the observer's `scrollMargin`, given in
+    /// top, right, bottom and left order.
+    fn visible_part_with_scroll_margin(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+        root: Option<NodeId>,
+        _scroll_margin: [ScrollMargin; 4],
+    ) -> Result<VisiblePart, LayoutError> {
+        self.visible_part(doc, node, root)
     }
 
     /// Element owners in front-to-back paint order, for a viewport point.

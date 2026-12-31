@@ -1061,7 +1061,7 @@ note = "Bounded navigation, resource, paint and user timing entries and observer
 [[category.feature]]
 name = "ResizeObserver and IntersectionObserver"
 status = "supported"
-note = "Top-level View updates after layout. Element roots, px and percentage root margins, thresholds, scroll and resize events. Up to 1024 active observers and 4096 targets per realm. Observer methods enforce distinct receivers, including disconnect and unobserve. Resize box names are converted once and each observer tracks a target only once."
+note = "Top-level View updates after layout. Document and element roots, px and percentage `rootMargin` and `scrollMargin` (absolute lengths floored to whole px, percentages against the axis of the undilated root or scrollport), thresholds, scroll and resize events. `rootBounds` is the viewport, an element root's padding box when it has a content clip, or its border box otherwise (a table's overflow is on its wrapper, so its grid box has no clip), expanded by the root margin and, for a scrollable root, the scroll margin. `scrollMargin` expands every nested scroll container's clip. `isIntersecting` requires reaching the smallest threshold; fully visible targets report ratio exactly 1; SVG strokes count in target boxes; targets outside the root's containing block chain do not intersect. Up to 1024 active observers and 4096 targets per realm. Observer methods enforce distinct receivers, including disconnect and unobserve; Resize box names are converted once and each observer tracks a target only once. `delay`, `trackVisibility` and `isVisible` are exposed; `trackVisibility` forces a minimum delay of 100 ms, and `isVisible` is always false (occlusion is not tracked)."
 
 [[category.feature]]
 name = "Forms and form controls"

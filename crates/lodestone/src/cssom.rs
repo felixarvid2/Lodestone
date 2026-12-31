@@ -74,7 +74,7 @@ use lode_css::{ComputedStyle, Display, Position, StyledDocument, UsedValues};
 use lode_dom::{Document, NodeId, NodeMap};
 use lode_js::dom::cssom::{CaretQuery, CaretUnit};
 use lode_js::dom::windows::WindowId;
-use lode_js::{Geometry, LayoutError, LayoutHost, Pseudo, VisiblePart};
+use lode_js::{Geometry, LayoutError, LayoutHost, Pseudo, ScrollMargin, VisiblePart};
 use lode_layout::{LayoutBox, LayoutTree, Point, Rect};
 use lode_net::Csp;
 use lode_paint::Matrix;
@@ -466,14 +466,22 @@ impl Snapshot<'_> {
         union.map(|[x0, y0, x1, y1]| [x0, y0, x1 - x0, y1 - y0])
     }
 
-    /// The box of `node` in the viewport and what the padding boxes of the scrolling and
-    /// clipping elements around it, up to `root`, leave of it.
-    pub(crate) fn visible_part(&self, node: NodeId, root: Option<NodeId>) -> VisiblePart {
+    /// The box of `node` in the viewport, including an SVG element's stroke, and what the
+    /// padding boxes of the scrolling and clipping elements around it, up to `root`, leave of
+    /// it. Each scroll container's clip is expanded by `scroll_margin` (top, right, bottom,
+    /// left) before clipping, as IntersectionObserver `apply scroll margin to a scrollport`.
+    pub(crate) fn visible_part(
+        &self,
+        node: NodeId,
+        root: Option<NodeId>,
+        scroll_margin: [ScrollMargin; 4],
+    ) -> VisiblePart {
         let mut part = VisiblePart::default();
-        let Some(rect) = self.bounds(node, true) else {
+        let Some(rect) = self.visible_rect(node) else {
             return part;
         };
         (part.rect, part.rendered) = (rect, true);
+        part.contained = root.is_none_or(|root| self.in_containing_block_chain(node, root));
         let page = self.doc.document_element();
         let mut around = self.doc.dom_parent(node);
         while let Some(id) = around.filter(|&id| Some(id) != root && Some(id) != page) {
@@ -488,24 +496,108 @@ impl Snapshot<'_> {
             let Some(f) = self.find_box(id) else {
                 continue;
             };
-            let clips = [f.b.style.overflow_x.clips(), f.b.style.overflow_y.clips()];
+            let style = &f.b.style;
+            let clips = [style.overflow_x.clips(), style.overflow_y.clips()];
             if clips == [false; 2] {
                 continue;
             }
             let d = lode_layout::placed(f.b, f.frame);
-            let (port, (gl, gr)) = (d.padding_box(), lode_layout::container_gutter(&f.b.style));
+            let (port, (gl, gr)) = (d.padding_box(), lode_layout::container_gutter(style));
             let [x, y, ..] = self.bounding_rect(id);
-            let (left, top) = (x + f64::from(d.border.left), y + f64::from(d.border.top));
+            let zoom = f64::from(zoom_factor(style.effective_zoom));
+            let mut left = x + f64::from(d.border.left);
+            let mut top = y + f64::from(d.border.top);
+            let mut right = left + f64::from((port.width - gl - gr).max(0.0));
+            let mut bottom = top + f64::from(port.height);
+            if style.overflow_x.is_scrollable() || style.overflow_y.is_scrollable() {
+                let (w, h) = (right - left, bottom - top);
+                let side = |i: usize, ref_len: f64| scroll_margin[i].resolve(ref_len) * zoom;
+                let (mt, mr, mb, ml) = (side(0, h), side(1, w), side(2, h), side(3, w));
+                left -= ml;
+                right += mr;
+                top -= mt;
+                bottom += mb;
+            }
             if clips[0] {
                 part.clip[0] = part.clip[0].max(left);
-                part.clip[2] = part.clip[2].min(left + f64::from((port.width - gl - gr).max(0.0)));
+                part.clip[2] = part.clip[2].min(right);
             }
             if clips[1] {
                 part.clip[1] = part.clip[1].max(top);
-                part.clip[3] = part.clip[3].min(top + f64::from(port.height));
+                part.clip[3] = part.clip[3].min(bottom);
             }
         }
         part
+    }
+
+    /// The rectangle of `node` in the viewport; an SVG element's box includes its stroke.
+    fn visible_rect(&self, node: NodeId) -> Option<[f64; 4]> {
+        if self.styles.get(node).is_none_or(lode_css::has_no_box) {
+            return None;
+        }
+        if !self.boxes.outermost(self.layout, node).is_empty() {
+            return self.bounds(node, true);
+        }
+        if self
+            .doc
+            .element(node)
+            .is_some_and(|e| e.namespace == lode_dom::Namespace::Svg)
+        {
+            let (svg, place) = self.shape_with(node, true)?;
+            let &at = self.boxes.outermost(self.layout, svg).first()?;
+            let p = self.place(at, true)?;
+            let own = lode_layout::content_origin(p.b, p.frame);
+            let [x, y, width, height] = place.bbox;
+            let r = p
+                .matrix
+                .compose(Matrix::translate(own.x.into(), own.y.into()))
+                .compose(Matrix::from_f32(place.matrix))
+                .bounds_rect(Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                })?;
+            return Some([r.x, r.y, r.width, r.height].map(f64::from));
+        }
+        self.bounds(node, true)
+    }
+
+    /// Whether `node` is in `root`'s containing block chain (IntersectionObserver §3.2.4).
+    fn in_containing_block_chain(&self, node: NodeId, root: NodeId) -> bool {
+        let Some(at) = self.boxes.first(self.layout, node) else {
+            // No box (an SVG shape, say): fall back to the DOM ancestry.
+            return std::iter::successors(self.doc.flat_parent(node), |&n| self.doc.flat_parent(n))
+                .any(|n| n == root);
+        };
+        let path: Vec<&LayoutBox> = self.boxes.path(self.layout, at).collect();
+        let Some(ri) = path.iter().rposition(|b| b.node == Some(root)) else {
+            return false;
+        };
+        let mut i = path.len() - 1;
+        while i > ri {
+            let b = path[i];
+            let next = match b.style.position {
+                Position::Fixed => path[..i]
+                    .iter()
+                    .rposition(|a| lode_layout::holds_fixed(a))
+                    .filter(|&j| j >= ri),
+                Position::Absolute => path[..i]
+                    .iter()
+                    .rposition(|a| {
+                        a.style.position != Position::Static || lode_layout::holds_fixed(a)
+                    })
+                    .filter(|&j| j >= ri),
+                Position::Static | Position::Relative | Position::Sticky => {
+                    Some(i.saturating_sub(1))
+                }
+            };
+            match next {
+                Some(j) if j >= ri => i = j,
+                _ => return false,
+            }
+        }
+        true
     }
 
     // Layout omits spaces at soft wraps. Restore those gaps before
@@ -999,21 +1091,35 @@ impl Snapshot<'_> {
     /// Where the element `node` in an inline `<svg>` is in it, and the outermost `<svg>`, which
     /// has the box. `None` when it is not rendered itself (in `<defs>`, say).
     fn shape(&self, node: NodeId) -> Option<(NodeId, lode_svg::bounds::Place)> {
+        self.shape_with(node, false)
+    }
+
+    /// Like [`Self::shape`], counting the strokes of shapes when `strokes` is true.
+    fn shape_with(&self, node: NodeId, strokes: bool) -> Option<(NodeId, lode_svg::bounds::Place)> {
         let svg = std::iter::successors(Some(node), |&n| self.doc.flat_parent(n))
             .take_while(|&n| {
                 (self.doc.element(n)).is_some_and(|e| e.namespace == lode_dom::Namespace::Svg)
             })
             .last()?;
-        if let Some(shapes) = self.boxes.svgs.borrow().get(&svg) {
-            return Some((svg, *shapes.get(&node)?));
+        let cache = if strokes {
+            &self.boxes.svgs_stroked
+        } else {
+            &self.boxes.svgs
+        };
+        let cached = cache
+            .borrow()
+            .get(&svg)
+            .map(|shapes| shapes.get(&node).copied());
+        if let Some(place) = cached {
+            return Some((svg, place?));
         }
-        let shapes = std::rc::Rc::new(self.shapes(svg).unwrap_or_default());
+        let shapes = std::rc::Rc::new(self.shapes(svg, strokes).unwrap_or_default());
         let place = shapes.get(&node).copied();
-        self.boxes.svgs.borrow_mut().insert(svg, shapes);
+        cache.borrow_mut().insert(svg, shapes);
         Some((svg, place?))
     }
 
-    fn shapes(&self, svg: NodeId) -> Option<crate::boxes::Shapes> {
+    fn shapes(&self, svg: NodeId, strokes: bool) -> Option<crate::boxes::Shapes> {
         let &at = self.boxes.outermost(self.layout, svg).first()?;
         let content = self.place(at, false)?.b.dimensions.content;
         let ids = std::cell::OnceCell::<std::collections::HashMap<&str, NodeId>>::new();
@@ -1031,7 +1137,11 @@ impl Snapshot<'_> {
         };
         let (source, nodes) =
             lode_svg::inline::marked_source(self.doc, self.styles, svg, "", by_id, &|_| None)?;
-        let places = lode_svg::bounds::places(&source, (content.width, content.height))?;
+        let places = lode_svg::bounds::places_with_strokes(
+            &source,
+            (content.width, content.height),
+            strokes,
+        )?;
         Some(
             places
                 .into_iter()
@@ -1163,6 +1273,8 @@ impl Snapshot<'_> {
             g.zoom = z;
         }
         g.fixed = style.position == Position::Fixed;
+        g.table = matches!(style.display, Display::Table | Display::InlineTable);
+        g.scrolls = style.overflow_x.is_scrollable() || style.overflow_y.is_scrollable();
         if style.content_visibility == lode_css::ContentVisibility::Auto {
             g.auto_skipped = self.auto_skipped(id);
         }
@@ -1686,10 +1798,22 @@ impl LayoutHost for PageLease {
         root: Option<NodeId>,
     ) -> Result<VisiblePart, LayoutError> {
         let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
-        Ok(slot
-            .as_mut()
-            .ok_or_else(gone)?
-            .with_fresh_page(doc, |h| h.snapshot().visible_part(node, root)))
+        Ok(slot.as_mut().ok_or_else(gone)?.with_fresh_page(doc, |h| {
+            h.snapshot().visible_part(node, root, Default::default())
+        }))
+    }
+
+    fn visible_part_with_scroll_margin(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+        root: Option<NodeId>,
+        scroll_margin: [ScrollMargin; 4],
+    ) -> Result<VisiblePart, LayoutError> {
+        let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
+        Ok(slot.as_mut().ok_or_else(gone)?.with_fresh_page(doc, |h| {
+            h.snapshot().visible_part(node, root, scroll_margin)
+        }))
     }
     fn scroll_to(
         &mut self,
@@ -2644,7 +2768,17 @@ impl LayoutHost for ParseHost {
         node: NodeId,
         root: Option<NodeId>,
     ) -> Result<VisiblePart, LayoutError> {
-        self.with_snapshot(doc, |s| s.visible_part(node, root))
+        self.with_snapshot(doc, |s| s.visible_part(node, root, Default::default()))
+    }
+
+    fn visible_part_with_scroll_margin(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+        root: Option<NodeId>,
+        scroll_margin: [ScrollMargin; 4],
+    ) -> Result<VisiblePart, LayoutError> {
+        self.with_snapshot(doc, |s| s.visible_part(node, root, scroll_margin))
     }
     fn scroll_to(
         &mut self,

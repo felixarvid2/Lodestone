@@ -43,25 +43,42 @@ pub(super) fn metrics(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRes
         g.auto_skipped.into(),
         f64::from(g.zoom).into(),
         g.fixed.into(),
+        g.table.into(),
+        g.scrolls.into(),
     ]);
     Ok(JsArray::from_iter(values, ctx).into())
 }
 
 /// Where a target of an `IntersectionObserver` is, the edges that clipping leaves of it below
-/// the root (the second argument, `null` for the document) and whether it is rendered.
+/// the root (the second argument, `null` for the document), whether it is rendered and whether
+/// it is in the root's containing block chain. Arguments 2..10 are the four scroll margins as
+/// `(value, isPercentage)` pairs in top, right, bottom, left order.
 fn visible(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (id, shared) = this_element(args.first().ok_or_else(illegal)?)?;
     let root = match args.get(1).filter(|root| !root.is_null()) {
         Some(root) => Some(this_element(root)?.0),
         None => None,
     };
-    let part = query(&shared, |host, doc| host.visible_part(doc, id, root))?;
+    let mut margin = [crate::ScrollMargin::default(); 4];
+    for (i, m) in margin.iter_mut().enumerate() {
+        m.value = args
+            .get(2 + i * 2)
+            .and_then(JsValue::as_number)
+            .unwrap_or(0.0);
+        m.percent = args
+            .get(3 + i * 2)
+            .and_then(JsValue::as_boolean)
+            .unwrap_or(false);
+    }
+    let part = query(&shared, |host, doc| {
+        host.visible_part_with_scroll_margin(doc, id, root, margin)
+    })?;
     let values = part
         .rect
         .into_iter()
         .chain(part.clip)
         .map(JsValue::from)
-        .chain([part.rendered.into()]);
+        .chain([part.rendered.into(), part.contained.into()]);
     Ok(JsArray::from_iter(values, ctx).into())
 }
 

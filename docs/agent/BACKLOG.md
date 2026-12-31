@@ -6958,7 +6958,7 @@ counts other failing pages that match the same area, not all of which need have 
   rows via the transposed intrinsic (`vertical_inline_intrinsic` in `vertical.rs`). Tests in
   `crates/lode-layout/src/tests/grid_tests.rs`. Vertical grid containers themselves remain laid out
   horizontally (`vertical.rs`), so the vertical-lr pages still fail until that is supported.
-- [ ] `IntersectionObserver`: root margins, fractions and `scrollMargin`
+- [x] `IntersectionObserver`: root margins, fractions and `scrollMargin`
   `rootBounds` includes the root margin also for the document root and roots with overflow,
   `isIntersecting` is false below the smallest threshold, ratios of fully visible boxes are exactly
   1, SVG strokes count, tables can be roots, and `scrollMargin` grows nested scrollers' clips.
@@ -6966,6 +6966,13 @@ counts other failing pages that match the same area, not all of which need have 
   `intersection-observer/idlharness.window.html` (43 of 50 cases pass),
   `intersection-observer/root-margin-root-element.html` (2 of 7 cases pass) and 20 more in the
   sample.
+  Done: `rootMargin` and `scrollMargin` parse absolute lengths floored to px and percentages
+  resolved per axis against the undilated root or scrollport, with `scrollMargin` expanding each
+  scroll container's clip (and a scrollable root's bounds); tables use their border box as roots;
+  thresholds determine `isIntersecting` and fully visible boxes report ratio 1; SVG target boxes
+  include strokes; targets outside the root's containing block chain do not intersect; `delay`,
+  `trackVisibility`, `scrollMargin` and `isVisible` are exposed (`isVisible` false, occlusion not
+  tracked). Tests in `crates/lodestone/tests/intersection_observer.rs`.
 - [ ] `sign()`, `abs()` and `progress()` of relative lengths in every numeric property
   `calc(10 + (sign(2cqw - 10px) * 5))` is a number whose value needs layout units. It is refused in
   `animation-duration`, `border-image-outset`, `counter-increment`, `counter-set`, `scale`,

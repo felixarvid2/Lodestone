@@ -47,7 +47,9 @@ static IMAGES: &[boa_engine::images::Image] = include!(concat!(env!("OUT_DIR"), 
 
 pub use agent::{Agent, Awake, WeakAgent};
 pub use console::ConsoleLevel;
-pub use dom::cssom::{Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo, VisiblePart};
+pub use dom::cssom::{
+    Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo, ScrollMargin, VisiblePart,
+};
 pub use event_loop::{EventLoop, Loop, LoopLimits, QueueError, TaskReport, TaskSource};
 
 use std::path::PathBuf;
