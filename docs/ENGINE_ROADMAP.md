@@ -148,10 +148,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   infinite repeats, direction, fill and pause/resume. Changing the list matches names from
   right to left. The clock comes from `View::pump`, including for iframe documents and
   `::before`, `::after` and `::marker`. Script can edit `CSSKeyframesRule` and
-  `CSSKeyframeRule`, read the sampled style and listen for the four `AnimationEvent` types.
-  Registered custom properties animate by computed type in transitions and keyframes.
-  Unregistered custom properties switch discretely in keyframes. The sampled variables
-  feed substitution and inheritance before layout.
+  `CSSKeyframeRule`, read the sampled style and listen for the four `AnimationEvent` types
+  (each carrying its `CSSAnimation` object in `animation`).
+  Registered custom properties animate by computed type in transitions and keyframes: list
+  syntaxes (`+`, `#`) interpolate item by item when both lists have the same length, colours
+  interpolate premultiplied in sRGB, transform functions and lists interpolate function-wise
+  or through matrices, and `<image>`, `<url>`, `<custom-ident>` and keyword values are
+  discrete. `composite: add`/`accumulate` and `iterationComposite: accumulate` apply to typed
+  registered values (256 tokens per endpoint, 32 transform functions). Unregistered custom
+  properties switch discretely in keyframes. Custom property transitions snapshot at most 32
+  named, registered or `all` properties per style (reading before-change values from the previous
+  custom property map when a transition is newly declared): registered properties interpolate by
+  type, while unregistered and universal-syntax properties are discrete and start only with
+  `transition-behavior: allow-discrete`; `<transform-function>` against `<transform-list>` does
+  not interpolate. The sampled variables feed substitution and inheritance before layout in the
+  same style flush.
 - Web Animations (M5). Element.animate, document.timeline, DocumentTimeline, Animation,
   KeyframeEffect, playback events and getAnimations on documents and elements share the
   style and frame machinery. Scripts can seek, pause, reverse, edit keyframes, commit
@@ -160,8 +171,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   to the underlying value. Compatible transform lists can accumulate. Other values use
   replacement. KeyframeEffect.iterationComposite can accumulate an explicit last endpoint
   over completed iterations (saturating the index at u32::MAX, at most 32 doubling steps).
-  Custom properties and implicit endpoints use one iteration. Script targeting of pseudo-elements
-  and script-created scroll timelines remain open. See [limits](SECURITY_MODEL.md#css-animations).
+  Custom properties and implicit endpoints use one iteration. `getAnimations()` and computed
+  style see CSS animations from the style flush that starts, updates or cancels them, including
+  while parsing; subtree and document queries list `::before`, `::after` and `::marker`
+  animations with `effect.pseudoElement`, while an element without `subtree` lists only its
+  own. Script creating effects on pseudo-elements and script-created scroll timelines remain open.
+  CSS transitions start, retarget (with reversing shortening) or cancel at the style flush a
+  script read causes, return their value from the same read, and transitions started during
+  parsing continue in the built page. Transitions created, cancelled or hidden by such a flush
+  emit `transitionrun` / `transitionstart` / `transitioncancel` (with the active time for negative
+  delays and cleared timelines), and Web Animations controls of them queue their phase events.
+  See [limits](SECURITY_MODEL.md#css-animations).
 - The [GPU compositor](design/GPU_COMPOSITOR.md) can sample eligible opacity, filter and transform
   effects independently of the view. Layout, hit testing, events and script readback use
   the document timeline. Mixed and unsupported effects stay on the normal paint path.
@@ -322,14 +342,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `content`, 256 stops per gradient with the shared calculation caps, and 4 MiB of generated
     text per document (later pseudo-elements generate no box; computed items are charged 32 bytes
     each there). `::first-letter` (also `:first-letter`) wraps the first letter of a block container's first
-    line in an inline box (leading and trailing punctuation included, preceding white space skipped,
-    `::before` text counts, plain block children entered; not inline-blocks, tables, flex/grid, list
-    items); the allowed properties are font, color, line-height, text-transform, letter/word-spacing,
-    text-decoration, text-shadow, vertical-align, background, margin, padding, border and
-    border-radius, `initial-letter` and `float` (a floated letter becomes a block-level float
-    with an anonymous block for the rest, so following lines wrap beside it and a block
-    formatting context grows to include it); punctuation of scripts beyond Latin, General
-    Punctuation, CJK and fullwidth forms is not recognised.
+    line in an inline box (CSS Pseudo-Elements 4 §2.2 with the full Unicode 16.0.0 punctuation
+    table: preceding punctuation of every P* category and preceding space separators Zs other
+    than U+3000, following punctuation of P* except Ps and Pd with intervening Zs other than
+    U+3000 and the word separators U+0020 and U+00A0, combining marks; collapsible preceding white
+    space skipped and preserved space separators kept, any number of punctuation characters,
+    `::before` text counts, plain block children entered; not inline-blocks, tables, flex/grid,
+    list items); the allowed properties are font, color, line-height, text-transform,
+    letter/word-spacing, text-decoration, text-shadow, vertical-align, background, margin,
+    padding, border and border-radius, `initial-letter` and `float` (a floated letter becomes a
+    block-level float with an anonymous block for the rest, so following lines wrap beside it
+    and a block formatting context grows to include it).
     `::first-line` (also `:first-line`; CSS Pseudo 4 §2.1, CSS 2.1 §5.12.1) styles the first
     formatted line of a block container (`block`, `list-item`, `flow-root`, `inline-block`,
     `table-cell`, `table-caption`; not inline) and of its first in-flow plain block child,
@@ -473,7 +496,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   **Implemented**.
 - `calc()`, `min()`, `max()` and `clamp()` for lengths, percentages and numbers, in width, height,
   min/max sizes, margin, padding, border widths, font-size, line-height and border-radius.
-  **Implemented**. Caps: nesting 16, 64 operands; division by zero is invalid. Not supported:
+  **Implemented**. Caps: nesting 16, 64 operands; division by zero gives an infinity or NaN
+  (CSS Values 4 §10.9), clamped at computed-value time (§10.12). Specified values
+  serialize math functions canonically (CSS Values 4 §10.13): simplified, nested `calc()`
+  flattened, absolute units in px, terms sorted number, percentage and dimensions alphabetically,
+  with `min()`/`max()`/`clamp()` arguments without an inner `calc()`, and `1 *` kept before a
+  NaN- or infinity-containing product. Not supported:
   calc in some non-length properties.
 - `progress()` (CSS Values 5): **Implemented**. `progress(<value>, <start>, <end>)` in
   `calc()` and the other math contexts returns a number clamped to 0..1; a zero range returns 0
@@ -494,8 +522,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Arguments of a length `round()`/`mod()`/`rem()`/`abs()` must be plain sums (no nested
   `min()`/`round()`/...), only one such term fits in a sum, and it cannot be an argument of
   `min()`/`max()`/`clamp()` (all invalid). `sign()` of a length is accepted only for a single unit
-  (e.g. `sign(-3em)`; `sign(10% - 3px)` is invalid). NaN becomes 0 and infinity the largest length where a
-  value is used; `calc(1 / 0)` stays invalid. Scalar functions include `pow()`, `sqrt()`, `hypot()`, `log()`, `exp()`,
+  (e.g. `sign(-3em)`; `sign(10% - 3px)` is invalid). At computed-value time NaN becomes 0 and
+  infinities clamp to the property's range, including when a NaN propagates across mixed-unit
+  sums, bounds and terms; division by zero is accepted everywhere (`calc(1 / 0)` is infinity).
+  Scalar functions include `pow()`, `sqrt()`, `hypot()`, `log()`, `exp()`,
   trigonometric and inverse functions. Numbers in trigonometry are radians. Angles retain
   their type through arithmetic and can be used in transforms. Dimensional `atan2()` and
   `hypot()` require comparable units. These calls use the same term and depth budgets.
@@ -513,17 +543,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   resolve against the property's percentage basis and `size` against the basis. Flex, table and
   replaced boxes treat the keyword bases as `auto` / none (their own algorithms size them),
   with `stretch` available on both axes in block layout. `interpolate-size: numeric-only | allow-keywords` is
-  inherited, parsed, computed and serialized. Transitions (`lode_css::transition`, CSS Transitions
-  1 / CSS Box Sizing 4 §7.2, §7.3) interpolate sizing values: a `<length-percentage>` and a sizing
-  keyword (`auto`, `min-content`, `max-content`, `fit-content`, `stretch`) go
-  through `calc-size()` when the after-change style has `interpolate-size: allow-keywords`, while
+  inherited, parsed, computed and serialized. Transitions, CSS animations and Web Animations
+  keyframes (`lode_css::transition`, CSS Transitions 1 / CSS Box Sizing 4 §7.2, §7.3) interpolate
+  sizing values: a `<length-percentage>` and a sizing keyword (`auto`, `min-content`, `max-content`,
+  `fit-content`, `stretch`) go through `calc-size()` when the after-change style (transitions) or
+  the animated element's style (animations) has `interpolate-size: allow-keywords`, while
   `numeric-only` keeps them discrete (a half-way flip with `transition-behavior: allow-discrete`).
   A `calc-size()` interpolates with a `<length-percentage>` or a compatible keyword /
   `calc-size()` regardless of `interpolate-size`, and different keywords never interpolate.
   Preparation folds a nested basis into the outer calculation and substitutes a length basis as
   `any` or a de-percentified percentage basis as `100%`; the linear calculations then interpolate
-  and the result is a `calc-size()` in the non-`any` basis (or `any`). **Not supported:**
-  transitions with a bounded or `round()`-like calculation or with `fit-content()` /
+  and the result is simplified like a computed `calc-size()` (a calculation without `size` becomes
+  its length-percentage, exactly `size` becomes its basis), leaving a `calc-size()` in the
+  non-`any` basis (or `any`); extrapolated calculations keep negative values in the computed
+  value and clamp at zero in layout. **Not supported:**
+  transitions or animations with a bounded or `round()`-like calculation or with `fit-content()` /
   `stretch()` keyword values (discrete), `calc-size()` in other length properties (beyond
   width/height, `flex-basis` and grid track breadths) and as the argument of `fit-content()`.
   `flex-basis` accepts `calc-size()` (also in the `flex` shorthand): a row item resolves
@@ -609,7 +643,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   inside `@media`. Unset properties take the initial value (found by `var()`, else the
   guaranteed-invalid value), `inherits: false`
   resets children to it, declared values are computed (lengths in px, times in s, resolutions
-  in dppx, strings as written, colours resolved, URLs as
+  in dppx, strings as written, colours resolved and serialized as `rgb()`/`rgba()`, URLs as
   canonical quoted `url("...")` tokens, absolute when the sheet parser resolved them against the
   sheet or document base; a relative URL from a style attribute or CSSOM stays as written, as for
   other URL properties) before they are inherited, and a value that does not match is invalid at
@@ -660,8 +694,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   parentheses drops the rule. Evaluated once at parse time; nests with `@media`.
   `font-tech()` and `font-format()` share the font loader's checks for OpenType features,
   variations, COLR v0, palettes and supported formats.
-- Typed attribute syntax accepts space and comma lists, URL-free images, transform functions
-  and transform lists. Substituted values still carry URL taint.
+- Typed `attr()` accepts space and comma lists, `<url>` (`url` token or `url(<string>)` without
+  modifiers, up to `MAX_URL_LEN`), URL-free images, transform functions and transform lists,
+  and namespaced attribute names (`ns|attr`, `*|attr`, `|attr`) resolved at parse time through
+  the stylesheet's `@namespace` map (`*|` matches namespaced attributes only; an undeclared
+  prefix makes the attribute missing).
+  Substituted values still carry URL taint, including values typed as `<url>`.
 - `@page` parsing stores selectors, size, margins, rotation, bleed, marks and margin boxes.
   Limits per sheet are 256 rules, with 256 selectors and 64 boxes per rule. These descriptors
   have no effect on screen styles. There is no print renderer.
@@ -1039,7 +1077,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `text-combine-upright`: **Implemented** (inherited). `none | all | digits [2-4]?`; in
   vertical writing modes `all` draws a shaped run horizontally inside a one-em cell of the
   column, scaled down when wider than one em; `digits` combines ASCII digit runs from two to the given maximum (default two). Runs longer
-  than 256 bytes stay uncombined. `text-autospace` (normal, auto, no-autospace and ideograph-alpha or ideograph-numeric or both) and
+  than 256 bytes stay uncombined. With `all`, touching runs in adjacent inline elements on one line (zero-width edges only) share one cell. `text-autospace` (normal, auto, no-autospace and ideograph-alpha or ideograph-numeric or both) and
   `text-spacing-trim` (`normal | space-all | space-first | trim-start | trim-both | trim-all |
   punctuation`) use 1/8 em between ideographs/kana/Hangul and letters or digits, and
   half-advance trimming of blank halves between adjacent fullwidth punctuation, at line starts
@@ -1065,7 +1103,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   space-between | space-around` shifts the annotation over the base or widens its glyph
   advances to spread it. In `vertical-rl` the annotation is placed to the right of the base.
   `inline ruby` and `ruby inline` select inline ruby layout. Horizontal text annotations
-  distribute spacing across clusters on each line. Vertical columns and atomic children retain
+  distribute spacing across clusters on each line. An annotation whose content is only atomic
+  inline boxes ignores `line-height` (CSS Ruby 1 §3.2), so its strut does not add height. Vertical columns and atomic children retain
   natural placement. `block ruby` and `inter-character` placement are unsupported.
 - Media and container size queries evaluate `env()` in length math using the current insets.
   The same insets reach picture sources, sizes conditions, module preloads and conditional font,
@@ -1782,13 +1821,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   cut between sibling blocks, stacked flex/grid items and line boxes (never inside a line; tables, non-linear flex/grid containers, boxes with
   `overflow` other than `visible`, transformed / filtered boxes, floats, out-of-flow boxes and inner multicol containers are
   monolithic and move whole, and may overflow and be clipped at the column's bottom) and each slice is translated into its
-  column, which clips it vertically. `balance` (and `auto` with an auto height) bisects for the smallest column height that
-  fits `column-count` columns; with a `height` (or `max-height`) the columns are at most that tall: `auto` fills
+  column, which clips it vertically. `balance` bisects for the smallest column height that
+  fits `column-count` columns; `auto` with an auto height fills one column sequentially and takes the content height;
+  with a `height` (or `max-height`) the columns are at most that tall: `auto` fills
   sequentially, `balance` balances within it, and what does not fit goes into overflow columns to the inline end (1000
-  columns in all; the rest stays in the last one and is clipped). A box cut across a break is sliced like
+  columns in all; the rest stays in the last one and is clipped). Out-of-flow boxes are not part of the column content:
+  they do not lengthen the columns or the container and are moved whole with the fragment at their static position. A box cut across a break is sliced like
   `box-decoration-break: slice`: the cut edge loses its border, padding, margin and rounded corners; the margin at a break
   and the last margin of the content are truncated; a list marker stays with the first fragment. Hit testing follows the
-  painted slices. `column-span: none | all` (not inherited): a block-level in-flow direct child of a multicol container with `all` is a spanner that splits the content: the children before it are laid out in columns and balanced on their own, the spanner takes the full content width, and the children after it form a new, separately balanced column set below it (at most 64 spanners per container in tree order, further ones act as `none`; a fixed `height` does not apply to the segments). A `column-span: all` block nested inside an in-flow block child or a float is promoted to a direct child of the multicol container before layout: its ancestor boxes are split into fragments around it (cut edges lose margin, border, padding and rounded corners like column slices; out-of-flow children stay with their boundary; a side with no content keeps an empty fragment only for a visible block-start or block-end edge). A spanner inside a flex, grid, table, replaced, out-of-flow or inner multicol box, or nested deeper than 64 wrapper levels, is not promoted (those formatting contexts and the fragment depth are boundaries). `break-before` / `break-after` / `break-inside` (CSS Fragmentation 3 §3.1–3.2, not inherited) and the legacy `page-break-before` / `-after` / `-inside` aliases parse, cascade and serialize every value; `column`, `always` and `all` force a column break before / after the box (also in nested blocks) when columns are filled and balanced, overflowing past `column-count` into additional columns up to 1000, and a forced break at the start or end of the content is ignored. `break-before` / `break-after` `avoid` and `avoid-column`, and `break-inside` `avoid` and `avoid-column`, mark break opportunities avoided: filling a column and balancing pick the latest non-avoided fitting opportunity while one exists (so an unbreakable box that fits in a column moves whole to the next column), and take an avoided one only when none fits (a box taller than a column is still cut); a forced break wins over avoid. The page break keywords (`page`, `left`, `right`, `recto`, `verso`, `avoid-page`) and `avoid-region` have no effect on screen. `orphans` and `widows` (CSS Fragmentation 3 §3.3; inherited, initial 2, positive integers clamped to 10 000) are kept by line breaks inside a block: a break leaves at least `orphans` lines at the bottom of the column and at least `widows` lines at the top of the next (a fragment between two breaks keeps both), a block whose first lines do not fit with its `orphans` moves whole to the next column when it fits there, and when no fitting break satisfies the rules they are given up and the block is cut anyway. Not supported: fragmentation inside an inner multicol container, a table, a flex or grid container (they are not cut), a
+  painted slices. `column-span: none | all` (not inherited): a block-level in-flow direct child of a multicol container with `all` is a spanner that splits the content: the children before it are laid out in columns and balanced on their own, the spanner takes the full content width, and the children after it form a new, separately balanced column set below it (at most 64 spanners per container in tree order, further ones act as `none`; a fixed `height` does not apply to the segments; the segment before a spanner is always balanced, also with `column-fill: auto`). A `column-span: all` block nested inside an in-flow block child or a float is promoted to a direct child of the multicol container before layout: its ancestor boxes are split into fragments around it (cut edges lose margin, border, padding and rounded corners like column slices; out-of-flow children stay with their boundary; a side with no content keeps an empty fragment only for a visible block-start or block-end edge). A spanner inside a flex, grid, table, replaced, out-of-flow or inner multicol box, or nested deeper than 64 wrapper levels, is not promoted (those formatting contexts and the fragment depth are boundaries). `break-before` / `break-after` / `break-inside` (CSS Fragmentation 3 §3.1–3.2, not inherited) and the legacy `page-break-before` / `-after` / `-inside` aliases parse, cascade and serialize every value; `column`, `always` and `all` force a column break before / after the box (also in nested blocks) when columns are filled and balanced, overflowing past `column-count` into additional columns up to 1000, and a forced break at the start or end of the content is ignored. `break-before` / `break-after` `avoid` and `avoid-column`, and `break-inside` `avoid` and `avoid-column`, mark break opportunities avoided: filling a column and balancing pick the latest non-avoided fitting opportunity while one exists (so an unbreakable box that fits in a column moves whole to the next column), and take an avoided one only when none fits (a box taller than a column is still cut); a forced break wins over avoid. The page break keywords (`page`, `left`, `right`, `recto`, `verso`, `avoid-page`) and `avoid-region` have no effect on screen. `orphans` and `widows` (CSS Fragmentation 3 §3.3; inherited, initial 2, positive integers clamped to 10 000) are kept by line breaks inside a block: a break leaves at least `orphans` lines at the bottom of the column and at least `widows` lines at the top of the next (a fragment between two breaks keeps both), a block whose first lines do not fit with its `orphans` moves whole to the next column when it fits there, and when no fitting break satisfies the rules they are given up and the block is cut anyway. Not supported: fragmentation inside an inner multicol container, a table, a flex or grid container (they are not cut), a
   box-shadow or outline per fragment (they use the fragment's box), and the static position of an absolutely positioned child
   with auto offsets (computed against the single column). Percentage `height`s inside a container with an auto height
   resolve as `auto`; an `inline-block` / float / flex item multicol container with an auto width is sized from the single-column
@@ -3499,7 +3540,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `createElement` / `createTextNode` / `createComment`, `appendChild`, `insertBefore`,
   `removeChild`, `replaceChild`, `remove` with the DOM Standard's validity checks, all through the
   mutation log; caps on live nodes (1 000 000), text (16 MiB), tree depth (512) and selector length
-  (64 KiB). `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `insertAdjacentElement`,
+  (64 KiB). CharacterData keeps unpaired UTF-16 surrogates exactly for script in a per-node side
+  table while layout keeps its UTF-8 U+FFFD view; edits, splits, joins, `textContent`, `normalize`,
+  clone/adopt, serialization and MutationObserver oldValue preserve them.
+  `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `insertAdjacentElement`,
   `insertAdjacentText`, `ownerDocument`, `document.body` and `document.head` work.
   `DOMParser.parseFromString` supports inert HTML documents only. The HTML input cap is
   16 KiB per call. Inputs and textareas expose live and default values. Inputs also expose
@@ -3562,8 +3606,13 @@ Next, in order (the milestone each item serves in brackets):
 
 - Scripts have the SVG DOM: `node.transform.baseVal.consolidate()`, `svg.createSVGPoint()` with
   `getScreenCTM().inverse()`, `a.href.baseVal`, `viewBox.baseVal`, `points` and the other lists
-  and animated values reflect the attributes, on the interfaces of SVG 2 (not SMIL, text metrics
-  per character or hit tests against fills and strokes; see `features.toml`).
+  and animated values reflect the attributes, on the interfaces of SVG 2 (SMIL `<animate>`/`<set>`
+  value sampling with `calcMode` linear/discrete/spline/paced, `keyTimes`, `keySplines` and
+  `additive="sum"` feeds `animVal`, computed styles and geometry attributes through the cascade,
+  inline `<svg>` painting and `getBBox`/`getTotalLength`; the clock is set only by
+  `setCurrentTime()` and never advances on its own, and a clock or pause change restyles and
+  redraws inline `<svg>`; text metrics per character and hit tests against fills and strokes are
+  not done; see `features.toml`).
 - `iframe.sandbox`, `link.sizes`, `blocking`, `form.relList` and `element.part` are token lists,
   and `IDBVersionChangeEvent` has `oldVersion` and `newVersion` on its prototype.
 

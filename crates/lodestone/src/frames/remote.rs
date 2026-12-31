@@ -72,12 +72,17 @@ impl Proxy {
         } else {
             lode_net::Origin::of(&start.url)
         };
+        let iframe_referrer_policy = crate::referrer::iframe_element_policy(el);
         let window = owner
             .window
             .zip(cx.env.windows.as_ref())
             .map(|(parent, tree)| {
-                let handle =
-                    WindowTree::register(tree, Some((parent, node)), (origin, start.url.clone()));
+                let handle = WindowTree::register(
+                    tree,
+                    Some((parent, node)),
+                    iframe_referrer_policy,
+                    (origin, start.url.clone()),
+                );
                 tree.borrow_mut().proxy(handle.id(), parent);
                 handle
             });

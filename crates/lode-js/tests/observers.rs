@@ -217,15 +217,46 @@ fn old_value_budget_is_shared_by_observers_and_recovers_on_disconnect() {
 }
 
 #[test]
-fn notify_in_order_of_first_matching_change() {
+fn notify_in_creation_order_even_when_observe_and_changes_are_reversed() {
     check(
         r#"
         const attrs=new MutationObserver(rs=>out.push('attr',rs.length));
         const text=new MutationObserver(rs=>out.push('text',rs.length));
-        attrs.observe(p,{attributes:true});text.observe(t,{characterData:true});
+        text.observe(t,{characterData:true});attrs.observe(p,{attributes:true});
         t.data='first';p.id='second';t.data='third';
     "#,
-        "text|2|attr|1",
+        "attr|1|text|2",
+    );
+}
+
+#[test]
+fn transient_observation_lasts_until_that_observers_turn() {
+    check(
+        r#"
+        const first=new MutationObserver(()=>{out.push('first');t.data='inside'});
+        const second=new MutationObserver(rs=>out.push('second',rs.length,rs[0].oldValue));
+        second.observe(p,{subtree:true,characterDataOldValue:true});
+        first.observe(p,{childList:true});
+        t.remove();
+        Promise.resolve().then(()=>{out.push('then');t.data='outside'});
+    "#,
+        "first|second|1|abc|then",
+    );
+}
+
+#[test]
+fn replacing_a_node_with_itself_observes_adoption_then_reinsertion() {
+    check(
+        r#"
+        p.prepend('a'); p.append('b');
+        const prev=t.previousSibling,next=t.nextSibling;
+        const mo=new MutationObserver(()=>out.push('unexpected'));
+        mo.observe(p,{childList:true});
+        out.push(p.replaceChild(t,t)===t);
+        for(const r of mo.takeRecords()) out.push(r.removedNodes[0]===t,r.addedNodes[0]===t,
+            r.previousSibling===prev,r.nextSibling===next);
+    "#,
+        "true|true|false|true|true|false|true|true|true",
     );
 }
 

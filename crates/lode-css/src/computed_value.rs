@@ -1168,6 +1168,89 @@ fn radius(c: crate::CornerRadius, u: Option<&UsedValues>) -> String {
     )
 }
 
+/// The computed value of a corner shape: always `superellipse(<parameter>)` (CSS Borders 4
+/// §3.7), with `infinity` and `-infinity` for `square` and `notch`.
+fn corner_shape_text(k: crate::CornerShape) -> String {
+    match k {
+        crate::CornerShape::Superellipse(v) => format!("superellipse({})", scalar(v)),
+        crate::CornerShape::Square => "superellipse(infinity)".into(),
+        crate::CornerShape::Notch => "superellipse(-infinity)".into(),
+    }
+}
+
+fn corner_radius_is_zero(c: &crate::CornerRadius) -> bool {
+    let zero = |v: &LengthPercentage| matches!(v, LengthPercentage::Px(p) if *p == 0.0);
+    zero(&c.horizontal) && zero(&c.vertical)
+}
+
+/// The radius component of a two-corner computed shorthand (`h1 h2 / v1 v2`, collapsed).
+fn two_corner_radii(a: &crate::CornerRadius, b: &crate::CornerRadius) -> String {
+    let h = pair(lp(a.horizontal.clone()), lp(b.horizontal.clone()));
+    let v = pair(lp(a.vertical.clone()), lp(b.vertical.clone()));
+    if h == v { h } else { format!("{h} / {v}") }
+}
+
+/// The computed text of a `corner`, `corner-<side>` or `corner-<corner>` shorthand: the shape
+/// component when any corner is not `round`, then the radius component when any corner radius
+/// is not zero. Both omitted is `0px`. The radius keeps computed percentages.
+fn corner_sizing_text(shapes: &[crate::CornerShape], radii: &[&crate::CornerRadius]) -> String {
+    let shape = if shapes.iter().all(|&s| s == crate::CornerShape::ROUND) {
+        None
+    } else {
+        Some(match shapes.len() {
+            1 => corner_shape_text(shapes[0]),
+            2 => pair(corner_shape_text(shapes[0]), corner_shape_text(shapes[1])),
+            _ => quad([0, 1, 2, 3].map(|i| corner_shape_text(shapes[i]))),
+        })
+    };
+    let radius = if radii.iter().all(|r| corner_radius_is_zero(r)) {
+        None
+    } else {
+        Some(match radii.len() {
+            1 => radius(radii[0].clone(), None),
+            2 => two_corner_radii(radii[0], radii[1]),
+            _ => images::radii(
+                &crate::BorderRadius {
+                    top_left: radii[0].clone(),
+                    top_right: radii[1].clone(),
+                    bottom_right: radii[2].clone(),
+                    bottom_left: radii[3].clone(),
+                },
+                None,
+            ),
+        })
+    };
+    match (shape, radius) {
+        (Some(s), Some(r)) => format!("{s} {r}"),
+        (Some(s), None) => s,
+        (None, Some(r)) => r,
+        (None, None) => "0px".into(),
+    }
+}
+
+/// The four corner shapes in `corner-shape` shorthand order.
+fn corner_shapes_quad(s: &ComputedStyle) -> [crate::CornerShape; 4] {
+    let c = s.corner_shape;
+    [c.top_left, c.top_right, c.bottom_right, c.bottom_left]
+}
+
+fn corner_shape_shorthand(s: &ComputedStyle) -> String {
+    quad(corner_shapes_quad(s).map(corner_shape_text))
+}
+
+fn corner_shape_side(s: &ComputedStyle, names: [&str; 2]) -> String {
+    let pick = |name: &str| match name {
+        "corner-top-left-shape" => s.corner_shape.top_left,
+        "corner-top-right-shape" => s.corner_shape.top_right,
+        "corner-bottom-right-shape" => s.corner_shape.bottom_right,
+        _ => s.corner_shape.bottom_left,
+    };
+    pair(
+        corner_shape_text(pick(names[0])),
+        corner_shape_text(pick(names[1])),
+    )
+}
+
 fn flex_basis(b: FlexBasis) -> String {
     match b {
         FlexBasis::Auto => "auto".into(),
@@ -1568,6 +1651,18 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             crate::ContentVisibility::Auto => "auto",
         }
         .into()
+    }),
+    ("corner-bottom-left-shape", |s, _| {
+        corner_shape_text(s.corner_shape.bottom_left)
+    }),
+    ("corner-bottom-right-shape", |s, _| {
+        corner_shape_text(s.corner_shape.bottom_right)
+    }),
+    ("corner-top-left-shape", |s, _| {
+        corner_shape_text(s.corner_shape.top_left)
+    }),
+    ("corner-top-right-shape", |s, _| {
+        corner_shape_text(s.corner_shape.top_right)
     }),
     ("counter-increment", |s, _| {
         text::counters(&s.counter_increment)
@@ -2705,9 +2800,42 @@ fn webkit_box_value(style: &ComputedStyle, name: &str) -> Option<String> {
     )
 }
 
+fn corner_shape_named(s: &ComputedStyle, name: &str) -> crate::CornerShape {
+    match name {
+        "corner-top-left-shape" => s.corner_shape.top_left,
+        "corner-top-right-shape" => s.corner_shape.top_right,
+        "corner-bottom-right-shape" => s.corner_shape.bottom_right,
+        _ => s.corner_shape.bottom_left,
+    }
+}
+
+fn corner_radius_named<'a>(s: &'a ComputedStyle, name: &str) -> &'a crate::CornerRadius {
+    match name {
+        "border-top-left-radius" => &s.border_radius.top_left,
+        "border-top-right-radius" => &s.border_radius.top_right,
+        "border-bottom-right-radius" => &s.border_radius.bottom_right,
+        _ => &s.border_radius.bottom_left,
+    }
+}
+
 /// A logical property: the value of the physical one, or of both of them.
 fn logical(style: &ComputedStyle, name: &str, used: Option<&UsedValues>) -> Option<String> {
     let names = crate::logical::physical_names(name, style.writing_mode, style.direction)?;
+    if matches!(
+        name,
+        "corner-block-start" | "corner-block-end" | "corner-inline-start" | "corner-inline-end"
+    ) && names.len() == 4
+    {
+        let shapes = [
+            corner_shape_named(style, &names[0]),
+            corner_shape_named(style, &names[1]),
+        ];
+        let radii = [
+            corner_radius_named(style, &names[2]),
+            corner_radius_named(style, &names[3]),
+        ];
+        return Some(corner_sizing_text(&shapes, &[radii[0], radii[1]]));
+    }
     let mut values = names
         .iter()
         .map(|n| computed_property_value(style, n, used).unwrap_or_default());

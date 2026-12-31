@@ -135,6 +135,7 @@ pub(super) fn install(
             (&html, "isContentEditable", lazy::READ_ONLY),
             (&doc, "designMode", HIDDEN),
             (&global, "CompositionEvent", HIDDEN),
+            (&global, "TextEvent", HIDDEN),
         ],
         Some(ops.clone()),
     )?;

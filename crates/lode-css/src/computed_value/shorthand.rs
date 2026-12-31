@@ -278,6 +278,69 @@ pub(super) static SHORTHANDS: &[(&str, Serialize)] = &[
     ("border-color", |s, _| quad(edges(s, "color"))),
     ("border-style", |s, _| quad(edges(s, "style"))),
     ("border-radius", |s, u| images::radii(&s.border_radius, u)),
+    ("corner-shape", |s, _| super::corner_shape_shorthand(s)),
+    ("corner-top-shape", |s, _| {
+        super::corner_shape_side(s, ["corner-top-left-shape", "corner-top-right-shape"])
+    }),
+    ("corner-right-shape", |s, _| {
+        super::corner_shape_side(s, ["corner-top-right-shape", "corner-bottom-right-shape"])
+    }),
+    ("corner-bottom-shape", |s, _| {
+        super::corner_shape_side(s, ["corner-bottom-left-shape", "corner-bottom-right-shape"])
+    }),
+    ("corner-left-shape", |s, _| {
+        super::corner_shape_side(s, ["corner-top-left-shape", "corner-bottom-left-shape"])
+    }),
+    ("corner-top-left", |s, _| {
+        super::corner_sizing_text(&[s.corner_shape.top_left], &[&s.border_radius.top_left])
+    }),
+    ("corner-top-right", |s, _| {
+        super::corner_sizing_text(&[s.corner_shape.top_right], &[&s.border_radius.top_right])
+    }),
+    ("corner-bottom-right", |s, _| {
+        super::corner_sizing_text(
+            &[s.corner_shape.bottom_right],
+            &[&s.border_radius.bottom_right],
+        )
+    }),
+    ("corner-bottom-left", |s, _| {
+        super::corner_sizing_text(
+            &[s.corner_shape.bottom_left],
+            &[&s.border_radius.bottom_left],
+        )
+    }),
+    ("corner-top", |s, _| {
+        super::corner_sizing_text(
+            &[s.corner_shape.top_left, s.corner_shape.top_right],
+            &[&s.border_radius.top_left, &s.border_radius.top_right],
+        )
+    }),
+    ("corner-right", |s, _| {
+        super::corner_sizing_text(
+            &[s.corner_shape.top_right, s.corner_shape.bottom_right],
+            &[&s.border_radius.top_right, &s.border_radius.bottom_right],
+        )
+    }),
+    ("corner-bottom", |s, _| {
+        super::corner_sizing_text(
+            &[s.corner_shape.bottom_left, s.corner_shape.bottom_right],
+            &[&s.border_radius.bottom_left, &s.border_radius.bottom_right],
+        )
+    }),
+    ("corner-left", |s, _| {
+        super::corner_sizing_text(
+            &[s.corner_shape.top_left, s.corner_shape.bottom_left],
+            &[&s.border_radius.top_left, &s.border_radius.bottom_left],
+        )
+    }),
+    ("corner", |s, _| {
+        let c = s.corner_shape;
+        let r = &s.border_radius;
+        super::corner_sizing_text(
+            &[c.top_left, c.top_right, c.bottom_right, c.bottom_left],
+            &[&r.top_left, &r.top_right, &r.bottom_right, &r.bottom_left],
+        )
+    }),
     ("border-image", |s, _| {
         let source = images::border_source(s);
         if source == "none" {

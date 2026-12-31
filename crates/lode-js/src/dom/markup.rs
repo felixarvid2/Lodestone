@@ -2,6 +2,7 @@
 //! no script hook, and validate the entire replacement before mutating the
 //! page. Imported nodes use the normal DOM operations and mutation log.
 
+pub(super) mod address;
 mod parser;
 pub(super) mod sanitize;
 mod serialize;
@@ -38,7 +39,7 @@ fn html(this: &JsValue, outer: bool) -> JsResult<JsValue> {
         serialize::write_tree(d, id, outer, shared.scripting(), xml, &|_| false)
     })?
     .map_err(|_| shared.exc("QuotaExceededError", "the serialized HTML is too large"))?;
-    Ok(JsString::from(result.as_str()).into())
+    Ok(result.into())
 }
 
 /// `getHTML(options)`: the inner markup, with the shadow roots that the options ask for.
@@ -65,7 +66,7 @@ fn get_html(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
         })
     })?
     .map_err(|_| shared.exc("QuotaExceededError", "the serialized HTML is too large"))?;
-    Ok(JsString::from(result.as_str()).into())
+    Ok(result.into())
 }
 
 /// Convert before borrowing the document. Only the two attribute setters use
@@ -188,7 +189,9 @@ fn import(
 
 /// The markup of the whole document, its doctype too; `None` when it is too large.
 pub(super) fn document_text(doc: &Document) -> Option<String> {
-    serialize::write_tree(doc, doc.root(), false, false, false, &|_| false).ok()
+    serialize::write_tree(doc, doc.root(), false, false, false, &|_| false)
+        .ok()
+        .map(|s| s.to_std_string_lossy())
 }
 
 #[derive(Clone, Copy)]

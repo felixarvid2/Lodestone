@@ -269,6 +269,11 @@ pub(super) fn watch(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<
     Ok(attr.into())
 }
 
+pub(super) enum Initial<'a> {
+    Copy(&'a AttrNode),
+    Named(&'a str, Option<&'a str>),
+}
+
 /// A new detached Attr of `owner` (see `traversal::detached`). `root` only fills the saved
 /// element ID, which means nothing while detached.
 pub(super) fn detached(
@@ -276,12 +281,23 @@ pub(super) fn detached(
     root: NodeId,
     name: &str,
     proto: &JsObject,
-    (value, namespace, start): (String, Option<Rc<str>>, usize),
+    source: Initial<'_>,
 ) -> JsResult<JsValue> {
-    if name.len() > crate::dom::MAX_ATTR_NAME_BYTES {
-        return Err(owner.exc("QuotaExceededError", "Attribute name too long"));
-    }
-    crate::dom::node::check_attribute_size(&value)?;
+    let (value, namespace, start) = match source {
+        Initial::Copy(attr) => {
+            if name.len() > crate::dom::MAX_ATTR_NAME_BYTES {
+                return Err(owner.exc("QuotaExceededError", "Attribute name too long"));
+            }
+            let value = attr.value()?;
+            crate::dom::node::check_attribute_size(&value)?;
+            (value, attr.namespace.clone(), attr.start)
+        }
+        Initial::Named(ns, prefix) => (
+            String::new(),
+            (!ns.is_empty()).then(|| owner.protos.attributes.namespaces.intern(ns)),
+            prefix.map_or(0, |p| p.len() + 1),
+        ),
+    };
     let next = &owner.protos.attributes.next_serial;
     let serial = next.get();
     next.set(serial.wrapping_add(1));

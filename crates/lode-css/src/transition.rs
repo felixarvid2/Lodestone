@@ -114,13 +114,15 @@
 //! properties hold at most [`MAX_TRANSITION_LIST`] items (a longer one is invalid).
 
 use std::collections::{HashMap, HashSet};
-mod composition;
+pub(crate) mod composition;
 mod custom_properties;
 mod keyframes;
 mod matrix3d;
 mod playback;
 use crate::animation::variables::Samples;
 pub(crate) type VariableSamples = (Samples, Samples);
+/// The before-change values of the custom properties a style change transitions.
+pub(crate) type BeforeValues = Vec<(Arc<str>, crate::custom::CustomValue)>;
 pub use keyframes::{LayerMotion, Unseen};
 use std::sync::Arc;
 use std::time::Instant;
@@ -227,7 +229,7 @@ impl TimingFunction {
     }
 }
 
-fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
+pub(crate) fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
     if x <= 0.0 || x >= 1.0 {
         return x.clamp(0.0, 1.0);
     }
@@ -568,13 +570,20 @@ fn parse_time(c: &[Token]) -> Option<f32> {
 }
 pub(crate) fn parse_seconds(c: &[Token]) -> Option<f64> {
     match c {
-        [Token::Dimension { value, unit, .. }] if value.is_finite() => {
+        [Token::Dimension { value, unit, .. }] => {
             let v = match unit.to_ascii_lowercase().as_str() {
                 "s" => *value,
                 "ms" => *value / 1000.0,
                 _ => return None,
             };
-            Some(v.clamp(-f64::from(MAX_TIME_S), f64::from(MAX_TIME_S)))
+            // NaNs from a math function become 0 and infinities clamp to the time range.
+            Some(if v.is_nan() {
+                0.0
+            } else if v.is_infinite() {
+                v.signum() * f64::from(MAX_TIME_S)
+            } else {
+                v.clamp(-f64::from(MAX_TIME_S), f64::from(MAX_TIME_S))
+            })
         }
         _ => None,
     }
@@ -854,7 +863,7 @@ pub(crate) fn parse(name: &str, toks: &[Token]) -> Option<Vec<(Prop, TransitionV
 // ---- values ----
 
 /// The properties that interpolate (see the module documentation).
-pub const ANIMATABLE_COUNT: usize = 81;
+pub const ANIMATABLE_COUNT: usize = 85;
 pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::Color,
     Prop::BackgroundColor,
@@ -905,6 +914,10 @@ pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::BorderTopRightRadius,
     Prop::BorderBottomRightRadius,
     Prop::BorderBottomLeftRadius,
+    Prop::CornerTopLeftShape,
+    Prop::CornerTopRightShape,
+    Prop::CornerBottomRightShape,
+    Prop::CornerBottomLeftShape,
     Prop::FontSize,
     Prop::FontWeight,
     Prop::LineHeight,
@@ -1015,6 +1028,10 @@ fn prop_name(p: Prop) -> &'static str {
         Prop::BorderTopRightRadius => "border-top-right-radius",
         Prop::BorderBottomRightRadius => "border-bottom-right-radius",
         Prop::BorderBottomLeftRadius => "border-bottom-left-radius",
+        Prop::CornerTopLeftShape => "corner-top-left-shape",
+        Prop::CornerTopRightShape => "corner-top-right-shape",
+        Prop::CornerBottomRightShape => "corner-bottom-right-shape",
+        Prop::CornerBottomLeftShape => "corner-bottom-left-shape",
         Prop::FontSize => "font-size",
         Prop::FontWeight => "font-weight",
         Prop::LineHeight => "line-height",
@@ -1080,6 +1097,8 @@ pub enum AnimValue {
     Clip(Option<[Option<f32>; 4]>),
     /// One corner of `border-radius`.
     Radius(LengthPercentage, LengthPercentage),
+    /// One corner shape (`corner-*-shape`, CSS Borders 4 §3.9.6).
+    CornerShape(crate::CornerShape),
     LineHeight(crate::LineHeight),
     Gap(crate::Gap),
     /// `transform-origin`, `perspective-origin`.
@@ -1134,6 +1153,26 @@ fn corner(r: &mut crate::BorderRadius, p: Prop) -> &mut crate::CornerRadius {
         Prop::BorderTopRightRadius => &mut r.top_right,
         Prop::BorderBottomRightRadius => &mut r.bottom_right,
         _ => &mut r.bottom_left,
+    }
+}
+
+/// The corner shape that `p` names.
+fn corner_shape(s: &mut crate::CornerShapes, p: Prop) -> &mut crate::CornerShape {
+    match p {
+        Prop::CornerTopLeftShape => &mut s.top_left,
+        Prop::CornerTopRightShape => &mut s.top_right,
+        Prop::CornerBottomRightShape => &mut s.bottom_right,
+        _ => &mut s.bottom_left,
+    }
+}
+
+/// The corner shape that `p` names, by value.
+fn corner_shape_at(s: &crate::CornerShapes, p: Prop) -> crate::CornerShape {
+    match p {
+        Prop::CornerTopLeftShape => s.top_left,
+        Prop::CornerTopRightShape => s.top_right,
+        Prop::CornerBottomRightShape => s.bottom_right,
+        _ => s.bottom_left,
     }
 }
 
@@ -1256,6 +1295,10 @@ pub(crate) fn read(s: &ComputedStyle, p: Prop) -> Option<AnimValue> {
             let c = corner(&mut s.border_radius.clone(), p).clone();
             V::Radius(c.horizontal, c.vertical)
         }
+        Prop::CornerTopLeftShape
+        | Prop::CornerTopRightShape
+        | Prop::CornerBottomRightShape
+        | Prop::CornerBottomLeftShape => V::CornerShape(corner_shape_at(&s.corner_shape, p)),
         Prop::FontSize => V::Number(s.font_size),
         Prop::FontWeight => V::Number(f32::from(s.font_weight)),
         Prop::LineHeight => V::LineHeight(s.line_height),
@@ -1600,6 +1643,13 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
                 vertical: y.clone(),
             }
         }
+        (
+            Prop::CornerTopLeftShape
+            | Prop::CornerTopRightShape
+            | Prop::CornerBottomRightShape
+            | Prop::CornerBottomLeftShape,
+            V::CornerShape(k),
+        ) => *corner_shape(&mut s.corner_shape, p) = *k,
         (Prop::FontSize, V::Number(n)) => s.font_size = n.max(0.),
         (Prop::FontWeight, V::Number(n)) => s.font_weight = n.clamp(1., 1000.).round() as u16,
         (Prop::LineHeight, V::LineHeight(h)) => s.line_height = *h,
@@ -2437,6 +2487,9 @@ fn interpolate_with(
         (V::Radius(xa, ya), V::Radius(xb, yb)) => {
             V::Radius(lerp_non_negative(xa, xb, p)?, lerp_non_negative(ya, yb, p)?)
         }
+        (V::CornerShape(a), V::CornerShape(b)) => {
+            V::CornerShape(crate::CornerShape::mix(*a, *b, p))
+        }
         (V::LineHeight(crate::LineHeight::Px(x)), V::LineHeight(crate::LineHeight::Px(y))) => {
             V::LineHeight(crate::LineHeight::Px(lerp(*x, *y, p).max(0.)))
         }
@@ -2753,6 +2806,54 @@ fn interpolate_scalc(
     })
 }
 
+/// A plain computed `calc-size()` calculation without `size` as a `<length-percentage>`.
+fn scalc_to_lpa(c: &crate::calc::SCalc) -> Option<LengthPercentageAuto> {
+    if c.has_size() || !c.is_plain() {
+        return None;
+    }
+    let v = c.value;
+    if !v.has_pct() {
+        return Some(LengthPercentageAuto::Px(fin(v.px as f32)));
+    }
+    if v.px == 0.0 {
+        return Some(LengthPercentageAuto::Percent(fin(v.pct as f32)));
+    }
+    Some(LengthPercentageAuto::calc(calc_of(Linear {
+        px: fin(v.px as f32),
+        percent: fin(v.pct as f32),
+        ..Linear::default()
+    })))
+}
+
+/// Simplifies an interpolated `calc-size()` as a computed `calc-size()` is simplified (see
+/// `cascade::resolve_calc_size`): a calculation without `size` becomes its value, and a
+/// calculation that is exactly `size` becomes its basis.
+fn simplify_calc_size(basis: CalcSizeBasis, calc: crate::calc::SCalc) -> AnimSize {
+    if !calc.has_size() {
+        if let Some(l) = scalc_to_lpa(&calc) {
+            return AnimSize::Length(l);
+        }
+    } else if calc.is_size_only() {
+        match basis {
+            CalcSizeBasis::Auto => return AnimSize::Auto,
+            CalcSizeBasis::MinContent => return AnimSize::Keyword(SizeKeyword::MinContent),
+            CalcSizeBasis::MaxContent => return AnimSize::Keyword(SizeKeyword::MaxContent),
+            CalcSizeBasis::FitContent => return AnimSize::Keyword(SizeKeyword::FitContent),
+            CalcSizeBasis::Stretch => return AnimSize::Keyword(SizeKeyword::Stretch),
+            CalcSizeBasis::Length(l) => {
+                return AnimSize::Length(match l {
+                    LengthPercentage::Px(x) => LengthPercentageAuto::Px(x),
+                    LengthPercentage::Percent(x) => LengthPercentageAuto::Percent(x),
+                    LengthPercentage::Calc(c) => LengthPercentageAuto::Calc(c),
+                });
+            }
+            CalcSizeBasis::CalcSize(inner) => return AnimSize::CalcSize(inner),
+            CalcSizeBasis::Any => {}
+        }
+    }
+    AnimSize::CalcSize(Arc::new(CalcSize { basis, calc }))
+}
+
 fn interpolate_size(a: &AnimSize, b: &AnimSize, p: f32, allow_keywords: bool) -> Option<AnimSize> {
     match (a, b) {
         (AnimSize::Length(x), AnimSize::Length(y)) => {
@@ -2780,10 +2881,7 @@ fn interpolate_size(a: &AnimSize, b: &AnimSize, p: f32, allow_keywords: bool) ->
                 _ => return None,
             };
             let calc = interpolate_scalc(&ac, &bc, p)?;
-            Some(AnimSize::CalcSize(Arc::new(CalcSize {
-                basis: basis.into_basis(),
-                calc,
-            })))
+            Some(simplify_calc_size(basis.into_basis(), calc))
         }
     }
 }
@@ -3237,6 +3335,9 @@ pub struct TransitionEvent {
     pub animation_name: Option<Arc<str>>,
     /// Seconds.
     pub elapsed: f32,
+    /// The `CSSAnimation` or `CSSTransition` snapshot the event's `animation` attribute
+    /// returns (CSS Animations 2; CSS Transitions 2 §6.1).
+    pub animation: Box<lode_dom::WebAnimation>,
 }
 
 #[derive(Clone, Debug)]
@@ -3271,14 +3372,20 @@ impl<P, V> Run<P, V> {
         }
         match self.start {
             Some(s) => now.saturating_duration_since(s).as_secs_f32() - self.delay,
-            None => -self.delay.max(0.0) - f32::MIN_POSITIVE,
+            // Not anchored to a frame yet: the style change event stands at its origin, so a
+            // negative delay has already elapsed.
+            None => -self.delay,
         }
     }
 
     /// The output progress at `now` (before the delay: 0, the start value).
     fn output(&self, now: Option<Instant>) -> f32 {
         let e = now.map_or_else(
-            || self.control.as_ref().map_or(-1., |c| c.hold - self.delay),
+            || {
+                self.control
+                    .as_ref()
+                    .map_or(-self.delay, |c| c.hold - self.delay)
+            },
             |n| self.elapsed(n),
         );
         if e < 0.0 {
@@ -3297,8 +3404,68 @@ impl<P, V> Run<P, V> {
             0.0
         }
     }
+
+    /// The active time at `now` (local time minus the delay): before the active interval when
+    /// negative. Unlike [`Run::elapsed`] it also gives the held value of a paused transition
+    /// when no frame time is known yet.
+    fn active_at(&self, now: Option<Instant>) -> f32 {
+        match &self.control {
+            Some(c) => now.map_or(c.hold, |n| c.local(n)) - self.delay,
+            None => match self.start {
+                Some(s) => match now {
+                    Some(n) => n.saturating_duration_since(s).as_secs_f32() - self.delay,
+                    None => -self.delay,
+                },
+                None => -self.delay,
+            },
+        }
+    }
+    /// The elapsed time a `transitionrun` / `transitionstart` event reports when the transition
+    /// is created (CSS Transitions 1 §6, Web Animations 1 §5.5): the active time clamped to the
+    /// active interval, so a negative delay starts part way in.
+    fn at_start(&self) -> f32 {
+        (-self.delay).max(0.0).min(self.duration)
+    }
+    fn cancel_elapsed(&self, now: Option<Instant>) -> f32 {
+        self.active_at(now).clamp(0.0, self.duration)
+    }
 }
 impl Run {
+    /// The local time, in seconds, at `at` (the active time plus the delay).
+    fn local_time(&self, at: Option<Instant>) -> f64 {
+        f64::from(self.active_at(at) + self.delay)
+    }
+    /// The `CSSTransition` snapshot an event carries, at local time `time`.
+    fn transition_snapshot(&self, time: f64) -> Box<lode_dom::WebAnimation> {
+        self.event_snapshot(
+            prop_name(self.prop),
+            time,
+            [
+                playback::text(self.prop, &self.from),
+                playback::text(self.prop, &self.to),
+            ],
+        )
+    }
+    fn transition_event(
+        &self,
+        (el, which): Target,
+        kind: TransitionEventKind,
+        elapsed: f32,
+        time: f64,
+    ) -> TransitionEvent {
+        let mut animation = self.transition_snapshot(time);
+        animation.pseudo = crate::animation::pseudo_name(which).into();
+        TransitionEvent {
+            custom_property: None,
+            animation_name: None,
+            node: el,
+            pseudo: which,
+            kind,
+            property: prop_name(self.prop),
+            elapsed,
+            animation,
+        }
+    }
     fn value(&self, now: Option<Instant>) -> AnimValue {
         let p = self.output(now);
         if let Some(shown) = shown_between(&self.from, &self.to) {
@@ -3320,6 +3487,102 @@ impl Run {
         interpolate_with(&self.from, &self.to, p, self.allow_keywords)
             .unwrap_or_else(|| self.to.clone())
     }
+    /// Queues the events of a newly created transition and marks them sent: `transitionrun`
+    /// always, and `transitionstart` when it already is in its active phase (a negative delay).
+    fn queue_start(&mut self, (el, which): Target, starts: &mut Vec<TransitionEvent>) {
+        let at_start = self.at_start();
+        if !self.run_sent {
+            self.run_sent = true;
+            let event = self.transition_event((el, which), TransitionEventKind::Run, at_start, 0.0);
+            starts.push(event);
+        }
+        if self.delay <= 0.0 && !self.start_sent {
+            self.start_sent = true;
+            let event =
+                self.transition_event((el, which), TransitionEventKind::Start, at_start, 0.0);
+            starts.push(event);
+        }
+    }
+    /// Queues the events of a Web Animations control change (`old_e` and `new_e` are the
+    /// active times before and after): entering or leaving the active interval, seeking
+    /// backwards (Web Animations 1 §5.5). Returns whether the transition still runs.
+    fn control_events(
+        &mut self,
+        (el, which): Target,
+        old_e: f32,
+        new_e: f32,
+        events: &mut Vec<TransitionEvent>,
+    ) -> bool {
+        let time = f64::from(new_e + self.delay);
+        if !self.run_sent {
+            self.run_sent = true;
+            let event =
+                self.transition_event((el, which), TransitionEventKind::Run, self.at_start(), time);
+            events.push(event);
+        }
+        let phase = |e: f32| {
+            if e < 0.0 {
+                0
+            } else if e >= self.duration {
+                2
+            } else {
+                1
+            }
+        };
+        let (old, new) = (phase(old_e), phase(new_e));
+        if new_e >= 0.0 && !self.start_sent {
+            self.start_sent = true;
+            let event = self.transition_event(
+                (el, which),
+                TransitionEventKind::Start,
+                self.at_start(),
+                time,
+            );
+            events.push(event);
+        } else if old == 2 && new <= 1 {
+            // Seeking back out of the after phase enters the active interval at its end.
+            let event =
+                self.transition_event((el, which), TransitionEventKind::Start, self.duration, time);
+            events.push(event);
+        }
+        if new == 2 {
+            let event =
+                self.transition_event((el, which), TransitionEventKind::End, self.duration, time);
+            events.push(event);
+            return false;
+        }
+        if new == 0 && old >= 1 {
+            // Seeking back out of the active interval before its start ends it.
+            let event = self.transition_event((el, which), TransitionEventKind::End, 0.0, time);
+            events.push(event);
+        }
+        true
+    }
+}
+/// One queued phase event of a transition run, with its `CSSTransition` snapshot.
+#[allow(clippy::too_many_arguments)]
+fn run_event<P, V>(
+    run: &Run<P, V>,
+    (el, which): Target,
+    name: &'static str,
+    custom: Option<Arc<str>>,
+    kind: TransitionEventKind,
+    elapsed: f32,
+    time: f64,
+    values: &[String; 2],
+) -> TransitionEvent {
+    let mut animation = run.event_snapshot(custom.as_deref().unwrap_or(name), time, values.clone());
+    animation.pseudo = crate::animation::pseudo_name(which).into();
+    TransitionEvent {
+        custom_property: custom.clone(),
+        animation_name: None,
+        node: el,
+        pseudo: which,
+        kind,
+        property: name,
+        elapsed,
+        animation,
+    }
 }
 impl<P, V> Run<P, V> {
     fn advance(
@@ -3329,6 +3592,7 @@ impl<P, V> Run<P, V> {
         name: &'static str,
         custom: Option<Arc<str>>,
         events: &mut Vec<TransitionEvent>,
+        values: &[String; 2],
     ) -> bool {
         if self.start.is_none() {
             self.start = Some(now);
@@ -3338,23 +3602,33 @@ impl<P, V> Run<P, V> {
             c.anchor.get_or_insert(now);
         }
         let at_start = (-self.delay).max(0.0).min(self.duration);
-        let event = |kind, elapsed| TransitionEvent {
-            custom_property: custom.clone(),
-            animation_name: None,
-            node: el,
-            pseudo: which,
-            kind,
-            property: name,
-            elapsed,
-        };
+        let time = f64::from(self.active_at(Some(now)) + self.delay);
         if !self.run_sent {
             self.run_sent = true;
-            events.push(event(TransitionEventKind::Run, at_start));
+            events.push(run_event(
+                self,
+                (el, which),
+                name,
+                custom.clone(),
+                TransitionEventKind::Run,
+                at_start,
+                time,
+                values,
+            ));
         }
         let e = self.elapsed(now);
         if e >= 0.0 && !self.start_sent {
             self.start_sent = true;
-            events.push(event(TransitionEventKind::Start, at_start));
+            events.push(run_event(
+                self,
+                (el, which),
+                name,
+                custom.clone(),
+                TransitionEventKind::Start,
+                at_start,
+                time,
+                values,
+            ));
         }
         if self.control.as_ref().map_or(e >= self.duration, |c| {
             if c.rate < 0. {
@@ -3363,15 +3637,20 @@ impl<P, V> Run<P, V> {
                 c.rate > 0. && e >= self.duration
             }
         }) {
-            events.push(event(TransitionEventKind::End, self.duration));
+            events.push(run_event(
+                self,
+                (el, which),
+                name,
+                custom,
+                TransitionEventKind::End,
+                self.duration,
+                time,
+                values,
+            ));
 
             return false;
         }
         true
-    }
-    fn cancel_elapsed(&self, now: Option<Instant>) -> f32 {
-        now.map_or(0.0, |n| self.elapsed(n))
-            .clamp(0.0, self.duration)
     }
 }
 
@@ -3380,6 +3659,9 @@ impl<P, V> Run<P, V> {
 pub(crate) struct BeforeChange {
     noted: lode_dom::NodeMap<crate::SharedStyle>,
     noted_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
+    /// The before-change custom property values of the transitions the cascade newly lists (see
+    /// `TransitionStyle::before_values`), by element.
+    noted_vars: lode_dom::NodeMap<BeforeValues>,
     prior: Vec<Option<(u32, crate::SharedStyle)>>,
     prior_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
     starting: lode_dom::NodeMap<crate::SharedStyle>,
@@ -3405,6 +3687,7 @@ type PriorStyles = (
 impl BeforeChange {
     pub(crate) fn new(
         (noted, noted_pseudo): NotedStyles,
+        noted_vars: lode_dom::NodeMap<BeforeValues>,
         (prior, prior_pseudo): PriorStyles,
         (starting, starting_pseudo): NotedStyles,
         hidden_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
@@ -3413,6 +3696,7 @@ impl BeforeChange {
         BeforeChange {
             noted,
             noted_pseudo,
+            noted_vars,
             prior,
             prior_pseudo,
             starting,
@@ -3420,6 +3704,11 @@ impl BeforeChange {
             hidden_pseudo,
             shown,
         }
+    }
+
+    /// The before-change values of the custom properties `el`'s new transition style snapshots.
+    fn vars(&self, el: NodeId) -> Option<&BeforeValues> {
+        self.noted_vars.get(&el)
     }
 
     /// The style of the generated box `t` when the cascade computed it with `display: none`
@@ -3787,6 +4076,9 @@ impl Transitions {
         candidates.dedup();
         self.scanned = candidates.len();
         let mut tracked = Vec::new();
+        // Events of the transitions this style change starts wait until every cancellation of
+        // this change is queued, so that old transitions' events come before new ones'.
+        let mut starts = Vec::new();
         for el in candidates {
             let (connected, fresh, rendered) = if doc.element(el).is_some() {
                 placement(doc, (styles, &previous), el, &inserted)
@@ -3811,7 +4103,7 @@ impl Transitions {
                     (connected, fresh, all_inserted, rendered),
                     now,
                     &mut tracked,
-                    (&mut gone, &mut changed),
+                    (&mut gone, &mut changed, &mut starts),
                 );
             }
         }
@@ -3827,6 +4119,7 @@ impl Transitions {
             }
             self.refresh_override(t);
         }
+        self.events.extend(starts);
         self.events.truncate(MAX_QUEUED_EVENTS);
         let mut out: Vec<NodeId> = changed.into_iter().map(|t| t.0).collect();
         out.dedup();
@@ -3845,7 +4138,11 @@ impl Transitions {
         (connected, (inserted, fresh), all_inserted, rendered): (bool, (bool, bool), bool, bool),
         now: Option<Instant>,
         tracked: &mut Vec<Prop>,
-        (gone, changed): (&mut Vec<Target>, &mut Vec<Target>),
+        (gone, changed, starts): (
+            &mut Vec<Target>,
+            &mut Vec<Target>,
+            &mut Vec<TransitionEvent>,
+        ),
     ) {
         let (el, which) = key;
         // How far running transitions got: at `now`, or, outside a frame (a transition started
@@ -3927,6 +4224,7 @@ impl Transitions {
         // before-change style: the element was not rendered.
         let stored = previous.get(key);
         let mut prev = stored.filter(|s| !back && s.display != Display::None);
+        let had_before = prev.is_some();
         // CSS Transitions 2 §3.3: "If an element does not have a before-change style for a
         // given style change event, the starting style is used instead of the before-change
         // style to compare with the after-change style to start transitions". Without a record
@@ -3945,6 +4243,7 @@ impl Transitions {
         {
             prev = previous.starting(key);
         }
+        let before_vars = had_before.then(|| previous.vars(el)).flatten();
         let allow_keywords = style.interpolate_size == InterpolateSize::AllowKeywords;
         let rec = self.records.entry(key).or_default();
         let mut new_after = Vec::with_capacity(tracked.len());
@@ -3964,10 +4263,12 @@ impl Transitions {
                 None => {
                     if let (true, Some(before), Some(params)) =
                         (old_after_differs, old_after.as_ref(), params.as_ref())
-                        && let Some(run) = new_run(p, before, &after, params, now, allow_keywords)
+                        && let Some(mut run) =
+                            new_run(p, before, &after, params, now, allow_keywords)
                         && rec.count() < MAX_RUNNING_PER_ELEMENT
                         && self.running < MAX_RUNNING_PER_DOCUMENT
                     {
+                        run.queue_start(key, starts);
                         rec.running.push(run);
                         self.running += 1;
                         touched = true;
@@ -3977,15 +4278,13 @@ impl Transitions {
                     let old = rec.running.remove(i);
                     self.running -= 1;
                     touched = true;
-                    self.events.push(TransitionEvent {
-                        custom_property: None,
-                        animation_name: None,
-                        node: el,
-                        pseudo: which,
-                        kind: TransitionEventKind::Cancel,
-                        property: prop_name(p),
-                        elapsed: old.cancel_elapsed(at),
-                    });
+                    let event = old.transition_event(
+                        (el, which),
+                        TransitionEventKind::Cancel,
+                        old.cancel_elapsed(at),
+                        old.local_time(at),
+                    );
+                    self.events.push(event);
                     let current = old.current.clone();
                     if current == after {
                         new_after.push((p, after));
@@ -4013,9 +4312,10 @@ impl Transitions {
                     } else {
                         new_run(p, &current, &after, params, now, allow_keywords)
                     };
-                    if let Some(run) = run
+                    if let Some(mut run) = run
                         && self.running < MAX_RUNNING_PER_DOCUMENT
                     {
+                        run.queue_start(key, starts);
                         rec.running.push(run);
                         self.running += 1;
                     }
@@ -4030,15 +4330,13 @@ impl Transitions {
         rec.running.retain(|r| {
             let keep = tracked.contains(&r.prop);
             if !keep {
-                events.push(TransitionEvent {
-                    custom_property: None,
-                    animation_name: None,
-                    node: el,
-                    pseudo: which,
-                    kind: TransitionEventKind::Cancel,
-                    property: prop_name(r.prop),
-                    elapsed: r.cancel_elapsed(at),
-                });
+                let event = r.transition_event(
+                    (el, which),
+                    TransitionEventKind::Cancel,
+                    r.cancel_elapsed(at),
+                    r.local_time(at),
+                );
+                events.push(event);
             }
             keep
         });
@@ -4049,9 +4347,11 @@ impl Transitions {
             key,
             ts,
             prev,
+            before_vars,
             (now, at),
             &mut self.running,
             &mut self.events,
+            starts,
         );
         if which.is_none() && rec.count() != 0 && !doc.web_animations(el).is_empty() {
             let size = rec.count();
@@ -4114,15 +4414,13 @@ impl Transitions {
                             r.cancel(key, at, &mut self.events);
                         }
                         for r in &rec.running {
-                            self.events.push(TransitionEvent {
-                                custom_property: None,
-                                animation_name: None,
-                                node: key.0,
-                                pseudo: key.1,
-                                kind: TransitionEventKind::Cancel,
-                                property: prop_name(r.prop),
-                                elapsed: r.cancel_elapsed(at),
-                            });
+                            let event = r.transition_event(
+                                key,
+                                TransitionEventKind::Cancel,
+                                r.cancel_elapsed(at),
+                                r.local_time(at),
+                            );
+                            self.events.push(event);
                         }
                     }
                     changed.push(key);
@@ -4178,7 +4476,8 @@ impl Transitions {
             let mut touched = false;
             let events = &mut self.events;
             rec.custom.retain_mut(|r| {
-                if !r.advance(now, key, "", Some(r.prop.0.clone()), events) {
+                let values = [playback::variable(&r.from), playback::variable(&r.to)];
+                if !r.advance(now, key, "", Some(r.prop.0.clone()), events, &values) {
                     touched = true;
                     finished += 1;
                     return false;
@@ -4191,7 +4490,11 @@ impl Transitions {
                 true
             });
             rec.running.retain_mut(|r| {
-                if !r.advance(now, (el, which), prop_name(r.prop), None, events) {
+                let values = [
+                    playback::text(r.prop, &r.from),
+                    playback::text(r.prop, &r.to),
+                ];
+                if !r.advance(now, (el, which), prop_name(r.prop), None, events, &values) {
                     touched = true;
                     finished += 1;
                     return false;
@@ -4553,14 +4856,11 @@ mod tests {
     #[test]
     fn calc_size_interpolates_with_lengths_and_keywords() {
         // A calc-size() with a keyword basis interpolates with a length even numeric-only.
+        // A calculation without `size` simplifies to a length, as at computed-value time.
         let cs = size_calc_size(CalcSizeBasis::MinContent, plain_px(0.0));
         let len = size_len(LengthPercentageAuto::Px(100.0));
         let v = interpolate_with(&cs, &len, 0.5, false).unwrap();
-        let AnimValue::Size(AnimSize::CalcSize(c)) = &v else {
-            panic!("{v:?}");
-        };
-        assert_eq!(c.basis, CalcSizeBasis::MinContent);
-        assert_eq!(resolved_size(&v, None, 40.0), Some(50.0));
+        assert_eq!(v, size_len(LengthPercentageAuto::Px(50.0)));
 
         // A keyword interpolates with a compatible calc-size().
         let min = AnimValue::Size(AnimSize::Auto);

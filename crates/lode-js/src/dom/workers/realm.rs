@@ -240,6 +240,9 @@ impl WindowsHost for Host {
 }
 
 impl FetchHost for Host {
+    fn normalize_local(&self, request: &mut Request) -> Result<(), Failure> {
+        (self.0.guards.normalize_local)(request)
+    }
     fn normalize(&self, request: &mut Request) -> Result<(), Failure> {
         (self.0.guards.normalize)(request)
     }

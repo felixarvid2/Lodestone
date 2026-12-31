@@ -17,6 +17,8 @@ mod dom_core;
 mod dom_cssom;
 #[path = "dom_events.rs"]
 mod dom_events;
+#[path = "dom_string_list.rs"]
+mod dom_string_list;
 #[path = "dom_wrappers.rs"]
 mod dom_wrappers;
 #[path = "engine_regressions.rs"]
@@ -61,6 +63,8 @@ mod platform27;
 mod reflection;
 #[path = "shadow.rs"]
 mod shadow;
+#[path = "smil.rs"]
+mod smil;
 #[path = "stream_lifecycle.rs"]
 mod stream_lifecycle;
 #[path = "teardown.rs"]

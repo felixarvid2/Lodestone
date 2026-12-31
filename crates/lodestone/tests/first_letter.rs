@@ -92,8 +92,46 @@ fn preceding_white_space_is_skipped() {
 
 #[test]
 fn punctuation_alone_has_no_first_letter() {
-    assert_eq!(texts(BIG, "<p>\" Hello</p>"), ["\" Hello"]);
     assert_eq!(texts(BIG, "<p>...</p>"), ["..."]);
+    // A space between preceding punctuation and the letter is an intervening typographic space
+    // (Zs), so it belongs to the first-letter text (CSS Pseudo-Elements 4 §2.2).
+    assert_eq!(texts(BIG, "<p>\" Hello</p>"), ["\" H", "ello"]);
+}
+
+#[test]
+fn punctuation_of_every_unicode_class_joins_the_letter() {
+    // One character from each P* class, including scripts and planes the old table missed.
+    // Following punctuation excludes Ps and Pd, so those stay after the letter.
+    for (c, follows) in [
+        ('\u{203F}', true),  // Pc
+        ('-', false),        // Pd
+        ('\u{2986}', true),  // Pe
+        ('\u{FE3A}', true),  // Pe presentation form for vertical
+        ('\u{00BB}', true),  // Pf
+        ('\u{2E03}', true),  // Pf
+        ('\u{00AB}', true),  // Pi
+        ('\u{2E02}', true),  // Pi
+        ('\u{055A}', true),  // Po, Armenian apostrophe
+        ('\u{10100}', true), // Po, Aegean word separator (supplementary plane)
+        ('(', false),        // Ps
+        ('\u{2E42}', false), // Ps
+    ] {
+        let body = format!("<p>{c}T{c}est</p>");
+        let expected = if follows {
+            vec![format!("{c}T{c}"), "est".to_string()]
+        } else {
+            vec![format!("{c}T"), format!("{c}est")]
+        };
+        assert_eq!(texts(BIG, &body), expected, "U+{:04X}", c as u32);
+    }
+}
+
+#[test]
+fn intervening_typographic_space_joins_the_letter() {
+    assert_eq!(texts(BIG, "<p>\u{2003}Hello</p>"), ["\u{2003}H", "ello"]);
+    assert_eq!(texts(BIG, "<p>T\u{2003}\"est</p>"), ["T\u{2003}\"", "est"]);
+    // U+0020 is a word separator after the letter, so it stays outside.
+    assert_eq!(texts(BIG, "<p>T \"est</p>"), ["T", " \"est"]);
 }
 
 #[test]

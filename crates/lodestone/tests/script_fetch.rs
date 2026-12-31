@@ -2600,6 +2600,8 @@ fn font_set_waits_for_the_host_even_when_public_load_hooks_change() {
 
 #[path = "script_fetch/event_source.rs"]
 mod event_source;
+#[path = "script_fetch/local_request.rs"]
+mod local_request;
 #[path = "script_fetch/web_socket.rs"]
 mod web_socket;
 #[path = "script_fetch/xhr_progress.rs"]
@@ -2661,6 +2663,7 @@ fn xhr_header_syntax_and_fetch_network_policy_are_separate_checks() {
         let logs = run(
             &mut v,
             r#"
+            (async()=>{
             const x=new XMLHttpRequest();
             x.open("GET","/p");
             const errors=[];
@@ -2669,13 +2672,16 @@ fn xhr_header_syntax_and_fetch_network_policy_are_separate_checks() {
             }
             for(const value of ["\x01","\xa0"]){
               const h=new Headers({a:value});
-              try {new Request("/p",{headers:h})} catch(e) {errors.push(e.name)}
+              const local=new Request("/p",{headers:h});
+              if(local.headers.get("a")!==value)throw Error("lost local header");
+              try {await fetch(local.clone())} catch(e) {errors.push(e.name)}
               try {x.setRequestHeader("b",value)} catch(e) {errors.push(e.name)}
             }
             x.setRequestHeader("Cookie","secret");
             x.setRequestHeader("X-Ok","\r\n good \t");
             x.onload=()=>console.log(x.status,errors.join(" "));
             x.send();
+            })().catch(e=>console.log("unexpected",e.message));
             "#,
         );
         assert_eq!(

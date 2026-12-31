@@ -64,6 +64,7 @@ impl Source {
             .into(),
             referrer_policy: String::new(),
             use_cors_preflight: false,
+            redirect_error: false,
             progress: false,
             script: None,
         }

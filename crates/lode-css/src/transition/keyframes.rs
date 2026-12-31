@@ -1,7 +1,7 @@
 //! CSS Animations 1, using the same clock, event queue and style overlay as transitions.
 use super::*;
 use crate::animation::variables;
-use crate::animation::{Effect, Progress, ScrollDriven};
+use crate::animation::{Composite, Effect, Progress, ScrollDriven};
 
 const MAX_EFFECTS: usize = 4096;
 #[derive(Default, Debug)]
@@ -45,6 +45,47 @@ pub(super) struct Stack {
     told: Option<Instant>,
     pub(super) variables: variables::Samples,
     pub(super) values: Vec<(Prop, AnimValue)>,
+}
+
+/// The `WebAnimation` snapshot of one CSS animation at local time `time` (seconds, or 0 for a
+/// scroll-driven one), as both `getAnimations()` and its events report it.
+fn web_animation(
+    e: &Effect,
+    pseudo: &str,
+    time: f64,
+    budget: &mut usize,
+) -> lode_dom::WebAnimation {
+    lode_dom::WebAnimation {
+        id: e.control.as_ref().map_or(0, |c| c.id),
+        revision: 0,
+        css: Some((e.name.to_string(), e.slot)),
+        time: if e.scroll.is_some() { 0. } else { time },
+        scroll: e.scroll.is_some(),
+        rate: e.rate(),
+        paused: e.paused,
+        cancelled: false,
+        timeline_null: false,
+        delay: e.delay,
+        duration: e.duration,
+        iterations: e.iterations,
+        iteration_start: e.iteration_start,
+        direction: e.direction.into(),
+        fill: e.fill.into(),
+        easing: e.timing.to_css(),
+        default_op: e.composite.code(),
+        iteration_accumulate: false,
+        composition: e
+            .composition
+            .iter()
+            .map(|&(offset, op)| (offset, op.code()))
+            .collect(),
+        frames: Vec::new(),
+        transition: false,
+        edited: false,
+        end_delay: e.end_delay,
+        pseudo: pseudo.into(),
+        computed: super::playback::points(e, budget),
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -129,8 +170,10 @@ impl Playing {
         events: &mut Vec<TransitionEvent>,
         kind: TransitionEventKind,
         elapsed: f64,
+        time: f64,
     ) {
         if !self.effect.script() && events.len() < MAX_QUEUED_EVENTS {
+            let mut budget = 65536;
             events.push(TransitionEvent {
                 node: key.0,
                 pseudo: key.1,
@@ -144,16 +187,24 @@ impl Playing {
                 } else {
                     elapsed.clamp(0., f64::from(f32::MAX)) as f32
                 },
+                animation: Box::new(web_animation(
+                    &self.effect,
+                    crate::animation::pseudo_name(key.1),
+                    time,
+                    &mut budget,
+                )),
             });
         }
     }
     fn cancel(&self, key: Target, at: Option<Instant>, events: &mut Vec<TransitionEvent>) {
         if self.phase != Phase::After {
+            let elapsed = (self.local(at) - self.effect.delay).clamp(0., self.duration());
             self.emit(
                 key,
                 events,
                 TransitionEventKind::AnimationCancel,
-                (self.local(at) - self.effect.delay).clamp(0., self.duration()),
+                elapsed,
+                self.local(at),
             );
         }
     }
@@ -257,24 +308,34 @@ impl Playing {
             (overall.floor(), overall.fract())
         };
         match (self.phase, phase) {
-            (Phase::Before, Phase::Active | Phase::After) => {
-                self.emit(key, events, AnimationStart, (-delay).clamp(0., duration))
-            }
+            (Phase::Before, Phase::Active | Phase::After) => self.emit(
+                key,
+                events,
+                AnimationStart,
+                (-delay).clamp(0., duration),
+                local,
+            ),
             (Phase::After, Phase::Active | Phase::Before) => {
-                self.emit(key, events, AnimationStart, duration)
+                self.emit(key, events, AnimationStart, duration, local)
             }
             // Coalesce skipped iterations, even after a huge clock jump.
             (Phase::Active, Phase::Active) if iteration != self.iteration => {
-                self.emit(key, events, AnimationIteration, iteration * one)
+                self.emit(key, events, AnimationIteration, iteration * one, local)
             }
             _ => {}
         }
         if self.phase != phase {
             if phase == Phase::After {
-                self.emit(key, events, AnimationEnd, duration);
+                self.emit(key, events, AnimationEnd, duration, local);
             }
             if phase == Phase::Before {
-                self.emit(key, events, AnimationEnd, (-delay).clamp(0., duration));
+                self.emit(
+                    key,
+                    events,
+                    AnimationEnd,
+                    (-delay).clamp(0., duration),
+                    local,
+                );
             }
         }
         self.phase = phase;
@@ -298,21 +359,68 @@ impl Playing {
             phase == Phase::Before
         };
         let progress = if e.script() {
-            e.timing.apply(progress).clamp(0., 1.)
+            let eased = e.timing.apply(progress);
+            if eased.is_finite() { eased } else { 0. }
         } else {
             progress
         };
+        // A script animation's effect timing is applied above to the iteration progress, so
+        // keyframe segments without an easing of their own interpolate linearly (the effect's
+        // timing must not apply a second time). See Web Animations 1 §4.5.
+        let fallback = if e.script() {
+            &TimingFunction::Linear
+        } else {
+            &e.timing
+        };
         for track in e.variables.iter() {
-            let old = vars.iter_mut().find(|(k, _)| *k == track.prop.0);
-            let (a, b, p, _) = segment(
+            let kind = &track.prop.1;
+            let old_index = vars.iter().position(|(k, _)| *k == track.prop.0);
+            let base = old_index
+                .and_then(|i| vars.get(i).map(|(_, v)| v.clone()))
+                .or_else(|| track.base.as_deref().cloned())
+                .or_else(|| track.points.first().map(|p| p.1.clone()))
+                .unwrap_or(crate::custom::CustomValue::Initial);
+            let (a, b, p, i) = segment(track, None, progress, before, fallback);
+            let last = track.points.len().saturating_sub(1);
+            let a_final = variable_endpoint(
+                kind,
+                e,
                 track,
-                old.as_ref().map(|(_, v)| v),
-                progress,
-                before,
-                &e.timing,
+                i - 1,
+                &base,
+                a,
+                i - 1 == 0 && track.implicit_start,
+                b,
             );
-            let v = variables::sample(track.prop.1, a, b, p);
-            if let Some((_, value)) = old {
+            let b_final = variable_endpoint(
+                kind,
+                e,
+                track,
+                i,
+                &base,
+                b,
+                i == last && track.implicit_end,
+                a,
+            );
+            let mut v = if p <= 0. {
+                a_final
+            } else if p >= 1. {
+                b_final
+            } else {
+                variables::interpolate(kind, &a_final, &b_final, p).unwrap_or_else(|| {
+                    if p < 0.5 {
+                        a_final.clone()
+                    } else {
+                        b_final.clone()
+                    }
+                })
+            };
+            if let Some(prev) = variable_previous(e, track, kind, iteration)
+                && let Some(acc) = variables::combine(kind, Composite::Accumulate, &prev, &v)
+            {
+                v = acc;
+            }
+            if let Some((_, value)) = old_index.and_then(|i| vars.get_mut(i)) {
                 *value = v;
             } else {
                 vars.push((track.prop.0.clone(), v));
@@ -323,7 +431,7 @@ impl Playing {
                 .iter()
                 .find(|(p, _)| *p == track.prop)
                 .map(|(_, v)| v);
-            let (a, b, p, i) = segment(track, underlying, progress, before, &e.timing);
+            let (a, b, p, i) = segment(track, underlying, progress, before, fallback);
             let start = composition::endpoint(e, track, i - 1, underlying, a);
             let end = composition::endpoint(e, track, i, underlying, b);
             let (a, b) = (start.as_ref().unwrap_or(a), end.as_ref().unwrap_or(b));
@@ -344,7 +452,8 @@ impl Playing {
                     shown
                 }
             } else {
-                interpolate(a, b, p).unwrap_or_else(|| if p < 0.5 { a.clone() } else { b.clone() })
+                interpolate_with(a, b, p, e.allow_keywords)
+                    .unwrap_or_else(|| if p < 0.5 { a.clone() } else { b.clone() })
             };
             // Last animation in list order wins for each property.
             if let Some((_, old)) = values.iter_mut().find(|(prop, _)| *prop == track.prop) {
@@ -657,15 +766,99 @@ fn segment<'a, P, V>(
     (a, b, p, i)
 }
 
+/// The composite operation of the custom-property keyframe at index `i`.
+fn variable_op(e: &Effect, track: &variables::VariableTrack, i: usize) -> Composite {
+    let offset = track.points.get(i).map_or(0., |p| p.0);
+    e.composition
+        .iter()
+        .rev()
+        .find(|(o, _)| *o == offset)
+        .map_or(e.composite, |(_, op)| *op)
+}
+
+/// One endpoint of a custom-property keyframe segment after composition with the underlying
+/// value. An implicit endpoint of a replace animation is the underlying value; of an additive
+/// or accumulating one it is the neutral value combined with the underlying value.
+#[allow(clippy::too_many_arguments)]
+fn variable_endpoint(
+    kind: &variables::Kind,
+    e: &Effect,
+    track: &variables::VariableTrack,
+    index: usize,
+    base: &crate::custom::CustomValue,
+    raw: &crate::custom::CustomValue,
+    implicit: bool,
+    other: &crate::custom::CustomValue,
+) -> crate::custom::CustomValue {
+    let op = if implicit {
+        let other_index = if index == 0 {
+            1.min(track.points.len().saturating_sub(1))
+        } else {
+            track.points.len().saturating_sub(2)
+        };
+        variable_op(e, track, other_index)
+    } else {
+        variable_op(e, track, index)
+    };
+    if implicit {
+        if op == Composite::Replace {
+            return base.clone();
+        }
+        if let Some(neutral) = variables::neutral(kind, other)
+            && let Some(v) = variables::combine(kind, op, base, &neutral)
+        {
+            return v;
+        }
+        return base.clone();
+    }
+    if op == Composite::Replace {
+        return raw.clone();
+    }
+    variables::combine(kind, op, base, raw).unwrap_or_else(|| raw.clone())
+}
+
+/// The final keyframe of the completed iterations accumulated for `iterationComposite:
+/// accumulate`, as the standard track composition does.
+fn variable_previous(
+    e: &Effect,
+    track: &variables::VariableTrack,
+    kind: &variables::Kind,
+    iteration: f64,
+) -> Option<crate::custom::CustomValue> {
+    if !e.control.as_ref()?.iteration_accumulate || iteration < 1. || track.implicit_end {
+        return None;
+    }
+    let mut count = iteration as u32;
+    let mut add = track.points.last()?.1.clone();
+    let mut sum = None;
+    while count != 0 {
+        if count & 1 != 0 {
+            sum = Some(match sum {
+                Some(v) => variables::combine(kind, Composite::Accumulate, &v, &add)?,
+                None => add.clone(),
+            });
+        }
+        count >>= 1;
+        if count != 0 {
+            add = variables::combine(kind, Composite::Accumulate, &add, &add)?;
+        }
+    }
+    sum
+}
+
 impl Transitions {
     /// Author animations for the Web Animations bindings. Never return stylesheet source.
     pub fn css_animations(&self) -> Vec<(NodeId, lode_dom::WebAnimation)> {
         let mut rows = Vec::new();
         let mut budget = 1_048_576;
-        for (&(node, pseudo), stack) in &self.animations.targets {
-            if pseudo.is_some() {
+        let mut keys: Vec<Target> = self.animations.targets.keys().copied().collect();
+        keys.sort_by_key(target_order);
+        for key in keys {
+            let Some(stack) = self.animations.targets.get(&key) else {
                 continue;
-            }
+            };
+            let (node, which) = key;
+            let pseudo = crate::animation::pseudo_name(which);
             for run in &stack.runs {
                 let e = &run.effect;
                 let scroll = e.scroll.is_some();
@@ -683,44 +876,28 @@ impl Transitions {
                 }
                 rows.push((
                     node,
-                    lode_dom::WebAnimation {
-                        id: e.control.as_ref().map_or(0, |c| c.id),
-                        revision: 0,
-                        css: Some((e.name.to_string(), e.slot)),
-                        time: if scroll {
-                            0.
-                        } else {
-                            run.local(self.last_frame)
-                        },
-                        scroll,
-                        rate: e.rate(),
-                        paused: e.paused,
-                        cancelled: false,
-                        delay: e.delay,
-                        duration: e.duration,
-                        iterations: e.iterations,
-                        iteration_start: e.iteration_start,
-                        direction: e.direction.into(),
-                        fill: e.fill.into(),
-                        easing: e.timing.to_css(),
-                        default_op: e.composite.code(),
-                        iteration_accumulate: false,
-                        composition: e
-                            .composition
-                            .iter()
-                            .map(|&(offset, op)| (offset, op.code()))
-                            .collect(),
-                        frames: Vec::new(),
-                        transition: false,
-                        edited: false,
-                        end_delay: e.end_delay,
-                        computed: super::playback::points(e, &mut budget),
-                    },
+                    web_animation(e, pseudo, run.local(self.last_frame), &mut budget),
                 ));
             }
         }
         self.append_transitions(&mut rows, &mut budget);
-        rows.sort_by_key(|(node, _)| (node.index(), node.generation()));
+        // Tree order; an element before its generated boxes, and its transitions before its
+        // animations (Web Animations 1 §5.4).
+        rows.sort_by_key(|(node, a)| {
+            let box_rank = match a.pseudo.as_str() {
+                "" => 0,
+                "::marker" => 1,
+                "::before" => 2,
+                "::after" => 3,
+                _ => 4,
+            };
+            (
+                node.index(),
+                node.generation(),
+                box_rank,
+                u8::from(!a.transition),
+            )
+        });
         rows
     }
 }

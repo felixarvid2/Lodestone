@@ -687,6 +687,26 @@ fn a_worker_script_has_to_be_the_pages_own_javascript_and_allowed() {
 }
 
 #[test]
+fn local_worker_requests_are_checked_again_when_sent() {
+    big_stack(|| {
+        let shown = served(
+            r#"watch(new Worker(url(`(async () => {
+                const r = new Request("about:blank", {method:"CUSTOM",body:"worker"});
+                const copy = r.clone();
+                copy.headers.set("Cookie","forbidden");
+                let result = "sent";
+                try { await fetch(copy); } catch(e) { result = e.name; }
+                postMessage([await r.text(),copy.headers.has("cookie"),result].join("/"));
+            })().catch(e=>postMessage(e.name))`)))"#,
+            "",
+            &[],
+            1,
+        );
+        assert_eq!(shown, ["worker/false/TypeError"]);
+    });
+}
+
+#[test]
 fn a_worker_fetches_through_its_page() {
     big_stack(|| {
         let shown = served(

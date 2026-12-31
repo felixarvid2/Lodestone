@@ -490,6 +490,10 @@ pub(crate) struct PageImages {
     /// Running jobs occupy a slot until the worker acknowledges cancellation.
     /// A replacement may select the same URL again before the old job returns.
     active: HashMap<u64, (Key, CancelToken)>,
+    /// Shared by the jobs submitted so far; cancelled before their individual tokens when the
+    /// loader gives up its pending fetches, so a job the pool starts meanwhile does not call the
+    /// fetcher. A new token is taken for jobs submitted later (the page goes on).
+    stopped: CancelToken,
     /// Only requests used exclusively by detached images may be retired early.
     exclusive: HashSet<Key>,
     abandoned: usize,
@@ -529,6 +533,9 @@ impl std::fmt::Debug for PageImages {
 impl PageImages {
     /// The page is about to be replaced: stops its fetches.
     pub(crate) fn leave(&self) {
+        // First: a job the pool starts from the queue after a running one returns must not call
+        // the fetcher (see `PageImages::stopped`).
+        self.stopped.cancel();
         for (_, cancel) in self.active.values() {
             cancel.cancel()
         }
@@ -609,6 +616,7 @@ pub(crate) fn load_with_policy(
         net,
         generation: next_generation(),
         active: HashMap::new(),
+        stopped: CancelToken::new(),
         exclusive: HashSet::new(),
         abandoned: 0,
         loading: HashSet::new(),
@@ -1343,6 +1351,8 @@ impl PageImages {
     /// Gives up every pending fetch (`View::stop`): running ones are cancelled, queued ones
     /// dropped, and all of them stay broken images.
     pub(crate) fn cancel_pending(&mut self) {
+        let stopped = std::mem::replace(&mut self.stopped, CancelToken::new());
+        stopped.cancel();
         for (_, (_, cancel)) in self.active.drain() {
             cancel.cancel()
         }
@@ -1754,7 +1764,7 @@ impl PageImages {
                 fetcher,
                 net.policy.clone(),
                 (Arc::clone(&net.hub), net.tx.clone()),
-                token.clone(),
+                (self.stopped.clone(), token.clone()),
                 (self.generation, request),
                 (
                     (self.document_url.clone(), self.initiator.clone()),
@@ -1830,7 +1840,7 @@ fn fetch_job(
     fetcher: Arc<dyn Fetcher>,
     policy: Option<Arc<dyn ResourcePolicy>>,
     (hub, tx): (Arc<WakeHub>, Sender<ImageResult>),
-    cancel: CancelToken,
+    (stopped, cancel): (CancelToken, CancelToken),
     (generation, request): (u64, u64),
     ((document_url, initiator), top_url, (url, cors), fetch_url, referrer_policy): (
         (Url, Origin),
@@ -1843,18 +1853,24 @@ fn fetch_job(
 ) -> Job {
     Box::new(move || {
         // A panicking fetcher or decoder must not kill the worker or leave the image pending.
-        let (encoded, outcome) = catch_unwind(AssertUnwindSafe(|| {
-            fetch_image(
-                &*fetcher,
-                policy.as_deref(),
-                (&document_url, &initiator, top_url.as_ref()),
-                (&fetch_url, cors),
-                referrer_policy,
-                &cancel,
-                &decode,
-            )
-        }))
-        .unwrap_or((0, ImageOutcome::Failed));
+        // A job that waited in the pool behind another is given up without starting a request
+        // when its loader has stopped all pending fetches.
+        let (encoded, outcome) = if stopped.is_cancelled() {
+            (0, ImageOutcome::Failed)
+        } else {
+            catch_unwind(AssertUnwindSafe(|| {
+                fetch_image(
+                    &*fetcher,
+                    policy.as_deref(),
+                    (&document_url, &initiator, top_url.as_ref()),
+                    (&fetch_url, cors),
+                    referrer_policy,
+                    &cancel,
+                    &decode,
+                )
+            }))
+            .unwrap_or((0, ImageOutcome::Failed))
+        };
         // The page may be gone; a failed send is fine.
         // Return a completion even on cancellation, releasing this worker's slot.
         // Do not retain decoded pixels after cancellation.
@@ -2148,7 +2164,8 @@ pub(crate) fn affects(doc: &Document, batch: &lode_dom::MutationBatch) -> bool {
             lode_dom::Mutation::Text { .. }
             | lode_dom::Mutation::State { .. }
             | lode_dom::Mutation::Canvas { .. }
-            | lode_dom::Mutation::Editing { .. } => false,
+            | lode_dom::Mutation::Editing { .. }
+            | lode_dom::Mutation::Smil { .. } => false,
             lode_dom::Mutation::Children {
                 parent,
                 added,
@@ -2638,5 +2655,46 @@ mod tests {
         assert!(events.iter().all(|(_, loaded)| !*loaded));
         assert_eq!(imgs.retry_refused(begin + MAX_POOL_WAIT * 2), (false, None));
         gate.store(true, Ordering::SeqCst);
+    }
+
+    /// A job whose loader gave up its pending fetches returns without calling the fetcher (a
+    /// job the pool starts from the queue after `cancel_pending`).
+    #[test]
+    fn a_job_whose_loader_stopped_does_not_call_the_fetcher() {
+        struct Count(Arc<std::sync::atomic::AtomicUsize>);
+
+        impl Fetcher for Count {
+            fn fetch(
+                &self,
+                _req: &FetchRequest,
+                _cancel: &CancelToken,
+            ) -> Result<lode_net::FetchResponse, lode_net::FetchError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Err(lode_net::FetchError::TimedOut)
+            }
+        }
+
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let url = Url::parse("https://a.test/a.png").unwrap();
+        let stopped = CancelToken::new();
+        stopped.cancel();
+        let job = fetch_job(
+            Arc::new(Count(Arc::clone(&calls))),
+            None,
+            (Arc::new(WakeHub::new()), tx),
+            (stopped, CancelToken::new()),
+            (1, 1),
+            (
+                (url.clone(), Origin::of(&url)),
+                None,
+                (url.clone(), CrossOrigin::None),
+                url,
+                ReferrerPolicy::Default,
+            ),
+            decode_limits(0),
+        );
+        job();
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 }

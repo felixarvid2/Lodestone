@@ -2,7 +2,8 @@
 use crate::{
     Declaration,
     custom::trim_whitespace,
-    parser::{find_semicolon, parse_one_declaration, skip_at_rule, skip_block},
+    parser::{find_semicolon, parse_one_declaration_with, skip_at_rule, skip_block},
+    selector::Namespaces,
     tokenizer::Token,
     values::parse_length,
 };
@@ -232,7 +233,7 @@ pub fn margin_box(name: &str) -> bool {
     )
 }
 
-fn declarations(t: &[Token], d: &mut Vec<String>) -> Vec<Declaration> {
+fn declarations(t: &[Token], d: &mut Vec<String>, ns: &Namespaces) -> Vec<Declaration> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < t.len() && out.len() < MAX_DECLARATIONS {
@@ -241,7 +242,7 @@ fn declarations(t: &[Token], d: &mut Vec<String>) -> Vec<Declaration> {
             Token::AtKeyword(_) => i = skip_at_rule(t, i),
             _ => {
                 let end = find_semicolon(t, i);
-                parse_one_declaration(&t[i..end], d, &mut out);
+                parse_one_declaration_with(&t[i..end], d, &mut out, ns);
                 i = end + 1;
             }
         }
@@ -253,6 +254,7 @@ pub(crate) fn parse(
     prelude: &[Token],
     t: &[Token],
     media: Option<usize>,
+    ns: &Namespaces,
     d: &mut Vec<String>,
 ) -> Option<PageRule> {
     let mut selectors = Vec::new();
@@ -292,7 +294,7 @@ pub(crate) fn parse(
                     let (end, closed) = skip_block(t, j);
                     rule.boxes.push(MarginBox {
                         name,
-                        declarations: declarations(&t[j + 1..end - usize::from(closed)], d),
+                        declarations: declarations(&t[j + 1..end - usize::from(closed)], d, ns),
                     });
                     i = end;
                 } else {
@@ -350,7 +352,7 @@ pub(crate) fn parse(
                     "margin" | "margin-top" | "margin-right" | "margin-bottom" | "margin-left"
                         if rule.margins.len() < MAX_DECLARATIONS =>
                     {
-                        parse_one_declaration(decl, d, &mut rule.margins)
+                        parse_one_declaration_with(decl, d, &mut rule.margins, ns)
                     }
                     _ => {}
                 }
@@ -370,5 +372,6 @@ pub fn page_prelude(source: &str, margin: bool) -> bool {
     if margin {
         return margin_box(&at.to_ascii_lowercase()) && trim_whitespace(tail).is_empty();
     }
-    at.eq_ignore_ascii_case("page") && parse(tail, &[], None, &mut Vec::new()).is_some()
+    at.eq_ignore_ascii_case("page")
+        && parse(tail, &[], None, &Namespaces::default(), &mut Vec::new()).is_some()
 }

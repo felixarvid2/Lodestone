@@ -83,6 +83,7 @@ mod selector;
 #[cfg(test)]
 mod share_tests;
 mod sizes;
+mod smil;
 mod supports;
 mod text_stroke;
 mod tokenizer;
@@ -181,6 +182,10 @@ pub use restyle::{
 pub use sizes::{
     MAX_SIZES_ENTRIES, SizesValue, sizes_value_with_environment, source_size,
     source_size_with_environment,
+};
+pub use smil::{
+    MAX_ANIMATIONS, MAX_PATH_COMMANDS, MAX_SCAN_NODES, MAX_VALUES, animated_attribute,
+    animated_attributes,
 };
 pub use supports::css_supports;
 pub use svg::{SvgColor, SvgGeometry, SvgOwnStyle, SvgPaint, SvgStyle, has_geometry_rules};
@@ -308,6 +313,115 @@ impl BorderRadius {
         top_right: CornerRadius::ZERO,
         bottom_right: CornerRadius::ZERO,
         bottom_left: CornerRadius::ZERO,
+    };
+}
+
+/// A computed corner shape (CSS Borders 4 §3.7): the superellipse parameter `K`.
+/// The keywords compute to `superellipse(K)`: `round` is 1, `bevel` 0, `squircle` 2,
+/// `scoop` -1, `square` +infinity and `notch` -infinity. Each corner shape is symmetric,
+/// so no writing mode applies to the value.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum CornerShape {
+    /// A finite superellipse parameter.
+    Superellipse(f32),
+    /// `superellipse(infinity)`, the `square` keyword.
+    Square,
+    /// `superellipse(-infinity)`, the `notch` keyword.
+    Notch,
+}
+
+impl CornerShape {
+    /// The initial value, `round` / `superellipse(1)`.
+    pub const ROUND: CornerShape = CornerShape::Superellipse(1.0);
+
+    /// The parameter `K` as an `f32`, with the infinities for [`CornerShape::Square`] and
+    /// [`CornerShape::Notch`].
+    pub fn parameter(self) -> f32 {
+        match self {
+            CornerShape::Superellipse(k) => k,
+            CornerShape::Square => f32::INFINITY,
+            CornerShape::Notch => f32::NEG_INFINITY,
+        }
+    }
+
+    /// A corner shape from a parameter; NaN and non-finite parameters map to the nearest
+    /// defined value (`NaN` to `bevel`, matching CSS Values 4's computed-value NaN rule).
+    pub fn from_parameter(k: f32) -> CornerShape {
+        if k.is_nan() {
+            CornerShape::Superellipse(0.0)
+        } else if k == f32::INFINITY {
+            CornerShape::Square
+        } else if k == f32::NEG_INFINITY {
+            CornerShape::Notch
+        } else {
+            CornerShape::Superellipse(k)
+        }
+    }
+
+    /// The normalized superellipse half corner in `0..=1` (CSS Borders 4 §3.9.6).
+    fn normalized(self) -> f64 {
+        let k = f64::from(match self {
+            CornerShape::Square => return 1.0,
+            CornerShape::Notch => return 0.0,
+            CornerShape::Superellipse(k) => k,
+        });
+        if k == 0.0 {
+            return 0.5;
+        }
+        let n = (2.0f64).powf(k.abs());
+        let half = 0.5f64.powf(1.0 / n);
+        if k < 0.0 { 1.0 - half } else { half }
+    }
+
+    /// The shape for a normalized half corner `v` (CSS Borders 4 §3.9.6). Values outside
+    /// `0..=1` clamp to `notch` / `square`.
+    fn from_normalized(v: f64) -> CornerShape {
+        if v <= 0.0 || v.is_nan() {
+            return CornerShape::Notch;
+        }
+        if v >= 1.0 {
+            return CornerShape::Square;
+        }
+        if v == 0.5 {
+            return CornerShape::Superellipse(0.0);
+        }
+        let half = if v < 0.5 { 1.0 - v } else { v };
+        let n = 0.5f64.ln() / half.ln();
+        let k = n.log2();
+        CornerShape::Superellipse((if v < 0.5 { -k } else { k }) as f32)
+    }
+
+    /// Interpolates between two corner shapes through the normalized superellipse parameter
+    /// (§3.9.6). `p` outside `0..=1` extrapolates, clamped at `notch` and `square`.
+    pub fn mix(from: CornerShape, to: CornerShape, p: f32) -> CornerShape {
+        if p == 0.0 {
+            return from;
+        }
+        if p == 1.0 || from == to {
+            return to;
+        }
+        let a = from.normalized();
+        let b = to.normalized();
+        CornerShape::from_normalized(a + (b - a) * f64::from(p))
+    }
+}
+
+/// The four computed corner shapes (`corner-shape`).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct CornerShapes {
+    pub top_left: CornerShape,
+    pub top_right: CornerShape,
+    pub bottom_right: CornerShape,
+    pub bottom_left: CornerShape,
+}
+
+impl CornerShapes {
+    /// All four corners `round`, the initial value.
+    pub const ROUND: CornerShapes = CornerShapes {
+        top_left: CornerShape::ROUND,
+        top_right: CornerShape::ROUND,
+        bottom_right: CornerShape::ROUND,
+        bottom_left: CornerShape::ROUND,
     };
 }
 
@@ -656,10 +770,11 @@ impl Linear {
     }
 }
 
-/// A coefficient as `f32`, finite and within ±[`cascade::MAX_LENGTH`].
+/// A coefficient as `f32`, finite and within ±[`cascade::MAX_LENGTH`]: NaN becomes 0 and
+/// infinities clamp to the range.
 fn clamp_f32(v: f64) -> f32 {
     let m = f64::from(cascade::MAX_LENGTH);
-    if !v.is_finite() {
+    if v.is_nan() {
         0.0
     } else {
         v.clamp(-m, m) as f32
@@ -730,8 +845,8 @@ impl TermOp {
         let mut args = args.into_iter();
         match self {
             TermOp::Sum => args.sum(),
-            TermOp::Min => args.reduce(f64::min).unwrap_or(0.0),
-            TermOp::Max => args.reduce(f64::max).unwrap_or(0.0),
+            TermOp::Min => args.reduce(calc::nan_min).unwrap_or(0.0),
+            TermOp::Max => args.reduce(calc::nan_max).unwrap_or(0.0),
             TermOp::Nl(op) => {
                 let (a, b) = (args.next().unwrap_or(0.0), args.next().unwrap_or(0.0));
                 calc::sane(calc::eval_nl(op, a, b))
@@ -770,12 +885,9 @@ pub struct Hypot {
 
 impl Hypot {
     fn at(&self, base: f32) -> f32 {
-        if self.k == 0.0 {
-            return 0.0;
-        }
         let args: Vec<f64> = self.args.iter().map(|l| f64::from(l.at(base))).collect();
         let r = calc::hypot_f64(&args) * f64::from(self.k);
-        if r.is_nan() { 0.0 } else { r as f32 }
+        r as f32
     }
 }
 
@@ -810,7 +922,7 @@ impl Nl {
     fn at(&self, base: f32) -> f32 {
         let (a, b) = (f64::from(self.a.at(base)), f64::from(self.b.at(base)));
         let r = calc::eval_nl(self.op, a, b) * f64::from(self.k);
-        if r.is_nan() { 0.0 } else { r as f32 }
+        r as f32
     }
 }
 
@@ -902,17 +1014,19 @@ impl Calc {
 
     /// The value for `resolve()`, which a power of a length can take beyond the largest length.
     fn unclamped(&self, base: f32) -> f64 {
-        let mut v = self.value.at(base)
-            + self.nl.map_or(0.0, |n| n.at(base))
-            + self.hypot.as_deref().map_or(0.0, |h| h.at(base))
-            + self.term.as_deref().map_or(0.0, |t| t.at(base));
+        let mut v = f64::from(
+            self.value.at(base)
+                + self.nl.map_or(0.0, |n| n.at(base))
+                + self.hypot.as_deref().map_or(0.0, |h| h.at(base))
+                + self.term.as_deref().map_or(0.0, |t| t.at(base)),
+        );
         for h in self.hi.iter().flatten() {
-            v = v.min(h.at(base));
+            v = calc::nan_min(v, f64::from(h.at(base)));
         }
         for l in self.lo.iter().flatten() {
-            v = v.max(l.at(base));
+            v = calc::nan_max(v, f64::from(l.at(base)));
         }
-        if v.is_nan() { 0.0 } else { f64::from(v) }
+        if v.is_nan() { 0.0 } else { v }
     }
 }
 
@@ -4768,6 +4882,9 @@ pub struct ComputedStyle {
     pub border_style: Edges<BorderStyle>,
     pub border_color: Edges<Color>,
     pub border_radius: BorderRadius,
+    /// `corner-*-shape` (CSS Borders 4 §3.7): the superellipse parameter of each corner
+    /// (not inherited). The initial value is `round` everywhere.
+    pub corner_shape: CornerShapes,
     /// `border-image-*` (not inherited): painted instead of the border styles when the source
     /// is a gradient; `border-width` still takes part in layout.
     pub border_image: StyleGroup<BorderImage>,
@@ -5394,6 +5511,7 @@ impl Default for ComputedStyle {
             border_style: Edges::all(BorderStyle::None),
             border_color: Edges::all(Color::BLACK),
             border_radius: BorderRadius::ZERO,
+            corner_shape: CornerShapes::ROUND,
             border_image: StyleGroup::default(),
             outline_width: 3.0,
             outline_style: BorderStyle::None,
@@ -6053,11 +6171,18 @@ pub struct StyledDocument {
     /// The styles elements with a `transition-*` style had before they were restyled, until
     /// `Transitions::after_style` takes them.
     before_change: lode_dom::NodeMap<SharedStyle>,
+    /// The before-change values of the custom properties the new transition styles snapshot
+    /// (see `TransitionStyle::before_values`), until `Transitions::after_style` takes them.
+    before_vars: lode_dom::NodeMap<transition::BeforeValues>,
     /// The same for generated boxes with a `transition-*` style.
     pseudo_before_change: HashMap<(NodeId, PseudoElement), SharedStyle, lode_dom::NodeHashing>,
     /// In a document with query containers, what the elements that an update restyled had before
     /// it: they can be restyled again in the same update, for the sizes of its layout.
-    first_styles: lode_dom::NodeMap<(Option<SharedStyle>, PseudoSet)>,
+    first_styles: lode_dom::NodeMap<(
+        Option<SharedStyle>,
+        PseudoSet,
+        Option<transition::BeforeValues>,
+    )>,
     /// The styles of the document this one replaced (a full restyle, see
     /// [`StyledDocument::keep_before_change`]), until `Transitions::after_style` takes them: the
     /// before-change styles of the elements the cascade did not note in `before_change`.
@@ -6340,6 +6465,7 @@ impl StyledDocument {
             pseudo_anim_base: Default::default(),
             has_transitions: false,
             before_change: Default::default(),
+            before_vars: Default::default(),
             first_styles: Default::default(),
             pseudo_before_change: Default::default(),
             prior: Vec::new(),
@@ -6379,6 +6505,14 @@ impl StyledDocument {
     pub(crate) fn set_before_change(&mut self, el: NodeId, style: SharedStyle) {
         self.before_change.insert(el, style);
     }
+    /// Notes the before-change custom property values of `el`'s new transition style.
+    pub(crate) fn set_before_vars(&mut self, el: NodeId, vars: transition::BeforeValues) {
+        if vars.is_empty() {
+            self.before_vars.remove(&el);
+        } else {
+            self.before_vars.insert(el, vars);
+        }
+    }
     pub(crate) fn set_pseudo_before_change(
         &mut self,
         el: NodeId,
@@ -6408,17 +6542,26 @@ impl StyledDocument {
         old: Option<SharedStyle>,
         pseudos: PseudoSet,
     ) {
-        self.first_styles.entry(el).or_insert((old, pseudos));
+        let vars = self.before_vars.get(&el).cloned();
+        self.first_styles.entry(el).or_insert((old, pseudos, vars));
     }
     /// After another restyle in the same update: the before-change styles are those from before
     /// the first.
     pub(crate) fn before_first_change(&mut self) {
-        for (&el, (old, pseudos)) in &self.first_styles {
+        for (&el, (old, pseudos, vars)) in &self.first_styles {
             if let Some(before) = self.before_change.get_mut(&el) {
                 match old {
                     Some(old) => before.clone_from(old),
                     None => drop(self.before_change.remove(&el)),
                 }
+            }
+            if let Some(before) = self.before_vars.get_mut(&el) {
+                match vars {
+                    Some(vars) => before.clone_from(vars),
+                    None => drop(self.before_vars.remove(&el)),
+                }
+            } else if let Some(vars) = vars {
+                self.before_vars.insert(el, vars.clone());
             }
             for which in transition::TRANSITION_PSEUDOS {
                 if let Some(before) = self.pseudo_before_change.get_mut(&(el, which)) {
@@ -6520,6 +6663,7 @@ impl StyledDocument {
     /// style, and all of them are looked at (see [`crate::Transitions::after_style`]).
     pub fn count_as_first(&mut self) {
         self.before_change.clear();
+        self.before_vars.clear();
         self.pseudo_before_change.clear();
         self.prior.clear();
         self.prior_pseudo.clear();
@@ -6529,11 +6673,20 @@ impl StyledDocument {
         self.restyled_all = true;
     }
 
+    /// Makes every element with a motion style, a record or an animation be looked at by the
+    /// next [`crate::Transitions::after_style`], keeping the before-change and shown styles
+    /// noted so far (the styles of a page built from the partial document's styles).
+    pub fn note_all_restyled(&mut self) {
+        self.restyled.clear();
+        self.restyled_all = true;
+    }
+
     /// Forgets what an incremental restyle noted of the styles before it, which nobody has seen: a
     /// restyle for the container sizes of the first layout of these. They then are what a full
     /// restyle with those sizes gives.
     pub fn forget_changes(&mut self) {
         self.before_change.clear();
+        self.before_vars.clear();
         self.pseudo_before_change.clear();
         self.first_styles.clear();
         self.shown.clear();
@@ -6546,6 +6699,7 @@ impl StyledDocument {
                 std::mem::take(&mut self.before_change),
                 std::mem::take(&mut self.pseudo_before_change),
             ),
+            std::mem::take(&mut self.before_vars),
             (
                 std::mem::take(&mut self.prior),
                 std::mem::take(&mut self.prior_pseudo),
@@ -6643,6 +6797,11 @@ impl StyledDocument {
             kept.entry(el).or_insert(style);
         }
         self.before_change = kept;
+        let mut kept_vars = std::mem::take(&mut old.before_vars);
+        for (el, vars) in self.before_vars.drain() {
+            kept_vars.entry(el).or_insert(vars);
+        }
+        self.before_vars = kept_vars;
         let mut kept = std::mem::take(&mut old.pseudo_before_change);
         for (key, style) in self.pseudo_before_change.drain() {
             kept.entry(key).or_insert(style);
@@ -7367,6 +7526,7 @@ impl StyledDocument {
         self.anim_base.retain(|id, _| live(id));
         self.pseudo_anim_base.retain(|(id, _), _| live(id));
         self.before_change.retain(|id, _| live(id));
+        self.before_vars.retain(|id, _| live(id));
         self.first_styles.clear();
         self.pseudo_before_change.retain(|(id, _), _| live(id));
         self.prior_pseudo.retain(|(id, _), _| live(id));

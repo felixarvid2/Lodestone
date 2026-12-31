@@ -92,11 +92,10 @@ impl Texts {
                 kept[..=at].rotate_right(1);
                 return kept[0].2.clone().into();
             }
-            let Some(text) = text_content(d, id) else {
+            let Some(made) = text_content(d, id) else {
                 return JsValue::null();
             };
-            let made = JsString::from(text.as_str());
-            if text.len() >= Self::LONG {
+            if made.len() >= Self::LONG {
                 kept.retain(|(_, at, _)| *at == revision);
                 kept.truncate(Self::KEPT - 1);
                 kept.insert(0, (id, revision, made.clone()));
@@ -119,15 +118,17 @@ pub(super) fn get_text_content(
     shared.texts.get(&shared, id)
 }
 
-pub(super) fn text_content(doc: &Document, id: NodeId) -> Option<String> {
+pub(super) fn text_content(doc: &Document, id: NodeId) -> Option<JsString> {
     match doc.data(id) {
         NodeData::Document | NodeData::Doctype { .. } => None,
         NodeData::Element(_) | NodeData::TemplateContents | NodeData::ShadowRoot(_) => {
-            let mut s = String::new();
+            let mut parts = Vec::new();
             let mut at = visible_children(doc, id).next();
             while let Some(n) = at {
-                if let NodeData::Text(text) = doc.data(n) {
-                    s.push_str(text)
+                if matches!(doc.data(n), NodeData::Text(_))
+                    && let Some(part) = crate::dom::tree::character::data_js(doc, n)
+                {
+                    parts.push(part);
                 }
                 at = visible_children(doc, n).next().or_else(|| {
                     let mut current = n;
@@ -140,10 +141,9 @@ pub(super) fn text_content(doc: &Document, id: NodeId) -> Option<String> {
                     None
                 });
             }
-            Some(s)
+            Some(JsString::concat_array(&parts))
         }
-        NodeData::Text(t) | NodeData::Comment(t) => Some(t.clone()),
-        NodeData::ProcessingInstruction { data, .. } => Some(data.clone()),
+        _ => crate::dom::tree::character::data_js(doc, id),
     }
 }
 
@@ -332,6 +332,32 @@ fn set_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
     Ok(JsValue::undefined())
 }
 
+/// Validate both construction and assignment before interning a namespace.
+pub(super) fn qualified_attribute_name<'a>(
+    shared: &Shared,
+    ns: &str,
+    name: &'a str,
+) -> JsResult<(Option<&'a str>, &'a str)> {
+    valid_attr_name(name).map_err(|m| invalid_character(shared, m))?;
+    if ns.len() > 4096 {
+        return Err(shared.exc("QuotaExceededError", "the namespace is too long"));
+    }
+    let (prefix, local) = match name.split_once(':') {
+        Some((p, l)) => (Some(p), l),
+        None => (None, name),
+    };
+    if local.is_empty() || local.contains(':') || prefix == Some("") {
+        return Err(invalid_character(
+            shared,
+            "the attribute name is not a qualified name",
+        ));
+    }
+    if !xml::matching_namespace(ns, prefix, name) {
+        return Err(shared.exc("NamespaceError", "the namespace does not fit the name"));
+    }
+    Ok((prefix, local))
+}
+
 /// `setAttributeNS`. A name in no namespace is written as by `setAttribute`, with its Trusted
 /// Types sink and side effects. XLink and XML names without a prefix get the usual one, which is
 /// how the engine finds them (`xlink:href`).
@@ -349,8 +375,7 @@ fn set_attribute_ns(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     };
     let name = arg_string(args, 1, ctx)?;
     let (id, shared) = this_element(this)?;
-    valid_attr_name(&name).map_err(|m| invalid_character(&shared, m))?;
-    let (prefix, local) = qualified_name(&shared, &ns, &name)?;
+    let (prefix, local) = qualified_attribute_name(&shared, &ns, &name)?;
     if ns.is_empty() {
         let value = attribute_value(&shared, id, &name, value, ctx)?;
         // The default policy and string conversions are page code: resolve the receiver again.
@@ -390,32 +415,6 @@ fn set_attribute_ns(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     };
     doc.set_namespaced_attribute(id, attr);
     Ok(JsValue::undefined())
-}
-
-/// The prefix and the local name of the valid attribute name `name` in the namespace `ns` (`""`
-/// for none): DOM's "validate and extract".
-pub(super) fn qualified_name<'a>(
-    shared: &super::Shared,
-    ns: &str,
-    name: &'a str,
-) -> JsResult<(Option<&'a str>, &'a str)> {
-    if ns.len() > 4096 {
-        return Err(shared.exc("QuotaExceededError", "the namespace is too long"));
-    }
-    let (prefix, local) = match name.split_once(':') {
-        Some((p, l)) => (Some(p), l),
-        None => (None, name),
-    };
-    if local.is_empty() || local.contains(':') || prefix == Some("") {
-        return Err(invalid_character(
-            shared,
-            "the attribute name is not a qualified name",
-        ));
-    }
-    if !xml::matching_namespace(ns, prefix, name) {
-        return Err(shared.exc("NamespaceError", "the namespace does not fit the name"));
-    }
-    Ok((prefix, local))
 }
 
 /// Shared by setAttribute and writes through an attached Attr. Conversion

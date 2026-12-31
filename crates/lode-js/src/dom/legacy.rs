@@ -13,7 +13,7 @@ use lode_dom::{NodeId, forms};
 use super::collections::{HtmlList, Source, live_list};
 use super::{
     Builder, Shared, accessor, arg_string, cssom, events, getter, illegal, lazy, lookup, markup,
-    method, node, read, this_document, this_element, tree, wrap_opt, written,
+    method, node, read, this_document, this_element, tree, type_error, wrap_opt, written,
 };
 
 fn write(this: &JsValue, args: &[JsValue], line: bool, ctx: &mut Context) -> JsResult<JsValue> {
@@ -198,8 +198,8 @@ pub(super) fn html_members(b: &mut ConstructorBuilder<'_>, name: &str) {
             "text",
             |t, _, _| {
                 let (id, s) = html(t, "title")?;
-                let text = read(&s, id, |d| d.text_content(id))?;
-                Ok(JsString::from(text).into())
+                let text = read(&s, id, |d| node::text_content(d, id))?.unwrap_or_default();
+                Ok(text.into())
             },
             |t, args, ctx| {
                 html(t, "title")?;
@@ -251,6 +251,29 @@ pub(super) fn html_members(b: &mut ConstructorBuilder<'_>, name: &str) {
                     Ok(JsValue::null())
                 });
             }
+            method(b, "getSVGDocument", 0, object_svg_document);
+        }
+        "HTMLEmbedElement" => {
+            method(b, "getSVGDocument", 0, embed_svg_document);
+        }
+        "HTMLFrameElement" => {
+            // Frame elements do not create browsing contexts here; the members are null.
+            for name in ["contentDocument", "contentWindow"] {
+                getter(b, name, |t, _, _| {
+                    html(t, "frame")?;
+                    Ok(JsValue::null())
+                });
+            }
+        }
+        "HTMLMarqueeElement" => {
+            // The marquee is not animated here; `start()` and `stop()` only check their receiver.
+            for name in ["start", "stop"] {
+                method(b, name, 0, |t, _, _| {
+                    html(t, "marquee")?;
+                    Ok(JsValue::undefined())
+                });
+            }
+            accessor(b, "loop", marquee_loop, set_marquee_loop);
         }
         "HTMLInputElement" => {
             accessor(
@@ -312,6 +335,49 @@ pub(super) fn html_members(b: &mut ConstructorBuilder<'_>, name: &str) {
     }
 }
 
+fn embed_svg_document(t: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    html(t, "embed")?;
+    Ok(JsValue::null())
+}
+
+fn object_svg_document(t: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    html(t, "object")?;
+    Ok(JsValue::null())
+}
+
+/// The `marquee` loop count (HTML, the marquee element): the parsed `loop` attribute when it is
+/// an integer of at least 1, otherwise -1.
+fn marquee_loop_count(s: &Shared, id: NodeId) -> JsResult<i32> {
+    read(s, id, |d| {
+        d.element(id)
+            .and_then(|e| e.attr("loop"))
+            .and_then(super::idl::integer)
+            .filter(|&n| n >= 1)
+            .unwrap_or(-1)
+    })
+}
+
+fn marquee_loop(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (id, s) = html(this, "marquee")?;
+    Ok(marquee_loop_count(&s, id)?.into())
+}
+
+/// On setting, writes the content attribute only when the new value differs from the current
+/// loop count and is positive or -1 (HTML, the marquee element); other values are ignored.
+fn set_marquee_loop(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let value = args
+        .first()
+        .ok_or_else(|| type_error("1 argument required, but only 0 present."))?;
+    let new_value = value.to_i32(ctx)?;
+    // The conversion can run page code: look the element up again.
+    let (id, s) = html(this, "marquee")?;
+    let current = marquee_loop_count(&s, id)?;
+    if new_value != current && (new_value > 0 || new_value == -1) {
+        node::set_named_attribute(&s, id, "loop", &new_value.to_string())?;
+    }
+    Ok(JsValue::undefined())
+}
+
 /// `innerText` (HTML §3.2.7): the text as rendered. An element that is not rendered gives its
 /// `textContent`.
 fn inner_text(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
@@ -320,10 +386,10 @@ fn inner_text(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValu
         .ok()
         .flatten();
     let text = match rendered {
-        Some(text) => text,
-        None => read(&s, id, |d| d.text_content(id))?,
+        Some(text) => JsString::from(text),
+        None => read(&s, id, |d| node::text_content(d, id))?.unwrap_or_default(),
     };
-    Ok(JsString::from(text).into())
+    Ok(text.into())
 }
 
 /// Text with a `br` for every line break. A script keeps its line breaks: they are part of its

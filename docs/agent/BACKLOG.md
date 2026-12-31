@@ -2762,12 +2762,17 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   Remaining: per-chunk upload progress (the transport sends the at most 1 MiB body in one
   call, so upload reports only its completion, once the response is accepted).
 
-- [ ] (claude session) Separate local Request construction from permission to send.
-  The URL-encoded body cases in `/url/urlencoded-parser.any.html` construct an
-  `about:blank` Request with method `LADIDA` solely to read its form data. Define a
-  host entry point for local objects that keeps header guards and body budgets.
-  Verify that sending one still goes through every existing URL, method, CSP,
-  CORS, credentials and redirect check, including after cloning or editing headers.
+- [x] (claude session) Separate local Request construction from permission to send.
+  `FetchHost::normalize_local` lets pages and workers read their own bodies, including
+  `about:blank` with method `LADIDA`, within the existing header and body budgets.
+  Fetch checks send eligibility before taking a stream, then validates the final bytes
+  and headers at dispatch. Tests in `lodestone/tests/script_fetch/local_request.rs`
+  cover clones, header edits, credentials, CSP, CORS preflights and redirects.
+- [ ] (claude session) Support script Request cache modes and manual redirects at the host.
+  Add a cache-only path that never sends on a miss, honor other cache modes, and
+  handle manual redirects before contacting the next hop. Preserve the
+  existing policy, CORS, credentials and response exposure checks. Until supported,
+  the binding rejects cache-only and manual sends before taking a body.
 - [ ] (claude session) Decide whether XHR can expose partial responseText in LOADING.
   `/xhr/response-body-errors.any.html` can observe a progress event before the
   transport rejects malformed chunking. The security model currently permits
@@ -6157,6 +6162,11 @@ that grows past about 800 changed lines.
   `counter-increment`/`counter-set`, and interact with `counter()`, `counters()`, list markers
   and `ol reversed` as the spec requires, under the existing counter caps. Tests in `lode-css`,
   `lode-layout` and `lodestone`; update docs and the feature note.
+  Done: `combine_across_elements` (`lode-layout/src/inline.rs`) makes touching combined pieces of one
+  line (zero-width edges only; same font size and bidi level; 256 bytes together) one shared cell,
+  painted at per-piece offsets (`VerticalText::combined_cell`). Not done: a line break inside a
+  cell (one cell per line), `digits` across elements, horizontal modes. Tests in `lode-layout` and
+  `lodestone`.
   Done: `CounterOp` keeps `value: Option<i32>` and `reversed: bool`; `parse_counter_ops` accepts
   `reversed(<name>) <integer>?` in `counter-reset` only (WPT grammar), and computed serialization
   writes it back. In `lode-layout` a reversed counter is instantiated with increment step -1
@@ -6461,13 +6471,26 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   ignored; snapshotted after layout in `ContainerSizes` and restyled after layout and scrolling
   (page and frames). Tests in `lode-css/tests/container.rs`, `lode-layout/src/scroll.rs` and
   `lodestone/tests/scroll_state_queries.rs`.
-- [ ] Namespaced `attr()` names and `<url>` type
+- [x] Namespaced `attr()` names and `<url>` type
   Extend typed `attr()` (CSS Values 5 §8.7) with namespace prefixes in the attribute name
   (`ns|attr`, `*|attr`, `|attr`) resolved through the selector namespace map, and the `<url>`
   syntax component in `type(...)` with the existing URL resolution and taint rules; keep the
   token, namespace and substitution caps and document what remains unsupported. Tests in
   `lode-css` and `lodestone`; update docs and the feature note.
-- [ ] `text-combine-upright: all` across inline element boundaries
+  Done: typed `attr()` headers parse `ns|attr`, `*|attr`, `|attr` and bare names with no
+  whitespace inside; prefixes resolve at parse time through the stylesheet's `@namespace` map
+  and the declared URI matches attributes through the selector namespace rules (HTML, SVG,
+  MathML and inert XML, XLink, explicit namespaces, bounded `xmlns` ancestor walk; `*|`
+  matches namespaced attributes only, so a plain attribute stays missing as the WPT wildcard
+  case requires); an undeclared prefix makes the attribute missing so the fallback applies. `type(<url>)` and its
+  `+`/`#` lists accept a url token or `url(<string>)` without modifiers up to `MAX_URL_LEN`,
+  and keep the existing attr taint rule (a tainted URL used as/in a `<url>` is invalid at
+  computed-value time; attribute URLs stay as written for the loader's document-base
+  resolution). Namespace maps thread through style rules, `@keyframes`, `@page`, `@supports`
+  and `if()` supports tests. Tests in `lode-css` (`src/attr.rs`, `tests/attr.rs`) and
+  `lodestone` (`tests/attr_pixels.rs`); README, roadmap, security model, testing doc and
+  `features.toml` updated.
+- [x] `text-combine-upright: all` across inline element boundaries
   Combine contiguous combined-upright runs across inline element boundaries and handle the
   horizontal-writing-mode cases CSS Writing Modes 4 specifies, keeping the 256-byte run cap, the
   one-em cell and the existing shaping and line-breaking budgets. Tests in `lode-css`,
@@ -6497,7 +6520,7 @@ counts other failing pages that match the same area, not all of which need have 
 - Do not change networking, resource loading, origin, CSP, CORS, SRI, sandbox or navigation checks,
   or the JavaScript engine. If a page needs that, leave it out and note it.
 
-- [ ] Scripts read animated values: sample Web Animations at every style flush (tag: anim-sync)
+- [x] Scripts read animated values: sample Web Animations at every style flush (tag: anim-sync)
   `getComputedStyle()` returns the value without the animation until the next frame. Measured
   against Chromium: `a = el.animate([{left:'0px'},{left:'100px'}], {duration:100000}); a.pause();
   a.currentTime = 50000; getComputedStyle(el).left` gives `50px` there and the base value here; one
@@ -6510,7 +6533,12 @@ counts other failing pages that match the same area, not all of which need have 
   `css/css-ui/animation/outline-offset-interpolation.html` (14 of 120 cases pass),
   `css/css-ui/animation/outline-offset-composition.html` (0 of 40 cases pass),
   `css/css-animations/animate-with-color-mix.html` (0 of 6 cases pass) and 2 more in the sample.
-- [ ] `getAnimations()` and computed style see a CSS animation in the script that starts it (after: anim-sync) (tag: anim-sync-css)
+  Done: style flushes caused by script reads (computed style, geometry, `getAnimations()`) sample
+  Web Animations and CSS animations at the frame's time before restyling, on the page and while
+  parsing; a page without animations does constant work and nothing is painted. Script effect
+  easing is applied once and extrapolates outside 0..1. Tests in `transitions.rs` cover running
+  reads, same-task changes, parse-time reads and easing/extrapolation.
+- [x] `getAnimations()` and computed style see a CSS animation in the script that starts it (after: anim-sync) (tag: anim-sync-css)
   Setting `animation-name` (or inserting an element or a `@keyframes` rule) starts the animation
   only at the next frame today: `el.getAnimations()` is empty and `getComputedStyle()` has no
   animated value in the same script, while Chromium returns the animation and, with
@@ -6522,7 +6550,19 @@ counts other failing pages that match the same area, not all of which need have 
   `css/css-animations/Element-getAnimations.tentative.html` (3 of 22 cases pass),
   `css/css-animations/CSSAnimation-canceling.tentative.html` (0 of 9 cases pass) and 9 more in the
   sample.
-- [ ] CSS transitions start at the style flush between two changes (after: anim-sync) (tag: anim-sync-tr)
+  Done: the parse-time layout host (`cssom::ParseHost`) answers `getAnimations()` from its
+  settled transitions, so a script that sets `animation-name`, inserts an element or adds a
+  `@keyframes` rule sees the animation, its animated computed value and the same-flush
+  cancellation in the same script. `Transitions::css_animations()` lists `::before`, `::after`
+  and `::marker` animations in tree order (element before generated boxes, transitions before
+  animations) with the box name on `WebAnimation::pseudo`; the Web Animations binding returns
+  them with `effect.pseudoElement` for subtree/document queries and only the element itself
+  without `subtree`, gives a new CSS animation `pending` true with a microtask-resolved `ready`
+  promise, refreshes a retained `CSSAnimation`'s timing and play state from the style flush and
+  reports a style-cancelled animation as `idle`. Script control of pseudo-element animations is
+  routed by `pseudo` to that box's cascade. Tests: `transitions::css_animations_start_in_the_script_that_sets_them`
+  and `css_animation_control_from_script_clears_and_pauses_the_style`.
+- [x] CSS transitions start at the style flush between two changes (after: anim-sync) (tag: anim-sync-tr)
   `getComputedStyle(el).left; el.style.left = '100px'; el.getAnimations().length` is 1 in Chromium
   and 0 here, and the computed value jumps to the end value: a transition only starts between two
   rendered frames. Treat each style flush that a script read causes as a style change event (CSS
@@ -6532,7 +6572,16 @@ counts other failing pages that match the same area, not all of which need have 
   applies. Failing pages: `css/css-logical/animation-001.html` (1 of 24 cases pass),
   `css/css-logical/animation-002.html` (1 of 15 cases pass), `css/css-logical/animation-004.html` (2
   of 16 cases pass) and 13 more in the sample.
-- [ ] `transitionrun`, `transitionstart` and `transitioncancel` for transitions started by a flush (after: anim-sync-tr)
+  Done: script style flushes now decide transitions with the before-change style, start, reverse
+  and cancel them and return the animated value from the same read, in the page and in the
+  partial document while parsing; the parse-time transitions, CSS animations and queued events
+  are carried into the built page and keep running. Inserted or reinserted elements noted from
+  the mutation log have no before-change style and start none unless `@starting-style` applies;
+  a negative delay is applied at a style change event that has no frame time yet. Tests:
+  `transitions_start_at_a_script_style_flush`, `parse_time_transitions_start_at_the_flush_and_continue`,
+  `parse_time_insertions_and_starting_style_at_a_flush` and
+  `generated_boxes_and_shown_elements_at_a_script_flush`.
+- [x] `transitionrun`, `transitionstart` and `transitioncancel` for transitions started by a flush (after: anim-sync-tr)
   Once transitions start at script flushes, dispatch their events as CSS Transitions 1 §6 and Web
   Animations 1 §5.5 say: `transitionrun` and `transitionstart` with the right `elapsedTime` for
   negative delays, `transitioncancel` with the active time when the property leaves
@@ -6541,7 +6590,20 @@ counts other failing pages that match the same area, not all of which need have 
   missing one is a hang. Failing pages: `css/css-transitions/event-dispatch.tentative.html` (13 of
   30 cases pass), `css/css-transitions/events-001.html` (0 of 9 cases pass),
   `css/css-transitions/events-005.html` (0 of 3 cases pass) and 9 more in the sample.
-- [ ] Registered custom properties: interpolate list and colour syntaxes (after: anim-sync)
+  Done: transitions queue `transitionrun` (and `transitionstart` when a negative delay is already
+  active) when the style change creates them, before any `transitioncancel` of the same change, so
+  a flush-started transition cancelled, retargeted or removed before the next frame keeps its
+  events; `transitioncancel` reports the active time from the held or frame value (a negative delay
+  included) for property, removal, `display: none` and cleared-timeline cancels. `transition: all`
+  and repeated lists emit one event per longhand. Web Animations controls of a transition (pause,
+  seek, `finish()`, clearing its timeline) queue the phase events at the control change as Web
+  Animations 1 §5.5 say; `finish()` keeps the command for the native transition and cleans it up
+  the next frame. Tests in `transitions.rs` (`flush_started_transition_events_come_before_a_flush_cancel`,
+  `flush_cancel_events_report_the_active_time`,
+  `paused_and_finished_flush_transitions_fire_their_events`,
+  `cancelling_a_flush_transition_clears_its_timeline_or_hides_it`,
+  `transition_all_and_repeated_lists_fire_one_event_per_longhand`).
+- [x] Registered custom properties: interpolate list and colour syntaxes (after: anim-sync)
   `@property` with `<length>`, `<angle>#`, `<color>+`, `<length-percentage>#` or `<number>#` must
   interpolate item by item when both lists have the same length (CSS Properties and Values API 1
   §2.4), with `iterationComposite` and `composite: 'add'`. A property that uses `var(--x)` follows
@@ -6555,7 +6617,18 @@ counts other failing pages that match the same area, not all of which need have 
   cases pass),
   `css/css-properties-values-api/animation/custom-property-animation-resolution-space-list.html` and
   16 more in the sample.
-- [ ] Transitions of registered and unregistered custom properties (after: anim-sync-tr)
+  Done: canonical registered values now parse by syntax and interpolate item by item for matching
+  list shapes (`+`/`#`) and recursively for numbers, angles, times, resolutions, lengths,
+  length-percentages and colours (sRGB premultiplied), with `<transform-function>` and
+  `<transform-list>` function-wise or matrix interpolation and discrete `<image>`, `<url>`,
+  `<custom-ident>` and keyword values. Keyframe sampling applies `composite: add/accumulate`
+  and `iterationComposite: accumulate` to registered custom properties (implicit endpoints use
+  neutral values), and sampled values feed `var()` and inheritance in the same style flush.
+  Computed registered colours serialize as `rgb()`/`rgba()` and comma lists as `, `. Caps: 256
+  tokens per endpoint, 32 transform functions. Tests in `lode-css` (`animation::variables`),
+  `property_rule` expectations updated for canonical serialization, and
+  `register_property::registered_property_animations_interpolate_lists_colours_and_compose`.
+- [x] Transitions of registered and unregistered custom properties (after: anim-sync-tr)
   `transition: --x 1s` and `transition: all 1s` start a `CSSTransition` whose `transitionProperty`
   is `--x` when a registered property changes; an unregistered one transitions discretely and only
   with `transition-behavior: allow-discrete` (CSS Transitions 2 §2). `<transform-function>` to
@@ -6565,7 +6638,17 @@ counts other failing pages that match the same area, not all of which need have 
   pass), `css/css-properties-values-api/animation/custom-property-transition-number.html` (0 of 2
   cases pass), `css/css-transitions/custom-property-and-allow-discrete.html` (0 of 2 cases pass) and
   15 more in the sample.
-- [ ] `interpolate-size` and `calc-size()` interpolation (after: anim-sync)
+  Done: custom property transition snapshots now include named and `all` custom properties
+  (registered or not, at most 32 per style) and read the before-change value from the previous
+  custom property map when the transition is newly declared; registered properties interpolate by
+  syntax, unregistered and `*` properties transition discretely only with `allow-discrete`, and
+  `<transform-function>` against `<transform-list>` stays discrete. Custom transitions queue run,
+  start, end and cancel events at creation and on Web Animations controls like longhands. Tests:
+  `registered_custom_property_transitions_use_named_and_all_lists`,
+  `unregistered_custom_properties_transition_discretely_with_allow_discrete`,
+  `a_custom_property_transition_overrides_important_and_its_var_uses_follow` and
+  `animation::variables::tests::transform_function_and_list_do_not_interpolate_across`.
+- [x] `interpolate-size` and `calc-size()` interpolation (after: anim-sync)
   CSS Values 5 §12.3 and CSS Sizing 4: `height: auto` to a length interpolates as `calc-size(auto,
   …)` only with `interpolate-size: allow-keywords` or when one end is a `calc-size()`; two keywords
   or different bases are discrete. Extrapolated values clamp at zero in layout but not in the
@@ -6575,7 +6658,17 @@ counts other failing pages that match the same area, not all of which need have 
   of 270 cases pass),
   `css/css-values/calc-size/animation/interpolate-size-max-width-interpolation.html` (120 of 282
   cases pass) and 3 more in the sample.
-- [ ] Serialize specified `calc()` values in the canonical order
+  Done: CSS animations and Web Animations keyframes now read `interpolate-size: allow-keywords`
+  from the animated element's style (`Effect::allow_keywords`), so sizing keywords and lengths
+  interpolate through `calc-size()` there as they already did in transitions; interpolated
+  `calc-size()` results simplify like computed values (no `size` term becomes a length-percentage,
+  exactly `size` becomes its basis) so computed values match declared equivalents and used values
+  clamp at zero only in layout. Tests in `lodestone/tests/calc_size.rs`
+  (`animations_interpolate_sizing_keywords_through_calc_size`,
+  `css_animations_interpolate_sizing_keywords_with_allow_keywords`,
+  `transitions_to_a_keyword_serialize_like_declared_calc_size_values`) and `lode-css`
+  transition unit tests.
+- [x] Serialize specified `calc()` values in the canonical order
   CSS Values 4 §10.13: a specified math function serializes simplified, with the number, the
   percentage and then the dimensions in alphabetical order (`calc(10px + 1vmin + 10%)` is `calc(10% + 10px + 1vmin)`),
   nested `calc()` flattened (`calc(20px + calc(80px))` is `calc(100px)`), and
@@ -6585,21 +6678,65 @@ counts other failing pages that match the same area, not all of which need have 
   8 cases pass), `css/css-values/calc-background-position-003.html` (0 of 6 cases pass),
   `css/css-logical/parsing/border-block-width-valid.html` (6 of 10 cases pass) and 2 more in the
   sample.
-- [ ] Legacy interfaces and small missing members
+  Done: specified math functions now serialize canonically in `lode-css` (`fold.rs`, called by
+  `inline_style/specified.rs`): nested `calc()` flattened, terms sorted number/percentage/dimensions
+  alphabetically, absolute units converted to canonical units, numeric operations simplified, and
+  `min()`/`max()`/`clamp()` arguments without an inner `calc()`; the 16-level/64-operand caps apply.
+  Tests in `crate::fold` and `crates/lode-css/tests/specified_values.rs`.
+- [x] Legacy interfaces and small missing members
   Add `initCompositionEvent()`, `initMessageEvent()`, `initStorageEvent()`, `TextEvent` with
   `initTextEvent()`, `DOMStringList`, `HTMLMarqueeElement.start()`, `stop()` and `loop`,
   `getSVGDocument()` on `iframe`, `embed` and `object` (null across origins, by the existing check),
   and `HTMLFrameElement.contentWindow`. Failing pages: `uievents/textInput/api.html` (1 of 9 cases
   pass), `html/obsolete/requirements-for-implementations/the-marquee-element-0/marquee-loop.html` (0
   of 3 cases pass).
-- [ ] `animation` attribute on `AnimationEvent` and `TransitionEvent`
+  Split: this task failed three times as one change of about 750 lines. `initCompositionEvent()` and
+  `TextEvent` with `initTextEvent()` are done (script in `interaction.js`; `createEvent('TextEvent')`
+  makes a `TextEvent`; the input method argument is not kept). The rest is in the three tasks below.
+- [x] `initMessageEvent()` and `initStorageEvent()` (split from Legacy interfaces)
+  Legacy argument order, `type` required, WebIDL conversions, `MessagePort` sequence capped at
+  65,536, no change while dispatching. Include `MessagePort` success-path tests.
+  Done: `MessageEvent.prototype.initMessageEvent()` (in `fetch/event_source.js`, with brand
+  checks for windows and `MessagePort` and a frozen port array capped at 65,536) and
+  `StorageEvent.prototype.initStorageEvent()` (in `event_types.rs`, USVString `url`, `Storage`
+  brand check through the storage proxy) convert all arguments in legacy order, require `type`,
+  and leave a dispatched event unchanged; tests in `lode-js/tests/dom_events.rs`.
+- [x] `DOMStringList` and `location.ancestorOrigins` (split from Legacy interfaces)
+  Cap 65,536 items; one cached list object per Location.
+  Done: native `DOMStringList` (`length`, `item()`, `contains()`, indexed properties and
+  `[Symbol.iterator]`, at most 65,536 items) and `location.ancestorOrigins` through a new
+  `WindowsHost::ancestor_origins` the host fills from the window tree; at most 256 ancestor
+  origins, nearest first, returned as the one cached list object per Location. Tests:
+  `lode-js/tests/dom_string_list.rs`, the `lodestone::windows` unit test
+  `ancestor_origins_are_the_parents_nearest_first_and_capped` and
+  `frame_access::location_ancestor_origins_lists_the_frame_tree`.
+- [x] `HTMLMarqueeElement` `start()`, `stop()`, `loop` and `getSVGDocument()` (split from Legacy interfaces)
+  The `loop` setter writes the attribute only when the value differs from the current loop count
+  and is above zero or -1 (HTML, the marquee element); invalid, zero and other negative attribute
+  values give -1. `getSVGDocument()` on `iframe`, `embed` and `object` (`embed` and `object` return
+  null), and `HTMLFrameElement.contentWindow`.
+  Done: `HTMLMarqueeElement` has `start()` and `stop()` (receiver-checked; no scrolling animation)
+  and the conditional `loop` accessor (positive parsed integers or -1, writes only an allowed new
+  value that differs from the current loop count). `getSVGDocument()` is on `iframe` (the
+  same-origin content document when its root is an SVG element, else null) and on `embed` and
+  `object` (always null); `HTMLFrameElement.contentWindow` and `contentDocument` are null. Tests
+  in `crates/lode-js/tests/interfaces.rs` and the `lode-js` `agent` unit test
+  `get_svg_document_returns_a_same_origin_svg_content_document`.
+- [x] `animation` attribute on `AnimationEvent` and `TransitionEvent`
   CSS Animations 2 and CSS Transitions 2 add `readonly attribute Animation? animation` to both event
   interfaces and an `animation` member (default null) to their init dictionaries. Chromium, Firefox
   and Safari have it. Events the engine dispatches carry the same `CSSAnimation` or `CSSTransition`
   object that `getAnimations()` returns; constructed events return the given object, and a value
   that is not an `Animation` throws `TypeError`. Failing pages:
   `css/css-transitions/events-008.html` (0 of 3 cases pass).
-- [ ] `corner-shape` longhands, logical forms and shorthands (tag: corner-shape)
+  Done: both event interfaces expose `animation` (`null` default); the constructors read the
+  nullable `animation` member, brand-check it against `Animation` and throw `TypeError` otherwise.
+  Engine transition and animation events carry a snapshot from lode-css; lode-js reuses the
+  existing `CSSAnimation`/`CSSTransition` object for that row, or builds one from the snapshot when
+  the row has ended, so event objects and `getAnimations()` share identity. Tests:
+  `lode-js/tests/dom_events.rs::transition_and_animation_events_carry_an_animation_member` and
+  `lodestone/tests/transitions.rs::transition_and_animation_events_carry_their_animation_objects`.
+- [x] `corner-shape` longhands, logical forms and shorthands (tag: corner-shape)
   CSS Borders 4 §3.3: `corner-shape` with `round | scoop | bevel | notch | square | squircle |
   superellipse()`, the four physical and logical corner longhands, the side shorthands, their
   serialization and interpolation through the superellipse parameter. Failing pages:
@@ -6607,7 +6744,16 @@ counts other failing pages that match the same area, not all of which need have 
   `css/css-borders/corner-shape/corner-valid.html` (0 of 67 cases pass),
   `css/css-borders/corner-shape/corner-shape-computed.html` (0 of 38 cases pass) and 32 more in the
   sample.
-- [ ] Serialize `NaN`, `infinity` and constants folded by math functions
+  Done: `CornerShape`/`CornerShapes` computed values; the four `corner-*-shape` physical and
+  four `corner-{start,end}-{start,end}-shape` logical longhands; the `corner-shape`,
+  `corner-{top,right,bottom,left}-shape` and logical side shape shorthands; and the `corner`,
+  `corner-<corner>` / `corner-<side>` sizing-and-shaping shorthands (physical and logical).
+  Parsing accepts the keyword and `superellipse()` forms (with `calc()`, `infinity` and
+  `-infinity`), copy rules and slash radii; computed serialization is `superellipse(K)`;
+  transitions interpolate through the normalized superellipse parameter. Painting the shaped
+  corners is the separate `Paint corner-shape borders, clips and shadows` task. Tests:
+  `crates/lode-css/tests/corner_shape.rs`.
+- [x] Serialize `NaN`, `infinity` and constants folded by math functions
   CSS Values 4 §10.13: `calc(1px * NaN)` serializes as `calc(NaN * 1px)`, infinities as
   `calc(infinity * 1px)`, and `pow(1,1)`, `hypot()`, `sqrt()` with constant arguments as `calc(1)`.
   At computed-value time NaN becomes 0 and infinities clamp to the property's range (`width: calc(…
@@ -6616,7 +6762,28 @@ counts other failing pages that match the same area, not all of which need have 
   `css/css-values/calc-infinity-nan-serialize-angle.html` (0 of 30 cases pass),
   `css/css-values/calc-infinity-nan-serialize-number.html` (2 of 31 cases pass) and 2 more in the
   sample.
-- [ ] `::first-letter` with punctuation of every Unicode class
+  Done (first part, specified serialization only; earlier runs failed by mixing in computed-value and layout
+  changes): the canonical serializer in `crates/lode-css/src/fold.rs` parses `NaN`, `infinity` and
+  `-infinity`, keeps non-finite values through sums, products, `min()`/`max()`/`clamp()`, `abs()`,
+  `sign()`, `mod()`/`rem()`/`round()` and scalar functions, and writes them as `NaN`, `infinity`,
+  `NaN * 1px` and so on; `pow(1,1)`, `sqrt(1)` and `hypot(1)` serialize as `calc(1)`. Tests in
+  `fold.rs` and `tests/specified_values.rs`.
+- [x] Computed-value NaN and infinity from math functions (follow-up split from the task above)
+  CSS Values 4 §10.12: at computed-value time NaN becomes 0 and infinities clamp to the property's
+  range (`width: calc(1px / NaN)` computes to `0px`); accept division by zero in property values
+  (`calc(1px / 0)` is infinity, today the declaration is rejected), propagate NaN across mixed-unit
+  sums, and keep `1 *` before NaN-containing products as the spec's serialization examples show.
+  Resolution math in `image-set()` must be range checked (invalid, never a made-up 1x). Failing pages:
+  `css/css-values/calc-infinity-nan-serialize-length.html`,
+  `css/css-values/calc-infinity-nan-serialize-angle.html`,
+  `css/css-values/calc-infinity-nan-serialize-number.html`.
+  Done: division by zero gives ±infinity or NaN in every math context; NaN and non-finite
+  coefficients survive mixed-unit sums, bounds, terms and `calc-size()`, and computed values
+  replace NaN with 0 and clamp infinities to the property's range; `calc(1 * …)` keeps `1 *`
+  before a NaN- or infinity-containing product; `image-set()` accepts math-function
+  resolutions and range-checks them (invalid when NaN, zero, negative or infinite). Tests in
+  `calc.rs`, `specified_values.rs`, `image_set.rs` and `fold.rs`.
+- [x] `::first-letter` with punctuation of every Unicode class
   CSS Pseudo 4 §2.2: the first letter takes along preceding and following characters of the classes
   Ps, Pe, Pi, Pf, Po (and Pd or Zs as defined there), any number of them. 20 sampled pages, one per
   character, fail; the punctuation table is probably incomplete or cut to one character. Test every
@@ -6626,7 +6793,13 @@ counts other failing pages that match the same area, not all of which need have 
   `css/CSS2/selectors/first-letter-punctuation-026.xht`,
   `css/CSS2/selectors/first-letter-punctuation-033.xht`,
   `css/CSS2/selectors/first-letter-punctuation-052.xht` and 40 more in the sample.
-- [ ] Balancing columns with spanners and out-of-flow boxes
+  Done: generated the full Unicode 16.0.0 P* category table (`Pc`, `Pd`, `Pe`, `Pf`, `Pi`, `Po`,
+  `Ps`) in `crates/lode-layout/src/unicode_category.rs`; preceding punctuation takes every P* and
+  Zs other than U+3000 (preserved spaces included), following punctuation takes P* except Ps and
+  Pd with intervening Zs other than U+3000 and the word separators U+0020 and U+00A0, combining
+  marks stay with the letter. Tests cover every class, scripts and planes, intervening spaces,
+  a sweep of all code points, and end to end fragments in `lode-layout` and `lodestone`.
+- [x] Balancing columns with spanners and out-of-flow boxes
   CSS Multi-column 1 §7: columns before a `column-span: all` box are always balanced, also with
   `column-fill: auto`, absolute boxes do not lengthen columns, forced breaks count, and ruby does
   not add height twice. Failing pages: `css/css-multicol/multicol-fill-balance-021.html` (0 of 1
@@ -6634,13 +6807,60 @@ counts other failing pages that match the same area, not all of which need have 
   `css/css-multicol/always-balancing-before-column-span.html`,
   `css/css-multicol/column-balancing-with-span-and-oof-001.html`,
   `css/css-multicol/multicol-fill-auto-004.html` and 2 more in the sample.
-- [ ] Surrogate pairs in `CharacterData`
+  Done: segments before a spanner are always balanced (also with `column-fill: auto`), `column-fill: auto` with an auto height fills one column sequentially instead of balancing, out-of-flow boxes are excluded from the column height and balance, and ruby annotations holding only atomic inline boxes ignore `line-height` so their strut no longer adds height; layout tests cover all three multicol cases.
+- [x] Surrogate pairs in `CharacterData`
   A lone surrogate written by `replaceData()`, `splitText()` or `data` becomes U+FFFD here, so later
   edits cannot join it again. Keep text as UTF-16 where scripts can see it, or keep lone surrogates
   aside, without changing the layout's UTF-8 view. Measure memory before choosing; a side table for
   affected nodes is enough. Failing pages: `dom/nodes/CharacterData-surrogates.html` (2 of 8 cases
   pass), `dom/nodes/CharacterData-data.html` (14 of 16 cases pass).
-- [ ] SMIL: `setCurrentTime()` and value animation with `animVal` (tag: smil-time)
+  Done: text, comment and processing-instruction data with unpaired surrogates keep exact UTF-16 in a per-node `Document` side table while the layout's UTF-8 view holds U+FFFD; `data`, `length`, `substringData`, all edits, `splitText`, `wholeText`, `textContent`, `normalize`, clone/adopt/import, `isEqualNode`, `MutationObserver` oldValue, `innerHTML`/serialization and `CharacterData.data = null/undefined` preserve and rejoin surrogate halves. Covered by `platform::character_data_split_and_join_surrogate_pairs` and a `lode-dom` side-table test; the WPT surrogate page's eight cases and data page's sixteen now pass locally.
+- [x] Mask `location.ancestorOrigins` by the iframe referrer policy (privacy fix for #933)
+  `location.ancestorOrigins` (#933) lists every ancestor window's origin. An embedder that
+  framed a page with `<iframe referrerpolicy="no-referrer">` therefore still exposes its
+  origin, which the Referer header hides. Implement the HTML "internal ancestor origin objects
+  list creation steps" (HTML, document lifecycle, "initialize the document object"): at document
+  creation take the parent document's own internal list and the iframe element's referrer
+  policy; when the policy is `no-referrer`, or `same-origin` and the parent is cross-origin with
+  the new document, append an opaque origin (serialized `"null"`) for the parent, and also for
+  each further ancestor that is same origin with the parent; otherwise append the parent's origin
+  and copy the parent's list. Compute the list once when the document is created and store it with
+  the window entry (later navigations of an ancestor must not change it; frames without an
+  `iframe` container use the default policy), keeping the 256-origin cap. Tests in
+  `lodestone/tests/frame_access.rs` for `no-referrer`, `same-origin` (same- and cross-origin
+  parent), a masked middle frame with an unmasked grandparent, an ancestor navigating after the
+  child loaded, and the existing nearest-first order; update `docs/SECURITY_MODEL.md` and the
+  feature note.
+  Done: `WindowTree::register` computes the internal ancestor origin objects list once from the
+  parent document's stored list and the iframe element's `referrerpolicy` (`no-referrer` or a
+  cross-origin `same-origin` masks the parent and same-origin ancestors as opaque `"null"`,
+  256-entry cap); the window entry keeps it, `location.ancestorOrigins` serializes the snapshot,
+  and the iframe policy is passed from frame build, early blank frames and remote proxies.
+  Tests cover no-referrer, same-origin both ways, masked chains, snapshot stability and the cap.
+- [x] Bound the measuring passes of nested grids (fuzz-smoke `pipeline` timeouts)
+  The `pipeline` fuzz-smoke shard fails at random on agent PRs with a SLOW input (2.7 s for
+  145 KB, run 52700831570, artifact `slow-seed18193-iter7396`), and agent PRs have twice tried to
+  hide it by lowering `MAX_GRID_TRACK_BUDGET`/`MAX_GRID_RELAYOUT_WORK` (#914, #940), which the
+  review rightly refused. Do not lower those caps. The cause is on main: every nesting level of a
+  grid lays its whole subtree out again to measure it, and `MAX_GRID_RELAYOUT_WORK` only covers
+  re-layouts of stretched items, not these measuring passes, so the time is depth × subtree size.
+  Reproducer (release `lode-fuzz pipeline --replay`): N nested
+  `<b style="display:grid;grid-column:99999999999 / span 99999999;grid-row:-99999999999;grid-auto-rows:1e30px">`
+  around `<table><tr>` with M `<td style="width:50%;padding:1e9px">x` cells takes 5 ms at
+  N=0/M=1600, 335 ms at N=50 and 1.07 s at N=150. Make the total measuring work of one layout
+  pass bounded independently of nesting depth (for example cache a subtree's min/max-content
+  contributions per available size within the pass, or charge measuring layouts to a pass-wide
+  budget after which nested grids measure with the fallback), keep the existing caps and layout
+  results for ordinary pages, and add the reproducer as a fuzz regression test that must stay
+  under a fixed time with N=150, M=1600. Update `docs/SECURITY_MODEL.md`.
+  Done: a pass-wide `MAX_GRID_MEASURE_WORK` (30 000 units of boxes plus text, counted once per
+  box laid out while a grid measuring layout runs) is charged by grid item auto-height
+  measurements and stretched-item re-layouts; once spent, measurements use the cached item size
+  or zero height and stretched items keep their measured layout with the new height set, so the
+  work no longer grows with nesting depth. Existing track and re-layout caps are unchanged;
+  regression test `nested_grid_measuring_passes_are_bounded` (N=150, M=1600) in
+  `crates/lode-fuzz/tests/regressions.rs`.
+- [x] SMIL: `setCurrentTime()` and value animation with `animVal` (tag: smil-time)
   Most of the 70 failing `svg/animations` pages step the clock with
   `SVGSVGElement.pauseAnimations()` and `setCurrentTime()` and then read `animVal` or a computed
   value. Find out why the value does not change, fix that first and count the pages again; then
@@ -6649,6 +6869,46 @@ counts other failing pages that match the same area, not all of which need have 
   `svg/animations/animateMotion-path-moveto-only.html` (0 of 4 cases pass),
   `svg/animations/additive-color-precision-animation.html` (0 of 1 cases pass) and 24 more in the
   sample.
+  Split into the three tasks below: the value and clock core, applying animated values to
+  computed style and rendering, and the remaining timing/value controls.
+- [x] SMIL: animation clock and `<animate>`/`<set>` value sampling with `animVal` (tag: smil-time)
+  Done: a document animation clock (`Document::smil_time` / `smil_paused`, driven only by script:
+  `SVGSVGElement.pauseAnimations()`, `unpauseAnimations()`, `animationsPaused()`,
+  `getCurrentTime()` and `setCurrentTime()`; the clock never advances on its own) and
+  `lode_css::animated_attribute`: `<animate>` and `<set>` children, or `href="#id"` references,
+  in activation order (later `begin` overrides), with a simple `begin` offset, `dur`,
+  `repeatCount`, `repeatDur`, `fill`, `calcMode` `linear`/`discrete`, `values`/`from`/`to`/`by`
+  and number, length and colour interpolation; a frozen animation holds the value at the end of
+  its active duration. `SVGAnimated*` `animVal` (and `animatedPoints`) read the animated value
+  while `baseVal` and attributes stay unchanged; all work bounded (64 animations, 1024 values,
+  4096 bytes per value, 16384 nodes per href scan). Tests in `lode-css` (`smil::tests`) and
+  `lode-js` (`smil.rs`). Animated values are not yet applied to computed style or painting.
+- [x] SMIL: apply animated attribute values to computed style, inline SVG snapshots and geometry
+  queries (tag: smil-time)
+  Make the cascade's SVG presentation and geometry attributes, `lode-svg` snapshots and
+  `getBBox`/`getTotalLength`/`getComputedStyle` use `lode_css::animated_attribute` and invalidate
+  styles and inline SVG images when the clock moves (`setCurrentTime()`, `pauseAnimations()`),
+  without breaking style sharing. Test `getComputedStyle()` and painted/laid-out values changing
+  with the clock.
+  Done: `lode_css::animated_attributes` returns every animated attribute of an SVG element at the
+  clock time (still through the bounded `animated_attribute` core); the SVG presentation and
+  geometry hints, `lode-svg` inline snapshots and `getBBox`/`getTotalLength` use them, with
+  animated values part of the style-sharing inputs; a SMIL clock mutation restyles and redraws
+  inline `<svg>`. Tests in `lode-css` (`svg.rs`, `share_tests.rs`), `lode-svg` (`tests.rs`) and
+  `lodestone` (`smil.rs`).
+- [x] SMIL: `calcMode` `spline`/`paced`, `keyTimes`, `keySplines` and `additive="sum"` (tag: smil-time)
+  Implement the remaining `calcMode` controls, `keyTimes` normalisation and validation, cubic
+  Bézier `keySplines`, paced distance-based placement (for path/shape lists) and the `sum`
+  additive sandwich, for `<animate>` and `<set>`, with malformed-input tests and caps.
+  Done: `calcMode` `spline` (cubic Bézier easing per interval from `keySplines` with the bounded
+  bisection in `transition::cubic_bezier`) and `paced` (Euclidean distance over numbers, lengths,
+  colours, point lists and path parameters, falling back to linear); validated `keyTimes`
+  (count, 0..1, non-decreasing, endpoints, discrete first 0) and `keySplines` (count and
+  0..1 control points, required for spline), ignored for paced/other modes as SMIL says;
+  `additive="sum"` sandwich over lower-priority animations and the base value for numbers,
+  lengths, colours, point lists and path data, with `by` always additive; point-list and path
+  data interpolation/addition for identical structures (paths bounded by `MAX_PATH_COMMANDS`,
+  1024 commands). Malformed-input and bounded parser tests in `lode-css` (`smil::tests`).
 - [ ] `scroll-snap` positions follow animated `scroll-snap-align` and re-snap after layout
   CSS Scroll Snap 1 §5.4: when the content or layout changes, a container that was snapped to an
   element that still exists stays snapped to it; if the element or its `scroll-snap-align` is gone,

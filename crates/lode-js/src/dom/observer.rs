@@ -32,6 +32,7 @@ const MAX_FILTER: usize = 64;
 #[derive(JsData, Trace, Finalize)]
 struct Observer {
     callback: JsObject,
+    creation_index: u64,
     /// The location in effect at construction: the callback's origin when its code has none
     /// (see `crate::origin`).
     #[unsafe_ignore_trace]
@@ -54,6 +55,7 @@ pub(super) use targets::adopted;
 
 struct Active {
     object: JsObject,
+    pending: bool,
     targets: Vec<Registration>,
     records: Vec<JsValue>,
     bytes: usize,
@@ -64,8 +66,7 @@ pub(super) struct State {
     proto: JsObject,
     active: RefCell<Vec<Active>>,
     documents: RefCell<Vec<Rc<Shared>>>,
-    // In order of the first matching change, which can differ from registration order.
-    pending: RefCell<Vec<JsObject>>,
+    next_index: Cell<u64>,
     scheduled: Cell<bool>,
     remaining: Cell<usize>,
 }
@@ -95,10 +96,14 @@ fn construct(target: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
         .and_then(JsValue::as_callable)
         .ok_or_else(|| type_error("Expected a MutationObserver callback"))?;
     let registered = crate::origin::registration(ctx);
+    let state = state(ctx)?;
+    let creation_index = state.next_index.get();
+    state.next_index.set(creation_index + 1);
     Ok(JsObject::from_proto_and_data(
         proto,
         Observer {
             callback,
+            creation_index,
             registered,
         },
     )
@@ -201,6 +206,7 @@ fn observe(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
         } else {
             active.push(Active {
                 object,
+                pending: false,
                 targets: vec![reg],
                 records: Vec::new(),
                 bytes: 0,
@@ -216,7 +222,6 @@ fn disconnect(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     harvest(ctx)?;
     let state = state(ctx)?;
     let mut active = state.active.borrow_mut();
-    state.pending.borrow_mut().retain(|o| o != &object);
     if let Some(i) = active.iter().position(|a| a.object == object) {
         active.remove(i);
         state.refresh(&active)?;
@@ -224,9 +229,17 @@ fn disconnect(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     Ok(JsValue::undefined())
 }
 
-fn take(state: &State, object: &JsObject) -> Vec<JsValue> {
+fn take(state: &State, object: &JsObject, on_turn: Option<&mut bool>) -> Vec<JsValue> {
     let mut active = state.active.borrow_mut();
     if let Some(a) = active.iter_mut().find(|a| &a.object == object) {
+        // takeRecords() only drains records. Transient registrations last
+        // until this observer's turn, even when its queue is empty.
+        if let Some(refresh) = on_turn {
+            for reg in &mut a.targets {
+                *refresh |= reg.has_transients();
+                reg.clear_transients();
+            }
+        }
         a.bytes = 0;
         std::mem::take(&mut a.records)
     } else {
@@ -238,7 +251,7 @@ fn take_records(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<Js
     let object = observer(this)?;
     harvest(ctx)?;
     let state = state(ctx)?;
-    Ok(JsArray::from_iter(take(&state, &object), ctx).into())
+    Ok(JsArray::from_iter(take(&state, &object, None), ctx).into())
 }
 
 /// The attributes of `MutationRecord`.
@@ -288,7 +301,14 @@ fn record(
     };
     let added = collections::new_static_list(ctx, doc, added)?;
     let removed = collections::new_static_list(ctx, doc, removed)?;
-    let old = r.old_value.clone().filter(|_| old);
+    let old = if old {
+        match &r.old_utf16 {
+            Some(units) => JsString::from(&units[..]).into(),
+            None => string_or_null(r.old_value.clone()),
+        }
+    } else {
+        JsValue::null()
+    };
     // In the order of `MEMBERS`.
     let values = [
         JsString::from(kind).into(),
@@ -298,8 +318,8 @@ fn record(
         wrap_opt(doc, r.previous_sibling)?,
         wrap_opt(doc, r.next_sibling)?,
         string_or_null(name),
-        JsValue::null(),
-        string_or_null(old),
+        string_or_null(r.attribute_namespace.clone()),
+        old,
     ];
     Ok(JsObject::from_proto_and_data(proto.clone(), Record(values)).into())
 }
@@ -371,7 +391,7 @@ impl State {
                     let mut interested = false;
                     let mut old = false;
                     for reg in &mut a.targets {
-                        if let Some(want) = reg.interested(doc, r) {
+                        if let Some(want) = reg.interested(doc, r, &mut a.pending) {
                             interested = true;
                             old |= want;
                         }
@@ -380,13 +400,18 @@ impl State {
                         continue;
                     }
                     let cost = match &r.mutation {
-                        Mutation::Attribute { name, .. } => name.len(),
+                        Mutation::Attribute { name, .. } => {
+                            name.len() + r.attribute_namespace.as_ref().map_or(0, String::len)
+                        }
                         Mutation::Children { added, removed, .. } => {
                             (added.len() + removed.len()) * size_of::<NodeId>()
                         }
                         _ => 0,
                     } + if old {
-                        r.old_value.as_ref().map_or(0, String::len)
+                        r.old_utf16.as_ref().map_or_else(
+                            || r.old_value.as_ref().map_or(0, String::len),
+                            |u| u.len() * 2,
+                        )
                     } else {
                         0
                     };
@@ -394,9 +419,7 @@ impl State {
                         continue;
                     }
                     let item = record(ctx, &state.proto, doc, r, old)?;
-                    if a.records.is_empty() && !state.pending.borrow().contains(&a.object) {
-                        state.pending.borrow_mut().push(a.object.clone());
-                    }
+                    a.pending = true;
                     a.records.push(item);
                     a.bytes += cost;
                     bytes += cost;
@@ -404,12 +427,7 @@ impl State {
                 }
             }
         }
-        let pending = count != 0
-            || active
-                .iter()
-                .flat_map(|a| &a.targets)
-                .any(Registration::has_transients);
-        if pending && !state.scheduled.replace(true) {
+        if active.iter().any(|a| a.pending) && !state.scheduled.replace(true) {
             ctx.enqueue_job(Job::PromiseJob(PromiseJob::new(notify)));
         }
         Ok(())
@@ -419,26 +437,26 @@ impl State {
 fn notify(ctx: &mut Context) -> JsResult<JsValue> {
     let state = state(ctx)?;
     state.scheduled.set(false);
-    let pending = state.pending.take();
-    {
-        let mut active = state.active.borrow_mut();
-        if active
-            .iter()
-            .flat_map(|a| &a.targets)
-            .any(Registration::has_transients)
-        {
-            for reg in active.iter_mut().flat_map(|a| &mut a.targets) {
-                reg.clear_transients();
-            }
-            state.refresh(&active)?;
+    // DOM §4.3 snapshots the observer list in creation order, but takes
+    // each observer's records only when that observer's turn arrives.
+    let mut pending = Vec::new();
+    for a in &mut *state.active.borrow_mut() {
+        if std::mem::take(&mut a.pending) {
+            let o = a.object.downcast_ref::<Observer>().ok_or_else(illegal)?;
+            pending.push((o.creation_index, a.object.clone()));
         }
     }
+    pending.sort_by_key(|(index, _)| *index);
     // Standalone realms have no EventLoop microtask budget.
     let Some(left) = state.remaining.get().checked_sub(1) else {
         for a in &mut *state.active.borrow_mut() {
             a.records.clear();
             a.bytes = 0;
+            for reg in &mut a.targets {
+                reg.clear_transients();
+            }
         }
+        state.refresh(&state.active.borrow())?;
         return Err(type_error("MutationObserver delivery limit exceeded"));
     };
     state.remaining.set(left);
@@ -446,8 +464,9 @@ fn notify(ctx: &mut Context) -> JsResult<JsValue> {
     // first error, which the checkpoint reports it with.
     let base = crate::origin::current(ctx);
     let mut first_error = None;
-    for object in pending {
-        let records = take(&state, &object);
+    let mut refresh = false;
+    for (_, object) in pending {
+        let records = take(&state, &object, Some(&mut refresh));
         if records.is_empty() {
             continue;
         }
@@ -463,6 +482,9 @@ fn notify(ctx: &mut Context) -> JsResult<JsValue> {
             first_error.get_or_insert((e, location));
         }
         crate::origin::set_current(ctx, base.clone());
+    }
+    if refresh {
+        state.refresh(&state.active.borrow())?;
     }
     match first_error {
         Some((e, location)) => {
@@ -493,7 +515,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
         proto,
         active: RefCell::default(),
         documents: RefCell::default(),
-        pending: RefCell::default(),
+        next_index: Cell::new(0),
         scheduled: Cell::new(false),
         remaining: Cell::new(MAX_ROUNDS),
     }));

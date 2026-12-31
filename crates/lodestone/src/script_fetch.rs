@@ -133,6 +133,7 @@ impl ScriptFetch {
                     fetcher: fetcher.clone(),
                     policy: net.policy.clone(),
                     top_level: net.top_level.clone(),
+                    redirect_error: false,
                     script: None,
                 }),
             header_policy,
@@ -200,6 +201,7 @@ impl ScriptFetch {
             imports: !policy.requires_trusted_types(),
             module_bytes: self.module_bytes,
             guards: lode_js::dom::fetch::Guards {
+                normalize_local,
                 normalize,
                 safelisted,
             },
@@ -447,6 +449,7 @@ impl ScriptFetch {
     ) -> Result<(network::Client, lode_net::FetchRequest, Arc<Csp>), Failure> {
         let mut client = self.client.clone().ok_or(Failure::Network)?;
         client.script = request.script;
+        client.redirect_error = request.redirect_error;
         if oversized(&request) || !speaks_at(&client.origin, source) {
             return Err(Failure::Network);
         }
@@ -588,16 +591,11 @@ fn oversized(request: &Request) -> bool {
 fn safelisted(request: &Request) -> bool {
     request.headers.iter().all(|(k, v)| headers::safe(k, v))
 }
-fn normalize(request: &mut Request) -> Result<(), Failure> {
-    request.method.make_ascii_uppercase();
-    let method = method(&request.method)?;
-    // `blob:` URLs: GET without a body only; never a redirect target (the redirect
-    // driver accepts only http(s)).
-    let blob = request.url.scheme() == "blob"
-        && method == Method::Get
-        && request.body.is_none()
-        && request.url.as_str().len() <= lode_js::dom::navigation::MAX_URL_BYTES;
-    if !(network::valid_url(&request.url) || blob)
+
+fn validate_options(request: &Request) -> Result<(), Failure> {
+    if request.url.as_str().len() > lode_js::dom::navigation::MAX_URL_BYTES
+        || !request.url.username().is_empty()
+        || request.url.password().is_some()
         || !matches!(request.mode.as_str(), "cors" | "same-origin" | "no-cors")
         || !matches!(
             request.credentials.as_str(),
@@ -606,19 +604,50 @@ fn normalize(request: &mut Request) -> Result<(), Failure> {
         || !(request.referrer_policy.is_empty()
             || ReferrerPolicy::from_token(&request.referrer_policy)
                 .is_some_and(|p| p.as_str() == request.referrer_policy))
-        || (matches!(method, Method::Get | Method::Head) && request.body.is_some())
+        || (matches!(request.method.as_str(), "GET" | "HEAD") && request.body.is_some())
         || oversized(request)
-        || (request.mode == "no-cors" && !headers::safe_method(method))
+        || (request.mode == "no-cors" && !headers::safe_method(method(&request.method)?))
     {
         return Err(Failure::Network);
     }
+    Ok(())
+}
+
+/// A Request may be used solely to read its own body. No transport method,
+/// connection or permission is obtained here. Use the same guards on edits.
+fn normalize_local(request: &mut Request) -> Result<(), Failure> {
+    if !lode_net::preflight::token(&request.method) || request.url.scheme() == "javascript" {
+        return Err(Failure::Network);
+    }
+    let upper = request.method.to_ascii_uppercase();
+    match upper.as_str() {
+        "CONNECT" | "TRACE" | "TRACK" => return Err(Failure::Network),
+        "DELETE" | "GET" | "HEAD" | "OPTIONS" | "POST" | "PUT" => request.method = upper,
+        _ => {}
+    }
+    validate_options(request)?;
+    request.headers = headers::local(std::mem::take(&mut request.headers))?;
+    Ok(())
+}
+
+fn normalize(request: &mut Request) -> Result<(), Failure> {
+    request.method.make_ascii_uppercase();
+    let method = method(&request.method)?;
+    // `blob:` URLs: GET without a body only. Never a redirect target.
+    let blob = request.url.scheme() == "blob" && method == Method::Get && request.body.is_none();
+    if !(network::valid_url(&request.url) || blob) {
+        return Err(Failure::Network);
+    }
+    validate_options(request)?;
     request.headers = headers::request(std::mem::take(&mut request.headers))?;
-    // Body extraction supplies the MIME type for text, form data and typed
-    // blobs before the header guard. Raw binary data has no inferred type.
     Ok(())
 }
 
 impl FetchHost for ScriptFetch {
+    fn normalize_local(&self, request: &mut Request) -> Result<(), Failure> {
+        normalize_local(request)
+    }
+
     fn event_source(
         &self,
         doc: &Document,
@@ -704,7 +733,13 @@ impl FetchHost for ScriptFetch {
         normalize(request)
     }
 
-    fn start(&self, doc: &Document, source: &Url, request: Request) -> Result<u64, Failure> {
+    fn start(&self, doc: &Document, source: &Url, mut request: Request) -> Result<u64, Failure> {
+        // A caller can pass a locally validated object directly. Check it
+        // before any ID, queue slot, policy callback or byte reservation.
+        // The private font loader also supports bounded data URLs.
+        if !(request.script == Some(WorkerScript::Font) && request.url.scheme() == "data") {
+            normalize(&mut request)?;
+        }
         let font = request.script == Some(WorkerScript::Font);
         if request.url.scheme() == "blob" || font && request.url.scheme() == "data" {
             return self.start_blob(source, &request);
@@ -830,6 +865,7 @@ mod tests {
             credentials: "same-origin".into(),
             referrer_policy: String::new(),
             use_cors_preflight: false,
+            redirect_error: false,
             progress: false,
             script: None,
         }
@@ -959,6 +995,28 @@ mod tests {
     }
 
     #[test]
+    fn local_objects_have_no_authority_at_the_transport_boundary() {
+        let mock = Arc::new(MockFetcher::new());
+        let fetch = host(&mock);
+        let doc = lode_html::parse("");
+        let page = Url::parse(PAGE).unwrap();
+        let mut local = post(b"x".to_vec(), "text/plain".into());
+        local.url = Url::parse("about:blank").unwrap();
+        let mut method = post(vec![], "text/plain".into());
+        method.method = "LADIDA".into();
+        let mut header = post(vec![], "text/plain".into());
+        header.headers.push(("x-value".into(), "é".into()));
+        for mut request in [local, method, header] {
+            fetch.normalize_local(&mut request).unwrap();
+            assert_eq!(fetch.start(&doc, &page, request), Err(Failure::Network));
+        }
+        assert!(fetch.waiting.borrow().is_empty());
+        assert!(fetch.pending.borrow().is_empty());
+        assert_eq!(fetch.body_bytes.load(Ordering::Acquire), 0);
+        assert!(mock.calls().is_empty());
+    }
+
+    #[test]
     fn oversized_encoded_bodies_are_refused_before_transport() {
         let mock = Arc::new(MockFetcher::new());
         mock.respond("https://a.test/upload", 200, &[], b"ok");
@@ -971,6 +1029,7 @@ mod tests {
         // A body over the cap handed to the host directly: refused by `normalize` and `start`.
         let big = vec![0u8; MAX_REQUEST_BODY_BYTES + 1];
         let mut request = post(big, "application/octet-stream".into());
+        assert_eq!(fetch.normalize_local(&mut request), Err(Failure::Network));
         assert_eq!(fetch.normalize(&mut request), Err(Failure::Network));
         let doc = lode_html::parse("");
         let page = Url::parse(PAGE).unwrap();

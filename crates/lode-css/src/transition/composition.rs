@@ -117,7 +117,7 @@ fn sum(a: (Linear, bool), b: (Linear, bool)) -> (Linear, u8) {
     v.0.percent *= 2.;
     v
 }
-fn sum_lp(x: &LengthPercentage, y: &LengthPercentage) -> Option<LengthPercentage> {
+pub(crate) fn sum_lp(x: &LengthPercentage, y: &LengthPercentage) -> Option<LengthPercentage> {
     let (v, kind) = sum(linear_of_lp(x)?, linear_of_lp(y)?);
     Some(match kind {
         0 => LengthPercentage::Px(v.px),
@@ -142,4 +142,52 @@ fn accumulate(x: &TransformFunction, y: &TransformFunction) -> Option<TransformF
         (F::Skew(a, b), F::Skew(c, d)) => F::Skew(a + c, b + d),
         _ => return None,
     })
+}
+
+/// Combined transform lists for a registered custom property: `add` concatenates the lists
+/// (CSS Transforms 2 addition); `accumulate` adds matching functions or falls back to matrices,
+/// and to concatenation when neither works.
+pub(crate) fn combine_transform_lists(
+    op: Composite,
+    x: &[TransformFunction],
+    y: &[TransformFunction],
+) -> Option<Vec<TransformFunction>> {
+    let accumulated = if op == Composite::Accumulate && x.len() == y.len() {
+        x.iter()
+            .zip(y)
+            .map(|(a, b)| accumulate(a, b))
+            .collect::<Option<Vec<_>>>()
+    } else {
+        None
+    };
+    let accumulated = accumulated.or_else(|| {
+        let m = (op == Composite::Accumulate).then(|| accumulate_matrices(x, y))??;
+        Some(vec![TransformFunction::Matrix(m)])
+    });
+    Some(accumulated.unwrap_or_else(|| x.iter().chain(y).cloned().collect()))
+}
+
+/// One `<transform-function>` combined with another: addition sums translate/rotate/skew
+/// parameters and multiplies scales; accumulation sums and subtracts one from scale factors.
+pub(crate) fn combine_transform_function(
+    op: Composite,
+    x: &TransformFunction,
+    y: &TransformFunction,
+) -> Option<TransformFunction> {
+    use TransformFunction as F;
+    Some(match (x, y) {
+        (F::Translate(a, b), F::Translate(c, d)) => F::Translate(sum_lp(a, c)?, sum_lp(b, d)?),
+        (F::Scale(a, b), F::Scale(c, d)) => match op {
+            Composite::Accumulate => F::Scale(a + c - 1., b + d - 1.),
+            _ => F::Scale(a * c, b * d),
+        },
+        (F::Rotate(a), F::Rotate(b)) => F::Rotate(a + b),
+        (F::Skew(a, b), F::Skew(c, d)) => F::Skew(a + c, b + d),
+        _ => return None,
+    })
+}
+
+/// The identity transform function of the same form as `f`, for additive implicit keyframes.
+pub(crate) fn identity_transform_like(f: &TransformFunction) -> TransformFunction {
+    identity_like(f)
 }

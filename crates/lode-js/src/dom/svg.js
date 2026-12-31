@@ -7,7 +7,8 @@
 // SMIL). The members of the element interfaces are already on their prototypes, as native
 // functions that call the ones this binding returns.
 (function (P, expose, info, bounds, outline, ownerSvg, clientRect, parentOf, hrefOf, byId,
-    characters, removeAttribute, revision) {
+    characters, removeAttribute, revision, animatedValue, pauseAnimations, unpauseAnimations,
+    animationsPaused, currentTime, setCurrentTime) {
     "use strict";
     const def = P.defineProperty, proto = P.setPrototypeOf, create = P.create, own = P.getOwnPropertyDescriptor;
     const T = P.TypeError, RangeE = P.RangeError, E = P.DOMException, finite = P.isFinite;
@@ -570,16 +571,23 @@
     classes.aspect = SVGPreserveAspectRatio;
 
     // ---- attribute-backed values ----
+    // The text of an attribute for `baseVal` (`ro` false) or `animVal` (true): the animated
+    // value from SMIL when one applies, else the content attribute itself.
+    const attrFor = (el, name, ro) => {
+        if (!ro) return attr(el, name);
+        const value = animatedValue(el, name);
+        return value === null ? attr(el, name) : value;
+    };
     // One value over the attribute `name` of `el`: `parse(text)` gives its data.
     // `computed`: the value without the attribute comes from the layout and is read each time.
     function bound(el, name, kind, parse, text, ro, computed_) {
-        const s = state(kind, parse(attr(el, name)), null);
-        let seen = attr(el, name);
+        let seen = attrFor(el, name, ro);
+        const s = state(kind, parse(seen), null);
         s.ro = ro;
         s.context = el;
         s.o = { __proto__: null,
             sync() {
-                const now = attr(el, name);
+                const now = attrFor(el, name, ro);
                 if (now === seen && !(computed_ && now === null)) return;
                 seen = now;
                 const d = parse(now);
@@ -587,7 +595,7 @@
             },
             write() {
                 setAttr(el, name, text(s.d));
-                seen = attr(el, name);
+                seen = attrFor(el, name, ro);
             },
         };
         return s;
@@ -759,6 +767,19 @@
         let version, text;
         const l = { __proto__: null, cls, type, el, ro, direction, items: array(),
             sync() {
+                if (ro) {
+                    const now = attrFor(el, name, true);
+                    if (now === text && version !== undefined) return;
+                    text = now;
+                    version = revision(el);
+                    const data = type.parse(now), items = array();
+                    if (type.kind !== null) for (let i = 0; i < l.items.length; i++) detach(l.items[i]);
+                    for (let i = 0; i < data.length; i++) {
+                        items[i] = type.kind === null ? data[i] : attach(l, state(type.kind, data[i], null));
+                    }
+                    l.items = items;
+                    return;
+                }
                 const v = revision(el);
                 if (v === version) return;
                 version = v;
@@ -1052,16 +1073,17 @@
     const BOX = proto(["x", "y", "width", "height"], null);
     // A value over one attribute that is set through `baseVal` of the animated object itself.
     function scalar(name, key, cls, read, write) {
-        object_(name, key, el => wrap(cls, () => read(el), v => write(el, v)));
+        object_(name, key, el => wrap(cls, ro => read(el, ro), v => write(el, v)));
     }
     function num(name, key, attribute, initial) {
-        scalar(name, key, SVGAnimatedNumber, el => fround(oneNumber(attr(el, attribute), initial)),
+        scalar(name, key, SVGAnimatedNumber,
+            (el, ro) => fround(oneNumber(attrFor(el, attribute, ro), initial)),
             (el, v) => setAttr(el, attribute, format(single(v))));
     }
     // The first or second number of `number-optional-number`.
     function pair(name, keys, attribute, initial, whole) {
-        const both = el => {
-            const n = numbers(attr(el, attribute));
+        const both = (el, ro) => {
+            const n = numbers(attrFor(el, attribute, ro ?? false));
             if (n.length < 1 || n.length > 2 || whole && (n[0] !== floor(n[0]) || n.length === 2 && n[1] !== floor(n[1]))) {
                 return proto([initial, initial], null);
             }
@@ -1069,7 +1091,7 @@
         };
         for (let i = 0; i < 2; i++) {
             scalar(name, keys[i], whole ? SVGAnimatedInteger : SVGAnimatedNumber,
-                el => whole ? both(el)[i] : fround(both(el)[i]),
+                (el, ro) => whole ? both(el, ro)[i] : fround(both(el, ro)[i]),
                 (el, v) => {
                     const value = whole ? +v >> 0 : single(v), d = both(el);
                     d[i] = value;
@@ -1078,16 +1100,16 @@
         }
     }
     function integer(name, key, attribute, initial) {
-        scalar(name, key, SVGAnimatedInteger, el => {
-            const n = oneNumber(attr(el, attribute), initial);
+        scalar(name, key, SVGAnimatedInteger, (el, ro) => {
+            const n = oneNumber(attrFor(el, attribute, ro), initial);
             return n === floor(n) && abs(n) < 2147483648 ? n : initial;
         }, (el, v) => setAttr(el, attribute, str(+v >> 0)));
     }
     // `values[i - 1]` is the keyword of `i`.
     function enumeration(name, key, attribute, values, initial) {
         const keywords = proto(values, null);
-        scalar(name, key, SVGAnimatedEnumeration, el => {
-            const s = attr(el, attribute);
+        scalar(name, key, SVGAnimatedEnumeration, (el, ro) => {
+            const s = attrFor(el, attribute, ro);
             for (let i = 0; i < keywords.length; i++) if (keywords[i] === s) return i + 1;
             return initial;
         }, (el, v) => setAttr(el, attribute, keywords[choice_(v, keywords.length) - 1]));
@@ -1098,12 +1120,16 @@
         return n;
     }
     function text(name, key, attribute) {
-        scalar(name, key, SVGAnimatedString, el => attr(el, attribute) ?? "",
+        scalar(name, key, SVGAnimatedString, (el, ro) => attrFor(el, attribute, ro) ?? "",
             (el, v) => setAttr(el, attribute, v));
     }
     function reference(name) {
-        scalar(name, "href", SVGAnimatedString, el => hrefOf(el)[0],
-            (el, v) => setAttr(el, hrefOf(el)[1], v));
+        scalar(name, "href", SVGAnimatedString, (el, ro) => {
+            const h = hrefOf(el);
+            if (!ro) return h[0];
+            const value = animatedValue(el, h[1]);
+            return value === null ? h[0] : value;
+        }, (el, v) => setAttr(el, hrefOf(el)[1], v));
     }
     function reflected(name, key, attribute) {
         member(name, key, el => attr(el, attribute) ?? "", (el, v) => setAttr(el, attribute, v));
@@ -1343,7 +1369,7 @@
     zoomAndPan("SVGSVGElement");
     zoomAndPan("SVGViewElement");
     // Kept per element; nothing is painted with them.
-    const view = el => once(el, "view", () => ({ __proto__: null, scale: 1, time: 0, paused: false }));
+    const view = el => once(el, "view", () => ({ __proto__: null, scale: 1 }));
     member("SVGSVGElement", "currentScale", el => view(el).scale, (el, v) => { view(el).scale = single(v); });
     member("SVGSVGElement", "currentTranslate", el => once(el, "currentTranslate", () => newPoint(0, 0)));
     operation("SVGSVGElement", "createSVGNumber", () => object(state("number", proto([0], null), null)));
@@ -1362,13 +1388,15 @@
     operation("SVGSVGElement", "unsuspendRedraw", () => undefined);
     operation("SVGSVGElement", "unsuspendRedrawAll", () => undefined);
     operation("SVGSVGElement", "forceRedraw", () => undefined);
-    operation("SVGSVGElement", "pauseAnimations", el => { view(el).paused = true; });
-    operation("SVGSVGElement", "unpauseAnimations", el => { view(el).paused = false; });
-    operation("SVGSVGElement", "animationsPaused", el => view(el).paused);
-    operation("SVGSVGElement", "getCurrentTime", el => view(el).time);
+    // The SVG animation clock is document-wide. It only moves when script calls
+    // `setCurrentTime()`; it does not run on its own, so pausing only records the state.
+    operation("SVGSVGElement", "pauseAnimations", el => { pauseAnimations(el); });
+    operation("SVGSVGElement", "unpauseAnimations", el => { unpauseAnimations(el); });
+    operation("SVGSVGElement", "animationsPaused", el => animationsPaused(el));
+    operation("SVGSVGElement", "getCurrentTime", el => currentTime(el));
     operation("SVGSVGElement", "setCurrentTime", (el, args) => {
         need(args.length, 1);
-        view(el).time = P.max(0, single(args[0]));
+        setCurrentTime(el, P.max(0, single(args[0])));
     });
     // ---- links and references ----
     reference("SVGAElement");
@@ -1448,8 +1476,8 @@
     length("SVGRadialGradientElement", "fx", "fx", 0, "50%");
     length("SVGRadialGradientElement", "fy", "fy", 1, "50%");
     length("SVGRadialGradientElement", "fr", "fr", 2, "0%");
-    scalar("SVGStopElement", "offset", SVGAnimatedNumber, el => {
-        const s = attr(el, "offset"), d = parseLength(s);
+    scalar("SVGStopElement", "offset", SVGAnimatedNumber, (el, ro) => {
+        const s = attrFor(el, "offset", ro), d = parseLength(s);
         return d === null || d[0] > 2 ? 0 : d[0] === 2 ? fround(d[1] / 100) : d[1];
     }, (el, v) => setAttr(el, "offset", format(single(v))));
     reference("SVGPatternElement");
@@ -1480,8 +1508,8 @@
     const automatic = s => s === "auto" || s === "auto-start-reverse";
     object_("SVGMarkerElement", "orientAngle", el => animatedObject(SVGAnimatedAngle, el, "orient", "angle",
         s => parseAngle(s) ?? proto([1, 0], null), angleText, 2));
-    scalar("SVGMarkerElement", "orientType", SVGAnimatedEnumeration, el => {
-        const s = attr(el, "orient");
+    scalar("SVGMarkerElement", "orientType", SVGAnimatedEnumeration, (el, ro) => {
+        const s = attrFor(el, "orient", ro);
         return s === "auto" ? 1 : s === "auto-start-reverse" ? 0 : 2;
     }, (el, v) => {
         if (choice_(v, 2) === 1) setAttr(el, "orient", "auto");

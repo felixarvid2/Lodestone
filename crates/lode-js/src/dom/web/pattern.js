@@ -169,7 +169,7 @@
         }
         addFixed(fixed,"");source+="$";
         if(source.length>8192||match(source,ic,undefined)!==groups.length)bad();
-        return {__proto__:null,source,groups,optional,custom,value:display(parts,path)};
+        return {__proto__:null,source,groups,optional,custom,value:display(parts,path),parts,segment,kind:k};
     }
     function url(s,base){
         const data=parse(limit(s),base===undefined?undefined:limit(base)),obj={__proto__:null};
@@ -320,6 +320,72 @@
         }
         return obj;
     }
+    function component(value){
+        const key=scalar(value);
+        for(let i=0;i<keys.length;i++)if(key===keys[i])return key;
+        bad();
+    }
+    // Compare parsed parts, ignoring capture names. A list that ends
+    // first sorts as if followed by an empty, unmodified literal.
+    const end={__proto__:null,fixed:"",mod:""};
+    function rank(t,segment){
+        if(t.fixed!==undefined)return 3;
+        if(t.regex===".*")return 0;
+        return t.regex===undefined||t.regex===segment?1:2;
+    }
+    function compare(a,b){
+        return a===b?0:a<b?-1:1;
+    }
+    function order(a,b){
+        for(let i=0;i<a.parts.length||i<b.parts.length;i++){
+            const x=a.parts[i]??end,y=b.parts[i]??end;
+            const type=rank(x,a.segment);
+            const delta=compare(type,rank(y,b.segment))
+                ||compare(index("*?+ ",x.mod||" "),index("*?+ ",y.mod||" "));
+            if(delta)return delta;
+            const cmp=compare(x.pre,y.pre)
+                ||(type===3?compare(x.fixed,y.fixed):type===2?compare(x.regex,y.regex):0)
+                ||compare(x.post,y.post);
+            if(cmp)return cmp;
+        }
+        return 0;
+    }
+    // Web IDL record conversion includes unused enumerable entries.
+    // Getters may delete or change the enumerability of later entries.
+    function groupValues(input){
+        if(input===null||typeof input!=="object"&&typeof input!=="function")bad();
+        const names=P.reflectOwnKeys(input),values={__proto__:null};
+        let size=0;
+        for(let i=0;i<names.length;i++){
+            const k=names[i];
+            if(!P.getOwnPropertyDescriptor(input,k)?.enumerable)continue;
+            const name=scalar(k),v=scalar(input[k]);
+            size+=name.length+v.length;
+            if(size>8192)bad();
+            values[name]=v;
+        }
+        return values;
+    }
+    function generate(c,values){
+        let out="";
+        for(let i=0;i<c.parts.length;i++){
+            const t=c.parts[i];
+            if(t.mod)bad();
+            if(t.fixed!==undefined)out+=t.fixed;
+            else{
+                if(t.name===undefined||rank(t,c.segment)!==1||values[t.name]===undefined)bad();
+                let v=values[t.name];
+                if(c.kind==="search"&&v[0]==="?")v=slice(v,1);
+                // The hostname state stops at the first URL delimiter.
+                if(c.kind==="hostname"&&v&&index("/?#",v[0])>=0)v="";
+                v=canonical(c.kind==="protocol"?"generated-protocol":c.kind,v);
+                if(c.kind==="pathname"&&index(v,"/")>=0||c.kind==="hostname"&&index(v,".")>=0)bad();
+                out+=t.pre+v+t.post;
+            }
+            if(out.length>8192)bad();
+        }
+        return out;
+    }
     class URLPattern{
         constructor(input={},base,options){
             if(base!==null&&typeof base==="object"){options=base;base=undefined}
@@ -329,6 +395,18 @@
             wset(slots,this,state);
         }
         get hasRegExpGroups(){return wget(slots,this).hasRegExpGroups}
+        static compareComponent(key,left,right){
+            if(arguments.length<3)bad();
+            key=component(key);
+            const a=wget(slots,left),b=wget(slots,right);
+            if(!a||!b)bad();
+            return order(a[key],b[key]);
+        }
+        generate(key,groups){
+            const s=wget(slots,this);
+            if(!s||arguments.length<2)bad();
+            return generate(s[component(key)],groupValues(groups));
+        }
         test(input={},base){return exec(this,input,base)!==null}
         exec(input={},base){return exec(this,input,base)}
     }
@@ -358,6 +436,8 @@
         }
         return result;
     }
+    def(URLPattern,"compareComponent",{__proto__:null,enumerable:true});
+    def(URLPattern.prototype,"generate",{__proto__:null,enumerable:true});
     const field=k=>def(URLPattern.prototype,k,{__proto__:null,get(){return wget(slots,this).values[k]},enumerable:true});
     for(let i=0;i<keys.length;i++)field(keys[i]);
     share(P.global,"URLPattern",{__proto__:null,value:URLPattern,writable:true,configurable:true});

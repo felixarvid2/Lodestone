@@ -42,6 +42,25 @@ Last updated: 2026-12-28
   queries, `@scope`, `:has()` and `:nth-child(of S)`; default namespace does not apply to the
   subject compound of `:not()`/`:is()`/`:where()`, and attribute namespaces resolve from
   `xmlns` declarations under the matcher budget.
+- Registered custom property animations (CSS Properties and Values API 1 §2.4): list syntaxes
+  (`+`, `#`) interpolate item by item when both lists have the same length, colours interpolate
+  premultiplied in sRGB, transform functions and lists interpolate function-wise or through
+  matrices, and `<image>`, `<url>`, `<custom-ident>` and keyword values are discrete; Web
+  Animations `composite: add/accumulate` and `iterationComposite: accumulate` apply to typed
+  values, and animated values resolve through `var()` and inheritance in the same style flush.
+  Computed registered colours serialize as `rgb()`/`rgba()` and comma lists with `, `.
+  Registered and unregistered custom properties can transition (`transition: --x`, `all`):
+  registered syntaxes interpolate by type, unregistered and `*` properties are discrete and
+  start only with `transition-behavior: allow-discrete`; `<transform-function>` and
+  `<transform-list>` do not interpolate across types. Custom property transition events and
+  Web Animations controls follow the same rules as longhands.
+- Typed `attr()` (CSS Values 5 §8.7) takes namespaced attribute names (`ns|attr`, `*|attr`,
+  `|attr`) resolved through the stylesheet's `@namespace` map (`*|` matches namespaced
+  attributes only), with an undeclared prefix making the attribute missing, and a `<url>`
+  syntax component (`type(<url>)`, `type(<url>+)`,
+  `type(<url>#)`) accepting a url token or `url(<string>)` without modifiers under the URL
+  length cap; as for every `attr()` value, the result stays tainted, so using it as or in a
+  `<url>` is invalid at computed-value time.
 - List boxes (`<select multiple>` or `size > 1`) style `option` and `optgroup` rows with the
   author's CSS (background, colour, font, padding and the other box properties), show each
   shown `optgroup`'s `label` as a non-selectable row above its options (inheriting the group's
@@ -49,6 +68,13 @@ Last updated: 2026-12-28
   option greyed (`option:disabled`, overridable by author rules) and a hovered row with a hover
   highlight that leaves the selection unchanged; click and keyboard selection skip group label
   rows, and clicking a label changes no selection.
+- Corner shaping (`corner-shape`, CSS Borders 4 §3.7–3.9): the four physical `corner-*-shape`
+  and four logical `corner-*-*-shape` longhands accept `round | scoop | bevel | notch | square |
+  squircle | superellipse()` (with `calc()`, `infinity` and `-infinity`), compute and serialize
+  as `superellipse(K)`, and interpolate through the normalized superellipse parameter in
+  transitions. The `corner-shape` and side shorthands and the `corner` / `corner-*` sizing and
+  shaping shorthands (physical and logical) set both the shapes and the corner radii; painting
+  the shaped corners is not implemented yet.
 - The CSS `contain` property (CSS Containment 2): `none | strict | content | [ size ||
   inline-size || layout || style || paint ]`, with `layout` and `paint` establishing a
   formatting context, stacking context and positioned containing block, `paint` clipping to
@@ -63,6 +89,11 @@ Last updated: 2026-12-28
   container's content box when definite, and `fit-content` caps at the available space;
   `fit-content()` arguments do not accept `calc-size()`, and table/replaced boxes still treat
   keyword bases as `auto` / none.
+- CSS animations and Web Animations keyframes honor `interpolate-size: allow-keywords` for
+  sizing properties (`width`, `height` and their `min-` / `max-` forms): a sizing keyword and a
+  length interpolate through `calc-size()`, an existing `calc-size()` interpolates regardless,
+  different keywords stay discrete, and extrapolated values clamp at zero in layout while the
+  computed value keeps its calculation.
 - CSS `zoom` (CSS Viewport 1 §4) scales layout used lengths and replaced, background and
   border-image natural sizes by the effective zoom; computed values stay unscaled, script CSSOM
   reports unscaled values (`getBoundingClientRect` uses the zoomed boxes and `currentCSSZoom`
@@ -253,7 +284,7 @@ and highlighting does not change it.
   Scripts can read and write `innerHTML` and `outerHTML`, insert adjacent nodes, and parse separate
   inert HTML documents with `DOMParser` (1 MiB of HTML per call). Scripts parsed from HTML fragments stay inert.
   Scripts can also read and set live input and textarea values and input checkedness.
-  `location`, `history`, `popstate` and `hashchange` support client-side routing. History edits take
+  `location` (including `location.ancestorOrigins`, up to 256 ancestor origins masked by the iframe's referrer policy), `history`, `popstate` and `hashchange` support client-side routing. Obsolete `<marquee>` members (`start()`, `stop()` and the conditional `loop` reflection, without scrolling animation), `getSVGDocument()` on `iframe`, `embed` and `object`, and `HTMLFrameElement.contentWindow` / `contentDocument` (null: frame elements do not create browsing contexts) are available. History edits take
   effect immediately. `View::pump` runs pending loads, traversals and form submissions. Forms expose
   `submit()` and `requestSubmit()` and follow CSP `form-action`, including on redirects.
   Web origins get in-memory `localStorage` per engine and `sessionStorage` per view. Configure
@@ -364,7 +395,7 @@ and highlighting does not change it.
   `::first-letter`, `::first-line`, `::placeholder`, `::details-content` and `::file-selector-button`
   (the last accepting user action pseudo-classes after it) are supported).
   `@import layer()`,
-  `env()` and `attr()` outside `content` are not supported. `display: grid-lanes | inline-grid-lanes`,
+  `env()` and `attr()` work outside `content` (other substitution functions are not supported). `display: grid-lanes | inline-grid-lanes`,
   `grid-lanes-direction` and `fit-tolerance` parse and compute; column and row lanes are laid out (placement in the
   lowest lane run within the `fit-tolerance`, `dense` packing into a skipped space with `grid-auto-flow`,
   stacking, `track-reverse`, `fill-reverse`, `align-content`, `justify-items` / `justify-self` in the
@@ -415,7 +446,7 @@ and highlighting does not change it.
   (`relative`, `sticky`, `absolute` and
   `fixed` are implemented; `fixed` stays in the viewport, in an `<iframe>` document in the frame's), no
   replaced elements other than `<img>`, `<iframe>`, `<video>` and `<canvas>` (while scripting is enabled) (nested documents without scripts; links inside a frame navigate it by `target` (a sandboxed frame only itself and its descendants, the page with `allow-top-navigation`, a new view with `allow-popups` and `allow-popups-to-escape-sandbox`; a name reaches only frames the link's document is familiar with), the pointer's `:hover` / `:active` and a press's focus apply there, its focus takes the scroll keys, Enter and Tab across the page's and every frame's focusables, a frame's own scroll covers both axes (wheel and ArrowLeft / ArrowRight, its viewport and scroll containers; it chains horizontally to the page's containers only), and with `EngineConfig::show_scrollbars` a frame shows its own overlay scrollbars for its document's scroll and its scroll containers, no frame history, see `docs/ENGINE_ROADMAP.md`). Multi-column layout (`column-count`, `column-width`, `columns`, `column-gap`, `column-rule*`,
-  `column-fill`) cuts between blocks and lines only: `column-span: all` on block children and in-flow block or float descendants (nested spanners are promoted; flex, grid, table, replaced, out-of-flow and inner multicol boxes are boundaries), `break-before` / `break-after` / `break-inside` (with the legacy `page-break-*` aliases) (`column`, `always` and `all` force a column break, also in nested blocks; `avoid` / `avoid-column` avoid a break before, after or inside the box, moving a box that fits a column whole to the next column and still cutting one taller than a column; a forced break wins over avoid; `page`, `avoid-page` and `avoid-region` have no effect on screen), no `orphans` / `widows`, and tables, flex
+  `column-fill`) cuts between blocks and lines only (out-of-flow boxes do not lengthen the columns; content before a `column-span: all` box is balanced even with `column-fill: auto`, and `column-fill: auto` with an auto height fills one column sequentially): `column-span: all` on block children and in-flow block or float descendants (nested spanners are promoted; flex, grid, table, replaced, out-of-flow and inner multicol boxes are boundaries), `break-before` / `break-after` / `break-inside` (with the legacy `page-break-*` aliases) (`column`, `always` and `all` force a column break, also in nested blocks; `avoid` / `avoid-column` avoid a break before, after or inside the box, moving a box that fits a column whole to the next column and still cutting one taller than a column; a forced break wins over avoid; `page`, `avoid-page` and `avoid-region` have no effect on screen), no `orphans` / `widows`, and tables, flex
   and grid containers and inner multicol containers are not cut. Grid supports explicit tracks, `repeat(auto-fill | auto-fit)`, named lines and areas, line, name and `span` placement,
   row / column and `dense` auto-placement and `justify-content` / `align-content` (`align-items: baseline` supported; an item's `aspect-ratio` sizes an auto row from its width and an intrinsic `height` keyword keeps its content block size; `grid-template-rows/columns: subgrid` takes the parent's tracks across the item's span with the parent's gap and line names, subtracts the subgrid's own edges, and its items size the parent's tracks per track on both axes (its own `grid-template-areas` name its lines); no `last baseline`; `grid-lanes` column and row lanes are laid out (see CSS above); `grid` and `grid-template` shorthands are supported). Tables support `table-layout: fixed`, percentage column
   widths and `<col>` / `<colgroup>` (`width`, `span`, backgrounds, collapsed borders), `colspan` /

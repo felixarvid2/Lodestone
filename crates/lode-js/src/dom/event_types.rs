@@ -159,6 +159,8 @@ pub(super) struct EventData {
     pub related: GcRefCell<Option<JsObject>>,
     /// `CustomEvent.detail`.
     pub detail: GcRefCell<JsValue>,
+    /// `AnimationEvent.animation` and `TransitionEvent.animation` (`null` or an `Animation`).
+    pub animation: GcRefCell<JsValue>,
     /// For an event of [`RECORDS`]: which one, and the values of its members.
     #[unsafe_ignore_trace]
     record: Cell<Option<usize>>,
@@ -175,6 +177,7 @@ impl EventData {
             current: GcRefCell::new(None),
             related: GcRefCell::new(None),
             detail: GcRefCell::new(JsValue::null()),
+            animation: GcRefCell::new(JsValue::null()),
             record: Cell::new(None),
             values: GcRefCell::new(Vec::new()),
         }
@@ -307,6 +310,65 @@ fn record_members(b: &mut ConstructorBuilder<'_>, index: usize) {
     }
 }
 
+/// An optional `DOMString?` argument: `undefined` or missing gives the default `null`.
+fn nullable_dom_string(value: Option<&JsValue>, ctx: &mut Context) -> JsResult<JsValue> {
+    match value {
+        Some(v) if !v.is_undefined() && !v.is_null() => Ok(v.to_string(ctx)?.into()),
+        _ => Ok(JsValue::null()),
+    }
+}
+
+/// An optional `USVString` argument with default `""`: lone surrogates become U+FFFD.
+fn usv_string(value: Option<&JsValue>, ctx: &mut Context) -> JsResult<JsValue> {
+    match value {
+        Some(v) if !v.is_undefined() => {
+            let text = v.to_string(ctx)?.to_std_string_lossy();
+            Ok(JsString::from(text).into())
+        }
+        _ => Ok(js_string!("").into()),
+    }
+}
+
+/// `StorageEvent.prototype.initStorageEvent(type, bubbles, cancelable, key, oldValue,
+/// newValue, url, storageArea)` (HTML §9.2.1, legacy order). Arguments are converted before
+/// the dispatch check; an event that is being dispatched keeps its values.
+fn storage_event_members(b: &mut ConstructorBuilder<'_>) {
+    method(b, "initStorageEvent", 1, |this, args, ctx| {
+        let index = RECORDS
+            .iter()
+            .position(|r| r.0 == "StorageEvent")
+            .ok_or_else(illegal)?;
+        let object = this.as_object().ok_or_else(illegal)?;
+        let event = object.downcast_ref::<EventData>().ok_or_else(illegal)?;
+        if event.record.get() != Some(index) {
+            return Err(illegal());
+        }
+        let init = legacy_init(args, ctx)?;
+        let key = nullable_dom_string(args.get(3), ctx)?;
+        let old_value = nullable_dom_string(args.get(4), ctx)?;
+        let new_value = nullable_dom_string(args.get(5), ctx)?;
+        let url = usv_string(args.get(6), ctx)?;
+        let storage_area = match args.get(7) {
+            Some(v) if !v.is_undefined() && !v.is_null() => {
+                if !super::storage::is_storage(v, ctx)? {
+                    return Err(type_error(
+                        "Failed to execute 'initStorageEvent' on 'StorageEvent': \
+                         member storageArea is not of type 'Storage'.",
+                    ));
+                }
+                v.clone()
+            }
+            _ => JsValue::null(),
+        };
+        if !init.apply(&mut event.st.borrow_mut()) {
+            return Ok(JsValue::undefined());
+        }
+        // In the order of `RECORDS` (key, newValue, oldValue, storageArea, url).
+        *event.values.borrow_mut() = vec![key, new_value, old_value, storage_area, url];
+        Ok(JsValue::undefined())
+    });
+}
+
 /// `new PopStateEvent(type, init)` and the other interfaces of [`RECORDS`].
 fn construct_record(
     index: usize,
@@ -375,6 +437,14 @@ pub enum HostEventKind {
     Focus,
 }
 
+/// The CSS animation or transition an engine-dispatched `AnimationEvent` or `TransitionEvent`
+/// belongs to: the same `CSSAnimation` or `CSSTransition` object `getAnimations()` returns.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostAnimation {
+    pub node: NodeId,
+    pub animation: lode_dom::WebAnimation,
+}
+
 /// A trusted event the host dispatches ([`crate::JsContext::dispatch_event`]): plain data, no
 /// engine handle. Members that do not belong to the `kind` are ignored.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -428,6 +498,8 @@ pub struct HostEvent {
     pub animation: Option<(String, f64)>,
     /// A transition event's `pseudoElement` (`::before`, ...; empty for the element itself).
     pub pseudo_element: String,
+    /// The animation object of a transition or animation event.
+    pub event_animation: Option<Box<HostAnimation>>,
 }
 
 impl HostEvent {
@@ -586,6 +658,12 @@ pub(super) fn create_host_event(
     let data = EventData::new(st);
     *data.detail.borrow_mut() = error;
     *data.related.borrow_mut() = related;
+    if let Some(info) = &h.event_animation
+        && matches!(kind, Kind::Animation | Kind::Transition)
+    {
+        *data.animation.borrow_mut() =
+            super::motion::event_animation(shared, ctx, info.node, &info.animation)?;
+    }
     let protos = &shared.protos.events;
     let proto = match h.type_.as_str() {
         // Both are `PageTransitionEvent`.
@@ -776,6 +854,22 @@ fn str_member(d: &Option<JsObject>, name: &str, ctx: &mut Context) -> JsResult<O
     }
 }
 
+/// The `Animation?` member `animation` of `AnimationEventInit` and `TransitionEventInit`.
+fn animation_member(d: &Option<JsObject>, iface: &str, ctx: &mut Context) -> JsResult<JsValue> {
+    let Some(v) = member(d, "animation", ctx)? else {
+        return Ok(JsValue::null());
+    };
+    if v.is_null() {
+        return Ok(v);
+    }
+    if v.as_object().is_none() || !super::motion::is_animation(ctx, &v)? {
+        return Err(type_error(format!(
+            "Failed to construct '{iface}': member animation is not of type 'Animation'."
+        )));
+    }
+    Ok(v)
+}
+
 fn event_init(d: &Option<JsObject>, st: &mut EvState, ctx: &mut Context) -> JsResult<()> {
     st.bubbles = bool_member(d, "bubbles", ctx)?;
     st.cancelable = bool_member(d, "cancelable", ctx)?;
@@ -881,6 +975,7 @@ fn construct(
     event_init(&d, &mut st, ctx)?;
     let mut related = None;
     let mut detail = JsValue::null();
+    let mut event_animation = JsValue::null();
     match kind {
         Kind::Event => {}
         Kind::Error => {
@@ -901,11 +996,13 @@ fn construct(
         }
         // `TransitionEventInit`, in WebIDL order.
         Kind::Animation => {
+            event_animation = animation_member(&d, iface, ctx)?;
             st.property_name = str_member(&d, "animationName", ctx)?.unwrap_or_default();
             st.elapsed_time = finite_member(&d, "elapsedTime", 0., ctx)?;
             st.pseudo_element = str_member(&d, "pseudoElement", ctx)?.unwrap_or_default();
         }
         Kind::Transition => {
+            event_animation = animation_member(&d, iface, ctx)?;
             st.elapsed_time = finite_member(&d, "elapsedTime", 0.0, ctx)?;
             st.property_name = str_member(&d, "propertyName", ctx)?.unwrap_or_default();
             st.pseudo_element = str_member(&d, "pseudoElement", ctx)?.unwrap_or_default();
@@ -1018,6 +1115,7 @@ fn construct(
     let data = EventData::new(st);
     *data.related.borrow_mut() = related;
     *data.detail.borrow_mut() = detail;
+    *data.animation.borrow_mut() = event_animation;
     Ok(JsObject::from_proto_and_data(proto, data).into())
 }
 
@@ -1234,7 +1332,8 @@ pub(super) fn create_event(
         | "textevent"
         | "touchevent" => {
             let class = match name.as_str() {
-                "compositionevent" | "textevent" => "CompositionEvent",
+                "compositionevent" => "CompositionEvent",
+                "textevent" => "TextEvent",
                 "dragevent" => "DragEvent",
                 "hashchangeevent" => "HashChangeEvent",
                 "messageevent" => "MessageEvent",
@@ -1774,6 +1873,13 @@ fn transition_event_members(b: &mut ConstructorBuilder<'_>) {
             |_, st| js_str(&st.pseudo_element),
         )
     });
+    getter(b, "animation", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Transition,
+            |e, _| e.animation.borrow().clone(),
+        )
+    });
 }
 
 fn animation_event_members(b: &mut ConstructorBuilder<'_>) {
@@ -1796,6 +1902,13 @@ fn animation_event_members(b: &mut ConstructorBuilder<'_>) {
             this,
             |k| k == Kind::Animation,
             |_, st| js_str(&st.pseudo_element),
+        )
+    });
+    getter(b, "animation", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Animation,
+            |e, _| e.animation.borrow().clone(),
         )
     });
 }
@@ -1957,6 +2070,9 @@ pub(super) fn install(ctx: &mut Context, dispatch: JsObject) -> JsResult<EventPr
         let parent = Some((&event_c, &event_p));
         let (_, proto) = define(ctx, record.0, ctor, 1, parent, |b| {
             record_members(b, index);
+            if record.0 == "StorageEvent" {
+                storage_event_members(b);
+            }
         })?;
         if !record.1.is_empty() {
             records.insert(record.1, proto);

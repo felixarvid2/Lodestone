@@ -25,6 +25,9 @@ use super::{
 pub const MAX_URL_BYTES: usize = 16 * 1024;
 pub const MAX_HISTORY_ENTRIES: usize = 256;
 pub const MAX_ACTIONS: usize = 256;
+/// The most ancestor origins `location.ancestorOrigins` lists (nearest first). Further
+/// ancestors are dropped; the host also stops after this many.
+pub const MAX_ANCESTOR_ORIGINS: usize = 256;
 
 /// The host's current position, including the state restored on reload.
 #[derive(Clone, Debug)]
@@ -294,7 +297,10 @@ impl Navigation {
 }
 
 #[derive(JsData, Trace, Finalize)]
-struct Location;
+struct Location {
+    /// The one `DOMStringList` that this `Location` returns from `ancestorOrigins`.
+    ancestor_origins: GcRefCell<Option<JsObject>>,
+}
 #[derive(JsData, Trace, Finalize)]
 struct History {
     cache: GcRefCell<Option<(u64, JsValue)>>,
@@ -525,6 +531,27 @@ fn assign(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     navigate(&s, args, false, ctx)
 }
 
+/// `location.ancestorOrigins`: the origins of the ancestor windows, nearest first. One
+/// `DOMStringList` is made the first time it is read and returned on every later read (HTML,
+/// the `Location` interface).
+fn ancestor_origins(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (shared, _) = location(this, ctx)?;
+    let object = this.as_object().ok_or_else(illegal)?;
+    let loc = object.downcast_ref::<Location>().ok_or_else(illegal)?;
+    if let Some(list) = loc.ancestor_origins.borrow().as_ref() {
+        return Ok(list.clone().into());
+    }
+    let origins: Vec<String> = super::windows::host_of(&shared)
+        .map(|host| host.ancestor_origins())
+        .unwrap_or_default()
+        .into_iter()
+        .take(MAX_ANCESTOR_ORIGINS)
+        .collect();
+    let list = super::string_list::new(&shared.protos.dom_string_list, origins, ctx)?;
+    *loc.ancestor_origins.borrow_mut() = Some(list.clone());
+    Ok(list.into())
+}
+
 fn location_members(b: &mut Builder<'_>) {
     accessor(b, "href", href, assign);
     method(b, "toString", 0, href);
@@ -607,6 +634,7 @@ fn location_members(b: &mut Builder<'_>) {
                 .ascii_serialization(),
         ))
     });
+    getter(b, "ancestorOrigins", ancestor_origins);
     accessor(
         b,
         "pathname",
@@ -772,14 +800,27 @@ pub(super) fn font_url(s: &Shared, input: &str) -> Option<Url> {
 }
 
 pub(super) fn base_uri(s: &Shared) -> Option<Url> {
+    if s.parsed.is_none() {
+        return super::markup::address::base_uri(s);
+    }
     let navigation = s.navigation.borrow();
     let n = navigation.as_ref()?.borrow();
     let d = s.doc().ok()?;
-    Some((n.base)(&d, &n.url))
+    // Script sees the blob URL as its document base. Keep the creator URL
+    // for the host's resource loads and policy checks.
+    let fallback = if n.shown().scheme() == "blob" {
+        n.shown()
+    } else {
+        &n.url
+    };
+    Some((n.base)(&d, fallback))
 }
 
 /// `document.URL`: what script reads for [`document_url`].
 pub(super) fn shown_url(s: &Shared) -> Option<Url> {
+    if let Some(address) = s.address.get() {
+        return Some(address.shown.clone());
+    }
     Some(s.navigation.borrow().as_ref()?.borrow().shown().clone())
 }
 
@@ -831,7 +872,12 @@ fn install(ctx: &mut Context) -> JsResult<()> {
     let hist = interfaces::define(ctx, "History", None, history_members)?;
     super::legacy::name_late("Location", ctx)?;
     super::legacy::name_late("History", ctx)?;
-    let location = JsObject::from_proto_and_data(loc.proto, Location);
+    let location = JsObject::from_proto_and_data(
+        loc.proto,
+        Location {
+            ancestor_origins: GcRefCell::new(None),
+        },
+    );
     let history = JsObject::from_proto_and_data(
         hist.proto,
         History {

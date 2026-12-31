@@ -316,6 +316,8 @@ pub fn roots_from_mutations(doc: &Document, batch: &MutationBatch) -> Option<Vec
                 let root = roots.entry(*node).or_insert_with(|| DirtyRoot::new(*node));
                 root.own = true;
             }
+            // The SMIL clock moved: animated attributes can change every SVG style.
+            Mutation::Smil { .. } => return None,
             Mutation::Attribute { .. }
             | Mutation::State { .. }
             | Mutation::Text { .. }

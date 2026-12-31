@@ -215,6 +215,52 @@ fn content_and_list_style_image_take_image_set() {
 }
 
 #[test]
+fn resolution_math_functions_are_range_checked() {
+    let s = style("background-image: image-set(url(a.png) calc(1x * 2))", 2.0);
+    assert_eq!(s.background_urls, vec![Some("a.png".into())]);
+    assert_eq!(s.background_layers[0].image_density, 2.0);
+    assert_eq!(
+        value(&s, "background-image"),
+        "image-set(url(\"a.png\") 2x)"
+    );
+    let s = style(
+        "background-image: image-set(url(a.png) calc(192dpi / 2))",
+        1.0,
+    );
+    assert_eq!(s.background_layers[0].image_density, 1.0);
+    let s = style("background-image: image-set(url(a.png) min(2x, 3x))", 1.0);
+    assert_eq!(s.background_layers[0].image_density, 2.0);
+    // A non-positive, non-finite or ill-typed resolution makes the declaration invalid, never
+    // a made-up 1x.
+    for bad in [
+        "calc(1x - 1x)",
+        "calc(1x / 0)",
+        "calc(0x / 0)",
+        "calc(-1x * 2)",
+        "calc(1x + 1deg)",
+        "calc(1x + 1px)",
+        "calc(1x * 1x)",
+        "calc(1x",
+        "calc(1x +)",
+        "calc(1x) calc(2x)",
+    ] {
+        let decl = format!(
+            "background-image: image-set(url(prev.png) 1x); background-image: image-set(url(a.png) {bad})"
+        );
+        let s = style(&decl, 1.0);
+        assert_eq!(s.background_urls, vec![Some("prev.png".into())], "{bad}");
+    }
+    // Deeply nested math in a resolution is bounded and rejected.
+    let deep = format!(
+        "image-set(url(prev.png) 1x); background-image: image-set(url(a.png) {}1x{})",
+        "calc(".repeat(5_000),
+        ")".repeat(5_000)
+    );
+    let s = style(&format!("background-image: {deep}"), 1.0);
+    assert_eq!(s.background_urls, vec![Some("prev.png".into())]);
+}
+
+#[test]
 fn invalid_image_sets_are_dropped() {
     let many: String = (0..65)
         .map(|i| format!("url(u{i}.png) {}x", i + 1))

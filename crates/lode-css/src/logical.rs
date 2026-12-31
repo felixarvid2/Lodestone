@@ -70,6 +70,22 @@ pub(crate) const NAMES: &[&str] = &[
     "border-start-start-radius",
     "contain-intrinsic-block-size",
     "contain-intrinsic-inline-size",
+    "corner-block-end",
+    "corner-block-end-shape",
+    "corner-block-start",
+    "corner-block-start-shape",
+    "corner-end-end",
+    "corner-end-end-shape",
+    "corner-end-start",
+    "corner-end-start-shape",
+    "corner-inline-end",
+    "corner-inline-end-shape",
+    "corner-inline-start",
+    "corner-inline-start-shape",
+    "corner-start-end",
+    "corner-start-end-shape",
+    "corner-start-start",
+    "corner-start-start-shape",
     "inline-size",
     "inset-block",
     "inset-block-end",
@@ -197,6 +213,80 @@ fn physical(base: &str, side: &str, suffix: &str) -> String {
     }
 }
 
+/// The physical corner (`border-top-left` style) of the corner at the block and inline sides
+/// `block_end` / `inline_end` of a box in this flow.
+fn corner_physical(mode: WritingMode, dir: Direction, block_end: bool, inline_end: bool) -> String {
+    let block = side_name(mode, dir, false, block_end);
+    let inline = side_name(mode, dir, true, inline_end);
+    let (vertical, horizontal) = if mode.is_vertical() {
+        (inline, block)
+    } else {
+        (block, inline)
+    };
+    format!("{vertical}-{horizontal}")
+}
+
+/// The physical shape longhand name of a logical corner.
+fn corner_shape_name(
+    mode: WritingMode,
+    dir: Direction,
+    block_end: bool,
+    inline_end: bool,
+) -> String {
+    format!(
+        "corner-{}-shape",
+        corner_physical(mode, dir, block_end, inline_end)
+    )
+}
+
+/// The physical radius longhand name of a logical corner.
+fn corner_radius_name(
+    mode: WritingMode,
+    dir: Direction,
+    block_end: bool,
+    inline_end: bool,
+) -> String {
+    format!(
+        "border-{}-radius",
+        corner_physical(mode, dir, block_end, inline_end)
+    )
+}
+
+/// The physical side shorthand name (`corner-top`, ...) of a logical side.
+fn corner_side_name(mode: WritingMode, dir: Direction, name: &str) -> &'static str {
+    match (name, mode, dir == Direction::Rtl) {
+        ("block-start", WritingMode::HorizontalTb, _) => "corner-top",
+        ("block-start", WritingMode::VerticalRl, _) => "corner-right",
+        ("block-start", WritingMode::VerticalLr, _) => "corner-left",
+        ("block-end", WritingMode::HorizontalTb, _) => "corner-bottom",
+        ("block-end", WritingMode::VerticalRl, _) => "corner-left",
+        ("block-end", WritingMode::VerticalLr, _) => "corner-right",
+        ("inline-start", WritingMode::HorizontalTb, false) => "corner-left",
+        ("inline-start", WritingMode::HorizontalTb, true) => "corner-right",
+        ("inline-start", WritingMode::VerticalRl, false) => "corner-top",
+        ("inline-start", WritingMode::VerticalRl, true) => "corner-bottom",
+        ("inline-start", WritingMode::VerticalLr, false) => "corner-top",
+        ("inline-start", WritingMode::VerticalLr, true) => "corner-bottom",
+        ("inline-end", WritingMode::HorizontalTb, false) => "corner-right",
+        ("inline-end", WritingMode::HorizontalTb, true) => "corner-left",
+        ("inline-end", WritingMode::VerticalRl, false) => "corner-bottom",
+        ("inline-end", WritingMode::VerticalRl, true) => "corner-top",
+        ("inline-end", WritingMode::VerticalLr, false) => "corner-bottom",
+        ("inline-end", WritingMode::VerticalLr, true) => "corner-top",
+        _ => "corner-top",
+    }
+}
+
+/// The first and second logical corners (block side, inline side) of a logical side shorthand.
+fn corner_side_corners(name: &str) -> ((bool, bool), (bool, bool)) {
+    match name {
+        "corner-block-start-shape" | "corner-block-start" => ((false, false), (false, true)),
+        "corner-block-end-shape" | "corner-block-end" => ((true, false), (true, true)),
+        "corner-inline-start-shape" | "corner-inline-start" => ((false, false), (true, false)),
+        _ => ((false, true), (true, true)),
+    }
+}
+
 /// Expands a logical property declaration. `None`: `name` is not a logical property.
 /// `Some(Err)`: it is, but the value is malformed.
 pub(crate) fn expand(name: &str, toks: &[Token]) -> Option<Result<Vec<Sub>, String>> {
@@ -292,6 +382,129 @@ pub(crate) fn expand(name: &str, toks: &[Token]) -> Option<Result<Vec<Sub>, Stri
             },
             toks,
         )]));
+    }
+    if let Some(rest) = name.strip_prefix("corner-") {
+        // Logical corner-shape longhands map to the physical longhand of the same corner.
+        let longhand = match rest {
+            "start-start-shape" => Some((false, false)),
+            "start-end-shape" => Some((false, true)),
+            "end-start-shape" => Some((true, false)),
+            "end-end-shape" => Some((true, true)),
+            _ => None,
+        };
+        if let Some((block_end, inline_end)) = longhand {
+            return Some(Ok(vec![map(
+                |mode, dir| corner_shape_name(mode, dir, block_end, inline_end),
+                toks,
+            )]));
+        }
+        // Logical single-corner sizing shorthands map to a physical single-corner shorthand.
+        let single = match rest {
+            "start-start" => Some((false, false)),
+            "start-end" => Some((false, true)),
+            "end-start" => Some((true, false)),
+            "end-end" => Some((true, true)),
+            _ => None,
+        };
+        if let Some((block_end, inline_end)) = single {
+            return Some(Ok(vec![map(
+                |mode, dir| {
+                    format!(
+                        "corner-{}",
+                        corner_physical(mode, dir, block_end, inline_end)
+                    )
+                },
+                toks,
+            )]));
+        }
+        // Logical side shape shorthands set the two physical shape longhands of the side.
+        let side_shape = match rest {
+            "block-start-shape" => Some("corner-block-start-shape"),
+            "block-end-shape" => Some("corner-block-end-shape"),
+            "inline-start-shape" => Some("corner-inline-start-shape"),
+            "inline-end-shape" => Some("corner-inline-end-shape"),
+            _ => None,
+        };
+        if let Some(full) = side_shape {
+            let (c0, c1) = corner_side_corners(full);
+            if crate::custom::contains_substitution(toks) {
+                let mut start = map(|m, d| corner_shape_name(m, d, c0.0, c0.1), toks);
+                let mut end = map(|m, d| corner_shape_name(m, d, c1.0, c1.1), toks);
+                start.pair_end = Some(false);
+                end.pair_end = Some(true);
+                return Some(Ok(vec![start, end]));
+            }
+            let (t0, t1) = match crate::properties::corner_side_shapes(toks) {
+                Some([t0, t1]) => (t0, t1),
+                // When the value cannot be split (for instance the dummy token of
+                // `physical_names`), each physical longhand parses it on its own.
+                None => (toks.to_vec(), toks.to_vec()),
+            };
+            return Some(Ok(vec![
+                map(|m, d| corner_shape_name(m, d, c0.0, c0.1), &t0),
+                map(|m, d| corner_shape_name(m, d, c1.0, c1.1), &t1),
+            ]));
+        }
+        // Logical side sizing shorthands set both corners' shapes and radii.
+        let side = match rest {
+            "block-start" => Some("corner-block-start"),
+            "block-end" => Some("corner-block-end"),
+            "inline-start" => Some("corner-inline-start"),
+            "inline-end" => Some("corner-inline-end"),
+            _ => None,
+        };
+        if let Some(full) = side {
+            if crate::custom::contains_substitution(toks) {
+                // The substituted value is parsed as the physical side shorthand at
+                // computed-value time; a non-uniform value in a reflected flow is a known limit.
+                return Some(Ok(vec![map(
+                    |m, d| corner_side_name(m, d, rest).to_string(),
+                    toks,
+                )]));
+            }
+            let pieces = crate::properties::corner_side_pieces(toks);
+            let (c0, c1) = corner_side_corners(full);
+            let zero = Token::Dimension {
+                value: 0.0,
+                is_int: false,
+                unit: "px".into(),
+            };
+            let round = Token::Ident("round".into());
+            let mut subs = Vec::with_capacity(4);
+            for (i, (block_end, inline_end)) in [c0, c1].into_iter().enumerate() {
+                let shape = pieces
+                    .as_ref()
+                    .and_then(|p| p.shapes.as_ref().map(|s| s[i].clone()))
+                    .unwrap_or_else(|| match pieces.is_some() {
+                        true => vec![round.clone()],
+                        false => toks.to_vec(),
+                    });
+                subs.push(map(
+                    |m, d| corner_shape_name(m, d, block_end, inline_end),
+                    &shape,
+                ));
+            }
+            for (i, (block_end, inline_end)) in [c0, c1].into_iter().enumerate() {
+                let radius = match pieces.as_ref() {
+                    Some(p) => match (&p.horizontal, &p.vertical) {
+                        (Some(h), Some(v)) => {
+                            let mut t = h[i].clone();
+                            if h[i] != v[i] {
+                                t.extend(v[i].iter().cloned());
+                            }
+                            t
+                        }
+                        _ => vec![zero.clone()],
+                    },
+                    None => toks.to_vec(),
+                };
+                subs.push(map(
+                    |m, d| corner_radius_name(m, d, block_end, inline_end),
+                    &radius,
+                ));
+            }
+            return Some(Ok(subs));
+        }
     }
     let (base, rest) = [
         "margin",

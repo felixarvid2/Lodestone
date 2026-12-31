@@ -21,9 +21,9 @@ use crate::filter::SpecFilter;
 use crate::font_feature_values::FontFeatureValues;
 use crate::parser::{MAX_LAYERS, parse_declarations};
 use crate::properties::{
-    CORNER_PROPS, DeclKind, DeclValue, Declaration, FontSizeValue, FontWeightValue,
-    LineHeightValue, MathDepthValue, PROP_COUNT, Prop, SIDES, Side, SpecBreadth, SpecCalcSize,
-    SpecCalcSizeBasis, SpecSize, SpecTemplate, SpecTrack, ThicknessValue, Value,
+    CORNER_PROPS, CORNER_SHAPE_PROPS, DeclKind, DeclValue, Declaration, FontSizeValue,
+    FontWeightValue, LineHeightValue, MathDepthValue, PROP_COUNT, Prop, SIDES, Side, SpecBreadth,
+    SpecCalcSize, SpecCalcSizeBasis, SpecSize, SpecTemplate, SpecTrack, ThicknessValue, Value,
 };
 use crate::registered::Registry;
 use crate::selector::{
@@ -1146,6 +1146,7 @@ fn resolve_animations(
     left: &mut usize,
     marker: bool,
     web: &[lode_dom::WebAnimation],
+    pseudo: Option<crate::PseudoElement>,
 ) -> u32 {
     let mut inherits = 0;
     use crate::animation::{Composite, Part, Track, variables};
@@ -1166,20 +1167,24 @@ fn resolve_animations(
         vp: v.vp,
     };
     let flow = crate::logical::flow_index(style.writing_mode, style.direction);
+    let target = crate::animation::pseudo_name(pseudo);
     let web_frames: Vec<_> = web
         .iter()
-        .filter(|w| w.css.is_none() && !w.cancelled)
+        .filter(|w| w.css.is_none() && !w.cancelled && pseudo.is_none())
         .map(crate::animation::web_effect)
         .collect();
     let edited: Vec<_> = web
         .iter()
-        .filter(|w| w.css.is_some() && w.edited && !w.cancelled && !w.transition)
+        .filter(|w| {
+            w.css.is_some() && w.pseudo == target && w.edited && !w.cancelled && !w.transition
+        })
         .map(|w| (w.id, crate::animation::web_effect(w).1))
         .collect();
     let css = a.specs().filter_map(|mut e| {
         let rule = views.keyframes(&e.name)?;
         if let Some(w) = web.iter().find(|w| {
             !w.transition
+                && w.pseudo == target
                 && w.css
                     .as_ref()
                     .is_some_and(|(n, i)| *i == e.slot && n == e.name.as_ref())
@@ -1194,7 +1199,9 @@ fn resolve_animations(
         }
         Some((e, rule))
     });
+    let allow_keywords = style.interpolate_size == crate::InterpolateSize::AllowKeywords;
     for (mut spec, rule) in css.chain(web_frames.iter().map(|(e, r)| (e.clone(), r))) {
+        spec.allow_keywords = allow_keywords;
         let cost = 1 + rule
             .frames
             .iter()
@@ -1356,6 +1363,7 @@ fn resolve_animations(
         });
         for track in &mut var_tracks {
             let value = variables::value(vars, v.reg, hasher, &track.prop.0);
+            track.base = Some(Arc::new(value.clone()));
             if track.points[0].0 != 0. {
                 track.implicit_start = true;
                 track
@@ -1585,7 +1593,8 @@ pub(crate) fn lin_px(l: &Lin, ctx: &Ctx) -> f32 {
     linear(l, ctx).px
 }
 
-fn linear(l: &Lin, ctx: &Ctx) -> Linear {
+/// The px part and the percentage coefficient of `l`, units resolved in f64 without clamping.
+fn linear_f64(l: &Lin, ctx: &Ctx) -> (f64, f64) {
     if l.ch != 0.0 || l.ex != 0.0 || l.lh != 0.0 {
         crate::values::note_font_unit();
     }
@@ -1606,11 +1615,43 @@ fn linear(l: &Lin, ctx: &Ctx) -> Linear {
         + l.cqb * cqb
         + l.cqmin * cqi.min(cqb)
         + l.cqmax * cqi.max(cqb);
+    (px, l.pct)
+}
+
+fn linear(l: &Lin, ctx: &Ctx) -> Linear {
+    let (px, percent) = linear_f64(l, ctx);
     Linear {
         px: clamp_length(px as f32),
-        percent: clamp_length(l.pct as f32),
+        percent: clamp_length(percent as f32),
         anchor: std::array::from_fn(|i| clamp_length(l.anchor[i] as f32)),
     }
+}
+
+/// `v` clamped to the computed length range: NaN becomes 0, infinities clamp to ±MAX_LENGTH.
+fn clamp_length_f64(v: f64) -> f32 {
+    let max = f64::from(MAX_LENGTH);
+    if v.is_nan() {
+        0.0
+    } else {
+        v.clamp(-max, max) as f32
+    }
+}
+
+/// Evaluates `c` with units resolved against `ctx` (and percentages against `base`, `None`
+/// when the basis is unknown). `None` when the expression is not evaluable this way (anchors,
+/// `size`, or an unknown percentage basis).
+fn scalc_f64(c: &SCalc, ctx: &Ctx, base: Option<f64>) -> Option<f64> {
+    if c.has_anchor() || c.has_size() {
+        return None;
+    }
+    let at = |l: &Lin| -> Option<f64> {
+        let (px, pct) = linear_f64(l, ctx);
+        if pct != 0.0 && base.is_none() {
+            return None;
+        }
+        Some(px + pct / 100.0 * base.unwrap_or(0.0))
+    };
+    c.eval_with(&at)
 }
 
 /// Drops the lines that cannot matter: for a `min` side (`keep_small`) any line that is at
@@ -1689,6 +1730,13 @@ fn computed_calc_with(c: &SCalc, ctx: &Ctx, anchors: &[crate::AnchorTerm]) -> Ca
 }
 
 pub(crate) fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
+    if !c.has_anchor()
+        && !c.has_percent()
+        && !c.has_size()
+        && let Some(v) = scalc_f64(c, ctx, None)
+    {
+        return Resolved::Px(clamp_length_f64(v));
+    }
     let calc = computed_calc(c, ctx);
     if c.has_anchor() {
         Resolved::Calc(calc)
@@ -1703,6 +1751,9 @@ pub(crate) fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
 
 /// A computed `calc()` against a known basis (font-size and line-height percentages).
 pub(crate) fn calc_px(c: &SCalc, ctx: &Ctx, base: f32) -> f32 {
+    if let Some(v) = scalc_f64(c, ctx, Some(f64::from(base))) {
+        return clamp_length_f64(v);
+    }
     match resolve_calc(c, ctx) {
         Resolved::Px(p) => p,
         Resolved::Percent(p) => p / 100.0 * base,
@@ -5237,6 +5288,25 @@ fn compute_element_into(
             _ => CornerRadius::ZERO,
         };
     }
+    let shapes = [
+        &mut s.corner_shape.top_left,
+        &mut s.corner_shape.top_right,
+        &mut s.corner_shape.bottom_right,
+        &mut s.corner_shape.bottom_left,
+    ];
+    for (corner, p) in shapes.into_iter().zip(CORNER_SHAPE_PROPS) {
+        *corner = match act(cascaded, p) {
+            Act::Value(Value::CornerShape(v)) => *v,
+            // Not inherited: `inherit` takes the parent's, everything else the initial value.
+            Act::Inherit => match p {
+                Prop::CornerTopLeftShape => parent.corner_shape.top_left,
+                Prop::CornerTopRightShape => parent.corner_shape.top_right,
+                Prop::CornerBottomRightShape => parent.corner_shape.bottom_right,
+                _ => parent.corner_shape.bottom_left,
+            },
+            _ => crate::CornerShape::ROUND,
+        };
+    }
     s.text_overflow = match act(cascaded, Prop::TextOverflow) {
         Act::Inherit => (*parent.text_overflow).clone(),
         Act::Value(Value::TextOverflow(v)) => v.clone(),
@@ -5662,10 +5732,23 @@ fn presentational_hint_css(
         return css;
     }
     let html = data.namespace == lode_dom::Namespace::Html;
+    // SMIL animations give SVG attributes other values at the document's clock time.
+    let animated = if data.namespace == lode_dom::Namespace::Svg {
+        crate::animated_attributes(doc, el)
+    } else {
+        Vec::new()
+    };
+    let svg_attr = |name: &str| {
+        animated
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+            .or_else(|| data.attr(name))
+    };
     match data.name.as_str() {
         "svg" if data.namespace == lode_dom::Namespace::Svg => {
             for name in ["width", "height"] {
-                if let Some(v) = data.attr(name).and_then(svg_dimension) {
+                if let Some(v) = svg_attr(name).and_then(svg_dimension) {
                     css.push_str(&format!("{name}:{v};"));
                 }
             }
@@ -5775,7 +5858,7 @@ fn presentational_hint_css(
             || (doc.node(el).parent())
                 .and_then(|p| doc.element(p))
                 .is_some_and(|p| p.namespace == lode_dom::Namespace::Svg);
-        crate::svg::hints(data, inner, &mut css);
+        crate::svg::hints(data, inner, &animated, &mut css);
     }
     css
 }
@@ -6409,6 +6492,30 @@ pub(crate) fn run_animated(
 ) -> StyledDocument {
     let anim = Some(anim);
     run_with_budget(doc, sheets, vp, containers, fonts, true, anim, env, before).0
+}
+
+/// Notes the before-change values of the custom properties `style`'s transition snapshot lists,
+/// read from `el`'s stored custom property map (the cascade computes `style` before replacing
+/// them). A style change that newly declares a custom property transition has no snapshot in its
+/// before-change style.
+fn capture_before_vars(
+    out: &mut StyledDocument,
+    registry: &Registry,
+    hasher: &RandomState,
+    el: lode_dom::NodeId,
+    style: &ComputedStyle,
+) {
+    let Some(t) = style.transition.as_deref() else {
+        return;
+    };
+    if !t.has_variables() {
+        return;
+    }
+    let Some(old) = out.vars_of(el).cloned() else {
+        return;
+    };
+    let values = t.before_values(&old, registry, hasher);
+    out.set_before_vars(el, values);
 }
 
 /// The animations origin of a generated box that can transition (`::before`, `::after`,
@@ -7394,6 +7501,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             self.out.note_restyled(el);
             self.out.note_transitions();
             self.out.set_before_change(el, prev.clone());
+            capture_before_vars(self.out, &self.registry, &self.hasher, el, &style);
         }
         let hidden = style.display == crate::Display::None;
         let same = *prev == *style;
@@ -7624,6 +7732,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 let hidden = style.display == Display::None;
                 let mut moves = style.has_motion();
                 if moves {
+                    capture_before_vars(out, registry, hasher, el, &style);
                     out.set_before_change(el, style);
                 }
                 for which in [PseudoElement::Before, PseudoElement::After] {
@@ -7826,6 +7935,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                         animation_left,
                         false,
                         web,
+                        None,
                     );
                 }
                 *next_id += 1;
@@ -8116,6 +8226,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 let prev = prev.clone();
                 out.set_before_change(el, prev);
             }
+            capture_before_vars(out, registry, hasher, el, &style);
         }
         if animated.is_none() && parent_anim.is_none() {
             out.clear_anim_base(el);
@@ -8369,7 +8480,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                     var_budget,
                     animation_left,
                     false,
-                    &[],
+                    web,
+                    Some(which),
                 );
             }
 
@@ -8667,7 +8779,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                         var_budget,
                         animation_left,
                         true,
-                        &[],
+                        web,
+                        Some(PseudoElement::Marker),
                     );
                 }
 
@@ -9278,6 +9391,33 @@ fn run_with_budget(
     let scope_tests = pass.scope_tests();
     let (var_budget, capped, rem, generated_bytes, hasher) = pass.finish();
     let ok = !capped && !has_first_line && crate::scope::incremental(sheets);
+    // A full restyle: the before-change custom property values come from the document this
+    // restyle replaces (the stored maps keep the hash key they were computed with).
+    if out.has_transitions()
+        && let Some(old) = before
+        && let Some(old_inc) = old.inc()
+    {
+        let old_hasher = old_inc.hasher.clone();
+        let mut updates = Vec::new();
+        for n in doc.descendants(doc.root()) {
+            let Some(t) = out.shared(n).and_then(|s| s.transition.as_deref()) else {
+                continue;
+            };
+            if !t.has_variables() {
+                continue;
+            }
+            let Some(vars) = old.vars_of(n) else {
+                continue;
+            };
+            let values = t.before_values(vars, &registry, &old_hasher);
+            if !values.is_empty() {
+                updates.push((n, values));
+            }
+        }
+        for (n, values) in updates {
+            out.set_before_vars(n, values);
+        }
+    }
     out.set_inc(IncState {
         registry,
         hasher,

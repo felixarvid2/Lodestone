@@ -97,6 +97,19 @@ In place or being built:
 - SVG DOM (`lode-js/src/dom/svg.js`): a list read from an attribute or changed by a script holds at
   most 65536 items (`MAX_ITEMS`; more is a `RangeError`), and `getCTM` / `getScreenCTM` climb at
   most 512 ancestors (`MAX_DEPTH`).
+- SMIL value animation (`lode-css/src/smil.rs`): one element lookup evaluates at most 64
+  animation elements (`MAX_ANIMATIONS`), each with at most 1024 values (`MAX_VALUES`) of at most
+  4096 bytes (`MAX_VALUE_BYTES`), and child and `href` scans visit at most 16384 nodes
+  (`MAX_SCAN_NODES`); the cascade, `lode-svg` snapshots and `animVal` use the same bounded lookup
+  (`animated_attributes` / `animated_attribute`), and a document without SVG `<animate>` or
+  `<set>` elements skips the scan. Clock values are clamped to 0..=1e9 seconds; numbers, lengths,
+  colours, `keyTimes` and `keySplines` lists are parsed strictly and linearly in the attribute
+  length with the value cap, `keySplines` cubic Bézier inversion uses the bounded 64-step
+  bisection of `transition::cubic_bezier`, and point lists and path data are parsed iteratively
+  with at most 1024 path commands (`MAX_PATH_COMMANDS`) per value; no recursion and no allocation
+  proportional to hostile input beyond the value caps, and paced distances are computed over at
+  most the value count. Moving or pausing the clock logs one mutation, which restyles the
+  document and redraws inline `<svg>` (bounded by the document's size).
 - `<details>` (`details.rs`): the click target walk goes at most 256 ancestors up (`MAX_ANCESTORS`);
   a toggle and the load-time exclusivity pass walk the document once (O(nodes), no new cap); box
   generation scans each `details` element's children once to find its first `summary` and wrap the
@@ -213,8 +226,14 @@ In place or being built:
     per axis, `FALLBACK_TRACKS`) and the re-layouts of stretched items may spend 600 000 units of
     layout work, a box counting 1 and text 1 per fragment plus 1 per 4 glyphs
     (`MAX_GRID_RELAYOUT_WORK`; afterwards only the item's height is set). Stretched-item
-    re-layouts also count against the flex budget (65 536 per pass). Content intrinsic widths are
-    memoized per box, so nested grids are measured once. Lengths, `fr` factors and gaps are clamped and
+    re-layouts also count against the flex budget (65 536 per pass). Grid item measuring layouts
+    (auto-height measurements and stretched-item re-layouts) together may spend 30 000 units of
+    layout work per pass, a box counting 1 and text 1 per fragment plus 1 per 4 glyphs, counted
+    once for every box actually laid out even through nested grids (`MAX_GRID_MEASURE_WORK`);
+    once it is spent, further measurements use the cached item size or zero height and further
+    stretched items keep their measured layout with the new height set, so the total measuring
+    work no longer grows with the nesting depth. Content intrinsic widths are memoized per box,
+    so nested grids are measured once. Lengths, `fr` factors and gaps are clamped and
     NaN-guarded like other lengths. The `grid` / `grid-template` shorthands reuse the track,
     line-name and area caps above (a row of `grid-template` counts as a row track, at most
     1000); the grid areas of a container's out-of-flow children are computed per child and
@@ -335,8 +354,9 @@ In place or being built:
     adversarial pages.
   - Math functions: nesting 16 and 64 operands per `calc()`, `min()`, `max()`, `clamp()`, `round()`,
     `mod()`, `rem()`, `abs()` or `sign()`; the extra `round()`/`mod()`/`rem()`/`abs()` term of a
-    length is one boxed node (no recursion), NaN and infinite results are clamped where used.
-    Division by zero is invalid. Inside `calc-size()` the `<calc-sum>` has the same 16-level and
+    length is one boxed node (no recursion), NaN and infinite results are clamped where used
+    (NaN becomes 0 and infinities clamp to the property's range); division by zero gives ±infinity
+    or NaN (not a panic or an unbounded value). Inside `calc-size()` the `<calc-sum>` has the same 16-level and
     64-term caps, a nested `calc-size()` basis is at most 8 deep (`MAX_CALC_SIZE_DEPTH`, also
     checked while layout resolves a basis), and resolved values are clamped to ±1e7 px. A grid
     track resolves a `calc-size()` breadth once (a definite basis at track setup, an intrinsic
@@ -368,6 +388,19 @@ In place or being built:
     `attr()`/`sibling-index()`/`sibling-count()` in any branch keep the element out of style
     sharing. A malformed condition, an empty branch or too many branches make the declaration
     invalid at parse time.
+  - Typed `attr()`: attribute values are read up to 64 KiB (`MAX_ATTR_VALUE_BYTES`) and are
+    never parsed as CSS substitutions; every token an `attr()` contributes is tainted and a
+    tainted value used as or in a `<url>` is invalid at computed-value time. Namespace prefixes
+    resolve at parse time through the stylesheet's `@namespace` map under the existing namespace
+    caps (`MAX_NAMESPACE_DECLARATIONS` 256, prefix 256 bytes, URI 4096 bytes); an undeclared
+    prefix makes the attribute missing so the fallback applies. A namespaced lookup scans the
+    element's attributes (at most 1024 from script, 512 from the HTML parser) and resolves
+    `xmlns` attribute namespaces from the element and its ancestors, all within one shared
+    budget of `MAX_ATTR_NAMESPACE_STEPS` (8192) steps per lookup (each attribute examined, each
+    ancestor visited and each ancestor attribute scanned costs one); an exhausted lookup finds
+    no attribute. A `<url>` type matches the `@property` URL forms (one url token or
+    `url(<string>)`, no modifiers, at most `MAX_URL_LEN` 8192 bytes); relative attribute URLs
+    stay as written and resolve against the document base when loaded, as for style attributes.
   - `progress()` is a math function under the same 16-level and 64-term caps as `calc()`;
     its three arguments are folded at parse time only when they are numbers or collinear linear
     combinations, so it allocates no new recursion or unbounded work.
@@ -814,7 +847,7 @@ In place or being built:
   carries at most 4096 marks (`lode_layout::MAX_EMPHASIS_MARKS`; later characters get none), one
   glyph run per fragment, so the work and the display list are bounded by the fragment's glyph
   count and that cap. The mark is shaped once per fragment.
-- `text-combine-upright`: one combined run is at most `MAX_COMBINED_UPRIGHT_BYTES` (256) bytes
+- `text-combine-upright`: one combined run (or, across inline elements, all pieces of one cell together) is at most `MAX_COMBINED_UPRIGHT_BYTES` (256) bytes
   of text; a longer run is left uncombined, so the scale factor stays finite and non-zero and
   the painted transform stays bounded. The pass is linear in the run's glyphs. `text-autospace`
   and `text-spacing-trim` make one linear pass over the shaped run's glyphs (bounded by the
@@ -2447,7 +2480,10 @@ limited to 2 MiB and each rule list to 32 768 rules with 16 levels of nesting
 (`lode_css::rule_text`). A style rule's own `cssRules` list (nested rules and
 `CSSNestedDeclarations`, split by `lode_css::split_nested_body`) counts against the same
 32 768-rule and 16-level limits; every declaration run and nested selector is bounded by the
-2 MiB text cap and a bounded token walk. A document adopts up to 64 sheets totaling 8 MiB.
+2 MiB text cap and a bounded token walk. Serializing the specified value of a declaration
+simplifies math functions in one linear pass with the calc parser's 16-level and 64-term caps,
+and falls back to the tokens as written when a function is longer or malformed; the result stays
+within the same 2 MiB value cap. A document adopts up to 64 sheets totaling 8 MiB.
 
 The rules that script puts in the sheet of a `<style>` element are kept in the document beside
 the element's text (`lode_dom::style_sheets`), at most 2 MiB for an element and 8 MiB for the
@@ -2481,8 +2517,10 @@ returns up to 256 effects with a combined 1 MiB budget for computed keyframe poi
 The lazy binding captures the document clock, frame callback and promise constructor.
 
 Composition combines transform lists up to 256 functions and falls back to replacement
-for larger lists. Variable interpolation compares at most 256 canonical tokens per endpoint and
-preserves the combined taint. Unsupported pairs switch discretely. A transition
+for larger lists. Variable interpolation compares at most 256 canonical tokens per endpoint
+(and parses registered typed values by syntax, with transform lists up to 32 functions) and
+preserves the combined taint; list interpolation requires equal lengths and stays within the
+same token cap. Unsupported pairs switch discretely. A transition
 style retains up to 32 matching typed registrations in name order. Variable
 transitions share the normal running and event limits. Compositor promotion is
 limited to 32 groups and 64 tiles per scene within the existing layer limit.
@@ -2500,7 +2538,13 @@ box's transitions are recorded under its element (an element has at most three
 such boxes) and restyle that element; a box that is no longer generated
 cancels its transitions. A `transition-*` list holds at most 256
 items, a `linear()` easing at most 256 stops, durations and delays are clamped
-to 10^7 s and `steps()` to 10^6 steps. Time comes only from `View::pump(now)`:
+to 10^7 s and `steps()` to 10^6 steps. A transition style snapshots at most 32
+custom properties for transitions (`MAX_SNAPSHOT`, explicitly named ones first,
+then registered ones and, for `all`, entries of the element's custom property map
+visited without recursing past the trie's 17 levels); the before-change values of
+a newly declared custom property transition are kept only for the elements whose
+new style has a transition style (one vector of at most 32 values per element).
+Time comes only from `View::pump(now)`:
 while transitions run, `next_wakeup` is one frame (1/60 s) after `now`, never
 `now` itself, so a page cannot make the embedder busy-loop with transitions.
 Each frame restyles only the elements with running transitions (and what
@@ -2524,8 +2568,9 @@ Interpolated lengths and
 numbers are clamped to the property's range (non-negative widths, paddings and
 blur, opacity in 0..1), and every animated length, number, `calc-size()` coefficient
 and transform argument to ±10^7 with NaN as 0, however far an easing function
-overshoots. A transition through `calc-size()` folds at most the 8 stored nested
-bases and keeps the calculation's 16-level and 64-term limits; a calculation with
+overshoots. A transition or animation keyframe interpolation through `calc-size()`
+reads `interpolate-size: allow-keywords` from the element style, folds at most the 8 stored
+nested bases and keeps the calculation's 16-level and 64-term limits; a calculation with
 bounds or a `round()`-like term is not interpolated. Transition events are dispatched once per pump; at most
 16384 wait between two pumps (`MAX_QUEUED_EVENTS`), later ones are dropped.
 `@starting-style` rules (top level, nested in style rules, inside `@media`,
@@ -2540,7 +2585,9 @@ restyle that shows the newly animated values (or the full restyle that replaces
 it) computes them again, and those stay until the next decision: one entry per
 element or box, freed nodes pruned, at most about 2 × 4096 at a time.
 A page whose first styles start transitions runs one more rendering update when
-it is installed. A sheet that arrives while the first paint waits for the sheets
+it is installed. A script that reads styles while the page parses uses the partial
+document's transitions and CSS animations under the same limits; that state and its queued
+events are carried into the built page. A sheet that arrives while the first paint waits for the sheets
 pending at the build is part of the first styles: the build's transition records
 and events are dropped and the starting styles are computed again.
 
@@ -2571,9 +2618,14 @@ it refuses another. A selection holds at most one range. Range rects
 are capped at 16,384, text at 16 MiB. Imports and adoption check the existing node,
 text and depth limits before detaching anything. CharacterData edits use UTF-16
 offsets. Each resulting text or comment node must fit in 16 MiB of UTF-8.
-Substring reads can return individual UTF-16 units. The arena replaces unpaired
-surrogates with U+FFFD on writes, including a split inside a surrogate pair.
-The limit on `wholeText` is 16,777,216 UTF-16 units across adjacent text nodes.
+A node with unpaired surrogates keeps its exact UTF-16 code units in a per-node side table
+(at most 2 bytes per unit plus the map entry; nodes without one pay nothing) while the arena's
+UTF-8 view used by layout and the host holds U+FFFD for each unpaired surrogate. Substring reads
+can return individual UTF-16 units; edits, splits and joins across surrogate halves keep them
+exactly, and text that becomes well formed returns to the arena string with its side entry
+removed. State-preserving moves, clones and adoption carry the entry, and freeing a node drops it.
+The limit on `wholeText` is 16,777,216 UTF-16 units across adjacent text nodes; serialization
+holds at most 16 MiB (2 bytes per side-table UTF-16 unit).
 TreeWalker and NodeIterator receive original
 node accessors at installation. A filter gets the candidate node and never the traversal stack.
 A detached ARIA lookup examines at most 8192 descendant elements for each of 256 ID tokens.
@@ -2961,6 +3013,8 @@ cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers
   generated with at most 4096 bits, which takes a few tenths of a second.
   Private key operations use constant-time arithmetic (D35).
 - URLPattern allows 4096 UTF-16 units across pattern components after canonicalization.
+  Generation accepts at most 8192 UTF-16 units across the enumerable group names
+  and values combined and produces at most 8192 units in the generated component.
   Individual URL inputs, generated expressions and match components have a limit of
   8192 units. Each expression allows 32 captures, nesting 24 and a 64 KiB compiled
   size limit in regex-lite. Local named groups are validated and converted to
@@ -3190,6 +3244,13 @@ Window names accept up to 4,096 UTF-8 bytes and survive only a same-origin,
 non-opaque document change. A beforeunload handler can request a host
 confirmation only after trusted activation and with modals enabled. A
 missing answer permits navigation. Only an explicit Cancel keeps the page.
+`location.ancestorOrigins` is fixed when a document is created from its parent's list and the
+iframe element's `referrerpolicy` (HTML "internal ancestor origin objects list creation steps"):
+`no-referrer`, or `same-origin` with a cross-origin parent, masks the parent and each further
+ancestor same origin with it as an opaque origin (`"null"`). The list holds at most 256 origins
+(nearest first) and later navigations of an ancestor do not change it; the `Location` returns
+the one cached `DOMStringList` of that `Location`, and a `DOMStringList` holds at most 65,536
+items.
 
 ### View input and autofocus
 
@@ -3466,7 +3527,10 @@ on the documents that scripts can create and modify.
   (`MAX_SERIALIZED_BYTES`, the cap of text data) as it writes, including character escapes: sites
   read the markup of their whole page. Size violations throw `QuotaExceededError`.
   Dynamic HTML is not sanitized. Handler attributes on the active page remain subject to its CSP.
-- `DOMParser` accepts only `text/html`. Up to 256 live parsed documents per realm
+- `DOMParser` parses HTML and inert XML. Parsed and cloned documents retain
+  their displayed URL and base URL as data only. They acquire no navigation,
+  storage or fetch host. Local base resolution and the computed base copied
+  into a shallow clone use the 16 KiB URL limit. Up to 256 live parsed documents per realm
   (`MAX_PARSED_DOCUMENTS`) share the page's prototypes; from the 17th on
   (`MAX_LARGE_PARSED_DOCUMENTS`) all of them together hold at most `MAX_DOC_NODES` nodes. Each has a separate node arena and
   wrapper map, with no script execution, layout or resource loader. An insertion adopts
@@ -3656,7 +3720,12 @@ these facts:
   metadata is capped at 16 KiB and 64 tokens.
 - **Script Fetch.** Available to HTTP(S) documents with a transport. Opaque pages have no client; an opaque
   frame of a page from the web has one that sends `Origin: null` (D29).
-  Only HTTP(S) URLs without embedded credentials are accepted. Each hop is constrained by URL
+  Local `Request` objects may represent URLs and methods that cannot be sent.
+  Their creation, cloning and header edits do not open a transport or allocate a request ID.
+  Local header values allow Fetch byte strings without NUL, CR or LF after trimming.
+  The byte limits and forbidden names still apply. The sending path checks the final URL,
+  method and printable ASCII or tab header values independently, including worker requests.
+  Only HTTP(S) URLs without embedded credentials reach the network. Each hop is constrained by URL
   policy, `connect-src` with `default-src` fallback and the embedder's resource policy.
   Removing a CSP meta element cannot revoke restrictions already seen by a script.
   The host controls framing, cookies, origin, referrer, authentication and proxy headers.
@@ -3874,7 +3943,9 @@ these facts:
     `QuotaExceededError`. Additional bounds include
     `MAX_DISPATCH_DEPTH` = 100 nested `dispatchEvent` calls (`QuotaExceededError`),
     `MAX_EVENT_TYPE_BYTES` = 256 per listener type, `MAX_PENDING_REPORTS` = 64 listener
-    exceptions queued for the host between two takes (the rest are only counted). Listeners run
+    exceptions queued for the host between two takes (the rest are only counted). The legacy
+    `initMessageEvent()` converts its `ports` sequence with at most 65,536 entries (more throws
+    `RangeError`), and argument conversions run under the same script limits. Listeners run
     in bytecode under the same loop, recursion, stack and deadline limits as any script (a runaway
     listener ends scripting for the page); like timers they do not count against the 5 s parse-time
     budget (each runs under the 1 s deadline). A listener's exception is reported as HTML's

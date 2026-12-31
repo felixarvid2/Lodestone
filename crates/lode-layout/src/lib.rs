@@ -110,6 +110,7 @@ mod text_system;
 mod text_transform;
 mod timing;
 pub mod transform;
+mod unicode_category;
 mod vertical;
 mod whitespace;
 mod zoom;
@@ -355,6 +356,10 @@ pub struct VerticalText {
     /// `text-combine-upright: all`: scale of a horizontally combined run drawn in one em of
     /// the vertical line, `None` for ordinary vertical text.
     pub combined: Option<f32>,
+    /// With `combined`: the natural advance of the pieces of the one-em cell before this
+    /// fragment (the cell may span inline elements) and of the whole cell; `(0.0, 0.0)` when
+    /// the fragment is the whole cell.
+    pub combined_cell: (f32, f32),
 }
 
 /// The highlight behind a selected option row in a list box: the default document selection
@@ -970,6 +975,8 @@ pub(crate) fn layout_images<T: TextSystem>(
             item_sizes: Default::default(),
             grid_relayout_work: std::cell::Cell::new(grid::MAX_GRID_RELAYOUT_WORK),
             grid_track_budget: std::cell::Cell::new(grid::MAX_GRID_TRACK_BUDGET),
+            grid_measure_work: std::cell::Cell::new(grid::MAX_GRID_MEASURE_WORK),
+            grid_measure_active: std::cell::Cell::new(false),
             subgrid: Default::default(),
             icb_height: inner_height,
             icb_width: inner_width,

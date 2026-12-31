@@ -12,7 +12,7 @@ use std::sync::Arc;
 use crate::counter_style::{MAX_COUNTER_STYLE_RULES, SheetCounterStyle, parse_counter_style_rule};
 use crate::custom::{
     PendingValue, contains_if, contains_substitution, contains_var_env, is_custom_property_name,
-    parse_custom_value, parse_template_with, trim_whitespace,
+    parse_custom_value_with, parse_template_with, trim_whitespace,
 };
 use crate::font_face::{MAX_FONT_FACE_RULES, SheetFontFace, parse_font_face_rule};
 use crate::font_feature_values::{MAX_FONT_FEATURE_VALUES_RULES, parse_font_feature_values_rule};
@@ -240,29 +240,42 @@ pub(crate) fn find_semicolon(toks: &[Token], mut i: usize) -> usize {
 }
 
 /// Appends the declarations of the one declaration `toks`, without the quirks of quirks mode.
-pub(crate) fn parse_one_declaration(
+/// Appends the declarations of the one declaration `toks`, without the quirks of quirks mode,
+/// with the stylesheet's `@namespace` map for `attr()` names.
+pub(crate) fn parse_one_declaration_with(
     toks: &[Token],
     diags: &mut Vec<String>,
     out: &mut Vec<Declaration>,
+    ns: &Namespaces,
 ) {
     let first = out.len();
-    parse_with_quirks(toks, diags, out);
+    parse_with_quirks_with(toks, diags, out, ns);
     if out[first..].iter().any(|d| d.quirk) {
         out.truncate(first);
     }
 }
 
-/// [`parse_one_declaration`] that keeps a declaration valid in quirks mode only, marked.
+/// [`parse_with_quirks_with`] with no namespace map.
 pub(crate) fn parse_with_quirks(
     toks: &[Token],
     diags: &mut Vec<String>,
     out: &mut Vec<Declaration>,
 ) {
+    parse_with_quirks_with(toks, diags, out, &Namespaces::default());
+}
+
+/// [`parse_one_declaration_with`] that keeps a declaration valid in quirks mode only, marked.
+pub(crate) fn parse_with_quirks_with(
+    toks: &[Token],
+    diags: &mut Vec<String>,
+    out: &mut Vec<Declaration>,
+    ns: &Namespaces,
+) {
     let Some(Token::Ident(raw_name)) = toks.first() else {
         return;
     };
     if raw_name.starts_with("--") {
-        parse_custom_declaration(raw_name, &toks[1..], diags, out);
+        parse_custom_declaration(raw_name, &toks[1..], diags, out, ns);
         return;
     }
     let written = raw_name.to_ascii_lowercase();
@@ -291,10 +304,10 @@ pub(crate) fn parse_with_quirks(
     match crate::logical::expand(name, &rest) {
         Some(_) if quirk => diags.push(format!("declaration `{written}`: unknown property")),
         None => {
-            let mut parsed = physical_declarations(name, &rest, important);
+            let mut parsed = physical_declarations(name, &rest, important, ns);
             if parsed.is_err()
                 && let Some(plain) = crate::quirks::plain_value(name, &rest)
-                && let Ok(decls) = physical_declarations(name, &plain, important)
+                && let Ok(decls) = physical_declarations(name, &plain, important, ns)
             {
                 diags.push(format!("declaration `{name}`: valid in quirks mode only"));
                 quirk = true;
@@ -306,7 +319,7 @@ pub(crate) fn parse_with_quirks(
             }
         }
         Some(Err(e)) => diags.push(e),
-        Some(Ok(subs)) => match logical_declarations(&subs, important) {
+        Some(Ok(subs)) => match logical_declarations(&subs, important, ns) {
             Ok(decls) => out.extend(decls),
             Err(e) => diags.push(format!("{name}: {e}")),
         },
@@ -318,6 +331,7 @@ fn physical_declarations(
     name: &str,
     rest: &[Token],
     important: bool,
+    ns: &Namespaces,
 ) -> Result<Vec<Declaration>, String> {
     // Preserve lazy generated-content attribute reads for simple attr(name).
     // For a type or fallback expand the entire value at computed-value time,
@@ -340,7 +354,7 @@ fn physical_declarations(
         let Some(props) = longhands_of(name) else {
             return Err(format!("unsupported property `{name}`"));
         };
-        return match parse_template_with(rest, !is_content) {
+        return match parse_template_with(rest, !is_content, ns) {
             Ok(Some(template)) => {
                 let pending = Arc::new(PendingValue {
                     property: name.into(),
@@ -377,6 +391,7 @@ fn physical_declarations(
 fn logical_declarations(
     subs: &[crate::logical::Sub],
     important: bool,
+    ns: &Namespaces,
 ) -> Result<Vec<Declaration>, String> {
     let mut all = Vec::new();
     for sub in subs {
@@ -388,7 +403,7 @@ fn logical_declarations(
                 parsed[i] = parsed[j].clone();
                 continue;
             }
-            let mut decls = physical_declarations(name, &sub.toks, important)?;
+            let mut decls = physical_declarations(name, &sub.toks, important, ns)?;
             if let Some(end) = sub.pair_end {
                 for decl in &mut decls {
                     if let DeclKind::Pending(_, value) = &mut decl.kind {
@@ -432,6 +447,7 @@ fn parse_custom_declaration(
     toks: &[Token],
     diags: &mut Vec<String>,
     out: &mut Vec<Declaration>,
+    ns: &Namespaces,
 ) {
     if !is_custom_property_name(name) {
         diags.push(format!("invalid custom property name `{name}`"));
@@ -451,7 +467,7 @@ fn parse_custom_declaration(
         important = true;
         value = head;
     }
-    match parse_custom_value(value) {
+    match parse_custom_value_with(value, ns) {
         Ok(v) => out.push(Declaration {
             kind: DeclKind::Custom(Arc::from(name), v),
             important,
@@ -463,6 +479,15 @@ fn parse_custom_declaration(
 
 /// Parses a declaration-list body (rule block contents or a `style` attribute).
 pub(crate) fn parse_declarations(toks: &[Token], diags: &mut Vec<String>) -> Vec<Declaration> {
+    parse_declarations_with(toks, diags, &Namespaces::default())
+}
+
+/// [`parse_declarations`] with the stylesheet's `@namespace` map for namespaced `attr()` names.
+pub(crate) fn parse_declarations_with(
+    toks: &[Token],
+    diags: &mut Vec<String>,
+    ns: &Namespaces,
+) -> Vec<Declaration> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < toks.len() {
@@ -474,7 +499,7 @@ pub(crate) fn parse_declarations(toks: &[Token], diags: &mut Vec<String>) -> Vec
             }
             Token::Ident(_) => {
                 let end = find_semicolon(toks, i);
-                parse_with_quirks(&toks[i..end], diags, &mut out);
+                parse_with_quirks_with(&toks[i..end], diags, &mut out, ns);
                 i = end + 1;
             }
             _ => {
@@ -696,6 +721,7 @@ impl RuleParser<'_> {
                             &toks[i + 1..end - usize::from(closed)],
                             parent,
                             self.layer,
+                            &self.namespaces,
                             self.diags,
                         )
                     {
@@ -905,7 +931,7 @@ impl RuleParser<'_> {
         media: Option<usize>,
     ) {
         if !has_block(body) {
-            let declarations = parse_declarations(body, self.diags);
+            let declarations = parse_declarations_with(body, self.diags, &self.namespaces);
             self.rules.push(Rule {
                 selectors,
                 declarations,
@@ -1003,7 +1029,12 @@ impl RuleParser<'_> {
                     } else {
                         let end = find_semicolon(toks, i);
                         if matches!(t, Token::Ident(_)) {
-                            parse_with_quirks(&toks[i..end], self.diags, &mut cur);
+                            parse_with_quirks_with(
+                                &toks[i..end],
+                                self.diags,
+                                &mut cur,
+                                &self.namespaces,
+                            );
                         } else {
                             self.diags.push("invalid declaration dropped".into());
                         }
@@ -1286,7 +1317,8 @@ impl RuleParser<'_> {
         if !self.in_container(parent) {
             if page
                 && self.pages.len() < crate::MAX_PAGE_RULES
-                && let Some(rule) = crate::page::parse(prelude, body, parent, self.diags)
+                && let Some(rule) =
+                    crate::page::parse(prelude, body, parent, &self.namespaces, self.diags)
             {
                 self.pages.push(rule);
                 return end;
@@ -1424,7 +1456,7 @@ impl RuleParser<'_> {
             return end;
         }
         let body = &toks[j + 1..if closed { end - 1 } else { end }];
-        let mut declarations = parse_declarations(body, self.diags);
+        let mut declarations = parse_declarations_with(body, self.diags, &self.namespaces);
         declarations.retain(|d| !d.quirk);
         self.position_tries.push(SheetPositionTry {
             name,

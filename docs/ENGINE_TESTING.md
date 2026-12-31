@@ -130,6 +130,9 @@ per file (`autotests = false` and a single `[[test]] name = "integration"` in th
 `iframes_keyboard::`). The tests of all files share one process, so a
 test that changes process-wide state (environment variables, the panic hook, the working
 directory) must restore it and must not run in parallel with tests that read it.
+`crates/lode-css/tests/specified_values.rs` checks the canonical text of declared values,
+including math function serialization (CSS Values 4 §10.13); `lode-css` unit tests in
+`src/fold.rs` check the serializer's depth and operand caps and malformed inputs.
 
 ### html5lib-tests (tree construction)
 
@@ -197,7 +200,12 @@ cancellation when hidden, idle wakeups, script edits, generated boxes and frame 
 `crates/lode-css/tests/css.rs` covers list parsing, serialization and limits.
 `crates/lode-js/tests/platform.rs` exercises live keyframe lists, selector edits,
 timing, playback handles and quotas. View tests also cover registered and discrete
-variables, inheritance, priority, reversal, script controls and computed style.
+variables, inheritance, priority, reversal, script controls and computed style, and
+`transitions::css_animations_start_in_the_script_that_sets_them` checks that a script during
+parsing sees CSS animations it starts (setting `animation-name`, inserting an element or a
+`@keyframes` rule), their `pending`/`ready` state, same-flush cancellation, pseudo-element
+listing order and `effect.pseudoElement`; `css_animation_control_from_script_clears_and_pauses_the_style`
+checks cancel, seek and style-driven pause from retained objects.
 The GPU compositor test samples one scene at five instants, compares it with
 freshly pumped CPU frames and checks that tile uploads stay constant. A separate
 test covers fallback for layout changes and clipping.
@@ -206,11 +214,37 @@ Transitions are timed only by the `now` given to `View::pump`, never by the cloc
 tests are deterministic: they take one `Instant::now()` as an origin and pump at explicit
 offsets (`t0`, `t0 + 250 ms`, `t0 + 500 ms`, ...), never sleeping. A style change made with
 `View::mutate` (or by a script timer) starts its transitions at the `now` of the pump whose
-rendering update sees it. `crates/lodestone/tests/transitions.rs` renders frames at chosen
+rendering update sees it. A style flush that a script read causes is a style change event
+(CSS Transitions 1 §3): `transitions_start_at_a_script_style_flush` checks that a change made
+before a computed style, geometry or `getAnimations()` read starts, reverses or retargets a
+transition there and returns its value (a negative delay included) from the same read.
+`parse_time_transitions_start_at_the_flush_and_continue`,
+`parse_time_insertions_and_starting_style_at_a_flush` and
+`generated_boxes_and_shown_elements_at_a_script_flush` check the same during parsing, that
+the transitions, CSS animations and events of the partial document continue in the built page,
+that inserted or reinserted elements start none without `@starting-style`, and generated boxes.
+`flush_started_transition_events_come_before_a_flush_cancel`,
+`flush_cancel_events_report_the_active_time`,
+`paused_and_finished_flush_transitions_fire_their_events`,
+`cancelling_a_flush_transition_clears_its_timeline_or_hides_it` and
+`transition_all_and_repeated_lists_fire_one_event_per_longhand` check the events of
+flush-started transitions: run/start before a same-change cancel, the active time for negative
+delays and removal, `display: none` or a cleared timeline, the paused-seek and `finish()` phase
+events, and one event per longhand for `all` and repeated lists.
+`registered_custom_property_transitions_use_named_and_all_lists` checks named and `all` custom
+property transitions from a script flush with negative delays and `transitionProperty`;
+`unregistered_custom_properties_transition_discretely_with_allow_discrete` checks the discrete
+rule, newly declared transitions, keyframes and `finish()`, and
+`a_custom_property_transition_overrides_important_and_its_var_uses_follow` checks the cascade
+order of a transitioned custom property over an `!important` declaration and in `var()` uses
+(its element and a child); `lode-css` covers that `<transform-function>` and `<transform-list>`
+do not interpolate across types.
+`crates/lodestone/tests/transitions.rs` renders frames at chosen
 times and checks pixels (the colour half way through a 1 s transition, a reversed transition,
 delays and `steps()`, opacity and width), the wakeup of one frame, and with scripting the order
 and details of `transitionrun` / `transitionstart` / `transitionend` / `transitioncancel` and
-the animated value `getComputedStyle` returns, transitions inside `<iframe>` documents (their
+the animated value `getComputedStyle` returns (sampled at the frame's time for a script read, also
+during parsing), transitions inside `<iframe>` documents (their
 pixels, their events, and no wakeup once the frame navigates or is removed), a container
 query that flips while its container's width transitions, and `display: none` with a
 `display` transition (`allow-discrete`) that keeps the element and its children rendered until
@@ -224,7 +258,12 @@ and the rescaling of `font-size: math`.
 (`auto`, `min-content`, `max-content`, `fit-content`, `min-` / `max-` forms) and `calc-size()`
 values through `interpolate-size: allow-keywords` and checks the used width and height half
 way through, that the after-change `interpolate-size` is the one used, and that
-`numeric-only` keeps the discrete jump. It also checks `calc-size()` in flex-basis and grid
+`numeric-only` keeps the discrete jump. With scripting it also animates `min-width` through
+Web Animations and CSS animations with `interpolate-size: allow-keywords` (including negative
+timing, extrapolation beyond 1 clamped to zero only in layout, implicit endpoints, discrete
+different keywords and `none`), compares each computed value with an element declaring the
+expected `calc-size()` text, and checks a transition's computed value at its endpoints. It
+also checks `calc-size()` in flex-basis and grid
 tracks end to end; `crates/lode-layout/src/tests/grid_calc_size.rs` covers each keyword basis,
 `minmax()` breadth separation, `fit-content` capping, auto repeats and `grid-auto-columns`.
 `an_edit_examines_only_the_restyled_transition_elements` checks through
@@ -235,7 +274,10 @@ lays out once. `a_stylesheet_edit_starts_transitions_from_the_old_styles` and
 `a_media_change_starts_transitions_from_the_old_styles` check that a full restyle transitions
 from the replaced styles; `an_inherited_property_transitions_to_the_parents_after_change_value`
 (`lode-css`) that a child inheriting an animated `color` is not restarted each frame; and
-`transition_events` (`lode-js`, `dom_events.rs`) the `TransitionEvent` interface.
+`transition_events` (`lode-js`, `dom_events.rs`) the `TransitionEvent` interface, and
+`transition_and_animation_events_carry_an_animation_member` (`dom_events.rs`) and
+`transition_and_animation_events_carry_their_animation_objects` (`lodestone`, `transitions.rs`)
+the `animation` member of both event types, including host-dispatched events.
 
 The `relayout` and `restyle` fuzz targets (`lode-fuzz`) declare transitions of a few frames in
 some documents and `style` values (`RELAYOUT_TRANSITION_CSS`, `RESTYLE_TRANSITION_CSS`, `*
@@ -330,6 +372,15 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
   replaced elements, restyle and malformed values; `hostile_gradient_content_values` in
   `crates/lode-fuzz/tests/regressions.rs` feeds malformed, deep and huge gradients through
   parsing, style, layout and paint under the budget.
+- SMIL animated attribute values (`crates/lode-css/src/smil.rs`) use the same bounded lookup for
+  the cascade, `lode-svg` snapshots and `animVal`: at most 64 animation elements, 1024 values of
+  at most 4096 bytes each, 1024 path commands per value and 16384 nodes per scan, skipped when
+  the document has no SVG `<animate>` or `<set>` element. Moving or pausing the clock logs one
+  mutation that restyles and redraws inline `<svg>`. `smil::tests` covers `calcMode` `spline` and
+  `paced`, `keyTimes`, `keySplines`, `additive="sum"`, malformed key controls and bounded path
+  and point parsing. Tests also live in `crates/lode-css/tests/svg.rs`,
+  `crates/lode-css/src/share_tests.rs`, `crates/lode-svg/src/tests.rs` and
+  `crates/lodestone/tests/smil.rs`.
 - `<meta name="theme-color">` discovery is bounded: the colour parser is capped at 1024-byte
   content, the media query list uses the media parser's query and token caps, and one walk of
   the page document runs per commit, relevant mutation batch or media-affecting change.
@@ -1781,6 +1832,16 @@ the 128-request budget per document and `find_in_page`'s separate record bound (
 `find_in_page` routed through the hook, `AllowAll` staying navigation-only (headless permissions
 denied), and `beforeunload` where a denied permission allows departure and only an allowed
 `Cancel` keeps the document.
+
+**Namespaced `attr()` names and `<url>` type (2026-12-28).** `crates/lode-css/src/attr.rs`
+unit tests cover namespaced header grammar (declared, wildcard, null, undeclared and malformed
+prefixes, case sensitivity), the `<url>` type with its forms, modifiers, length cap, `+`/`#`
+lists and hostile inputs. `crates/lode-css/tests/attr.rs` checks namespace resolution through
+`@namespace` for HTML and inert XML attributes, explicit script namespaces, XLink, null and
+wildcard forms, undeclared prefixes falling back, `@supports`, and that `<url>` values are
+tainted while fallback URLs and lengths are not. `crates/lodestone/tests/attr_pixels.rs`
+checks a namespaced attribute reading a foreign HTML attribute and a tainted `<url>` value in
+a rendered page.
 
 ## Commands
 

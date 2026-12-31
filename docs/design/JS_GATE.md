@@ -594,7 +594,9 @@ lists the shared properties in definition order. Examples include
   after a list has a listener or the page has read the screen orientation.
 - `ranges.js` installs `Range`, `Selection`, the selection getters and the document factories,
   `CaretPosition`, `StaticRange`, `Highlight`, `HighlightRegistry` and `CSS.highlights` together.
-  They share private position handles. The editor uses a private snapshot
+  They share private position handles. A range uses a private CSSOM View factory
+  for rectangle lists. Creating a range alone leaves that binding lazy.
+  The editor uses a private snapshot
   of both live endpoints and their direction. A `beforeinput` listener can
   move the selection. The editor reads it again and checks the editing
   host before committing a change.
@@ -902,7 +904,9 @@ Grid reports the computed track list, retaining fr units and auto repeats. Layou
 per-track used-value list for CSSOM. Layers follow the lists retained by the cascade.
 Grid area serialization stops at 1 MiB.
 
-`getClientRects()` returns up to 16,384 viewport-relative fragments. Offset and client
+`getClientRects()` on elements and ranges returns a snapshot of up to 16,384
+viewport-relative fragments. The iterable `DOMRectList` supports indexing,
+`length` and `item()`. The individual `DOMRect` objects are mutable. Offset and client
 metrics use untransformed layout. Element scroll offsets support both axes and clamp
 to the layout scroll range. The top-level viewport scrolls vertically (`scrollX` is
 zero). `scrollTo`, `scrollBy` and `scrollIntoView` honor the host's scroll behavior.
@@ -1071,8 +1075,28 @@ XHR copy the source view's byte range and leave untyped bytes without an inferre
 The core entry for multipart text and file parts is `lode_js::dom::fetch::encode_form_data`.
 A plain Blob part has the default filename `blob`. A filename argument overrides the name of
 a Blob or File part. The script Fetch host refuses any body over 16 MiB (the limit of a `Blob`, for uploads) before transport.
-The supported methods are GET, HEAD, POST, PUT, PATCH and DELETE. Headers are ASCII and
-the host reserves credential and protocol fields. `Headers` accepts records and pairs,
+Constructing a `Request` is local. For example, a script can parse its own form data
+with `new Request("about:blank", {method:"LADIDA", body:params}).formData()`.
+The local guard accepts HTTP method tokens other than CONNECT, TRACE and TRACK,
+with the additional method restriction for no-cors. It rejects credentials in URLs,
+invalid options, invalid ByteString headers and bodies on GET or HEAD.
+The host filters reserved headers both at construction and on later edits.
+
+Script requests have both navigation flags set to false. RequestInit validates
+`window` (null or absent), `priority`, `cache` and `redirect` before taking a body.
+Clones and derived requests retain the cache and redirect values. Only
+`same-origin` requests can specify `only-if-cached`. The current host cannot serve
+cache-only requests or implement manual redirects, so those two settings reject
+with TypeError before dispatch. Error mode sets the existing network redirect
+limit to zero. An ordinary response can succeed and no redirect is followed.
+Other cache values and priority hints do not change the host's caching or
+scheduling.
+
+Sending still requires GET, HEAD, POST, PUT, PATCH or DELETE and transport-safe
+ASCII headers. Fetch validates before moving or reading a request stream, and the
+host checks the final request before it queues anything. The same applies to a
+cloned request and to headers or options supplied at fetch time.
+`Headers` accepts records and pairs,
 sorts and combines names for iteration, and makes received headers immutable.
 `Request` and `Response` support `clone`, `bodyUsed`, `text`, `json`, `bytes`, `blob`,
 `arrayBuffer` and `formData`. The last reads URL-encoded pairs or a flat CRLF-delimited
@@ -1343,6 +1367,9 @@ false. These are compatibility values independent of the host. A document gets
 
 A node iterator follows removals and cross-document adoption of its root.
 Each document has 256 live iterator slots and a separate 256 live range slots.
+An attribute can hold a live range at offset zero. It is its own root and has
+no children. The range keeps its slot and has no painted extent. Static ranges
+reject attribute and doctype endpoints with `InvalidNodeTypeError`.
 Adoption reserves every required iterator slot before copying any node. If the
 destination is full it throws `QuotaExceededError` without detaching the source.
 Importing a copy takes no iterator slots. If a filter removes a candidate it
@@ -1659,6 +1686,14 @@ getters serialize the parsed parts with grouping where needed to preserve their
 boundaries. Only fixed text goes through URL component encoding, including IDNA hosts,
 numeric ports and special-scheme path normalization. Protocol expressions that can
 match a special scheme use the special pathname grammar.
+
+The experimental `URLPattern.compareComponent` compares the parts of a single
+component by kind, modifier, prefix, value and suffix. Capture names do not affect
+the order. `pattern.generate` uses that same parsed representation. It substitutes
+named segments, canonicalizes their values using the component's URL rules, and
+rejects delimiters in a hostname or a special pathname segment. Missing values,
+modifiers, anonymous captures, custom expressions and full wildcards throw a
+`TypeError`. Neither operation executes a pattern or initiates a request.
 
 Matching uses bounded regex-lite expressions. Non-capturing groups and nested
 named captures are local to the expression. Only the enclosing URLPattern group

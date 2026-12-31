@@ -183,7 +183,7 @@ pub(super) static VIEW: lazy::Binding = lazy::Binding {
     hooks: &[metrics, fragments, scroll, super::media::size, observe],
 };
 
-pub(super) fn install(ctx: &mut Context, lazy: &Lazy, element: &JsObject) -> JsResult<()> {
+pub(super) fn install(ctx: &mut Context, lazy: &Lazy, element: &JsObject) -> JsResult<JsObject> {
     ctx.insert_data(Delivery::default());
     let global = ctx.global_object();
     let html = super::prototype(ctx, "HTMLElement")?;
@@ -192,7 +192,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, element: &JsObject) -> JsR
     let read = lazy::READ_ONLY | lazy::ENUMERABLE;
     // Scroll methods are data properties: forms and navigation bind them
     // before page code. The stand-ins remain callable after replacement.
-    lazy.defer_with(
+    let view = lazy.defer_with(
         ctx,
         &VIEW,
         &[
@@ -217,6 +217,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, element: &JsObject) -> JsR
             (&global, "pageYOffset", lazy::REPLACEABLE),
             (&global, "VisualViewport", lazy::HIDDEN),
             (&global, "visualViewport", lazy::REPLACEABLE),
+            (&global, "DOMRectList", lazy::HIDDEN),
             (element, "getClientRects", method),
             (element, "scroll", method),
             (element, "scrollTo", method),
@@ -244,7 +245,8 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, element: &JsObject) -> JsR
         ],
         Some(captured),
     )?;
-    lazy::delivery(ctx, "__lodeLayoutObservers", ensure)
+    lazy::delivery(ctx, "__lodeLayoutObservers", ensure)?;
+    Ok(view)
 }
 
 /// `ResizeObserver` and `IntersectionObserver`, installed lazily (see `lazy.rs`): nothing reads

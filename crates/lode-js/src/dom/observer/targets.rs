@@ -66,7 +66,12 @@ impl Registration {
     /// Return whether this registration asks for the old value, or None
     /// if it does not observe this change. IDs only identify nodes within
     /// their own document, even during the transient observation window.
-    pub(super) fn interested(&mut self, doc: &Rc<Shared>, r: &Observation) -> Option<bool> {
+    pub(super) fn interested(
+        &mut self,
+        doc: &Rc<Shared>,
+        r: &Observation,
+        pending: &mut bool,
+    ) -> Option<bool> {
         let opt = &self.options;
         let direct = Rc::ptr_eq(&self.shared, doc)
             && (self.node == r.target() || (opt.subtree && r.ancestors.contains(&self.node)));
@@ -81,7 +86,11 @@ impl Registration {
         }
         match &r.mutation {
             Mutation::Attribute { name, .. }
-                if opt.attributes && opt.filter.as_ref().is_none_or(|f| f.contains(name)) =>
+                if opt.attributes
+                    && opt
+                        .filter
+                        .as_ref()
+                        .is_none_or(|f| r.attribute_namespace.is_none() && f.contains(name)) =>
             {
                 Some(opt.old_attribute)
             }
@@ -91,6 +100,9 @@ impl Registration {
                 if opt.subtree && !removed.is_empty() {
                     let count: usize = self.removed.iter().map(|g| g.roots.len()).sum();
                     if count < MAX_RECORDS {
+                        // Even a registration without childList must be notified
+                        // so its transient roots expire at its own turn.
+                        *pending = true;
                         self.roots(doc)
                             .extend(removed.iter().take(MAX_RECORDS - count));
                     }

@@ -83,6 +83,147 @@ fn a_page_and_its_frame_use_each_others_documents() {
 }
 
 #[test]
+fn location_ancestor_origins_lists_the_frame_tree() {
+    big_stack(|| {
+        let mock = page(
+            "<script>const l = location.ancestorOrigins; \
+                console.log('top', l.length, l === location.ancestorOrigins, \
+                    l instanceof DOMStringList)</script>\
+             <iframe src='https://b.test/mid'></iframe>",
+        );
+        mock.respond(
+            "https://b.test/mid",
+            200,
+            &[HTML],
+            b"<script>const l = location.ancestorOrigins; \
+                console.log('mid', [...l].join(), l[0], l.item(1), \
+                    l.contains('https://a.test'), l instanceof DOMStringList)</script>\
+              <iframe src='https://a.test/in'></iframe>",
+        );
+        mock.respond(
+            "https://a.test/in",
+            200,
+            &[HTML],
+            b"<script>const l = location.ancestorOrigins; \
+                console.log('in', [...l].join(), l.length, l === location.ancestorOrigins)</script>",
+        );
+        let (_, mut lines) = lines(mock, 3);
+        lines.sort();
+        assert_eq!(
+            lines,
+            [
+                "in https://b.test,https://a.test 2 true",
+                "mid https://a.test https://a.test null true true",
+                "top 0 true true",
+            ]
+        );
+    });
+}
+
+#[test]
+fn location_ancestor_origins_mask_the_parent_on_no_referrer() {
+    big_stack(|| {
+        let mock = page(
+            "<iframe referrerpolicy='no-referrer' src='https://a.test/child'></iframe>
+             <iframe referrerpolicy='no-referrer' src='https://b.test/cross'></iframe>
+             <iframe src='https://a.test/plain'></iframe>",
+        );
+        let log = b"<script>console.log([...location.ancestorOrigins].join())</script>";
+        mock.respond("https://a.test/child", 200, &[HTML], log);
+        mock.respond("https://b.test/cross", 200, &[HTML], log);
+        mock.respond("https://a.test/plain", 200, &[HTML], log);
+        let (_, mut lines) = lines(mock, 3);
+        lines.sort();
+        // `no-referrer` masks a same- and a cross-origin parent; an absent attribute exposes it.
+        assert_eq!(lines, ["https://a.test", "null", "null"]);
+    });
+}
+
+#[test]
+fn location_ancestor_origins_mask_by_same_origin_only_when_cross_origin() {
+    big_stack(|| {
+        let mock = page(
+            "<iframe referrerpolicy='same-origin' src='https://a.test/same'></iframe>
+             <iframe referrerpolicy='same-origin' src='https://b.test/cross'></iframe>
+             <iframe referrerpolicy='bogus' src='https://a.test/invalid'></iframe>",
+        );
+        let log = b"<script>console.log([...location.ancestorOrigins].join())</script>";
+        mock.respond("https://a.test/same", 200, &[HTML], log);
+        mock.respond("https://b.test/cross", 200, &[HTML], log);
+        mock.respond("https://a.test/invalid", 200, &[HTML], log);
+        let (_, mut lines) = lines(mock, 3);
+        lines.sort();
+        // `same-origin` masks only a cross-origin parent; an invalid attribute is the default.
+        assert_eq!(lines, ["https://a.test", "https://a.test", "null"]);
+    });
+}
+
+#[test]
+fn location_ancestor_origins_masking_follows_the_parents_list() {
+    big_stack(|| {
+        // page (a.test) > mid (b.test) > child (b.test): `no-referrer` on the child masks its
+        // parent but not the cross-origin grandparent.
+        // page > mid2 (a.test) > deep (a.test): a same-origin grandparent is masked too.
+        // page > no-referrer masked-mid (a.test) > grandchild (b.test): the parent is exposed
+        // and the parent's already masked list is copied.
+        let mock = page(
+            "<iframe src='https://b.test/mid'></iframe>
+             <iframe src='https://a.test/mid2'></iframe>
+             <iframe referrerpolicy='no-referrer' src='https://a.test/masked-mid'></iframe>",
+        );
+        let log = |name: &str| {
+            format!(
+                "<script>console.log('{name}', [...location.ancestorOrigins].join('|'))</script>"
+            )
+        };
+        mock.respond(
+            "https://b.test/mid",
+            200,
+            &[HTML],
+            b"<iframe referrerpolicy='no-referrer' src='https://b.test/child'></iframe>",
+        );
+        let child = log("child");
+        mock.respond("https://b.test/child", 200, &[HTML], child.as_bytes());
+        mock.respond(
+            "https://a.test/mid2",
+            200,
+            &[HTML],
+            b"<iframe referrerpolicy='no-referrer' src='https://a.test/deep'></iframe>",
+        );
+        let deep = log("deep");
+        mock.respond("https://a.test/deep", 200, &[HTML], deep.as_bytes());
+        let masked_mid = format!(
+            "{}<iframe src='https://b.test/grandchild'></iframe>",
+            log("masked-mid")
+        );
+        mock.respond(
+            "https://a.test/masked-mid",
+            200,
+            &[HTML],
+            masked_mid.as_bytes(),
+        );
+        let grandchild = log("grandchild");
+        mock.respond(
+            "https://b.test/grandchild",
+            200,
+            &[HTML],
+            grandchild.as_bytes(),
+        );
+        let (_, mut lines) = lines(mock, 4);
+        lines.sort();
+        assert_eq!(
+            lines,
+            [
+                "child null|https://a.test",
+                "deep null|null",
+                "grandchild https://a.test|null",
+                "masked-mid null",
+            ]
+        );
+    });
+}
+
+#[test]
 fn a_page_without_scripts_is_there_for_its_frame() {
     big_stack(|| {
         let frame = "<script>const f = parent.document.getElementById('f');
@@ -457,6 +598,63 @@ fn discarded_blank_frames_leave_room_in_the_same_script_but_live_frames_still_co
 }
 
 #[test]
+fn borrowed_parse_from_string_uses_the_parsers_document_url() {
+    big_stack(|| {
+        let mock = page(
+            r#"<iframe src="https://a.test/child"></iframe><script>
+        onload=()=>{
+            const Child=frames[0].DOMParser;
+            const a=new DOMParser(),b=new Child();
+            history.replaceState(null,"","/moved");
+            console.log(Child.prototype.parseFromString.call(a,"<p>","text/html").URL,
+                DOMParser.prototype.parseFromString.call(b,"<r/>","text/xml").baseURI);
+        }</script>"#,
+        );
+        mock.respond("https://a.test/child", 200, &[HTML], b"<body>");
+        assert_eq!(
+            lines(mock, 1).1,
+            ["https://a.test/moved https://a.test/child"]
+        );
+    });
+}
+
+#[test]
+fn cloned_document_addresses_are_snapshots_without_a_navigation_host() {
+    big_stack(|| {
+        let mock = page(
+            r#"<iframe></iframe><script>
+        onload=()=>{
+            const frame=document.querySelector("iframe"), d=frame.contentDocument;
+            const base=d.createElement("base");
+            base.setAttribute("href","sub/");d.head.appendChild(base);
+            const deep=d.cloneNode(true), shallow=d.cloneNode(false);
+            base.setAttribute("href","source/");frame.remove();
+            console.log(deep.URL,deep.baseURI,shallow.baseURI,shallow.cloneNode(true).baseURI);
+            const b=shallow.createElement("base");b.setAttribute("href","new/");
+            shallow.appendChild(b);
+            deep.querySelector("base").setAttribute("href","data:,ignore");
+            console.log(deep.baseURI,shallow.baseURI,deep.location,shallow.defaultView);
+            const p=new DOMParser();
+            const html=p.parseFromString('<base href="other/"><a href="x">','text/html');
+            const xml=p.parseFromString('<root><base href="other/"/></root>','text/xml');
+            history.replaceState(null,"","/moved");
+            console.log(html.URL,html.documentURI,html.baseURI,html.querySelector("a").href);
+            console.log(xml.baseURI,html.cloneNode(false).URL,html.location,xml.defaultView);
+        }</script>"#,
+        );
+        assert_eq!(
+            lines(mock, 4).1,
+            [
+                "about:blank https://a.test/sub/ https://a.test/sub/ https://a.test/sub/",
+                "https://a.test/page https://a.test/new/ null null",
+                "https://a.test/page https://a.test/page https://a.test/other/ https://a.test/other/x",
+                "https://a.test/page https://a.test/page null null",
+            ]
+        );
+    });
+}
+
+#[test]
 fn a_frame_without_a_source_can_be_filled_at_once() {
     big_stack(|| {
         let mock = page(
@@ -742,5 +940,61 @@ fn a_computed_style_is_of_the_window_that_gave_it() {
         );
         mock.respond("https://a.test/f", 200, &[HTML], b"<p>frame</p>");
         assert_eq!(lines(mock, 1).1, ["true false true false true true"]);
+    });
+}
+
+#[test]
+fn location_ancestor_origins_are_fixed_at_document_creation() {
+    big_stack(|| {
+        // The child document is created with a masked list. Later, after it loaded and before
+        // it reads `location.ancestorOrigins`, both iframe elements change their referrer
+        // policy and the child's ancestor navigates (a fragment navigation of its parent
+        // frame): the child's list is the one taken when its document was created.
+        let mock = page(
+            "<iframe id=mid referrerpolicy='no-referrer' src='https://a.test/mid'></iframe>
+             <script>mid.onload = () => {
+                mid.referrerPolicy = 'unsafe-url';
+                mid.contentWindow.location.hash = '#moved';
+             }</script>",
+        );
+        mock.respond(
+            "https://a.test/mid",
+            200,
+            &[HTML],
+            b"<iframe id=child referrerpolicy='no-referrer' src='https://a.test/child'></iframe>
+              <script>child.onload = () => { child.referrerPolicy = 'unsafe-url' }</script>",
+        );
+        mock.respond(
+            "https://a.test/child",
+            200,
+            &[HTML],
+            b"<script>setTimeout(() => console.log('child',
+                [...location.ancestorOrigins].join('|')), 150)</script>",
+        );
+        assert_eq!(lines(mock, 1).1, ["child null|null"]);
+    });
+}
+
+#[test]
+fn location_ancestor_origins_are_kept_when_an_ancestor_navigates() {
+    big_stack(|| {
+        // An ancestor frame navigating to another URL in the same document (a fragment
+        // navigation) keeps the child's list.
+        let mock = page("<iframe src='https://a.test/mid'></iframe>");
+        mock.respond(
+            "https://a.test/mid",
+            200,
+            &[HTML],
+            b"<iframe id=child src='https://a.test/child' referrerpolicy='no-referrer'></iframe>
+              <script>child.onload = () => { location.hash = '#moved' }</script>",
+        );
+        mock.respond(
+            "https://a.test/child",
+            200,
+            &[HTML],
+            b"<script>setTimeout(() => console.log('child',
+                [...location.ancestorOrigins].join('|')), 100)</script>",
+        );
+        assert_eq!(lines(mock, 1).1, ["child null|null"]);
     });
 }
