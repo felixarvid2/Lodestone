@@ -1151,12 +1151,13 @@ fn geometry(
     // inner size is the argument (or the containing block's height) minus the margins, border and
     // padding, floored at zero. A margin that would be adjoining to the parent's (see [`Adjoin`])
     // is treated as zero. An indefinite containing block height leaves the property `auto`. Only
-    // a box whose block-axis size the block flow decides (one in normal flow, the root, a float or
-    // a block-level table) uses it: flex, grid, table cells, out-of-flow boxes and inline-blocks
-    // treat it as `auto` / `0` / `none` (their own algorithm decides the size).
+    // a box whose block-axis size the block flow decides (one in normal flow, the root, a float, an
+    // inline-block or a block-level table) uses it: flex, grid and table cells treat it as
+    // `auto` / `0` / `none` (their own algorithm decides the size), and out-of-flow boxes resolve
+    // it in the absolute-positioning algorithm (see [`BlockLayout::abs_geometry`]).
     let block_flow = matches!(
         flow,
-        Flow::Normal | Flow::Root | Flow::Float { .. } | Flow::Table { .. }
+        Flow::Normal | Flow::Root | Flow::Float { .. } | Flow::Table { .. } | Flow::Atomic { .. }
     );
     let smt = if adjoin.top { 0.0 } else { mt };
     let smb = if adjoin.bottom { 0.0 } else { mb };
@@ -6483,6 +6484,46 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }
         imcb.width = non_negative(imcb.width);
         imcb.height = non_negative(imcb.height);
+        let k = &style.size_keywords;
+        let static_left = finite(p.x - cb.x);
+        // The margin-box areas a `stretch` keyword fills: the containing block's padding box
+        // between the insets, or from the static position to its far edge (CSS Sizing 4 §4.2).
+        // A static position aligned in a flex or grid container's rectangle uses the padding box
+        // itself (the WPT `stretch*-size-001` expectations for grid containers).
+        let stretch_w_base = match (left, right) {
+            (Some(l), Some(r)) => non_negative(finite(cbw - l - r)),
+            (Some(l), None) => non_negative(finite(cbw - l)),
+            (None, Some(r)) => non_negative(finite(cbw - r)),
+            (None, None) if p.align.is_some() => cbw,
+            (None, None) => non_negative(finite(cbw - static_left)),
+        };
+        let stretch_v_base = match (top, bottom) {
+            (Some(t), Some(b)) => non_negative(finite(cbh - t - b)),
+            (Some(t), None) => non_negative(finite(cbh - t)),
+            (None, Some(b)) => non_negative(finite(cbh - b)),
+            (None, None) if p.align.is_some() => cbh,
+            (None, None) => non_negative(finite(cb.y + cbh - p.y)),
+        };
+        let vsz = |v: &LengthPercentageAuto| content_size(v, Some(cbh), vedges, style.box_sizing);
+        let vrest = mt.unwrap_or(0.0) + mb.unwrap_or(0.0) + vedges;
+        let v_stretch = |kw: &SizeKeyword| -> Option<f32> {
+            let base = match *kw {
+                SizeKeyword::Stretch => stretch_v_base,
+                SizeKeyword::StretchLp(ref l) => {
+                    content_size(&lp_to_lpa(l), Some(cbh), 0.0, BoxSizing::ContentBox)?
+                }
+                _ => return None,
+            };
+            Some(non_negative(finite(base - vrest)))
+        };
+        let min_h = v_stretch(&k.min_height)
+            .or_else(|| vsz(&style.min_height))
+            .unwrap_or(0.0);
+        let max_h = v_stretch(&k.max_height).or_else(|| vsz(&style.max_height));
+        let clamp_h = |h: f32| finite(max_h.map_or(h, |m| h.min(m)).max(min_h));
+        let height_kw = style.size_keywords.height.is_intrinsic()
+            || matches!(k.height, SizeKeyword::Stretch | SizeKeyword::StretchLp(_));
+        let explicit_h = v_stretch(&k.height).or_else(|| vsz(&style.height));
         let align = pa.as_ref().map(|a| {
             let h_center = a.anchor.x + a.anchor.width / 2.0;
             let v_center = a.anchor.y + a.anchor.height / 2.0;
@@ -6568,7 +6609,6 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
         // Horizontal (§10.3.7, with the §10.4 min/max re-runs).
         let wsz = |v| content_size(v, Some(cbw), hedges, style.box_sizing);
-        let k = &style.size_keywords;
         let intrinsic: Option<Intrinsic> = (k.width.is_intrinsic()
             || k.min_width.is_intrinsic()
             || k.max_width.is_intrinsic()
@@ -6576,8 +6616,6 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 && (own_h.is_some() || !(left.is_some() && right.is_some())))
             || (pa.is_some() && !stretch_h && wsz(&style.width).is_none()))
         .then(|| self.box_intrinsic(node));
-        // Static left edge, relative to the containing block.
-        let static_left = finite(p.x - cb.x);
         // The room a shrink-to-fit width may take at a static position that is aligned in a
         // rectangle (a flex or grid container's child): to the containing block's edge on the side the
         // box is aligned to, twice the nearer side when it is centred.
@@ -6609,10 +6647,16 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 SizeKeyword::Stretch | SizeKeyword::StretchLp(_) => Intrinsic::default(),
                 _ => intrinsic?,
             };
+            // `stretch` fills the inset/static-position area; the other keywords use the space
+            // the offsets leave.
+            let avail = match kw {
+                SizeKeyword::Stretch => non_negative(finite(stretch_w_base - abs_margins - hedges)),
+                _ => keyword_avail(),
+            };
             keyword_width(
                 kw,
                 c,
-                Some(keyword_avail()),
+                Some(avail),
                 Some(cbw),
                 hedges,
                 abs_margins,
@@ -6667,40 +6711,81 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let inset_v = top.is_some() && bottom.is_some();
         let height_leads = !(left.is_some() && right.is_some());
         let height_leads = width_value.is_none() && height_leads && inset_v;
+        let ratio_r = style.aspect_ratio.filter(|r| r.is_finite() && *r > 0.0);
         let ratio_width = if width_value.is_some() || !has_ratio {
             None
         } else {
             let offsets = top.unwrap_or(0.0) + bottom.unwrap_or(0.0);
             let rest = offsets + mt.unwrap_or(0.0) + mb.unwrap_or(0.0) + vedges;
-            let room = height_leads.then(|| non_negative(cbh - rest));
-            crate::aspect::abs_width_from_height(style, hedges, vedges, cbh, room)
+            let room = (height_leads && !height_kw).then(|| non_negative(cbh - rest));
+            let h = explicit_h.or(room).map(clamp_h);
+            match (h, ratio_r) {
+                (Some(h), Some(r)) => Some(crate::aspect::width_from_height(
+                    r,
+                    h,
+                    hedges,
+                    vedges,
+                    crate::aspect::ratio_box(style),
+                )),
+                _ => None,
+            }
         };
         // An out-of-flow replaced box takes its width as an inline replaced box does
         // (CSS 2.2 §10.3.8 step 1, §10.3.2), not from the equation of §10.3.7: an `auto`
         // width is the natural width even when `left` and `right` are both set, and the
         // over-constrained offsets then resolve around it (steps 3 to 6).
-        let replaced_width = node.replaced().and_then(|r| {
+        let replaced_size = node.replaced().and_then(|r| {
             // A form control (a "semi-replaced" element) keeps the equation of §10.3.7: its
             // `auto` width stretches or shrinks between the offsets, and one without an
             // intrinsic width would otherwise collapse to nothing.
             r.control.is_none().then(|| {
-                let (nat, room) = (r.natural(style), Some(keyword_avail()));
-                crate::replaced::used_size_in(style, nat, Some(cbw), Some(cbh), room).0
+                let nat = r.natural(style);
+                crate::replaced::used_size_placed(
+                    style,
+                    nat,
+                    Some(cbw),
+                    Some(cbh),
+                    Some(keyword_avail()),
+                    stretch_w_base,
+                    stretch_v_base,
+                )
             })
         });
+        let replaced_width = replaced_size.map(|s| s.0);
+        // The min/max block size transfers through an `aspect-ratio` to the inline size when
+        // that is `auto` (CSS Box Sizing 4 §7.2).
+        let transfer = if has_ratio
+            && width_value.is_none()
+            && ratio_width.is_none()
+            && replaced_size.is_none()
+        {
+            ratio_r.map(|r| {
+                let min_w = finite(min_h * r);
+                let max_w = max_h.filter(|m| *m < MAX_COORD).map(|m| finite(m * r));
+                (min_w, max_w)
+            })
+        } else {
+            None
+        };
         let fit_width = ((pa.is_some() && !stretch_h || own_h.is_some()) && width_value.is_none())
             .then(|| shrink(cbw - ins_l - ins_r - ml.unwrap_or(0.0) - mr.unwrap_or(0.0) - hedges));
         let inset_both = left.is_some() && right.is_some();
         let auto_margins = (ml.is_none() || mr.is_none(), mt.is_none() || mb.is_none());
         let mut solved = solve_h(replaced_width.or(ratio_width).or(width_value).or(fit_width));
-        if let Some(max) = wsz(&style.max_width).or_else(|| keyword(&k.max_width))
-            && solved.1 > max
-        {
-            solved = solve_h(Some(max));
+        if let Some(mut max) = wsz(&style.max_width).or_else(|| keyword(&k.max_width)) {
+            if let Some((_, Some(tm))) = transfer {
+                max = max.min(tm);
+            }
+            if solved.1 > max {
+                solved = solve_h(Some(max));
+            }
         }
-        let min = wsz(&style.min_width)
+        let mut min = wsz(&style.min_width)
             .or_else(|| keyword(&k.min_width))
             .unwrap_or(0.0);
+        if let Some((tm, _)) = transfer {
+            min = min.max(tm);
+        }
         if solved.1 < min {
             solved = solve_h(Some(min));
         }
@@ -6743,29 +6828,29 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }
 
         // Vertical (§10.6.4).
-        let vsz = |v| content_size(v, Some(cbh), vedges, style.box_sizing);
-        let min_h = vsz(&style.min_height).unwrap_or(0.0);
-        let max_h = vsz(&style.max_height);
-        let clamp_h = |h: f32| finite(max_h.map_or(h, |m| h.min(m)).max(min_h));
         // A `height` keyword is a preferred size of its own (the content's block size, see
-        // [`Geometry::keyword_height`]), not `auto`: it is not stretched between two offsets
-        // and no `aspect-ratio` derives it.
-        let height_kw = style.size_keywords.height.is_intrinsic();
-        let mut height = vsz(&style.height).map(clamp_h);
+        // [`Geometry::keyword_height`], or the stretch-fit area for `stretch`), not `auto`: it
+        // is not stretched between two offsets and no `aspect-ratio` derives it.
+        let mut height = explicit_h.map(clamp_h);
         // Like the width: the height of a replaced box is its own, also between two offsets
         // (CSS 2.2 §10.6.5).
+        if height.is_none()
+            && let Some(rh) = replaced_size.map(|s| s.1)
+        {
+            height = Some(clamp_h(rh));
+        }
         if height.is_none()
             && replaced_width.is_some()
             && let Some(r) = node.replaced()
         {
             let nat = r.natural(style);
-            height = Some(crate::replaced::height_for_width(
+            height = Some(clamp_h(crate::replaced::height_for_width(
                 style,
                 nat,
                 width,
                 Some(cbw),
                 Some(cbh),
-            ));
+            )));
         }
         // An auto height that is not stretched between two offsets follows from the used width.
         if height.is_none() && !height_kw && !height_leads {

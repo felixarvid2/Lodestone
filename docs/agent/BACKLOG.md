@@ -7007,7 +7007,7 @@ counts other failing pages that match the same area, not all of which need have 
   tests in `crates/lode-js/tests/html_all_collection.rs`. The engine has no hook for the
   `[[IsHTMLDDA]]` slot, so `typeof document.all`, truthiness and loose equality to `null` stay as
   for a callable object (the failing page is still 0 of 2).
-- [ ] `stretch` and `stretch()` sizes
+- [x] `stretch` and `stretch()` sizes
   CSS Sizing 4 §4: `width | height | min-* | max-*: stretch` fills the containing block less
   margins; against an indefinite size it acts as `auto` (`none` for maximums). Margins collapse as
   usual, replaced elements keep their ratio in the other axis, and tables and positioned boxes
@@ -7016,6 +7016,36 @@ counts other failing pages that match the same area, not all of which need have 
   pass), `css/css-sizing/stretch/stretch-min-block-size-001.html` (12 of 46 cases pass),
   `css/css-sizing/stretch-function-abspos-001.html`,
   `css/css-sizing/stretch-function-abspos-containing-block-001.html` and 25 more in the sample.
+  Split (wave 63): the remaining failures live in separate layout algorithms, so the task is split
+  into the three subtasks below; the first was done in this run.
+  - [x] `stretch` block-axis sizes on positioned and replaced boxes
+    Resolve `height`, `min-height` and `max-height` `stretch` / `stretch()` on absolutely
+    positioned boxes (the containing block's padding box between the insets or from the static
+    position, an aligned flex/grid static position using the padding box), on `inline-block`
+    boxes, and on replaced elements and form controls in every flow: a replaced box keeps its
+    ratio in the other axis, transfers `min-*` / `max-*` through it, and an indefinite
+    containing block height acts as `auto` (`none` for maximums); a positioned `aspect-ratio`
+    box transfers a definite block-axis min/max to the inline axis. Tests in `lode-layout`
+    (`size_keywords.rs`, `replaced.rs`) and `lodestone/tests/size_keywords.rs`; docs and the
+    feature note updated. Done (wave 63): `abs_geometry` resolves the block-axis keyword
+    stretch sizes and limits against the padding box and insets/static position, transfers a
+    definite block-axis minimum/maximum through `aspect-ratio`, and uses
+    `replaced::used_size_placed`; `replaced.rs` resolves `stretch` on height and its limits
+    (vertical percentages of the containing block's inline size, ratio transfer); block flow
+    applies stretch to `inline-block` (`Flow::Atomic`) boxes. Not done here: flex/grid items and
+    tables (the two subtasks below).
+  - [ ] `stretch` and `stretch()` block-axis sizes on flex and grid items
+    Resolve `height`, `min-height` and `max-height` `stretch` / `stretch()` on flex items
+    against the flex line (row and column, wrapping) and on grid items against their grid area
+    and definite tracks, including replaced flex/grid items and `aspect-ratio` transfers;
+    `stretch-inline-size-001`/`stretch-block-size-001` flex and grid cases and the
+    `stretch-function-flex-items-*` / `stretch-function-grid-*` pages.
+  - [ ] `stretch` and `stretch()` sizes on tables, table cells and in vertical writing modes
+    Resolve `stretch` on block-axis of table row groups, rows and cells (the column/row/table
+    area), and on both axes in vertical writing modes (mapping the physical axes through the
+    writing mode), including percentage children; `stretch-table-001`,
+    `stretch-function-table-*`, `stretch-function-table-cell-001` and the vertical
+    `stretch-function-*-vertical-*` pages.
 - [ ] `anchor()` and `anchor-size()` serialization and parsing
   CSS Anchor Positioning 1 §3 and §5: the name and the side may come in either order and serialize
   as `anchor(--foo inside)`; percentages, `calc()` in fallbacks and nested functions are kept; a use

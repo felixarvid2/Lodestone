@@ -64,8 +64,14 @@
 //! is resolved against the upright (or stored, with `image-orientation: none`) natural size.
 //! The coefficients of the sizing rules above then work from that new natural size.
 //!
-//! Not supported: `loading`, `usemap`, and the
-//! size keywords (`min-content`, ...) on a replaced element, which act as `auto`.
+//! `stretch` and `stretch(<length-percentage>)` work on both axes for `width`, `height` and
+//! their `min-*` / `max-*` forms (CSS Box Sizing 4 §4.2): the stretch-fit size is the argument
+//! (or the containing block's size in the axis) minus the margins and box edges, a block-axis
+//! `stretch` keeps the ratio in the other axis, and a definite `min-*` / `max-*` transfers
+//! through the ratio or clamps the derived size (CSS 2.2 §10.4).
+//!
+//! Not supported: `loading`, `usemap`, and the intrinsic size keywords (`min-content`, ...) on a
+//! replaced element, which act as `auto`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -522,17 +528,41 @@ pub(crate) fn used_size(
     cbw: Option<f32>,
     cbh: Option<f32>,
 ) -> (f32, f32) {
-    used_size_in(style, nat, cbw, cbh, None)
+    used_size_with(style, nat, cbw, cbh, None, None, None)
 }
 
-/// [`used_size`] with the width `room` for the content of a drawing that fills what is there;
-/// `None`: that of the containing block.
-pub(crate) fn used_size_in(
+/// [`used_size`] for an absolutely positioned box: `wbase` and `vbase` are the margin-box
+/// areas a `stretch` keyword fills in each axis (the containing block's padding box minus the
+/// insets or the distance from the static position, CSS Sizing 4 §4.2).
+pub(crate) fn used_size_placed(
     style: &ComputedStyle,
     nat: Option<Natural>,
     cbw: Option<f32>,
     cbh: Option<f32>,
     room: Option<f32>,
+    wbase: f32,
+    vbase: f32,
+) -> (f32, f32) {
+    used_size_with(style, nat, cbw, cbh, room, Some(wbase), Some(vbase))
+}
+
+/// The vertical margins, with `auto` as 0; percentages resolve against the containing block's
+/// inline size (CSS 2.1 §8.3).
+fn vertical_margins(style: &ComputedStyle, cbw: f32) -> f32 {
+    [&style.margin.top, &style.margin.bottom]
+        .into_iter()
+        .filter_map(|m| crate::block::resolve_margin(m, cbw))
+        .sum()
+}
+
+fn used_size_with(
+    style: &ComputedStyle,
+    nat: Option<Natural>,
+    cbw: Option<f32>,
+    cbh: Option<f32>,
+    room: Option<f32>,
+    wbase: Option<f32>,
+    vbase: Option<f32>,
 ) -> (f32, f32) {
     let natural = nat.map(|n| n.size);
     let pct_base = cbw.unwrap_or(0.0);
@@ -540,11 +570,12 @@ pub(crate) fn used_size_in(
     let vedges = crate::aspect::vertical_edges(style, pct_base);
     let k = &style.size_keywords;
     let hm = margins(style, pct_base);
+    let vm = vertical_margins(style, pct_base);
     // `stretch` / `stretch(L)`: the containing block's width (or the argument) minus the
     // margins and box edges (CSS Box Sizing 4 §4.2).
     let stretch = |kw: &SizeKeyword| {
         let base = match *kw {
-            SizeKeyword::Stretch => cbw?,
+            SizeKeyword::Stretch => wbase.or(cbw)?,
             SizeKeyword::StretchLp(ref l) => {
                 content_size(&crate::block::lp_to_lpa(l), cbw, 0.0, BoxSizing::ContentBox)?
             }
@@ -552,9 +583,22 @@ pub(crate) fn used_size_in(
         };
         Some(non_negative(finite(base - hm - hedges)))
     };
+    // The same on the block axis: `stretch` fills the stretch-fit area and `stretch(L)` its
+    // argument, both less the vertical margins and box edges.
+    let stretch_h = |kw: &SizeKeyword| {
+        let base = match *kw {
+            SizeKeyword::Stretch => vbase.or(cbh)?,
+            SizeKeyword::StretchLp(ref l) => {
+                content_size(&crate::block::lp_to_lpa(l), cbh, 0.0, BoxSizing::ContentBox)?
+            }
+            _ => return None,
+        };
+        Some(non_negative(finite(base - vm - vedges)))
+    };
     let w_spec =
         stretch(&k.width).or_else(|| content_size(&style.width, cbw, hedges, style.box_sizing));
-    let h_spec = content_size(&style.height, cbh, vedges, style.box_sizing);
+    let h_spec =
+        stretch_h(&k.height).or_else(|| content_size(&style.height, cbh, vedges, style.box_sizing));
     let wl = size_limits(
         style,
         style.min_width.clone(),
@@ -572,6 +616,10 @@ pub(crate) fn used_size_in(
         style.max_height.clone(),
         cbh,
         vedges,
+    );
+    let hl = (
+        stretch_h(&k.min_height).unwrap_or(hl.0),
+        stretch_h(&k.max_height).unwrap_or(hl.1),
     );
     let clamp = |v: f32, (lo, hi): (f32, f32)| non_negative(finite(v.min(hi).max(lo)));
     let ratio = ratio_of(style, nat);
@@ -692,8 +740,24 @@ pub(crate) fn height_for_width(
     cbh: Option<f32>,
 ) -> f32 {
     let (_, used_h) = used_size(style, natural, cbw, cbh);
-    let h_given = !matches!(style.height, lode_css::LengthPercentageAuto::Auto)
-        && content_size(&style.height, cbh, 0.0, style.box_sizing).is_some();
+    let k = &style.size_keywords;
+    let pct_base = cbw.unwrap_or(0.0);
+    let vedges = crate::aspect::vertical_edges(style, pct_base);
+    let vm = vertical_margins(style, pct_base);
+    let stretch_h = |kw: &SizeKeyword| {
+        let base = match *kw {
+            SizeKeyword::Stretch => cbh?,
+            SizeKeyword::StretchLp(ref l) => {
+                content_size(&crate::block::lp_to_lpa(l), cbh, 0.0, BoxSizing::ContentBox)?
+            }
+            _ => return None,
+        };
+        Some(non_negative(finite(base - vm - vedges)))
+    };
+    // A `stretch` height is a given height, as is the argument of `stretch()`.
+    let h_given = stretch_h(&k.height).is_some()
+        || (!matches!(style.height, lode_css::LengthPercentageAuto::Auto)
+            && content_size(&style.height, cbh, 0.0, style.box_sizing).is_some());
     match ratio_of(style, natural) {
         Some(r) if !h_given => {
             let hl = size_limits(
@@ -701,7 +765,11 @@ pub(crate) fn height_for_width(
                 style.min_height.clone(),
                 style.max_height.clone(),
                 cbh,
-                crate::aspect::vertical_edges(style, cbw.unwrap_or(0.0)),
+                vedges,
+            );
+            let hl = (
+                stretch_h(&k.min_height).unwrap_or(hl.0),
+                stretch_h(&k.max_height).unwrap_or(hl.1),
             );
             non_negative(finite((width / r).min(hl.1).max(hl.0)))
         }
