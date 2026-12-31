@@ -2836,7 +2836,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Wheel scrolling, scroll keys, Tab focus and fragment navigation settle on the nearest snap
   position (`mandatory` always; `proximity` when it is within half the snapport on that axis;
   `scroll-snap-stop: always` stops at the first such position crossed in the direction of the
-  scroll; fragment navigation takes the nearest position). Limits: programmatic scrolling
+  scroll; fragment navigation takes the nearest position). After a layout or style change a
+  container snapped to a target stays on it when the target still exists and aligns, and
+  otherwise snaps immediately to the nearest position (also with `scroll-behavior: smooth`);
+  among several aligned boxes the focused element, then the `:target` element, is preferred.
+  `scroll-snap-align` animates discretely through transitions (`allow-discrete`) and keyframes.
+  Limits: programmatic scrolling
   (`set_scroll_offset_of`, CSSOM `scrollTo`), scrollbar dragging, smooth scroll animation
   targets and find's page scroll do not snap. Page snapping works on both axes. Targets are attached to the nearest scroll container, so an outer container does
   not see targets inside an inner scroll container. Scrollbars: **overlay** scrollbars (like macOS, Android and GTK: they take no layout space and are

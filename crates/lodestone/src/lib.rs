@@ -3419,7 +3419,7 @@ impl View {
             )
             .0;
         }
-        page.refresh_scroll(self.scroll_y);
+        self.scroll_y = page.refresh_scroll(self.scroll_y).scroll_y;
         self.counters.restyles += 1;
         self.counters.relayouts += 1;
         self.clamp_scroll();
@@ -3570,7 +3570,7 @@ impl View {
                 )
                 .0;
             }
-            page.refresh_scroll(self.scroll_y);
+            self.scroll_y = page.refresh_scroll(self.scroll_y).scroll_y;
             self.counters.restyles += 1;
             self.counters.relayouts += 1;
         }
@@ -5966,7 +5966,7 @@ impl View {
         // The first styles: what later style changes transition from, and the transitions of
         // the elements with a starting style.
         page.started_at_build = transitions::first_styles(&mut page);
-        page.refresh_scroll(0.0);
+        let _ = page.refresh_scroll(0.0);
         let size = self.viewport.css_size();
         page.refresh_scroll_animations(0.0, size);
         if page.sheet_cache.pending_applied() > 0 {
@@ -6656,7 +6656,11 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
                     &mut page.offsets,
                     (&page.snaps, &page.author, more),
                 ) {
-                    page.refresh_scroll(env.scroll_y);
+                    let refreshed = page.refresh_scroll(env.scroll_y);
+                    env.scroll_y = refreshed.scroll_y;
+                    if refreshed.moved {
+                        page.paint_stale = true;
+                    }
                 }
                 boxes.extend(restyled);
                 page.boxes_changed(boxes);
@@ -6812,7 +6816,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
         page.images.place_inline();
     }
     scroll_anchor::restore(page, &mut env.scroll_y, anchors);
-    page.refresh_scroll(env.scroll_y);
+    env.scroll_y = page.refresh_scroll(env.scroll_y).scroll_y;
     env.clamp_scroll(page);
     let size = env.viewport.css_size();
     // What this changes is restyled by the next pass, which need not come to paint anything.
