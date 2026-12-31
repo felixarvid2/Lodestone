@@ -125,6 +125,9 @@ struct Writer<'a> {
     marks: Option<Vec<NodeId>>,
     /// The styles that give a single shape its geometry.
     measured: Option<&'a StyledDocument>,
+    /// The SMIL `href` animations of the document, scanned once per snapshot when an element
+    /// needs them (see [`lode_css::SmilHrefIndex`]).
+    smil: std::cell::OnceCell<lode_css::SmilHrefIndex>,
     xml: String,
     nodes: usize,
     bytes: usize,
@@ -186,7 +189,12 @@ impl Writer<'_> {
                 let mut link = None;
                 let mut outer = false;
                 // SMIL animations give attributes other values at the document's clock time.
-                let animated = lode_css::animated_attributes(d, id);
+                let animated = if d.may_have_smil_animations() {
+                    let index = self.smil.get_or_init(|| lode_css::SmilHrefIndex::new(d));
+                    lode_css::animated_attributes_in(d, id, index)
+                } else {
+                    Vec::new()
+                };
                 let measured = self.measured.and_then(|styles| styles.get(id));
                 let mut shape_of = measured.map_or_else(Vec::new, |s| geometry(&e.name, s));
                 if let Some(styled) = &mut self.styled {
@@ -348,6 +356,7 @@ pub fn measured_source(d: &Document, styles: &StyledDocument, id: NodeId) -> Opt
         styled: None,
         marks: None,
         measured: Some(styles),
+        smil: std::cell::OnceCell::new(),
         xml: String::new(),
         nodes: MAX_ELEMENTS,
         bytes: 65536,
@@ -369,6 +378,7 @@ pub fn styled_source(
         styled: None,
         marks: None,
         measured: None,
+        smil: std::cell::OnceCell::new(),
         xml: String::new(),
         nodes: MAX_ELEMENTS,
         bytes,
@@ -437,6 +447,7 @@ fn snapshot<'a>(
         }),
         marks,
         measured: None,
+        smil: std::cell::OnceCell::new(),
         xml: String::new(),
         nodes: MAX_ELEMENTS,
         bytes,

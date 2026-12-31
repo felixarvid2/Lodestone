@@ -100,9 +100,11 @@ In place or being built:
 - SMIL value animation (`lode-css/src/smil.rs`): one element lookup evaluates at most 64
   animation elements (`MAX_ANIMATIONS`), each with at most 1024 values (`MAX_VALUES`) of at most
   4096 bytes (`MAX_VALUE_BYTES`), and child and `href` scans visit at most 16384 nodes
-  (`MAX_SCAN_NODES`); the cascade, `lode-svg` snapshots and `animVal` use the same bounded lookup
-  (`animated_attributes` / `animated_attribute`), and a document without SVG `<animate>` or
-  `<set>` elements skips the scan. Clock values are clamped to 0..=1e9 seconds; numbers, lengths
+  (`MAX_SCAN_NODES`). The document scan for `href` animations builds a `SmilHrefIndex` (id to
+  animation elements, at most 64 per id); the cascade and `lode-svg` snapshots build it once per
+  pass and look every element up in it, so a pass costs one scan plus the elements, not the
+  elements times the document (`animVal` builds one per call). A document without SVG
+  `<animate>` or `<set>` elements skips the scan. Clock values are clamped to 0..=1e9 seconds; numbers, lengths
   and colours are parsed strictly without recursion or allocation proportional to hostile input.
   Moving or pausing the clock logs one mutation, which restyles the document and redraws inline
   `<svg>` (bounded by the document's size).
