@@ -185,6 +185,8 @@ impl Writer<'_> {
                 }
                 let mut link = None;
                 let mut outer = false;
+                // SMIL animations give attributes other values at the document's clock time.
+                let animated = lode_css::animated_attributes(d, id);
                 let measured = self.measured.and_then(|styles| styles.get(id));
                 let mut shape_of = measured.map_or_else(Vec::new, |s| geometry(&e.name, s));
                 if let Some(styled) = &mut self.styled {
@@ -278,10 +280,31 @@ impl Writer<'_> {
                     {
                         continue;
                     }
+                    let value = animated
+                        .iter()
+                        .find(|(name, _)| *name == a.name)
+                        .map_or(a.value.as_str(), |(_, value)| value.as_str());
                     self.push(" ")?;
                     self.push(&a.name)?;
                     self.push("=\"")?;
-                    self.escape(&a.value)?;
+                    self.escape(value)?;
+                    self.push("\"")?;
+                }
+                // Animated attributes the element does not have.
+                for (aname, value) in &animated {
+                    if aname == COMPUTED
+                        || aname == MARK
+                        || !crate::inline::name(aname)
+                        || (link.is_some() && aname == "href")
+                        || shape_of.iter().any(|(name, _)| *name == aname.as_str())
+                        || e.attrs.iter().any(|a| a.name == *aname)
+                    {
+                        continue;
+                    }
+                    self.push(" ")?;
+                    self.push(aname)?;
+                    self.push("=\"")?;
+                    self.escape(value)?;
                     self.push("\"")?;
                 }
                 self.push(">")?;

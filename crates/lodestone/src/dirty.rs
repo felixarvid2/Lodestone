@@ -406,6 +406,9 @@ impl DirtySet {
                 }
                 // The sheets are collected again and compared with those from before.
                 Mutation::Sheets { .. } => self.sheets = true,
+                // The SMIL clock moved: animated attributes can change the style of every SVG
+                // element (and what inherits from it), and the drawings of inline `<svg>`.
+                Mutation::Smil { .. } => self.restyle_all(),
                 // `Mutation` is non_exhaustive: an unknown kind is treated as "anything changed".
                 _ => self.everything(),
             }

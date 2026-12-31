@@ -72,6 +72,7 @@ impl Observation {
             | Mutation::Fonts { node }
             | Mutation::Sheets { node }
             | Mutation::Motion { node }
+            | Mutation::Smil { node }
             | Mutation::State { node, .. } => node,
             Mutation::Children { parent, .. } => parent,
         }
@@ -191,6 +192,7 @@ impl Document {
             | Mutation::Fonts { .. }
             | Mutation::Sheets { .. }
             | Mutation::Motion { .. }
+            | Mutation::Smil { .. }
             | Mutation::State { .. } => return,
         };
         let bytes = log.bytes + extra + old.map_or(0, str::len);

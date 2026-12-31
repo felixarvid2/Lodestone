@@ -595,8 +595,15 @@ pub(crate) fn value(
 
 /// Adds the declarations of the presentation attributes of an SVG element to `css`. An
 /// attribute that is not one plain value is left out: it must not be more than its own
-/// declaration.
-pub(crate) fn hints(data: &ElementData, inner: bool, css: &mut String) {
+/// declaration. `animated` holds the attribute values that SMIL animations give the element at
+/// the current clock time (see [`crate::animated_attributes`]); they replace the attributes and
+/// can add declarations for attributes the element does not have.
+pub(crate) fn hints(
+    data: &ElementData,
+    inner: bool,
+    animated: &[(String, String)],
+    css: &mut String,
+) {
     // The user agent sheet of SVG 2, for all but an outer `<svg>`.
     if inner {
         css.push_str("transform-origin:0 0;");
@@ -605,66 +612,88 @@ pub(crate) fn hints(data: &ElementData, inner: bool, css: &mut String) {
     if data.name == "svg" {
         css.push_str("overflow:hidden;");
     }
+    let animated_value = |name: &str| {
+        animated
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    };
     for a in &data.attrs {
-        if a.namespace.is_some() || a.value.len() > MAX_ATTR {
+        if a.namespace.is_some() {
             continue;
         }
-        let name = a.name.as_str();
-        // On other elements, a gradient or a text, these are plain attributes.
-        let geometry = match data.name.as_str() {
-            "circle" => matches!(name, "cx" | "cy" | "r"),
-            "ellipse" => matches!(name, "cx" | "cy" | "rx" | "ry"),
-            "rect" => matches!(name, "x" | "y" | "rx" | "ry" | "width" | "height"),
-            "image" | "foreignObject" => matches!(name, "x" | "y" | "width" | "height"),
-            "use" => matches!(name, "x" | "y"),
-            "svg" => inner && matches!(name, "x" | "y"),
-            _ => false,
-        };
-        let known = geometry
-            || prop(name).is_some_and(|p| {
-                p != Prop::D && SvgOwnStyle::initial().geometry.length(p).is_none()
-            })
-            || matches!(
-                name,
-                "color"
-                    | "opacity"
-                    | "overflow"
-                    | "display"
-                    | "visibility"
-                    | "font-size"
-                    | "font-weight"
-                    | "letter-spacing"
-                    | "alignment-baseline"
-                    | "dominant-baseline"
-                    | "font-style"
-                    | "font-family"
-                    | "paint-order"
-                    | "pointer-events"
-            )
-            || (inner && name == "transform-origin");
-        if !known || !plain(&a.value) {
-            continue;
-        }
-        if name == "transform-origin" {
-            // Its lengths can be plain numbers, in user units.
-            let _ = write!(css, "{name}:");
-            for v in a.value.split_ascii_whitespace() {
-                let unit = if v.parse::<f32>().is_ok() { "px" } else { "" };
-                let _ = write!(css, "{v}{unit} ");
-            }
-            css.push(';');
-            continue;
-        }
-        // The legacy SVG 1.1 baseline names are parsed by the CSS properties themselves.
-        let value = a.value.trim();
-        let _ = write!(css, "{name}:{value}");
-        if (geometry || matches!(name, "font-size" | "letter-spacing"))
-            && value.parse::<f32>().is_ok()
+        let value = animated_value(&a.name).unwrap_or(&a.value);
+        hint(data, inner, &a.name, value, css);
+    }
+    for (name, value) in animated {
+        if data
+            .attrs
+            .iter()
+            .any(|a| a.namespace.is_none() && a.name == *name)
         {
-            css.push_str("px");
+            continue;
+        }
+        hint(data, inner, name, value, css);
+    }
+}
+
+/// Adds one presentation attribute of an SVG element, if it is one plain value the cascade reads.
+fn hint(data: &ElementData, inner: bool, name: &str, value: &str, css: &mut String) {
+    if value.len() > MAX_ATTR {
+        return;
+    }
+    // On other elements, a gradient or a text, these are plain attributes.
+    let geometry = match data.name.as_str() {
+        "circle" => matches!(name, "cx" | "cy" | "r"),
+        "ellipse" => matches!(name, "cx" | "cy" | "rx" | "ry"),
+        "rect" => matches!(name, "x" | "y" | "rx" | "ry" | "width" | "height"),
+        "image" | "foreignObject" => matches!(name, "x" | "y" | "width" | "height"),
+        "use" => matches!(name, "x" | "y"),
+        "svg" => inner && matches!(name, "x" | "y"),
+        _ => false,
+    };
+    let known = geometry
+        || prop(name)
+            .is_some_and(|p| p != Prop::D && SvgOwnStyle::initial().geometry.length(p).is_none())
+        || matches!(
+            name,
+            "color"
+                | "opacity"
+                | "overflow"
+                | "display"
+                | "visibility"
+                | "font-size"
+                | "font-weight"
+                | "letter-spacing"
+                | "alignment-baseline"
+                | "dominant-baseline"
+                | "font-style"
+                | "font-family"
+                | "paint-order"
+                | "pointer-events"
+        )
+        || (inner && name == "transform-origin");
+    if !known || !plain(value) {
+        return;
+    }
+    if name == "transform-origin" {
+        // Its lengths can be plain numbers, in user units.
+        let _ = write!(css, "{name}:");
+        for v in value.split_ascii_whitespace() {
+            let unit = if v.parse::<f32>().is_ok() { "px" } else { "" };
+            let _ = write!(css, "{v}{unit} ");
         }
         css.push(';');
+        return;
     }
+    // The legacy SVG 1.1 baseline names are parsed by the CSS properties themselves.
+    let value = value.trim();
+    let _ = write!(css, "{name}:{value}");
+    if (geometry || matches!(name, "font-size" | "letter-spacing")) && value.parse::<f32>().is_ok()
+    {
+        css.push_str("px");
+    }
+    css.push(';');
 }
 
 /// Whether `v` ends where it is written to: no `;`, no braces, no comment or escape, and quotes

@@ -468,6 +468,11 @@ pub enum Mutation {
     Motion {
         node: NodeId,
     },
+    /// The document's SMIL animation clock moved or was paused (see [`Document::set_smil_time`]
+    /// and [`Document::set_smil_paused`]).
+    Smil {
+        node: NodeId,
+    },
     /// The pixels of the canvas `node` changed.
     Canvas {
         node: NodeId,
@@ -610,10 +615,15 @@ impl Document {
     }
 
     /// Sets the document's SMIL animation clock to `seconds`, clamped to `0..=1e9`. A
-    /// non-finite value is ignored.
+    /// non-finite value is ignored. A changed clock is a mutation, so styles and inline SVG
+    /// drawings that sample animated attributes are recomputed.
     pub fn set_smil_time(&mut self, seconds: f64) {
         if seconds.is_finite() {
-            self.smil_time = seconds.clamp(0.0, 1e9);
+            let clamped = seconds.clamp(0.0, 1e9);
+            if clamped != self.smil_time {
+                self.smil_time = clamped;
+                self.record(Mutation::Smil { node: self.root() });
+            }
         }
     }
 
@@ -623,9 +633,13 @@ impl Document {
         self.smil_paused
     }
 
-    /// Records whether the document's SMIL animation clock is paused.
+    /// Records whether the document's SMIL animation clock is paused. A change is a mutation,
+    /// like a move of the clock (see [`Document::set_smil_time`]).
     pub fn set_smil_paused(&mut self, paused: bool) {
-        self.smil_paused = paused;
+        if paused != self.smil_paused {
+            self.smil_paused = paused;
+            self.record(Mutation::Smil { node: self.root() });
+        }
     }
 
     pub fn web_animations(&self, id: NodeId) -> &[WebAnimation] {
@@ -766,6 +780,8 @@ pub struct Document {
     had_images: bool,
     /// Whether a `style` attribute ever had `cq` in it.
     had_cq: bool,
+    /// Whether the document ever had an SVG `<animate>` or `<set>` element.
+    had_smil: bool,
     /// The names in lower case, without a prefix, of the attributes from `on` that elements ever
     /// had, when they are at most [`MAX_HANDLER_NAMES`]; more are not told apart.
     had_handlers: Vec<String>,
@@ -868,6 +884,7 @@ impl Document {
             had_base: false,
             had_images: false,
             had_cq: false,
+            had_smil: false,
             had_handlers: Vec::new(),
             attribute_starts: NodeMap::default(),
             attribute_start_count: 0,
@@ -1671,6 +1688,7 @@ impl Document {
                 | Mutation::Fonts { node }
                 | Mutation::Sheets { node }
                 | Mutation::Motion { node }
+                | Mutation::Smil { node }
                 | Mutation::Canvas { node }
                 | Mutation::TopLayer { node } => seen.insert((*node, std::mem::discriminant(&m))),
             };
@@ -2259,6 +2277,8 @@ impl Document {
         self.had_base |= element.name == "base";
         self.had_images |= shows_images(element);
         self.had_cq |= style_has_cq(element);
+        self.had_smil |= element.namespace == Namespace::Svg
+            && matches!(element.name.as_str(), "animate" | "set");
         element
             .attrs
             .iter()
@@ -2303,6 +2323,12 @@ impl Document {
     /// Whether a `style` attribute can have a container query length unit (`cqw` and so on).
     pub fn styles_may_use_cq_units(&self) -> bool {
         self.had_cq
+    }
+
+    /// Whether the document can have SMIL animation elements (`<animate>` or `<set>` in SVG):
+    /// when it cannot, nobody has to look for animations.
+    pub fn may_have_smil_animations(&self) -> bool {
+        self.had_smil
     }
 
     /// Moves what the node `from` of `source` holds into a new detached node of this document:

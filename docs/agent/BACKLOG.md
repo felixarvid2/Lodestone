@@ -6883,13 +6883,19 @@ counts other failing pages that match the same area, not all of which need have 
   while `baseVal` and attributes stay unchanged; all work bounded (64 animations, 1024 values,
   4096 bytes per value, 16384 nodes per href scan). Tests in `lode-css` (`smil::tests`) and
   `lode-js` (`smil.rs`). Animated values are not yet applied to computed style or painting.
-- [ ] SMIL: apply animated attribute values to computed style, inline SVG snapshots and geometry
+- [x] SMIL: apply animated attribute values to computed style, inline SVG snapshots and geometry
   queries (tag: smil-time)
   Make the cascade's SVG presentation and geometry attributes, `lode-svg` snapshots and
   `getBBox`/`getTotalLength`/`getComputedStyle` use `lode_css::animated_attribute` and invalidate
   styles and inline SVG images when the clock moves (`setCurrentTime()`, `pauseAnimations()`),
   without breaking style sharing. Test `getComputedStyle()` and painted/laid-out values changing
   with the clock.
+  Done: `lode_css::animated_attributes` returns every animated attribute of an SVG element at the
+  clock time (still through the bounded `animated_attribute` core); the SVG presentation and
+  geometry hints, `lode-svg` inline snapshots and `getBBox`/`getTotalLength` use them, with
+  animated values part of the style-sharing inputs; a SMIL clock mutation restyles and redraws
+  inline `<svg>`. Tests in `lode-css` (`svg.rs`, `share_tests.rs`), `lode-svg` (`tests.rs`) and
+  `lodestone` (`smil.rs`).
 - [ ] SMIL: `calcMode` `spline`/`paced`, `keyTimes`, `keySplines` and `additive="sum"` (tag: smil-time)
   Implement the remaining `calcMode` controls, `keyTimes` normalisation and validation, cubic
   Bézier `keySplines`, paced distance-based placement (for path/shape lists) and the `sum`

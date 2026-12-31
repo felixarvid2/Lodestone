@@ -372,6 +372,13 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
   replaced elements, restyle and malformed values; `hostile_gradient_content_values` in
   `crates/lode-fuzz/tests/regressions.rs` feeds malformed, deep and huge gradients through
   parsing, style, layout and paint under the budget.
+- SMIL animated attribute values (`crates/lode-css/src/smil.rs`) use the same bounded lookup for
+  the cascade, `lode-svg` snapshots and `animVal`: at most 64 animation elements, 1024 values of
+  at most 4096 bytes each and 16384 nodes per scan, skipped when the document has no SVG
+  `<animate>` or `<set>` element. Moving or pausing the clock logs one mutation that restyles and
+  redraws inline `<svg>`. Tests in `crates/lode-css/tests/svg.rs`,
+  `crates/lode-css/src/share_tests.rs`, `crates/lode-svg/src/tests.rs` and
+  `crates/lodestone/tests/smil.rs`.
 - `<meta name="theme-color">` discovery is bounded: the colour parser is capped at 1024-byte
   content, the media query list uses the media parser's query and token caps, and one walk of
   the page document runs per commit, relevant mutation batch or media-affecting change.

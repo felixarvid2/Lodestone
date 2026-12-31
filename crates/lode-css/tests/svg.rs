@@ -266,3 +266,134 @@ fn a_fragment_in_a_sheet_stays_in_the_document() {
     let image = st.get(path).unwrap().background_urls[0].clone();
     assert_eq!(image.as_deref(), Some("https://cdn.test/css/a.png"));
 }
+
+#[test]
+fn smil_animations_change_presentation_and_geometry_attributes() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let div = el(&mut d, html, "div", &[]);
+    let svg = el(&mut d, div, "svg", &[]);
+    // A geometry attribute (width) and a presentation property (fill) on the element's own
+    // attribute values.
+    let rect = el(
+        &mut d,
+        svg,
+        "rect",
+        &[
+            ("x", "1"),
+            ("width", "10"),
+            ("height", "10"),
+            ("fill", "red"),
+        ],
+    );
+    el(
+        &mut d,
+        rect,
+        "animate",
+        &[
+            ("attributeName", "width"),
+            ("dur", "2s"),
+            ("values", "10;20"),
+            ("fill", "freeze"),
+        ],
+    );
+    el(
+        &mut d,
+        rect,
+        "animate",
+        &[
+            ("attributeName", "fill"),
+            ("dur", "2s"),
+            ("values", "red;blue"),
+            ("fill", "freeze"),
+        ],
+    );
+    // An animated attribute the element does not have (no `fill` attribute of its own).
+    let circle = el(&mut d, svg, "circle", &[("cx", "1"), ("r", "1")]);
+    el(
+        &mut d,
+        circle,
+        "animate",
+        &[
+            ("attributeName", "fill"),
+            ("dur", "2s"),
+            ("values", "lime;blue"),
+            ("fill", "freeze"),
+        ],
+    );
+    el(
+        &mut d,
+        circle,
+        "animate",
+        &[
+            ("attributeName", "r"),
+            ("dur", "2s"),
+            ("values", "1;3"),
+            ("fill", "freeze"),
+        ],
+    );
+    // A sibling with the same inputs is unaffected by the animations.
+    let plain = el(
+        &mut d,
+        svg,
+        "rect",
+        &[
+            ("x", "1"),
+            ("width", "10"),
+            ("height", "10"),
+            ("fill", "red"),
+        ],
+    );
+    let sheet = parse_stylesheet("", Origin::Author);
+    d.set_smil_time(0.5);
+    let st = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
+    assert_eq!(st.get(rect).unwrap().width, LengthPercentageAuto::Px(12.5));
+    assert_eq!(fill(&st, rect), solid(191, 0, 64));
+    assert_eq!(fill(&st, plain), solid(255, 0, 0));
+    assert_eq!(st.get(plain).unwrap().width, LengthPercentageAuto::Px(10.0));
+    let c = st.get(circle).unwrap();
+    assert_eq!(
+        c.svg_own.as_ref().unwrap().geometry.r,
+        Some(LengthPercentage::Px(1.5))
+    );
+    assert_eq!(fill(&st, circle), solid(0, 191, 64));
+    d.set_smil_time(2.0);
+    let st = compute_styles(&d, &[user_agent_stylesheet(), &sheet]);
+    assert_eq!(st.get(rect).unwrap().width, LengthPercentageAuto::Px(20.0));
+    assert_eq!(fill(&st, rect), solid(0, 0, 255));
+    let c = st.get(circle).unwrap();
+    assert_eq!(
+        c.svg_own.as_ref().unwrap().geometry.r,
+        Some(LengthPercentage::Px(3.0))
+    );
+    assert_eq!(fill(&st, circle), solid(0, 0, 255));
+}
+
+#[test]
+fn smil_animation_bounds_are_enforced_in_the_cascade() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let div = el(&mut d, html, "div", &[]);
+    let svg = el(&mut d, div, "svg", &[]);
+    let rect = el(&mut d, svg, "rect", &[("width", "10")]);
+    let values = (0..5000)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(";");
+    el(
+        &mut d,
+        rect,
+        "animate",
+        &[
+            ("attributeName", "width"),
+            ("dur", "1s"),
+            ("values", &values),
+        ],
+    );
+    d.set_smil_time(0.5);
+    let st = compute_styles(&d, &[user_agent_stylesheet()]);
+    // Too many values: the animation is ignored and the attribute applies.
+    assert_eq!(st.get(rect).unwrap().width, LengthPercentageAuto::Px(10.0));
+}

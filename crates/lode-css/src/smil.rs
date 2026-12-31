@@ -35,42 +35,77 @@ pub const MAX_SCAN_NODES: usize = 16_384;
 /// Largest clock value accepted, in seconds (also the clock's own cap).
 const MAX_CLOCK: f64 = 1e9;
 
-/// The animated value of the attribute `name` of `el` at the document's current SMIL time, or
-/// `None` when no animation element affects it (the base attribute applies).
-pub fn animated_attribute(doc: &Document, el: NodeId, name: &str) -> Option<String> {
-    let target = doc.element(el)?;
-    if target.namespace != Namespace::Svg || name.is_empty() || name.len() > 256 {
-        return None;
+/// The animated values of every attribute of `el` at the document's current SMIL time, ordered
+/// by attribute name. An attribute without an animation is absent (the base attribute applies).
+pub fn animated_attributes(doc: &Document, el: NodeId) -> Vec<(String, String)> {
+    if !doc.may_have_smil_animations() {
+        return Vec::new();
+    }
+    let Some(target) = doc.element(el) else {
+        return Vec::new();
+    };
+    if target.namespace != Namespace::Svg {
+        return Vec::new();
     }
     let time = doc.smil_time();
     if !time.is_finite() || time < 0.0 {
-        return None;
+        return Vec::new();
     }
     let id = target.id();
-    let mut animations = Vec::new();
-    collect_animations(doc, el, name, id, &mut animations);
-    if animations.is_empty() {
-        return None;
+    let mut found = Vec::new();
+    collect_animations(doc, el, id, &mut found);
+    if found.is_empty() {
+        return Vec::new();
     }
-    let base = target.attr(name);
-    let mut parsed = Vec::with_capacity(animations.len());
-    for anim in animations {
-        if let Some(e) = doc.element(anim)
+    let mut parsed: Vec<(String, Animation)> = Vec::with_capacity(found.len());
+    for (name, node) in found {
+        if let Some(e) = doc.element(node)
             && let Some(animation) = parse_animation(e)
         {
-            parsed.push(animation);
+            parsed.push((name, animation));
         }
     }
     // The sandwich is ordered by activation: later begin (or later in document order for equal
     // begin) has higher priority, and the stable sort keeps document order for ties.
-    parsed.sort_by(|a, b| a.begin_time().total_cmp(&b.begin_time()));
-    let mut result = None;
-    for animation in &parsed {
-        if let Some(value) = sample(animation, base, time) {
-            result = Some(value);
+    parsed.sort_by(|a, b| a.1.begin_time().total_cmp(&b.1.begin_time()));
+    let mut names: Vec<String> = Vec::new();
+    let mut groups: Vec<Vec<Animation>> = Vec::new();
+    for (name, animation) in parsed {
+        match names.iter().position(|n| n == &name) {
+            Some(at) => groups[at].push(animation),
+            None => {
+                names.push(name);
+                groups.push(vec![animation]);
+            }
         }
     }
-    result
+    let mut out = Vec::with_capacity(names.len());
+    for (name, group) in names.iter().zip(groups) {
+        let base = target.attr(name);
+        let mut result = None;
+        for animation in &group {
+            if let Some(value) = sample(animation, base, time) {
+                result = Some(value);
+            }
+        }
+        if let Some(value) = result {
+            out.push((name.clone(), value));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// The animated value of the attribute `name` of `el` at the document's current SMIL time, or
+/// `None` when no animation element affects it (the base attribute applies).
+pub fn animated_attribute(doc: &Document, el: NodeId, name: &str) -> Option<String> {
+    if name.is_empty() || name.len() > 256 {
+        return None;
+    }
+    animated_attributes(doc, el)
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, value)| value)
 }
 
 /// Whether `e` is an animation element this module samples.
@@ -92,12 +127,12 @@ fn href(e: &ElementData) -> Option<&str> {
     })
 }
 
-/// Whether the animation element `anim` animates the attribute `name` of `el`.
-fn animates(doc: &Document, anim: NodeId, el: NodeId, name: &str, id: Option<&str>) -> bool {
+/// Whether the animation element `anim` targets the element `el`.
+fn targets(doc: &Document, anim: NodeId, el: NodeId, id: Option<&str>) -> bool {
     let Some(e) = doc.element(anim) else {
         return false;
     };
-    if !is_animation(e) || e.attr("attributeName") != Some(name) {
+    if !is_animation(e) {
         return false;
     }
     match href(e) {
@@ -106,20 +141,28 @@ fn animates(doc: &Document, anim: NodeId, el: NodeId, name: &str, id: Option<&st
     }
 }
 
-/// Adds the animation elements that target `el`'s attribute `name`, in document order.
+/// The `attributeName` of the animation element `anim`, when it is one this module samples.
+fn animation_name(doc: &Document, anim: NodeId) -> Option<&str> {
+    let e = doc.element(anim)?;
+    let name = e.attr("attributeName")?;
+    (!name.is_empty() && name.len() <= 256).then_some(name)
+}
+
+/// Adds the animation elements that target `el`, in document order, with their attribute names.
 fn collect_animations(
     doc: &Document,
     el: NodeId,
-    name: &str,
     id: Option<&str>,
-    out: &mut Vec<NodeId>,
+    out: &mut Vec<(String, NodeId)>,
 ) {
     for (seen, child) in doc.children(el).enumerate() {
         if seen >= MAX_SCAN_NODES || out.len() >= MAX_ANIMATIONS {
             return;
         }
-        if animates(doc, child, el, name, id) {
-            out.push(child);
+        if targets(doc, child, el, id)
+            && let Some(name) = animation_name(doc, child)
+        {
+            out.push((name.to_owned(), child));
         }
     }
     let Some(id) = id else { return };
@@ -135,9 +178,10 @@ fn collect_animations(
         }
         if let Some(e) = doc.element(node)
             && href(e).is_some()
-            && animates(doc, node, el, name, Some(id))
+            && targets(doc, node, el, Some(id))
+            && let Some(name) = animation_name(doc, node)
         {
-            out.push(node);
+            out.push((name.to_owned(), node));
         }
     }
 }

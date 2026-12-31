@@ -419,6 +419,8 @@ mod sheet_events;
 mod size_keywords;
 #[path = "small_caps.rs"]
 mod small_caps;
+#[path = "smil.rs"]
+mod smil;
 #[path = "soft_hyphens.rs"]
 mod soft_hyphens;
 #[path = "starting_style.rs"]
