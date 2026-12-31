@@ -221,9 +221,14 @@
 //!   edge).
 //!
 //! Per layout pass, [`MAX_GRID_TRACK_BUDGET`] tracks may be created by all grids together
-//! (afterwards [`FALLBACK_TRACKS`] per axis) and the stretch re-layouts may spend
-//! [`MAX_GRID_RELAYOUT_WORK`] units of layout work (boxes plus text; afterwards only the height is
-//! set), so that nested wide grids whose subtrees are laid out again and again stay bounded.
+//! (afterwards [`FALLBACK_TRACKS`] per axis) and the measuring layouts of grid items (their
+//! auto-height measurements and the stretch re-layouts) may spend [`MAX_GRID_MEASURE_WORK`]
+//! units of layout work together, a box counting 1 and text like the flex re-layouts, counted
+//! once per box laid out even through nesting (afterwards a measurement uses the cached item
+//! size or zero height, and a stretch re-layout keeps the measured layout and only sets the
+//! height). This bounds the work of nested grids whose subtrees would otherwise be laid out
+//! again at every level. The stretch re-layouts also stay within [`MAX_GRID_RELAYOUT_WORK`] and
+//! the flex re-layout budget.
 //!
 //! Caps (docs/SECURITY_MODEL.md): [`MAX_GRID_TRACKS`] tracks per axis (explicit and implicit;
 //! items past the last row or column are put into it and overlap), at most 1000 explicit tracks
@@ -255,7 +260,7 @@ use crate::block::{
     resolve_lp, resolve_margin, size_limits, width_sizes,
 };
 use crate::box_gen::{AbsChild, BoxContent, BoxNode};
-use crate::flex::{FlexArea, FlexOutput, Measured, gap_px, vertical_edges};
+use crate::flex::{FlexArea, FlexOutput, ItemSize, Measured, gap_px, vertical_edges};
 use crate::intrinsic::Intrinsic;
 use crate::text_system::{MAX_COORD, TextSystem, finite, non_negative};
 use crate::translate;
@@ -276,6 +281,13 @@ pub(crate) const MAX_GRID_TRACK_BUDGET: usize = 2_000_000;
 /// stretched grid items may spend per layout pass, besides the flex budget of re-layouts.
 /// The count alone does not bound the time: each re-layout lays out a whole subtree.
 pub(crate) const MAX_GRID_RELAYOUT_WORK: usize = 600_000;
+/// Layout work (boxes laid out plus text) of grid item measuring layouts (their auto-height
+/// measurements and the re-layouts of stretched items) per layout pass. Counted once per box
+/// laid out, however deeply the grids are nested; once it is spent, further measuring uses the
+/// cached item size (see [`BlockLayout::measure_auto`]) or zero height, and further stretched
+/// items keep their measured layout with the new height set. Bounds hostile nesting of grids
+/// whose subtrees are measured again at every level.
+pub(crate) const MAX_GRID_MEASURE_WORK: usize = 30_000;
 /// Tracks per axis of a grid once the pass's track budget is spent (items beyond overlap).
 pub(crate) const FALLBACK_TRACKS: usize = 32;
 /// Items of nested subgrids that one grid layout looks at while it sizes its columns, all
@@ -3095,6 +3107,41 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         self.grid_final(&mut setup, &rows, cs, area)
     }
 
+    /// Runs the measuring layout `f`, charging the boxes and text it lays out to the pass-wide
+    /// measuring budget ([`MAX_GRID_MEASURE_WORK`]).
+    #[inline(never)]
+    fn charged_grid_measure<R>(&self, f: impl FnOnce() -> R) -> R {
+        let previous = self.grid_measure_active.replace(true);
+        let result = f();
+        self.grid_measure_active.set(previous);
+        result
+    }
+
+    /// Measures `node` at `width` with an auto height while the pass's measuring budget lasts
+    /// ([`Self::measure_auto`]); once it is spent, returns the cached size if there is one and
+    /// lays nothing out.
+    #[inline(never)]
+    fn grid_measure_auto<'b>(
+        &self,
+        node: &'b BoxNode,
+        width: f32,
+        cbw: f32,
+        cb_height: Option<f32>,
+    ) -> (ItemSize, Option<Box<Measured<'b>>>) {
+        if self.grid_measure_work.get() == 0 {
+            let size = self
+                .cached_item_size(node, width, cbw, cb_height)
+                .unwrap_or(ItemSize {
+                    height: 0.0,
+                    baseline: None,
+                    last_baseline: None,
+                    border_bottom: 0.0,
+                });
+            return (size, None);
+        }
+        self.charged_grid_measure(|| self.measure_auto(node, width, cbw, cb_height))
+    }
+
     /// Measures the items of `setup` in their columns (see [`Self::layout_grid`]).
     #[inline(never)]
     fn grid_measure(&self, setup: &mut GridSetup<'_, '_>, rtl: bool) {
@@ -3515,7 +3562,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 AlignItems::Start
             };
             it.width = used_width(it, cbw);
-            let (size, m) = self.measure_auto(it.node, it.width, cbw, None);
+            let (size, m) = self.grid_measure_auto(it.node, it.width, cbw, None);
             it.natural = non_negative(size.height);
             it.row = row_contribution(
                 self.scrolls_content(it.node),
@@ -4903,7 +4950,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 // would when the subgrid is laid out.
                 let ctx = self.item_subgrid_context(item, &cols, None, &inner_env);
                 let (size, _) = self.with_subgrid(ctx, || {
-                    self.measure_auto(item.node, item.width, item_w, None)
+                    self.grid_measure_auto(item.node, item.width, item_w, None)
                 });
                 let natural = non_negative(size.height);
                 let c = row_contribution(
@@ -4975,8 +5022,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         it.width = used_width(it, area_w);
         // The parent's columns are sized, so a column subgrid can already take them.
         let ctx = self.item_subgrid_context(it, col_sizes, None, env);
-        let (size, m) =
-            self.with_subgrid(ctx, || self.measure_auto(it.node, it.width, area_w, None));
+        let (size, m) = self.with_subgrid(ctx, || {
+            self.grid_measure_auto(it.node, it.width, area_w, None)
+        });
         let natural = non_negative(size.height);
         it.natural = natural;
         it.row = row_contribution(
@@ -5198,11 +5246,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if relayout || pct || rerun {
             let budget = self.flex_budget.get();
             let work = self.grid_relayout_work.get();
-            if budget > 0 && work > 0 {
+            if budget > 0 && work > 0 && self.grid_measure_work.get() > 0 {
                 self.flex_budget.set(budget - 1);
                 let cb_height = area_h.filter(|_| it.pct_height);
                 let before = self.block_layouts.get();
-                let m = self.measure_item(it.node, it.width, forced, area_w, cb_height);
+                let m = self.charged_grid_measure(|| {
+                    self.measure_item(it.node, it.width, forced, area_w, cb_height)
+                });
                 let spent = self.block_layouts.get().saturating_sub(before);
                 self.grid_relayout_work.set(work.saturating_sub(spent));
                 return m;
@@ -5210,7 +5260,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }
         let mut m = match it.measured.take() {
             Some(m) => m,
-            None => self.measure_item(it.node, it.width, None, area_w, None),
+            None => self
+                .charged_grid_measure(|| self.measure_item(it.node, it.width, None, area_w, None)),
         };
         if let (true, Some(h)) = (height_differs, forced) {
             m.layout.dimensions.content.height = non_negative(h);
