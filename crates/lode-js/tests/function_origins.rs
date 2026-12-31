@@ -383,6 +383,51 @@ fn the_pages_own_microtask_errors_are_reported_in_full_and_muted_ones_stay_muted
 }
 
 #[test]
+fn reactions_of_many_scripts_keep_their_own_scripts() {
+    big_stack(|| {
+        let (_d, mut l, _btn) = page();
+        script(
+            &mut l,
+            PAGE,
+            false,
+            "var seen = [], makers = [];\
+             addEventListener('unhandledrejection', function (e) { seen.push(String(e.reason && e.reason.message)); });",
+        );
+        // More scripts than the table of recent ones holds, every other one muted.
+        for i in 0..9 {
+            let muted = i % 2 == 1;
+            script(
+                &mut l,
+                &format!("https://s{i}.test/a.js"),
+                muted,
+                &format!(
+                    "makers.push(function (n) {{ return function () {{ throw new Error('{i}.' + n); }}; }});"
+                ),
+            );
+        }
+        // Whoever registers them, in turns and in a row, called and bound.
+        let register = "makers.forEach(function (make, i) {\
+             for (var n = 0; n < 2; n++) Promise.resolve().then(make(n));\
+             Promise.resolve().then(make('bound').bind(null));\
+             makers.forEach(function (other) { Promise.resolve().then(other('after' + i)); });\
+           });";
+        for (file, muted) in [(PAGE, false), (CDN, true)] {
+            script(&mut l, PAGE, false, "seen.length = 0");
+            script(&mut l, file, muted, register);
+            l.run_until_idle();
+            let seen = l.js_mut().eval("seen.sort().join(' ')").unwrap();
+            let mut expected = Vec::new();
+            for i in (0..9).step_by(2) {
+                expected.extend([format!("{i}.0"), format!("{i}.1"), format!("{i}.bound")]);
+                expected.extend((0..9).map(|after| format!("{i}.after{after}")));
+            }
+            expected.sort();
+            assert_eq!(seen, Value::String(expected.join(" ").into()), "{file}");
+        }
+    });
+}
+
+#[test]
 fn unhandled_rejections_follow_the_reactions_code() {
     big_stack(|| {
         let (_d, mut l, _btn) = page();
