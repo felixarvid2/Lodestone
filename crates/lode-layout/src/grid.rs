@@ -227,12 +227,12 @@
 //!   edge).
 //!
 //! Per layout pass, [`MAX_GRID_TRACK_BUDGET`] tracks may be created by all grids together
-//! (afterwards [`FALLBACK_TRACKS`] per axis) and the measuring layouts of grid items (their
-//! auto-height measurements and the stretch re-layouts) may spend [`MAX_GRID_MEASURE_WORK`]
-//! units of layout work together, a box counting 1 and text like the flex re-layouts, counted
-//! once per box laid out even through nesting (afterwards a measurement uses the cached item
-//! size or zero height, and a stretch re-layout keeps the measured layout and only sets the
-//! height). This bounds the work of nested grids whose subtrees would otherwise be laid out
+//! (afterwards [`FALLBACK_TRACKS`] per axis) and the measuring layouts of grid items nested in
+//! another grid's measuring (their auto-height measurements and the stretch re-layouts) may
+//! spend [`MAX_GRID_MEASURE_WORK`] units of layout work together, a box counting 1 and text
+//! like the flex re-layouts (afterwards a nested measurement uses the cached item size or zero
+//! height, and a nested stretch re-layout keeps the measured layout and only sets the height);
+//! a grid outside any other grid's measuring is never charged or cut short. This bounds the work of nested grids whose subtrees would otherwise be laid out
 //! again at every level. The stretch re-layouts also stay within [`MAX_GRID_RELAYOUT_WORK`] and
 //! the flex re-layout budget.
 //!
@@ -287,13 +287,14 @@ pub(crate) const MAX_GRID_TRACK_BUDGET: usize = 2_000_000;
 /// stretched grid items may spend per layout pass, besides the flex budget of re-layouts.
 /// The count alone does not bound the time: each re-layout lays out a whole subtree.
 pub(crate) const MAX_GRID_RELAYOUT_WORK: usize = 600_000;
-/// Layout work (boxes laid out plus text) of grid item measuring layouts (their auto-height
-/// measurements and the re-layouts of stretched items) per layout pass. Counted once per box
-/// laid out, however deeply the grids are nested; once it is spent, further measuring uses the
-/// cached item size (see [`BlockLayout::measure_auto`]) or zero height, and further stretched
-/// items keep their measured layout with the new height set. Bounds hostile nesting of grids
-/// whose subtrees are measured again at every level.
-pub(crate) const MAX_GRID_MEASURE_WORK: usize = 30_000;
+/// Layout work (boxes laid out plus text) of nested grid item measuring layouts (auto-height
+/// measurements and re-layouts of stretched items run while another grid is measuring one of
+/// its items) per layout pass. Once it is spent, further nested measuring uses the cached item
+/// size (see [`BlockLayout::measure_auto`]) or zero height, and further nested stretched items
+/// keep their measured layout with the new height set. A grid that is not inside another
+/// grid's measuring is never charged or cut short, so a large flat grid keeps its layout.
+/// Bounds hostile nesting of grids whose subtrees are measured again at every level.
+pub(crate) const MAX_GRID_MEASURE_WORK: usize = 60_000;
 /// Tracks per axis of a grid once the pass's track budget is spent (items beyond overlap).
 pub(crate) const FALLBACK_TRACKS: usize = 32;
 /// Items of nested subgrids that one grid layout looks at while it sizes its columns, all
@@ -3157,14 +3158,23 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         self.grid_final(&mut setup, &rows, cs, area)
     }
 
-    /// Runs the measuring layout `f`, charging the boxes and text it lays out to the pass-wide
-    /// measuring budget ([`MAX_GRID_MEASURE_WORK`]).
+    /// Runs the measuring layout `f` one grid measuring level deeper. The boxes and text laid
+    /// out while two or more levels run are charged to the pass-wide measuring budget
+    /// ([`MAX_GRID_MEASURE_WORK`]).
     #[inline(never)]
     fn charged_grid_measure<R>(&self, f: impl FnOnce() -> R) -> R {
-        let previous = self.grid_measure_active.replace(true);
+        let depth = self.grid_measure_depth.get();
+        self.grid_measure_depth.set(depth.saturating_add(1));
         let result = f();
-        self.grid_measure_active.set(previous);
+        self.grid_measure_depth.set(depth);
         result
+    }
+
+    /// Whether the pass's measuring budget is spent and this measurement would be nested in
+    /// another grid's measuring (only those are cut short; a grid that is not inside another
+    /// grid's measuring always measures its items).
+    fn grid_measure_spent(&self) -> bool {
+        self.grid_measure_depth.get() >= 1 && self.grid_measure_work.get() == 0
     }
 
     /// Measures `node` at `width` with an auto height while the pass's measuring budget lasts
@@ -3178,7 +3188,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         cbw: f32,
         cb_height: Option<f32>,
     ) -> (ItemSize, Option<Box<Measured<'b>>>) {
-        if self.grid_measure_work.get() == 0 {
+        if self.grid_measure_spent() {
             let size = self
                 .cached_item_size(node, width, cbw, cb_height)
                 .unwrap_or(ItemSize {
@@ -5321,7 +5331,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if relayout || pct || rerun {
             let budget = self.flex_budget.get();
             let work = self.grid_relayout_work.get();
-            if budget > 0 && work > 0 && self.grid_measure_work.get() > 0 {
+            if budget > 0 && work > 0 && !self.grid_measure_spent() {
                 self.flex_budget.set(budget - 1);
                 let cb_height = area_h.filter(|_| it.pct_height);
                 let before = self.block_layouts.get();

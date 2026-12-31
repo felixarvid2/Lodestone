@@ -993,3 +993,27 @@ fn nested_grid_measuring_passes_are_bounded() {
         "nested grid measuring took {elapsed:?}"
     );
 }
+
+/// One SMIL `<animate>` made every SVG element with an `id` scan the whole document for
+/// `href` animations during the cascade and SVG snapshots (elements × document size: 8000
+/// rects took 7.7 s in a release build). The scan is now done once per pass.
+#[test]
+fn smil_href_lookups_scan_the_document_once_per_pass() {
+    const N: usize = 8000;
+    let mut html = String::from(
+        "<!DOCTYPE html><svg><animate attributeName=\"x\" from=\"0\" to=\"10\" dur=\"1s\"/>",
+    );
+    for i in 0..N {
+        html.push_str(&format!("<rect id=\"r{i}\" width=\"1\" height=\"1\"/>"));
+    }
+    html.push_str("</svg>");
+    let mut input = vec![1, 0, 0, 0, 0, 0];
+    input.extend_from_slice(html.as_bytes());
+    let t = Instant::now();
+    fuzz_pipeline(&input);
+    let elapsed = t.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(8),
+        "SMIL lookups took {elapsed:?}"
+    );
+}

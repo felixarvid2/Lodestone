@@ -31,7 +31,12 @@
 //! All work is bounded: at most [`MAX_ANIMATIONS`] animations per lookup, [`MAX_VALUES`] values
 //! per animation, [`MAX_VALUE_BYTES`] per value, [`MAX_PATH_COMMANDS`] path commands per value and
 //! [`MAX_SCAN_NODES`] nodes visited when scanning children or the document for animation elements.
-//! Cubic Bézier inversion uses the bounded bisection in [`crate::transition::cubic_bezier`].
+//! Cubic Bézier inversion uses the bounded bisection in [`crate::transition::cubic_bezier`]. The
+//! document scan for `href` animations is done once per [`SmilHrefIndex`]: a pass over many
+//! elements (the cascade, an SVG snapshot) builds one index and looks every element up in it, so
+//! its cost does not grow with the number of elements times the size of the document.
+
+use std::collections::HashMap;
 
 use lode_dom::{Document, ElementData, Namespace, NodeId};
 
@@ -54,6 +59,55 @@ pub fn animated_attributes(doc: &Document, el: NodeId) -> Vec<(String, String)> 
     if !doc.may_have_smil_animations() {
         return Vec::new();
     }
+    animated_attributes_in(doc, el, &SmilHrefIndex::new(doc))
+}
+
+/// The animation elements of a document that point at their target with `href="#id"`, by that
+/// id, in document order: one scan of at most [`MAX_SCAN_NODES`] nodes, and at most
+/// [`MAX_ANIMATIONS`] animations kept per id. Build it once for a pass over many elements of
+/// an unchanged document and look them up with [`animated_attributes_in`].
+#[derive(Debug, Default)]
+pub struct SmilHrefIndex {
+    by_id: HashMap<String, Vec<NodeId>>,
+}
+
+impl SmilHrefIndex {
+    /// Scans `doc` (nothing when it cannot have SMIL animation elements).
+    pub fn new(doc: &Document) -> Self {
+        let mut by_id: HashMap<String, Vec<NodeId>> = HashMap::new();
+        if !doc.may_have_smil_animations() {
+            return Self { by_id };
+        }
+        for (seen, node) in doc.descendants(doc.root()).enumerate() {
+            if seen >= MAX_SCAN_NODES {
+                break;
+            }
+            let Some(e) = doc.element(node) else { continue };
+            if !is_animation(e) || animation_name(doc, node).is_none() {
+                continue;
+            }
+            let Some(id) = href(e).and_then(|link| link.trim().strip_prefix('#')) else {
+                continue;
+            };
+            let list = by_id.entry(id.to_owned()).or_default();
+            if list.len() < MAX_ANIMATIONS {
+                list.push(node);
+            }
+        }
+        Self { by_id }
+    }
+}
+
+/// [`animated_attributes`] with the `href` animations of the document taken from `index`
+/// (built from the same, unchanged document).
+pub fn animated_attributes_in(
+    doc: &Document,
+    el: NodeId,
+    index: &SmilHrefIndex,
+) -> Vec<(String, String)> {
+    if !doc.may_have_smil_animations() {
+        return Vec::new();
+    }
     let Some(target) = doc.element(el) else {
         return Vec::new();
     };
@@ -66,7 +120,7 @@ pub fn animated_attributes(doc: &Document, el: NodeId) -> Vec<(String, String)> 
     }
     let id = target.id();
     let mut found = Vec::new();
-    collect_animations(doc, el, id, &mut found);
+    collect_animations(doc, el, id, index, &mut found);
     if found.is_empty() {
         return Vec::new();
     }
@@ -178,6 +232,7 @@ fn collect_animations(
     doc: &Document,
     el: NodeId,
     id: Option<&str>,
+    index: &SmilHrefIndex,
     out: &mut Vec<(String, NodeId)>,
 ) {
     for (seen, child) in doc.children(el).enumerate() {
@@ -194,16 +249,14 @@ fn collect_animations(
     if out.len() >= MAX_ANIMATIONS {
         return;
     }
-    for (seen, node) in doc.descendants(doc.root()).enumerate() {
-        if seen >= MAX_SCAN_NODES || out.len() >= MAX_ANIMATIONS {
+    for &node in index.by_id.get(id).map_or(&[][..], Vec::as_slice) {
+        if out.len() >= MAX_ANIMATIONS {
             break;
         }
         if node == el || doc.node(node).parent() == Some(el) {
             continue;
         }
-        if let Some(e) = doc.element(node)
-            && href(e).is_some()
-            && targets(doc, node, el, Some(id))
+        if targets(doc, node, el, Some(id))
             && let Some(name) = animation_name(doc, node)
         {
             out.push((name.to_owned(), node));
