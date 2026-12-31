@@ -181,6 +181,14 @@ impl Lin {
     pub(crate) fn has_anchor(&self) -> bool {
         self.anchor.iter().any(|a| *a != 0.0)
     }
+    /// Whether this linear combination is a percentage with no length unit term.
+    pub(crate) fn is_pure_percent(&self) -> bool {
+        self.coefs()
+            .iter()
+            .enumerate()
+            .all(|(i, v)| i == 7 || i == 18 || *v == 0.0)
+            && !self.has_anchor()
+    }
     pub(crate) fn add(self, o: Lin) -> Lin {
         self.zip(o, |a, b| a + b)
     }
@@ -228,6 +236,9 @@ pub(crate) struct SCalc {
     /// (CSS Anchor Positioning 1 §3.1, §5.1). Only the root of a parsed expression holds the
     /// table; the coefficients in nested terms and bounds index it.
     pub anchors: Vec<crate::properties::AnchorTermSpec>,
+    /// Whether this length-percentage expression uses only percentages and numbers. Meaningful
+    /// for a value of the length-percentage type; number arguments hidden in terms are allowed.
+    pub pct_only: bool,
 }
 
 /// `k * op(args...)`: a sum, `min()`, `max()`, `round()` and the like of expressions that are not linear.
@@ -264,6 +275,7 @@ impl SCalc {
             hypot: None,
             term: None,
             anchors: Vec::new(),
+            pct_only: false,
         }
     }
     pub(crate) fn is_plain(&self) -> bool {
@@ -324,6 +336,7 @@ impl SCalc {
             hypot: self.hypot.clone(),
             term: self.term.clone(),
             anchors: self.anchors.clone(),
+            pct_only: self.pct_only,
         }
     }
     pub(crate) fn neg(&self) -> SCalc {
@@ -350,11 +363,14 @@ impl SCalc {
                 })
             }),
             anchors: self.anchors.clone(),
+            pct_only: self.pct_only,
         }
     }
     fn scale(&self, k: f64) -> SCalc {
         if k == 0.0 && !self.has_non_finite() {
-            SCalc::plain(Lin::default())
+            let mut c = SCalc::plain(Lin::default());
+            c.pct_only = self.pct_only;
+            c
         } else if k < 0.0 {
             self.neg().scale(-k)
         } else {
@@ -420,14 +436,29 @@ impl SCalc {
         Some(v)
     }
     fn add(&self, o: &SCalc) -> Option<SCalc> {
+        let pct_only = self.pct_only && o.pct_only;
         match (self.is_plain(), o.is_plain()) {
-            (true, true) => Some(SCalc::plain(self.value.add(o.value))),
-            (false, true) => Some(self.map(|l| l.add(o.value))),
-            (true, false) => Some(o.map(|l| l.add(self.value))),
+            (true, true) => {
+                let mut c = SCalc::plain(self.value.add(o.value));
+                c.pct_only = pct_only;
+                Some(c)
+            }
+            (false, true) => {
+                let mut c = self.map(|l| l.add(o.value));
+                c.pct_only = pct_only;
+                Some(c)
+            }
+            (true, false) => {
+                let mut c = o.map(|l| l.add(self.value));
+                c.pct_only = pct_only;
+                Some(c)
+            }
             (false, false) => {
                 let mut args = self.clone().into_summands();
                 args.extend(o.clone().into_summands());
-                SCalc::of_term(TermOp::Sum, args)
+                let mut c = SCalc::of_term(TermOp::Sum, args)?;
+                c.pct_only = pct_only;
+                Some(c)
             }
         }
     }
@@ -650,13 +681,32 @@ fn product_of(a: CalcValue, b: CalcValue, divide: bool) -> Option<CalcValue> {
         return None;
     }
     let known = |c: &SCalc| (c.is_plain() && only_px(&c.value)).then_some(c.value.px);
-    match (known(&a), known(&b)) {
-        (_, Some(k)) if divide => Some(typed(scale_value(a, 1.0 / k)?, kind)),
-        (_, Some(k)) if !divide => Some(typed(scale_value(a, k)?, kind)),
-        (Some(k), _) if !divide => Some(typed(scale_value(b, k)?, kind)),
-        _ if divide => math(MathOp::Div, vec![a, b], kind),
-        _ => math(MathOp::Mul, vec![a, b], kind),
+    // A length-percentage product is a percentage expression when its length-percentage operand
+    // is one; number operands (which only scale it) do not add length units.
+    let pct_only = if kind == Kind::Length(1) {
+        if divide {
+            ka == Kind::Length(1) && a.pct_only && kb == Kind::Length(0)
+        } else {
+            let a_dim = ka == Kind::Length(1) && a.pct_only;
+            let b_dim = kb == Kind::Length(1) && b.pct_only;
+            let a_ok = ka == Kind::Length(0) || a_dim;
+            let b_ok = kb == Kind::Length(0) || b_dim;
+            a_ok && b_ok && (a_dim || b_dim)
+        }
+    } else {
+        false
+    };
+    let mut out = match (known(&a), known(&b)) {
+        (_, Some(k)) if divide => typed(scale_value(a, 1.0 / k)?, kind),
+        (_, Some(k)) if !divide => typed(scale_value(a, k)?, kind),
+        (Some(k), _) if !divide => typed(scale_value(b, k)?, kind),
+        _ if divide => math(MathOp::Div, vec![a, b], kind)?,
+        _ => math(MathOp::Mul, vec![a, b], kind)?,
+    };
+    if let (Kind::Length(1), CalcValue::Dim(c) | CalcValue::Later(c, _)) = (kind, &mut out) {
+        c.pct_only = pct_only;
     }
+    Some(out)
 }
 
 /// `c * k` as an expression; a zero expression scaled by a non-finite number becomes a term,
@@ -725,17 +775,23 @@ fn min_max(is_min: bool, args: Vec<CalcValue>) -> Option<CalcValue> {
             _ => return None,
         }
     }
+    let pct_only = dims.iter().all(|c| c.pct_only);
     let op = if is_min { TermOp::Min } else { TermOp::Max };
     if !dims.iter().all(SCalc::is_plain) {
-        return SCalc::of_term(op, dims).map(CalcValue::Dim);
+        let mut c = SCalc::of_term(op, dims)?;
+        c.pct_only = pct_only;
+        return Some(CalcValue::Dim(c));
     }
     let mut kept = reduce(dims.iter().map(|c| c.value).collect(), is_min).into_iter();
     let first = kept.next()?;
     let rest: Vec<Lin> = kept.collect();
     if rest.len() > MAX_BOUNDS {
-        return SCalc::of_term(op, dims).map(CalcValue::Dim);
+        let mut c = SCalc::of_term(op, dims)?;
+        c.pct_only = pct_only;
+        return Some(CalcValue::Dim(c));
     }
     let mut c = SCalc::plain(first);
+    c.pct_only = pct_only;
     if is_min {
         c.hi = rest;
     } else {
@@ -881,6 +937,7 @@ fn clamp_fn(args: Vec<CalcValue>) -> Option<CalcValue> {
                 hypot: None,
                 term: None,
                 anchors: Vec::new(),
+                pct_only: lo.pct_only && v.pct_only && hi.pct_only,
             }))
         }
         // `max(lo, min(v, hi))`.
@@ -1259,8 +1316,11 @@ fn hypot_function(args: Vec<CalcValue>) -> Option<CalcValue> {
             _ => return None,
         }
     }
+    let pct_only = lins.iter().all(Lin::is_pure_percent);
     if let Some(lin) = fold_hypot(&lins) {
-        return Some(CalcValue::Dim(SCalc::plain(lin)));
+        let mut c = SCalc::plain(lin);
+        c.pct_only = pct_only;
+        return Some(CalcValue::Dim(c));
     }
     Some(CalcValue::Dim(SCalc {
         value: Lin::default(),
@@ -1270,6 +1330,7 @@ fn hypot_function(args: Vec<CalcValue>) -> Option<CalcValue> {
         hypot: Some(Box::new(SHypot { k: 1.0, args: lins })),
         term: None,
         anchors: Vec::new(),
+        pct_only,
     }))
 }
 
@@ -1298,12 +1359,16 @@ fn two_args(op: NlOp, a: CalcValue, b: CalcValue) -> Option<CalcValue> {
                     a: a.value,
                     b: b.value,
                 })),
+                pct_only: a.pct_only && b.pct_only,
                 ..SCalc::plain(Lin::default())
             }))
         }
         // An argument with bounds or a term of its own, such as `round(min(100vw, 80rem), 1px)`.
         (CalcValue::Dim(a), CalcValue::Dim(b)) => {
-            SCalc::of_term(TermOp::Nl(op), vec![a, b]).map(CalcValue::Dim)
+            let pct_only = a.pct_only && b.pct_only;
+            let mut c = SCalc::of_term(TermOp::Nl(op), vec![a, b])?;
+            c.pct_only = pct_only;
+            Some(CalcValue::Dim(c))
         }
         _ => None,
     }
@@ -1470,13 +1535,17 @@ fn nl_function(name: &str, strategy: Option<NlOp>, mut args: Vec<CalcValue>) -> 
                         a: c.value,
                         b: Lin::default(),
                     })),
+                    pct_only: c.pct_only,
                     ..SCalc::plain(Lin::default())
                 }))
             }
             CalcValue::Angle(v) if name == "abs" => Some(CalcValue::Angle(v.abs())),
             CalcValue::Angle(v) => Some(CalcValue::Number(if v == 0.0 { v } else { v.signum() })),
             CalcValue::Dim(c) if name == "abs" => {
-                SCalc::of_term(TermOp::Nl(NlOp::Abs), vec![c]).map(CalcValue::Dim)
+                let pct_only = c.pct_only;
+                let mut out = SCalc::of_term(TermOp::Nl(NlOp::Abs), vec![c])?;
+                out.pct_only = pct_only;
+                Some(CalcValue::Dim(out))
             }
             CalcValue::Dim(c) => math(MathOp::Sign, vec![c], Kind::Length(0)),
             CalcValue::Later(..) => None,
@@ -1600,11 +1669,15 @@ impl Parser<'_> {
         self.pos += 1;
         match tok {
             Token::Number { value, .. } => Some(CalcValue::Number(sane(value))),
-            Token::Percentage(p) => Some(CalcValue::Dim(SCalc::plain(Lin {
-                pct: sane(p),
-                pct_seen: sane(p).abs().max(f64::MIN_POSITIVE),
-                ..Lin::default()
-            }))),
+            Token::Percentage(p) => {
+                let mut c = SCalc::plain(Lin {
+                    pct: sane(p),
+                    pct_seen: sane(p).abs().max(f64::MIN_POSITIVE),
+                    ..Lin::default()
+                });
+                c.pct_only = true;
+                Some(CalcValue::Dim(c))
+            }
             Token::Dimension { value, unit, .. } => {
                 let v = sane(value);
                 match unit.to_ascii_lowercase().as_str() {
@@ -1880,5 +1953,6 @@ pub(crate) fn substitute_size(c: &SCalc, basis: &Lin) -> Option<SCalc> {
         hypot,
         term,
         anchors: c.anchors.clone(),
+        pct_only: c.pct_only,
     })
 }

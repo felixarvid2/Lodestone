@@ -4,8 +4,8 @@ use crate::AnimValue;
 use crate::LengthPercentage;
 use crate::properties::{Declaration, Prop};
 use crate::tokenizer::Token;
-use crate::transition::{TimingFunction, components, parse_seconds, parse_timing};
-use crate::values::{Length, Lp};
+use crate::transition::{TimingFunction, components, parse_timing};
+use crate::values::{Ctx, Length, Lp, SpecNumber, parse_time_spec};
 use std::sync::Arc;
 
 pub(crate) const PROPS: [Prop; 8] = [
@@ -31,11 +31,48 @@ pub(crate) enum Part {
     Name(Option<Arc<str>>),
     Auto,
     Seconds(f64),
+    /// A time over relative units, resolved to [`Part::Seconds`] at computed-value time.
+    CalcSeconds(SpecNumber),
     Timing(TimingFunction),
     Count(f64),
+    /// An iteration count over relative units, resolved at computed-value time.
+    CalcCount(SpecNumber),
     Keyword(&'static str),
 }
+/// The parse-time value for serializing a specified value that has not been resolved.
+fn spec_value(n: &SpecNumber) -> f64 {
+    match n {
+        SpecNumber::Known(v) => *v,
+        SpecNumber::Deferred(_) | SpecNumber::DeferredPercent(_) => 0.0,
+    }
+}
+
 impl Part {
+    /// This part with a math function's units resolved against `ctx`. `non_negative` is set for
+    /// `animation-duration` (its computed value is clamped to `0..`).
+    pub(crate) fn resolve(&self, ctx: &Ctx, non_negative: bool) -> Part {
+        match self {
+            Part::CalcSeconds(n) => {
+                let v = n.resolve_f64(ctx).unwrap_or(0.0);
+                let v = if v.is_nan() {
+                    0.0
+                } else {
+                    v.clamp(
+                        -f64::from(crate::transition::MAX_TIME_S),
+                        f64::from(crate::transition::MAX_TIME_S),
+                    )
+                };
+                Part::Seconds(if non_negative { v.max(0.0) } else { v })
+            }
+            Part::CalcCount(n) => {
+                let v = n.resolve_f64(ctx).unwrap_or(0.0);
+                Part::Count(if v.is_nan() { 0.0 } else { v.max(0.0) })
+            }
+            Part::Seconds(t) if non_negative => Part::Seconds(t.max(0.0)),
+            other => other.clone(),
+        }
+    }
+
     fn css(&self) -> String {
         match self {
             Self::Name(None) => "none".into(),
@@ -43,6 +80,8 @@ impl Part {
             Self::Name(Some(n)) => crate::computed_value::ident(n),
             Self::Auto => "0s".into(),
             Self::Seconds(v) => format!("{}s", crate::computed_value::number(*v)),
+            Self::CalcSeconds(n) => format!("{}s", crate::computed_value::number(spec_value(n))),
+            Self::CalcCount(n) => crate::computed_value::number(spec_value(n)),
             Self::Timing(TimingFunction::Steps(n, crate::StepPosition::JumpStart)) => {
                 format!("steps({n}, start)")
             }
@@ -77,14 +116,33 @@ fn name(t: &[Token]) -> Option<Arc<str>> {
     };
     (n.len() <= 1024).then(|| Arc::from(n.as_str()))
 }
+/// A time clamped to the computed range: NaN becomes 0 and infinities saturate.
+fn clamp_time(v: f64) -> f64 {
+    let max = f64::from(crate::transition::MAX_TIME_S);
+    if v.is_nan() {
+        0.0
+    } else if v.is_infinite() {
+        v.signum() * max
+    } else {
+        v.clamp(-max, max)
+    }
+}
+
 fn part(i: usize, t: &[Token]) -> Option<Part> {
     match (i, t) {
         (0, [Token::Ident(n)]) if n.eq_ignore_ascii_case("none") => Some(Part::Name(None)),
         (0, _) => Some(Part::Name(Some(name(t)?))),
         (1, [Token::Ident(n)]) if n.eq_ignore_ascii_case("auto") => Some(Part::Auto),
-        (1 | 3, _) => parse_seconds(t)
-            .filter(|v| i == 3 || *v >= 0.)
-            .map(Part::Seconds),
+        (1 | 3, _) => {
+            let literal = matches!(t, [Token::Dimension { .. }]);
+            match parse_time_spec(t)? {
+                SpecNumber::Known(v) => {
+                    let v = clamp_time(v);
+                    (i == 3 || !literal || v >= 0.).then_some(Part::Seconds(v))
+                }
+                d => Some(Part::CalcSeconds(d)),
+            }
+        }
         (2, _) => parse_timing(t).map(Part::Timing),
         (4, [Token::Number { value, .. }]) if *value >= 0. && value.is_finite() => {
             Some(Part::Count(*value))
@@ -92,6 +150,7 @@ fn part(i: usize, t: &[Token]) -> Option<Part> {
         (4, [Token::Ident(n)]) if n.eq_ignore_ascii_case("infinite") => {
             Some(Part::Count(f64::INFINITY))
         }
+        (4, [Token::Function(_), ..]) => SpecNumber::from_math(t).map(Part::CalcCount),
         (5..=7, [Token::Ident(n)]) => KEYWORDS[i - 5]
             .iter()
             .find(|k| k.eq_ignore_ascii_case(n))
@@ -374,8 +433,9 @@ impl AnimationStyle {
             let Part::Timing(timing) = self.item(2, j) else {
                 return None;
             };
-            let Part::Count(iterations) = self.item(4, j) else {
-                return None;
+            let iterations = match self.item(4, j) {
+                Part::Count(n) => n,
+                _ => 1.0,
             };
             let scroll = self.scroll_driven(j);
             if scroll.is_some() && j >= MAX_ANIMATIONS_PER_ELEMENT {

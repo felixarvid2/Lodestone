@@ -498,6 +498,130 @@ pub(crate) fn parse_calc_number(toks: &[Token]) -> Option<f32> {
     }
 }
 
+/// A specified `<number>`: a value known at parse time, or a calculation over relative units
+/// whose value is resolved at computed-value time with the element's [`Ctx`].
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SpecNumber {
+    Known(f64),
+    Deferred(std::sync::Arc<SCalc>),
+    /// A deferred expression whose percentages are a factor (0.5 for `50%`), such as the value
+    /// of `scale()`.
+    DeferredPercent(std::sync::Arc<SCalc>),
+}
+
+impl SpecNumber {
+    pub(crate) fn known(v: f32) -> Self {
+        SpecNumber::Known(f64::from(v))
+    }
+
+    /// A math function that evaluates to a `<number>`: its value when known, otherwise the
+    /// expression kept for computed-value time.
+    pub(crate) fn from_math(toks: &[Token]) -> Option<Self> {
+        match parse_math(toks)? {
+            CalcValue::Number(n) => Some(SpecNumber::Known(n)),
+            CalcValue::Later(c, crate::calc::Kind::Length(0)) => {
+                Some(SpecNumber::Deferred(std::sync::Arc::new(c)))
+            }
+            _ => None,
+        }
+    }
+
+    /// The number in f64 (`None` when it cannot be evaluated). Percentages resolve against 0:
+    /// properties that take a number have no percentage basis.
+    pub(crate) fn resolve_f64(&self, ctx: &Ctx) -> Option<f64> {
+        match self {
+            SpecNumber::Known(v) => Some(*v),
+            SpecNumber::Deferred(c) => crate::cascade::scalc_f64(c, ctx, Some(0.0)),
+            SpecNumber::DeferredPercent(c) => {
+                crate::cascade::scalc_f64(c, ctx, Some(100.0)).map(|v| v / 100.0)
+            }
+        }
+    }
+
+    /// The number, with NaN becoming 0 and infinities clamping to the largest `f32`.
+    pub(crate) fn resolve(&self, ctx: &Ctx) -> f32 {
+        finite(self.resolve_f64(ctx).unwrap_or(0.0) as f32)
+    }
+}
+
+/// A `<number>` or `<percentage>`: a single token or a math function; a percentage is divided
+/// by 100.
+pub(crate) fn parse_number_percent_spec(toks: &[Token]) -> Option<SpecNumber> {
+    match toks {
+        [Token::Number { value, .. }] => Some(SpecNumber::Known(*value)),
+        [Token::Percentage(p)] => Some(SpecNumber::Known(*p / 100.0)),
+        _ => match parse_math(toks)? {
+            CalcValue::Number(n) => Some(SpecNumber::Known(n)),
+            CalcValue::Later(c, crate::calc::Kind::Length(0)) => {
+                Some(SpecNumber::Deferred(std::sync::Arc::new(c)))
+            }
+            CalcValue::Dim(c) if c.is_plain() => {
+                c.percentage().map(|p| SpecNumber::Known(p / 100.0))
+            }
+            // Only a pure percentage expression: a length term such as `calc(50% + 1em)`
+            // is a `<length-percentage>`, not a `<number> | <percentage>`.
+            CalcValue::Dim(c) if c.pct_only => {
+                Some(SpecNumber::DeferredPercent(std::sync::Arc::new(c)))
+            }
+            _ => None,
+        },
+    }
+}
+
+/// A `<time>` in seconds: a dimension token, or a math function over times. Times in a math
+/// function count in degrees before units resolve, as in [`crate::fold::seconds`].
+pub(crate) fn parse_time_spec(toks: &[Token]) -> Option<SpecNumber> {
+    if let [Token::Dimension { value, unit, .. }] = toks {
+        return match unit.to_ascii_lowercase().as_str() {
+            "s" => Some(SpecNumber::Known(*value)),
+            "ms" => Some(SpecNumber::Known(*value / 1000.0)),
+            _ => None,
+        };
+    }
+    if !matches!(toks.first(), Some(Token::Function(_))) {
+        return None;
+    }
+    let mut any = false;
+    let mut mapped = Vec::with_capacity(toks.len());
+    for t in toks {
+        match t {
+            Token::Dimension { value, unit, .. } => {
+                match unit.to_ascii_lowercase().as_str() {
+                    "s" => {
+                        any = true;
+                        mapped.push(Token::Dimension {
+                            value: *value,
+                            is_int: false,
+                            unit: "deg".into(),
+                        });
+                    }
+                    "ms" => {
+                        any = true;
+                        mapped.push(Token::Dimension {
+                            value: *value / 1000.0,
+                            is_int: false,
+                            unit: "deg".into(),
+                        });
+                    }
+                    // Other dimensions may appear inside `sign()` and similar functions.
+                    _ => mapped.push(t.clone()),
+                }
+            }
+            t => mapped.push(t.clone()),
+        }
+    }
+    if !any {
+        return None;
+    }
+    match parse_math(&mapped)? {
+        CalcValue::Angle(v) => Some(SpecNumber::Known(v)),
+        CalcValue::Later(c, crate::calc::Kind::Angle) => {
+            Some(SpecNumber::Deferred(std::sync::Arc::new(c)))
+        }
+        _ => None,
+    }
+}
+
 /// Parses a length-percentage that spans all of `toks`.
 pub(crate) fn parse_lp(toks: &[Token], allow_negative: bool) -> Option<Lp> {
     let [tok] = toks else {
