@@ -183,7 +183,9 @@ pub use sizes::{
     MAX_SIZES_ENTRIES, SizesValue, sizes_value_with_environment, source_size,
     source_size_with_environment,
 };
-pub use smil::{MAX_ANIMATIONS, MAX_SCAN_NODES, MAX_VALUES, animated_attribute};
+pub use smil::{
+    MAX_ANIMATIONS, MAX_SCAN_NODES, MAX_VALUES, animated_attribute, animated_attributes,
+};
 pub use supports::css_supports;
 pub use svg::{SvgColor, SvgGeometry, SvgOwnStyle, SvgPaint, SvgStyle, has_geometry_rules};
 pub use text_stroke::{MAX_TEXT_STROKE_WIDTH, PaintOrder, PaintOrderComponent};

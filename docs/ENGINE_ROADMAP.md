@@ -3607,9 +3607,11 @@ Next, in order (the milestone each item serves in brackets):
 - Scripts have the SVG DOM: `node.transform.baseVal.consolidate()`, `svg.createSVGPoint()` with
   `getScreenCTM().inverse()`, `a.href.baseVal`, `viewBox.baseVal`, `points` and the other lists
   and animated values reflect the attributes, on the interfaces of SVG 2 (SMIL `<animate>`/`<set>`
-  value sampling feeds `animVal`; the clock is set only by `setCurrentTime()` and never advances
-  on its own; computed styles and painting do not see it yet; text metrics per character and hit
-  tests against fills and strokes are not done; see `features.toml`).
+  value sampling feeds `animVal`, computed styles and geometry attributes through the cascade,
+  inline `<svg>` painting and `getBBox`/`getTotalLength`; the clock is set only by
+  `setCurrentTime()` and never advances on its own, and a clock or pause change restyles and
+  redraws inline `<svg>`; text metrics per character and hit tests against fills and strokes are
+  not done; see `features.toml`).
 - `iframe.sandbox`, `link.sizes`, `blocking`, `form.relList` and `element.part` are token lists,
   and `IDBVersionChangeEvent` has `oldVersion` and `newVersion` on its prototype.
 

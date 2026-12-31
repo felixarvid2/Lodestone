@@ -598,3 +598,62 @@ fn more_styles_than_the_cache_holds_share_what_is_used() {
     let (_, hits) = check(&d, "i { color: red }");
     assert_eq!(hits as usize, most - 1);
 }
+
+/// A SMIL animation gives the element other attribute values; those are sharing inputs, so the
+/// animated element gets its own style while identical siblings still share.
+#[test]
+fn smil_animated_attributes_are_sharing_inputs() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let svg = d.create_element_in("svg", lode_dom::Namespace::Svg, vec![]);
+    d.append_child(body, svg).unwrap();
+    let rects: Vec<NodeId> = (0..3)
+        .map(|_| {
+            let a = vec![
+                Attribute::new("x", "1"),
+                Attribute::new("width", "10"),
+                Attribute::new("height", "10"),
+                Attribute::new("fill", "red"),
+            ];
+            let n = d.create_element_in("rect", lode_dom::Namespace::Svg, a);
+            d.append_child(svg, n).unwrap();
+            n
+        })
+        .collect();
+    let anim = d.create_element_in(
+        "animate",
+        lode_dom::Namespace::Svg,
+        vec![
+            Attribute::new("attributeName", "width"),
+            Attribute::new("dur", "2s"),
+            Attribute::new("values", "10;20"),
+            Attribute::new("fill", "freeze"),
+        ],
+    );
+    d.append_child(rects[2], anim).unwrap();
+    d.set_smil_time(0.5);
+    let (styles, hits) = check(&d, "");
+    // The two plain rectangles share; the animated one is computed on its own.
+    assert!(hits > 0, "plain siblings still share: {hits}");
+    assert_eq!(
+        styles.get(rects[0]).unwrap().width,
+        crate::LengthPercentageAuto::Px(10.0)
+    );
+    assert_eq!(
+        styles.get(rects[2]).unwrap().width,
+        crate::LengthPercentageAuto::Px(12.5)
+    );
+    // At the next clock time the animated rectangle changes again, and matches plain sharing.
+    d.set_smil_time(2.0);
+    let (styles, _) = check(&d, "");
+    assert_eq!(
+        styles.get(rects[2]).unwrap().width,
+        crate::LengthPercentageAuto::Px(20.0)
+    );
+    assert_eq!(
+        styles.get(rects[0]).unwrap().width,
+        crate::LengthPercentageAuto::Px(10.0)
+    );
+}

@@ -192,6 +192,8 @@ impl Document {
             | Mutation::Fonts { .. }
             | Mutation::Sheets { .. }
             | Mutation::Motion { .. } => {}
+            // An animated attribute can change any element's geometry or painting.
+            Mutation::Smil { .. } => self.touch_all(),
         }
     }
 

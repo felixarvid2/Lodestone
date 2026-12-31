@@ -2164,7 +2164,8 @@ pub(crate) fn affects(doc: &Document, batch: &lode_dom::MutationBatch) -> bool {
             lode_dom::Mutation::Text { .. }
             | lode_dom::Mutation::State { .. }
             | lode_dom::Mutation::Canvas { .. }
-            | lode_dom::Mutation::Editing { .. } => false,
+            | lode_dom::Mutation::Editing { .. }
+            | lode_dom::Mutation::Smil { .. } => false,
             lode_dom::Mutation::Children {
                 parent,
                 added,

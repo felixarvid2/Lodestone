@@ -5732,10 +5732,23 @@ fn presentational_hint_css(
         return css;
     }
     let html = data.namespace == lode_dom::Namespace::Html;
+    // SMIL animations give SVG attributes other values at the document's clock time.
+    let animated = if data.namespace == lode_dom::Namespace::Svg {
+        crate::animated_attributes(doc, el)
+    } else {
+        Vec::new()
+    };
+    let svg_attr = |name: &str| {
+        animated
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+            .or_else(|| data.attr(name))
+    };
     match data.name.as_str() {
         "svg" if data.namespace == lode_dom::Namespace::Svg => {
             for name in ["width", "height"] {
-                if let Some(v) = data.attr(name).and_then(svg_dimension) {
+                if let Some(v) = svg_attr(name).and_then(svg_dimension) {
                     css.push_str(&format!("{name}:{v};"));
                 }
             }
@@ -5845,7 +5858,7 @@ fn presentational_hint_css(
             || (doc.node(el).parent())
                 .and_then(|p| doc.element(p))
                 .is_some_and(|p| p.namespace == lode_dom::Namespace::Svg);
-        crate::svg::hints(data, inner, &mut css);
+        crate::svg::hints(data, inner, &animated, &mut css);
     }
     css
 }

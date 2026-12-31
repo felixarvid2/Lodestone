@@ -61,7 +61,11 @@ fn bbox(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     }
     // A shape has its box in its attributes, unless they depend on the viewport or a rule can
     // give others.
+    let animated_percent = lode_css::animated_attributes(&doc, id)
+        .iter()
+        .any(|(_, value)| value.contains('%'));
     let own = !lode_css::has_geometry_rules()
+        && !animated_percent
         && doc.element(id).is_some_and(|e| {
             let shape = "rect circle ellipse line polyline polygon path";
             shape.split(' ').any(|s| s == e.name) && !e.attrs.iter().any(|a| a.value.contains('%'))

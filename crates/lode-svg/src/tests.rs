@@ -587,6 +587,66 @@ mod snapshot {
     }
 
     #[test]
+    fn smil_animated_attributes_reach_the_snapshot() {
+        let body = "<svg id=x width='10' height='10'>\
+            <polygon id=s points='0,0 4,0 4,4 0,4' fill='red'>\
+            <animate attributeName='points' dur='2s' calcMode='discrete' \
+             values='0,0 4,0 4,4 0,4;0,0 8,0 8,8 0,8'/></polygon>\
+            <circle id=c cx='1' cy='1' r='1'><animate attributeName='r' dur='2s' values='1;3' \
+             fill='freeze'/></circle>\
+            <rect id=b width='2' height='2'><animate attributeName='fill' dur='2s' \
+             values='red;blue' fill='freeze'/></rect></svg>";
+        let mut doc = lode_html::parse(&format!("<!DOCTYPE html>{body}"));
+        let s = find(&doc, "s").unwrap();
+        let c = find(&doc, "c").unwrap();
+        let b = find(&doc, "b").unwrap();
+        let mut budget = 100_000;
+        let xml = crate::inline::source(&doc, s, true, &mut budget).unwrap();
+        assert!(xml.contains("points=\"0,0 4,0 4,4 0,4\""), "{xml}");
+        doc.set_smil_time(1.5);
+        let mut budget = 100_000;
+        let xml = crate::inline::source(&doc, s, true, &mut budget).unwrap();
+        assert!(xml.contains("points=\"0,0 8,0 8,8 0,8\""), "{xml}");
+        // Geometry and presentation values from the cascade.
+        let sheet = parse_stylesheet("", Origin::Author);
+        let styled = compute_styles(&doc, &[&sheet]);
+        let xml = painted_source(
+            &doc,
+            &styled,
+            c,
+            &mut budget,
+            "",
+            |i| find(&doc, i),
+            &|_| None,
+        )
+        .unwrap();
+        assert!(xml.contains(" r=\"2.5\""), "{xml}");
+        let xml = painted_source(
+            &doc,
+            &styled,
+            b,
+            &mut budget,
+            "",
+            |i| find(&doc, i),
+            &|_| None,
+        )
+        .unwrap();
+        assert!(xml.contains("fill:#4000bf"), "{xml}");
+        let xml = painted_source(
+            &doc,
+            &styled,
+            s,
+            &mut budget,
+            "",
+            |i| find(&doc, i),
+            &|_| None,
+        )
+        .unwrap();
+        assert!(xml.contains("points=\"0,0 8,0 8,8 0,8\""), "{xml}");
+        assert!(xml.contains("fill:#ff0000"), "{xml}");
+    }
+
+    #[test]
     fn a_reference_comes_along_once_and_a_missing_one_does_not() {
         let body = "<svg><g id=a><use href='#b'/></g><path id=b /></svg>
             <svg id=x><use href='#a'/><use href='#a'/><use href='#none'/><path id=own /><use href='#own'/></svg>";
