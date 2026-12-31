@@ -1139,9 +1139,11 @@ fn size_tracks_distributes_a_spanning_item_over_the_spanned_tracks() {
     let contrib = |v: f32| Contrib {
         min_content: v,
         max_content: v,
-        minimum_auto: v,
+        auto_content: v,
+        edges: 0.0,
         minimum_other: v,
         auto_min: true,
+        preferred_definite: false,
     };
     let item = |start, span, v| SItem {
         start,
@@ -1201,9 +1203,11 @@ fn size_tracks_max_content_constraint_and_fractions() {
     let c = |min: f32, max: f32| Contrib {
         min_content: min,
         max_content: max,
-        minimum_auto: min,
+        auto_content: min,
+        edges: 0.0,
         minimum_other: min,
         auto_min: true,
+        preferred_definite: false,
     };
     let mut work = 0;
     let items = [
@@ -1251,9 +1255,11 @@ fn size_tracks_survive_hostile_numbers() {
     let c = Contrib {
         min_content: nan,
         max_content: f32::INFINITY,
-        minimum_auto: -5.0,
+        auto_content: -5.0,
+        edges: 0.0,
         minimum_other: f32::MAX,
         auto_min: true,
+        preferred_definite: false,
     };
     let items: Vec<SItem> = (0..6)
         .map(|i| SItem {
@@ -1668,9 +1674,11 @@ fn many_spanning_items_stay_bounded() {
             c: Contrib {
                 min_content: 5.0,
                 max_content: 5.0,
-                minimum_auto: 5.0,
+                auto_content: 5.0,
+                edges: 0.0,
                 minimum_other: 5.0,
                 auto_min: true,
+                preferred_definite: false,
             },
         })
         .collect();
@@ -1864,4 +1872,291 @@ fn nested_stretching_grids_are_bounded() {
         d
     });
     assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
+}
+
+// ------------------------------------------------------- automatic minimum size of grid items
+
+/// A grid of `columns` (fixed `width` wide) holding one item with the text `content` (each
+/// character is 8 px wide in the fake text system), returning the item's border box.
+fn text_item_in(columns: Vec<TrackSize>, width: f32, content: &str) -> (f32, f32) {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        gd(|s| {
+            s.width = LPA::Px(width);
+            s.justify_content = JustifyContent::Start;
+            s.grid_template_columns = columns;
+        }),
+    );
+    let item = d.el(c, "div", it(|_| {}));
+    d.text(item, content);
+    let t = d.layout();
+    let r = rect(&t, item);
+    (r.2, r.3)
+}
+
+#[test]
+fn automatic_minimum_clamps_the_content_suggestion_to_fixed_track_maxima() {
+    // §6.6: the content size suggestion (80 px) is clamped to the fixed track maximum.
+    let (w, _) = text_item_in(
+        vec![minmax(TrackBreadth::Auto, len(0.0))],
+        50.0,
+        "XXXXXXXXXX",
+    );
+    assert!(approx(w, 0.0), "{w}");
+    let (w, _) = text_item_in(
+        vec![minmax(TrackBreadth::Auto, len(25.0))],
+        50.0,
+        "XXXXXXXXXX",
+    );
+    assert!(approx(w, 25.0), "{w}");
+    // A non-fixed maximum does not clamp it.
+    let (w, _) = text_item_in(vec![auto()], 50.0, "XXXXXXXXXX");
+    assert!(approx(w, 80.0), "{w}");
+}
+
+#[test]
+fn automatic_minimum_keeps_border_padding_and_margins_after_the_track_clamp() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        gd(|s| {
+            s.width = LPA::Px(50.0);
+            s.grid_template_columns = vec![minmax(TrackBreadth::Auto, len(0.0))];
+        }),
+    );
+    let padded = d.el(
+        c,
+        "div",
+        it(|s| {
+            s.padding = Edges::all(LP::Px(0.0));
+            s.padding.left = LP::Px(5.0);
+            s.padding.right = LP::Px(5.0);
+        }),
+    );
+    let stretched = d.el(c, "div", it(|_| {}));
+    let t = d.layout();
+    // Content suggestion 0 clamped to 0, padding 10 added: the track is 10 px wide.
+    near(rect(&t, padded), (0.0, 0.0, 10.0, 0.0));
+    near(rect(&t, stretched), (0.0, 0.0, 10.0, 0.0));
+
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        gd(|s| {
+            s.width = LPA::Px(50.0);
+            s.grid_template_columns = vec![minmax(TrackBreadth::Auto, len(0.0))];
+        }),
+    );
+    let margined = d.el(
+        c,
+        "div",
+        it(|s| {
+            s.margin = Edges::all(LPA::Px(0.0));
+            s.margin.left = LPA::Px(5.0);
+            s.margin.right = LPA::Px(5.0);
+        }),
+    );
+    let stretched = d.el(c, "div", it(|_| {}));
+    let t = d.layout();
+    near(rect(&t, margined), (5.0, 0.0, 0.0, 0.0));
+    near(rect(&t, stretched), (0.0, 0.0, 10.0, 0.0));
+}
+
+#[test]
+fn a_definite_preferred_size_uses_the_min_content_contribution() {
+    // §11.5: an item whose preferred size is definite contributes its min-content
+    // contribution, not the content-based minimum clamped to the fixed track maximum.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        gd(|s| {
+            s.width = LPA::Px(50.0);
+            s.grid_template_columns = vec![minmax(TrackBreadth::Auto, len(0.0))];
+        }),
+    );
+    let fixed = d.el(
+        c,
+        "div",
+        it(|s| {
+            s.width = LPA::Px(10.0);
+        }),
+    );
+    d.text(fixed, "XXXXXXXXXX");
+    let stretched = d.el(c, "div", it(|_| {}));
+    let t = d.layout();
+    assert!(approx(rect(&t, fixed).2, 10.0));
+    assert!(approx(rect(&t, stretched).2, 10.0));
+}
+
+#[test]
+fn a_spanning_item_clamps_to_the_sum_of_fixed_track_maxima() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        gd(|s| {
+            s.width = LPA::Px(100.0);
+            s.column_gap = lode_css::Gap::Size(LP::Px(5.0));
+            s.grid_template_columns = vec![
+                minmax(TrackBreadth::Auto, len(10.0)),
+                minmax(TrackBreadth::Auto, len(10.0)),
+            ];
+        }),
+    );
+    let item = d.el(
+        c,
+        "div",
+        it(|s| {
+            place((line(1), line(3)), (line(1), GridLine::Auto))(s);
+        }),
+    );
+    d.text(item, "XXXXXXXXXX");
+    let t = d.layout();
+    // 10 + 10 + 5 gap = 25.
+    assert!(approx(rect(&t, item).2, 25.0));
+
+    // With one non-fixed maximum nothing is clamped.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        gd(|s| {
+            s.width = LPA::Px(50.0);
+            s.grid_template_columns = vec![minmax(TrackBreadth::Auto, len(10.0)), TrackSize::AUTO];
+        }),
+    );
+    let item = d.el(
+        c,
+        "div",
+        it(|s| {
+            place((line(1), line(3)), (line(1), GridLine::Auto))(s);
+        }),
+    );
+    d.text(item, "XXXXXXXXXX");
+    let t = d.layout();
+    assert!(approx(rect(&t, item).2, 80.0));
+}
+
+#[test]
+fn min_height_is_honoured_on_auto_rows() {
+    let build = |rows: Vec<TrackSize>, min_height: Option<f32>, height: Option<f32>, child: f32| {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            gd(|s| {
+                s.width = LPA::Px(50.0);
+                s.grid_template_rows = rows;
+            }),
+        );
+        let cell = d.el(
+            c,
+            "div",
+            it(|s| {
+                if let Some(m) = min_height {
+                    s.min_height = LPA::Px(m);
+                }
+                if let Some(h) = height {
+                    s.height = LPA::Px(h);
+                }
+            }),
+        );
+        d.el(cell, "div", item(10.0, child));
+        let t = d.layout();
+        rect(&t, cell).3
+    };
+    // An `auto` row grows to the minimum height.
+    assert!(approx(build(vec![auto()], Some(60.0), None, 20.0), 60.0));
+    // A fixed maximum does not clamp an explicit minimum size.
+    assert!(approx(
+        build(
+            vec![minmax(TrackBreadth::Auto, len(0.0))],
+            Some(60.0),
+            None,
+            20.0
+        ),
+        60.0
+    ));
+    // Explicit `min-height: auto` uses the content size suggestion, clamped to a fixed maximum.
+    assert!(approx(
+        build(vec![minmax(TrackBreadth::Auto, len(0.0))], None, None, 80.0),
+        0.0
+    ));
+    assert!(approx(
+        build(
+            vec![minmax(TrackBreadth::Auto, len(20.0))],
+            None,
+            None,
+            80.0
+        ),
+        20.0
+    ));
+    assert!(approx(build(vec![auto()], None, None, 80.0), 80.0));
+    // A definite preferred height contributes its min-content height instead.
+    assert!(approx(
+        build(
+            vec![minmax(TrackBreadth::Auto, len(0.0))],
+            None,
+            Some(10.0),
+            80.0
+        ),
+        10.0
+    ));
+}
+
+#[test]
+fn an_orthogonal_vertical_item_contributes_its_inline_content_height() {
+    let build = |rows: Vec<TrackSize>, height: Option<f32>| {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            gd(|s| {
+                s.width = LPA::Px(50.0);
+                s.height = LPA::Px(50.0);
+                s.grid_template_columns = vec![px(25.0), px(25.0)];
+                s.grid_template_rows = rows;
+            }),
+        );
+        let item = d.el(
+            c,
+            "div",
+            it(|s| {
+                s.writing_mode = lode_css::WritingMode::VerticalLr;
+                if let Some(h) = height {
+                    s.height = LPA::Px(h);
+                }
+            }),
+        );
+        d.text(item, "XXXXXXXXXX");
+        let t = d.layout();
+        rect(&t, item).3
+    };
+    // Vertical text runs along the physical height: 10 characters x 8 px.
+    assert!(approx(build(vec![auto()], None), 80.0));
+    assert!(approx(
+        build(vec![minmax(TrackBreadth::Auto, len(0.0))], None),
+        0.0
+    ));
+    assert!(approx(
+        build(vec![minmax(TrackBreadth::Auto, len(20.0))], None),
+        20.0
+    ));
+    assert!(approx(
+        build(vec![minmax(TrackBreadth::Auto, len(0.0))], Some(10.0)),
+        10.0
+    ));
 }
