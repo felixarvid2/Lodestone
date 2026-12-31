@@ -500,6 +500,12 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         None,
         collections::html_collection_members,
     )?;
+    let html_all_collection = define(
+        ctx,
+        "HTMLAllCollection",
+        None,
+        collections::html_all_collection_members,
+    )?;
     let node_list = define(ctx, "NodeList", None, collections::node_list_members)?;
     let dom_string_list = define(ctx, "DOMStringList", None, super::string_list::members)?;
     let cssom = cssom::install(ctx)?;
@@ -542,6 +548,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         template: template.proto,
         dom_exception,
         html_collection: html_collection.proto,
+        html_all_collection: html_all_collection.proto,
         node_list: node_list.proto,
         dom_string_list: dom_string_list.proto,
         dom_rect: cssom.dom_rect,

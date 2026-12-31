@@ -138,23 +138,44 @@ pub(in crate::dom) fn reflect_describe(args: &[JsValue], ctx: &mut Context) -> J
     Ok(result)
 }
 
-fn define(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    if reserved(args, ctx)? {
-        return Ok(false.into());
-    }
-    // Boa created this descriptor specifically for the trap. Sanitize
-    // before Reflect interprets its absent fields.
+fn call_reflect(
+    which: fn(&Reflect) -> &JsObject,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let f = (which)(ctx.get_data::<Reflect>().ok_or_else(illegal)?).clone();
+    f.call(&JsValue::undefined(), args, ctx)
+}
+
+/// `Reflect.defineProperty(...args)` for a trap of a list that handles its own
+/// reserved names. Boa created this descriptor specifically for the trap, so
+/// remove its page-controlled prototype before Reflect interprets absent fields.
+pub(in crate::dom) fn reflect_define(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let descriptor = args
         .get(2)
         .and_then(JsValue::as_object)
         .ok_or_else(illegal)?;
     descriptor.set_prototype_of(None, ctx)?;
-    let f = ctx
-        .get_data::<Reflect>()
-        .ok_or_else(illegal)?
-        .define
-        .clone();
-    f.call(&JsValue::undefined(), args, ctx)
+    call_reflect(|r| &r.define, args, ctx)
+}
+
+/// `Reflect.deleteProperty(...args)` for a trap of a list that handled its own
+/// reserved names.
+pub(in crate::dom) fn reflect_delete(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    call_reflect(|r| &r.delete, args, ctx)
+}
+
+/// `Reflect.set(...args)` for a trap of a list that handled its own reserved
+/// names.
+pub(in crate::dom) fn reflect_set(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    call_reflect(|r| &r.set, args, ctx)
+}
+
+fn define(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    if reserved(args, ctx)? {
+        return Ok(false.into());
+    }
+    reflect_define(args, ctx)
 }
 
 fn delete(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -170,20 +191,14 @@ fn delete(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
     if names::visible(&obj, &key, ctx)?.is_some() {
         return Ok(false.into());
     }
-    let f = ctx
-        .get_data::<Reflect>()
-        .ok_or_else(illegal)?
-        .delete
-        .clone();
-    f.call(&JsValue::undefined(), args, ctx)
+    reflect_delete(args, ctx)
 }
 
 fn set(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     if reserved(args, ctx)? {
         return Ok(false.into());
     }
-    let f = ctx.get_data::<Reflect>().ok_or_else(illegal)?.set.clone();
-    f.call(&JsValue::undefined(), args, ctx)
+    reflect_set(args, ctx)
 }
 
 fn refuse(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
