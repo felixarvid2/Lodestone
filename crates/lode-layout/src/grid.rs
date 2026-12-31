@@ -288,7 +288,7 @@ pub(crate) const MAX_GRID_RELAYOUT_WORK: usize = 600_000;
 /// keep their measured layout with the new height set. A grid that is not inside another
 /// grid's measuring is never charged or cut short, so a large flat grid keeps its layout.
 /// Bounds hostile nesting of grids whose subtrees are measured again at every level.
-pub(crate) const MAX_GRID_MEASURE_WORK: usize = 150_000;
+pub(crate) const MAX_GRID_MEASURE_WORK: usize = 60_000;
 /// Tracks per axis of a grid once the pass's track budget is spent (items beyond overlap).
 pub(crate) const FALLBACK_TRACKS: usize = 32;
 /// Items of nested subgrids that one grid layout looks at while it sizes its columns, all
