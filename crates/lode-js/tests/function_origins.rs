@@ -422,7 +422,7 @@ fn reactions_of_many_scripts_keep_their_own_scripts() {
                 expected.extend((0..9).map(|after| format!("{i}.after{after}")));
             }
             expected.sort();
-            assert_eq!(seen, Value::String(expected.join(" ").into()), "{file}");
+            assert_eq!(seen, Value::String(expected.join(" ")), "{file}");
         }
     });
 }

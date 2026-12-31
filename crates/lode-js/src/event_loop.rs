@@ -82,10 +82,8 @@ use boa_engine::object::builtins::JsArray;
 use boa_engine::object::{ConstructorBuilder, ObjectInitializer};
 use boa_engine::property::Attribute;
 use boa_engine::{
-    Context, JsData, JsNativeError, JsObject, JsResult, JsValue, NativeFunction, Script, Source,
-    js_string,
+    Context, JsNativeError, JsObject, JsResult, JsValue, NativeFunction, Script, Source, js_string,
 };
-use boa_gc::{Finalize, Trace};
 
 use crate::{Entry, JsContext, JsCtx, JsError, Limits, Parts, Value};
 
