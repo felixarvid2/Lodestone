@@ -1193,6 +1193,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         (self.remember_size(key, &m), Some(m))
     }
 
+    /// The memoized auto-height size of `node` at these sizes, without laying it out
+    /// (see [`Self::measure_auto`]).
+    #[inline(never)]
+    pub(crate) fn cached_item_size(
+        &self,
+        node: &BoxNode,
+        width: f32,
+        cbw: f32,
+        cb_height: Option<f32>,
+    ) -> Option<ItemSize> {
+        let key = item_key(node, width, cbw, cb_height);
+        self.item_sizes.borrow().get(&key).copied()
+    }
+
     /// Memoizes the size of the measured item `m` under `key`.
     #[inline(never)]
     fn remember_size(&self, key: ItemKey, m: &Measured<'_>) -> ItemSize {

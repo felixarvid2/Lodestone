@@ -6837,7 +6837,7 @@ counts other failing pages that match the same area, not all of which need have 
   256-entry cap); the window entry keeps it, `location.ancestorOrigins` serializes the snapshot,
   and the iframe policy is passed from frame build, early blank frames and remote proxies.
   Tests cover no-referrer, same-origin both ways, masked chains, snapshot stability and the cap.
-- [ ] Bound the measuring passes of nested grids (fuzz-smoke `pipeline` timeouts)
+- [x] Bound the measuring passes of nested grids (fuzz-smoke `pipeline` timeouts)
   The `pipeline` fuzz-smoke shard fails at random on agent PRs with a SLOW input (2.7 s for
   145 KB, run 52700831570, artifact `slow-seed18193-iter7396`), and agent PRs have twice tried to
   hide it by lowering `MAX_GRID_TRACK_BUDGET`/`MAX_GRID_RELAYOUT_WORK` (#914, #940), which the
@@ -6853,6 +6853,13 @@ counts other failing pages that match the same area, not all of which need have 
   budget after which nested grids measure with the fallback), keep the existing caps and layout
   results for ordinary pages, and add the reproducer as a fuzz regression test that must stay
   under a fixed time with N=150, M=1600. Update `docs/SECURITY_MODEL.md`.
+  Done: a pass-wide `MAX_GRID_MEASURE_WORK` (30 000 units of boxes plus text, counted once per
+  box laid out while a grid measuring layout runs) is charged by grid item auto-height
+  measurements and stretched-item re-layouts; once spent, measurements use the cached item size
+  or zero height and stretched items keep their measured layout with the new height set, so the
+  work no longer grows with nesting depth. Existing track and re-layout caps are unchanged;
+  regression test `nested_grid_measuring_passes_are_bounded` (N=150, M=1600) in
+  `crates/lode-fuzz/tests/regressions.rs`.
 - [x] SMIL: `setCurrentTime()` and value animation with `animVal` (tag: smil-time)
   Most of the 70 failing `svg/animations` pages step the clock with
   `SVGSVGElement.pauseAnimations()` and `setCurrentTime()` and then read `animVal` or a computed

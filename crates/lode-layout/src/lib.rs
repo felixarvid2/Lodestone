@@ -975,6 +975,8 @@ pub(crate) fn layout_images<T: TextSystem>(
             item_sizes: Default::default(),
             grid_relayout_work: std::cell::Cell::new(grid::MAX_GRID_RELAYOUT_WORK),
             grid_track_budget: std::cell::Cell::new(grid::MAX_GRID_TRACK_BUDGET),
+            grid_measure_work: std::cell::Cell::new(grid::MAX_GRID_MEASURE_WORK),
+            grid_measure_active: std::cell::Cell::new(false),
             subgrid: Default::default(),
             icb_height: inner_height,
             icb_width: inner_width,
