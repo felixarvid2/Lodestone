@@ -1241,3 +1241,300 @@ fn abs_text_width(outer: f32, text: &str, f: impl FnOnce(&mut ComputedStyle)) ->
     let t = d.layout();
     get(&t, div).dimensions.content.width
 }
+
+// ---------- `stretch` and `stretch()` on inline-blocks, replaced boxes and positioned boxes ----------
+
+/// A wrapper of `outer` px content height (`flow-root`), holding an absolutely positioned
+/// block `f` whose containing block is the wrapper's padding box (padding 5px block, 3px
+/// inline, border 2px); returns the child's content and border-box heights.
+fn placed_height_in(outer: f32, f: impl FnOnce(&mut ComputedStyle)) -> (f32, f32) {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let wrap = d.el(
+        body,
+        "section",
+        ComputedStyle {
+            position: Position::Relative,
+            width: LPA::Px(40.0),
+            height: LPA::Px(outer),
+            display: Display::FlowRoot,
+            padding: Edges {
+                top: LP::Px(5.0),
+                right: LP::Px(3.0),
+                bottom: LP::Px(5.0),
+                left: LP::Px(3.0),
+            },
+            border_width: Edges::all(2.0),
+            ..block()
+        },
+    );
+    let mut s = block();
+    s.position = Position::Absolute;
+    s.margin = Edges {
+        top: LPA::Px(2.0),
+        right: LPA::Px(2.0),
+        bottom: LPA::Px(3.0),
+        left: LPA::Px(3.0),
+    };
+    s.padding = Edges::all(LP::Px(2.0));
+    s.border_width = Edges::all(3.0);
+    f(&mut s);
+    let div = d.el(wrap, "div", s);
+    d.el(div, "div", sized(10.0));
+    let t = d.layout();
+    let b = get(&t, div);
+    (
+        b.dimensions.content.height,
+        b.dimensions.border_box().height,
+    )
+}
+
+#[test]
+fn stretch_block_axis_on_inline_blocks() {
+    // An inline-block in a 100px high block: `height: stretch` fills the containing block's
+    // content box less its margins, border and padding.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let wrap = d.el(
+        body,
+        "section",
+        ComputedStyle {
+            height: LPA::Px(100.0),
+            ..block()
+        },
+    );
+    let ib = d.el(
+        wrap,
+        "span",
+        ComputedStyle {
+            display: Display::InlineBlock,
+            margin: Edges::all(LPA::Px(2.5)),
+            padding: Edges::all(LP::Px(2.0)),
+            border_width: Edges::all(3.0),
+            size_keywords: lode_css::SizeKeywords {
+                height: K::Stretch,
+                ..Default::default()
+            }
+            .into(),
+            ..ComputedStyle::default()
+        },
+    );
+    let t = d.layout();
+    let b = get_any(&t, ib);
+    // 100 - 5 margins - 4 padding - 6 border = 85 content, 95 border box.
+    assert_eq!(b.dimensions.content.height, 85.0);
+    assert_eq!(b.dimensions.border_box().height, 95.0);
+}
+
+#[test]
+fn stretch_block_axis_on_positioned_boxes() {
+    // Containing block padding box height: 50 + 2 * 5 = 60.
+    // Both insets 0: margin box fills the padding box: 60 - 5 margins = 55 border box.
+    let f = |s: &mut ComputedStyle| {
+        s.size_keywords.height = K::Stretch;
+        s.inset.top = LPA::Px(0.0);
+        s.inset.bottom = LPA::Px(0.0);
+    };
+    assert_eq!(placed_height_in(50.0, f), (45.0, 55.0));
+    // No insets: the static position is the containing block's content origin (5px down);
+    // stretch reaches its padding-box end: 55 - 5 margins = 50 border box.
+    let g = |s: &mut ComputedStyle| s.size_keywords.height = K::Stretch;
+    assert_eq!(placed_height_in(50.0, g), (40.0, 50.0));
+    // One inset: the stretch-fit area starts (or ends) at it.
+    for side in [true, false] {
+        let h = move |s: &mut ComputedStyle| {
+            s.size_keywords.height = K::Stretch;
+            if side {
+                s.inset.top = LPA::Px(10.0);
+            } else {
+                s.inset.bottom = LPA::Px(10.0);
+            }
+        };
+        assert_eq!(placed_height_in(50.0, h), (35.0, 45.0), "{side}");
+    }
+    // An inset past the far edge shrinks to the border and padding.
+    let h = |s: &mut ComputedStyle| {
+        s.size_keywords.height = K::Stretch;
+        s.inset.bottom = LPA::Px(55.0);
+    };
+    assert_eq!(placed_height_in(50.0, h), (0.0, 10.0));
+    // `stretch(L)` takes its argument (not the containing block) less margins and edges.
+    let i = |s: &mut ComputedStyle| {
+        s.size_keywords.height = K::StretchLp(LP::Px(150.0));
+        s.margin.bottom = LPA::Px(45.0);
+    };
+    // 150 - 50 bottom and 2 top margins - 10 border and padding = 93 content.
+    assert_eq!(placed_height_in(50.0, i), (93.0, 103.0));
+    // min-height and max-height clamp the height.
+    let j = |s: &mut ComputedStyle| {
+        s.height = LPA::Px(0.0);
+        s.inset.top = LPA::Px(0.0);
+        s.inset.bottom = LPA::Px(0.0);
+        s.size_keywords.min_height = K::Stretch;
+    };
+    assert_eq!(placed_height_in(50.0, j), (45.0, 55.0));
+    let k = |s: &mut ComputedStyle| {
+        s.height = LPA::Px(500.0);
+        s.inset.top = LPA::Px(0.0);
+        s.inset.bottom = LPA::Px(0.0);
+        s.size_keywords.max_height = K::Stretch;
+    };
+    assert_eq!(placed_height_in(50.0, k), (45.0, 55.0));
+    // A percentage child sees the stretched height as definite.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let wrap = d.el(
+        body,
+        "section",
+        ComputedStyle {
+            position: Position::Relative,
+            width: LPA::Px(40.0),
+            height: LPA::Px(100.0),
+            ..block()
+        },
+    );
+    let mut s = block();
+    s.position = Position::Absolute;
+    s.inset.top = LPA::Px(0.0);
+    s.inset.bottom = LPA::Px(0.0);
+    s.size_keywords = lode_css::SizeKeywords {
+        height: K::Stretch,
+        ..Default::default()
+    }
+    .into();
+    let abs = d.el(wrap, "div", s);
+    let child = d.el(
+        abs,
+        "div",
+        ComputedStyle {
+            height: LPA::Percent(100.0),
+            ..block()
+        },
+    );
+    let t = d.layout();
+    assert_eq!(get(&t, abs).dimensions.content.height, 100.0);
+    assert_eq!(get(&t, child).dimensions.content.height, 100.0);
+}
+
+#[test]
+fn stretch_block_axis_on_positioned_boxes_in_a_grid() {
+    // A static position in a grid container starts at its padding-box origin (the WPT
+    // `stretch*-size-001` expectation): 50 + 10 padding = 60 - 5 margins = 55 border box.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let wrap = d.el(
+        body,
+        "section",
+        ComputedStyle {
+            position: Position::Relative,
+            display: Display::Grid,
+            width: LPA::Px(40.0),
+            height: LPA::Px(50.0),
+            padding: Edges {
+                top: LP::Px(5.0),
+                right: LP::Px(3.0),
+                bottom: LP::Px(5.0),
+                left: LP::Px(3.0),
+            },
+            ..block()
+        },
+    );
+    let mut s = block();
+    s.position = Position::Absolute;
+    s.margin = Edges {
+        top: LPA::Px(2.0),
+        right: LPA::Px(2.0),
+        bottom: LPA::Px(3.0),
+        left: LPA::Px(3.0),
+    };
+    s.padding = Edges::all(LP::Px(2.0));
+    s.border_width = Edges::all(3.0);
+    s.size_keywords = lode_css::SizeKeywords {
+        height: K::Stretch,
+        width: K::Stretch,
+        ..Default::default()
+    }
+    .into();
+    let div = d.el(wrap, "div", s);
+    let t = d.layout();
+    let b = get(&t, div);
+    assert_eq!(b.dimensions.border_box().height, 55.0);
+    // 40 content + 6 inline padding - 5 margins = 41 border box.
+    assert_eq!(b.dimensions.border_box().width, 41.0);
+}
+
+#[test]
+fn stretch_block_axis_min_height_transfers_through_an_abs_aspect_ratio() {
+    // `min-height: stretch(150px)` with a 50px bottom margin is 100px; aspect-ratio 1:1
+    // transfers it to the width (CSS Box Sizing 4 §7.2).
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let wrap = d.el(
+        body,
+        "section",
+        ComputedStyle {
+            position: Position::Relative,
+            width: LPA::Px(200.0),
+            height: LPA::Px(400.0),
+            ..block()
+        },
+    );
+    let mut s = block();
+    s.position = Position::Absolute;
+    s.inset.top = LPA::Px(0.0);
+    s.inset.left = LPA::Px(0.0);
+    s.aspect_ratio = Some(1.0);
+    s.margin.bottom = LPA::Px(50.0);
+    s.size_keywords = lode_css::SizeKeywords {
+        min_height: K::StretchLp(LP::Px(150.0)),
+        ..Default::default()
+    }
+    .into();
+    let div = d.el(wrap, "div", s);
+    let t = d.layout();
+    let b = get(&t, div);
+    assert_eq!(b.dimensions.content.width, 100.0);
+    assert_eq!(b.dimensions.content.height, 100.0);
+}
+
+#[test]
+fn stretch_block_axis_positioned_robustness() {
+    for f in [
+        K::Stretch,
+        K::StretchLp(LP::Px(1e30)),
+        K::StretchLp(LP::Px(-1e30)),
+        K::StretchLp(LP::Percent(1e30)),
+    ] {
+        let h = |s: &mut ComputedStyle| {
+            s.size_keywords.height = f.clone();
+            s.size_keywords.min_height = f.clone();
+            s.size_keywords.max_height = f.clone();
+            s.inset.top = LPA::Px(1e30);
+            s.inset.bottom = LPA::Px(-1e30);
+            s.margin.top = LPA::Px(1e30);
+            s.margin.bottom = LPA::Px(1e30);
+        };
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let wrap = d.el(
+            body,
+            "section",
+            ComputedStyle {
+                position: Position::Relative,
+                width: LPA::Px(100.0),
+                height: LPA::Px(200.0),
+                ..block()
+            },
+        );
+        let mut s = block();
+        s.position = Position::Absolute;
+        h(&mut s);
+        let div = d.el(wrap, "div", s);
+        d.text(div, SHORT);
+        let t = d.layout();
+        let b = get(&t, div);
+        assert!(b.dimensions.content.height.is_finite());
+        assert!(b.dimensions.content.height >= 0.0);
+        assert_finite_box(t.root.as_ref().unwrap());
+    }
+}

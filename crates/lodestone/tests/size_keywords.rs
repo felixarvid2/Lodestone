@@ -157,3 +157,32 @@ fn inline_block_with_keyword_width() {
     assert_eq!(w, 80);
     assert_eq!(px(&f, 20, 15), WHITE);
 }
+
+#[test]
+fn stretch_sizes_positioned_boxes_in_both_axes() {
+    // Absolutely positioned with both insets: `stretch` fills the padding box less margins.
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0;background:#fff}</style>\
+         <div style='position:relative;width:100px;height:100px'>\
+         <div style='position:absolute;inset:0;margin:10px;width:stretch;height:stretch;\
+         background:red'></div></div>",
+    );
+    assert_eq!(px(&f, 50, 50), RED);
+    assert_eq!(px(&f, 5, 50), WHITE, "margin");
+    assert_eq!(px(&f, 50, 5), WHITE, "margin");
+    assert_eq!(px(&f, 95, 50), WHITE, "margin");
+
+    // `min-height: stretch` grows between the top and bottom insets; `max-height: stretch`
+    // caps a taller box at the same size.
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0;background:#fff}</style>\
+         <div style='position:relative;width:100px;height:100px'>\
+         <div style='position:absolute;top:0;bottom:0;width:20px;height:0;\
+         min-height:stretch;background:red'></div>\
+         <div style='position:absolute;top:0;bottom:0;left:20px;width:20px;height:200px;\
+         max-height:stretch;background:red'></div></div>",
+    );
+    assert_eq!(px(&f, 10, 50), RED);
+    assert_eq!(px(&f, 30, 50), RED);
+    assert_eq!(px(&f, 10, 105), WHITE);
+}

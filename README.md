@@ -427,7 +427,11 @@ and highlighting does not change it.
   its lanes, at the parent's gap and merged line names, its items contributing per track and its
   auto inline size stretched over its lane run). `stretch` and `stretch()` size both axes
   (`width`, `min-width`, `max-width` and the logical inline forms, and `height`, `min-height`,
-  `max-height` and the logical block forms); in a vertical writing mode a box with a size keyword
+  `max-height` and the logical block forms); block-axis `stretch` applies to normal-flow,
+  floated, `inline-block`, replaced and absolutely positioned boxes (replaced boxes keep their
+  ratio and transfer `min-*` / `max-*` through it; positioned boxes fill the padding box between
+  the insets or from the static position), while flex and grid items, table parts and vertical
+  writing modes are not supported yet; in a vertical writing mode a box with a size keyword
   is laid out horizontally. `@media` has `update` (fast),
   `display-mode` (browser), `prefers-reduced-transparency` (no-preference) and `scripting`
   (`enabled` or `none` from the document's scripting flag, including each frame's sandbox;

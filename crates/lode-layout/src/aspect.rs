@@ -90,38 +90,6 @@ pub(crate) fn vertical_edges(style: &ComputedStyle, cbw: f32) -> f32 {
         + non_negative(style.border_width.bottom)
 }
 
-/// The content width of an out-of-flow box with an auto `width` from its `aspect-ratio` and
-/// definite `height` (clamped by `min-` / `max-height`), or else its `stretched` height; `cbh`
-/// is the containing block's height.
-/// Out of line: it is called from the recursive out-of-flow layout, whose frames stay small.
-#[inline(never)]
-pub(crate) fn abs_width_from_height(
-    style: &ComputedStyle,
-    hedges: f32,
-    vedges: f32,
-    cbh: f32,
-    stretched: Option<f32>,
-) -> Option<f32> {
-    let r = style.aspect_ratio.filter(|_| !style.display.is_table())?;
-    let auto = !style.size_keywords.height.is_intrinsic();
-    let h = content_size(&style.height, Some(cbh), vedges, style.box_sizing)
-        .or(stretched.filter(|_| auto))?;
-    let limits = size_limits(
-        style,
-        style.min_height.clone(),
-        style.max_height.clone(),
-        Some(cbh),
-        vedges,
-    );
-    Some(width_from_height(
-        r,
-        clamp_size(h, limits),
-        hedges,
-        vedges,
-        ratio_box(style),
-    ))
-}
-
 /// The content height of an out-of-flow box with an auto `height` from its `aspect-ratio` and its
 /// used content width (not yet clamped by `min-` / `max-height`).
 #[inline(never)]

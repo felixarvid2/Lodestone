@@ -675,6 +675,156 @@ fn out_of_flow_given_width_still_overrides_the_natural_one() {
     assert_eq!(size_of(&b), (30.0, 20.0));
 }
 
+/// Lays out a replaced box of `natural` size inside a `flow-root` block `height` high and
+/// 200 px wide. With `display: block` the image is a block-level box, otherwise an inline one.
+fn image_in_height(
+    height: f32,
+    natural: Option<(u32, u32)>,
+    block_level: bool,
+    f: impl FnOnce(&mut ComputedStyle),
+) -> LayoutBox {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let wrap = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            width: LPA::Px(200.0),
+            height: LPA::Px(height),
+            display: Display::FlowRoot,
+            ..block()
+        },
+    );
+    let mut s = if block_level { block() } else { inline() };
+    s.replaced = true;
+    f(&mut s);
+    let img = d.el(wrap, "img", s);
+    let mut images = ImageMap::new();
+    if let Some((w, h)) = natural {
+        images.insert(img, image(w, h).into());
+    }
+    let t = layout_images(&d.doc, &d.styles, &FakeText, VIEWPORT, None, &images);
+    get_any(&t, img).clone()
+}
+
+#[test]
+fn stretch_height_sizes_a_replaced_box_and_keeps_its_ratio() {
+    // `height: stretch` of the 100px wrapper less the 10px bottom margin is 90px; the
+    // 2:1 ratio makes the auto width 180px.
+    let b = image_in_height(100.0, Some((50, 25)), false, |s| {
+        s.size_keywords.height = lode_css::SizeKeyword::Stretch;
+        s.margin.bottom = LPA::Px(10.0);
+    });
+    assert_eq!(size_of(&b), (180.0, 90.0));
+    // The same as a block-level box.
+    let b = image_in_height(100.0, Some((50, 25)), true, |s| {
+        s.size_keywords.height = lode_css::SizeKeyword::Stretch;
+        s.margin.bottom = LPA::Px(10.0);
+    });
+    assert_eq!(size_of(&b), (180.0, 90.0));
+    // `stretch(L)` takes its argument less the vertical margins and box edges.
+    let b = image_in_height(100.0, Some((50, 25)), true, |s| {
+        s.size_keywords.height = lode_css::SizeKeyword::StretchLp(LP::Px(50.0));
+        s.margin.top = LPA::Px(5.0);
+        s.margin.bottom = LPA::Px(5.0);
+        s.padding.top = LP::Px(2.0);
+        s.padding.bottom = LP::Px(2.0);
+    });
+    // 50 - 10 margins - 4 padding = 36 content; 72 wide.
+    assert_eq!(size_of(&b), (72.0, 36.0));
+}
+
+#[test]
+fn min_and_max_stretch_height_clamp_a_replaced_box() {
+    // `min-height: stretch` on a 50x50 image in a 200px high wrapper: 200x200 (the minimum
+    // transfers through the ratio to the width).
+    let b = image_in_height(200.0, Some((50, 50)), false, |s| {
+        s.size_keywords.min_height = lode_css::SizeKeyword::Stretch;
+    });
+    assert_eq!(size_of(&b), (200.0, 200.0));
+    // `max-height: stretch(60px)` caps the ratio-derived 100px height at 60px.
+    let b = image_in_height(200.0, Some((50, 50)), false, |s| {
+        s.width = LPA::Px(100.0);
+        s.size_keywords.max_height = lode_css::SizeKeyword::StretchLp(LP::Px(60.0));
+    });
+    assert_eq!(size_of(&b), (100.0, 60.0));
+    // Indefinite containing block height: `min-height: stretch` is 0, `max-height: stretch`
+    // is none.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, Some(400.0));
+    let mut s = inline();
+    s.replaced = true;
+    s.size_keywords = lode_css::SizeKeywords {
+        height: lode_css::SizeKeyword::Stretch,
+        min_height: lode_css::SizeKeyword::Stretch,
+        max_height: lode_css::SizeKeyword::Stretch,
+        ..Default::default()
+    }
+    .into();
+    let img = d.el(p, "img", s);
+    let mut images = ImageMap::new();
+    images.insert(img, image(30, 20).into());
+    let t = layout_images(&d.doc, &d.styles, &FakeText, VIEWPORT, None, &images);
+    // The paragraph's height is indefinite: the 30x20 natural size.
+    assert_eq!(size_of(get_any(&t, img)), (30.0, 20.0));
+}
+
+#[test]
+fn stretch_height_on_an_absolutely_positioned_replaced_box() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let container = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            position: Position::Relative,
+            width: LPA::Px(200.0),
+            height: LPA::Px(400.0),
+            ..block()
+        },
+    );
+    let mut s = block();
+    s.replaced = true;
+    s.position = Position::Absolute;
+    s.inset.top = LPA::Px(0.0);
+    s.inset.left = LPA::Px(0.0);
+    s.size_keywords = lode_css::SizeKeywords {
+        width: lode_css::SizeKeyword::StretchLp(LP::Percent(75.0)),
+        height: lode_css::SizeKeyword::StretchLp(LP::Percent(50.0)),
+        ..Default::default()
+    }
+    .into();
+    s.margin.right = LPA::Percent(25.0);
+    s.margin.bottom = LPA::Percent(50.0);
+    let img = d.el(container, "img", s);
+    let mut images = ImageMap::new();
+    images.insert(img, image(10, 10).into());
+    let t = layout_images(&d.doc, &d.styles, &FakeText, VIEWPORT, None, &images);
+    // 75% of 200 less 25% of 200 = 100 wide; 50% of 400 less 50% of 200 = 100 high.
+    assert_eq!(size_of(get_any(&t, img)), (100.0, 100.0));
+}
+
+#[test]
+fn stretch_height_on_a_replaced_box_is_robust() {
+    for f in [
+        lode_css::SizeKeyword::Stretch,
+        lode_css::SizeKeyword::StretchLp(LP::Px(1e30)),
+        lode_css::SizeKeyword::StretchLp(LP::Px(-1e30)),
+        lode_css::SizeKeyword::StretchLp(LP::Percent(1e30)),
+    ] {
+        let b = image_in_height(100.0, Some((40, 20)), true, |s| {
+            s.size_keywords.height = f.clone();
+            s.size_keywords.min_height = f.clone();
+            s.size_keywords.max_height = f;
+            s.margin.top = LPA::Px(1e30);
+            s.margin.bottom = LPA::Px(1e30);
+        });
+        let (w, h) = size_of(&b);
+        assert!(w.is_finite() && h.is_finite() && w >= 0.0 && h >= 0.0);
+    }
+}
+
 // ---- object-view-box (CSS Images 5 §5.1) ----
 
 fn inset(top: f32, right: f32, bottom: f32, left: f32) -> Option<ObjectViewBox> {

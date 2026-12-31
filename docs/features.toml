@@ -308,7 +308,7 @@ note = "`none | strict | content | [ [size | inline-size] || layout || style || 
 [[category.feature]]
 name = "`width`, `height`, `min-*`, `max-*`, `box-sizing`"
 status = "supported"
-note = "For block boxes; `stretch` and `stretch()` size both axes (`width`, `min-width`, `max-width`, `height`, `min-height`, `max-height`, and the logical `inline-size` / `block-size` forms): the containing block's size in the axis (or the argument) minus margins, border and padding, with percentages of the containing block; in a vertical writing mode a box with a size keyword is laid out horizontally"
+note = "For block boxes; `stretch` and `stretch()` size both axes (`width`, `min-width`, `max-width`, `height`, `min-height`, `max-height`, and the logical `inline-size` / `block-size` forms): the containing block's size in the axis (or the argument) minus margins, border and padding, with percentages of the containing block, and an indefinite block-axis containing block acts as `auto` (`none` for maximums). Block-axis `stretch` applies to normal-flow, floated, `inline-block`, replaced and absolutely positioned boxes: a replaced box keeps its ratio and transfers `min-*` / `max-*` through it, and a positioned box fills the containing block's padding box between the insets (or from the static position), a positioned `aspect-ratio` box transferring a definite block-axis min/max to the inline axis. Flex and grid items, table parts, and vertical writing modes are not supported yet (in a vertical writing mode a box with a size keyword is laid out horizontally)"
 demo = "boxmodel"
 
 [[category.feature]]

@@ -2088,7 +2088,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Every `<img src>` loads, also under `display: none`, except `http(s)` ones with `loading="lazy"`
     in a document with scripting: they are requested when a box of theirs comes near the viewport,
     and do not hold back `load`.
-  - Not supported: `usemap` and the size keywords (`min-content`, ...) on an image.
+  - Not supported: `usemap` and the intrinsic size keywords (`min-content`, ...) on an image,
+    which act as `auto`; `stretch` and `stretch()` work on both axes (see the `stretch` item).
   - `<iframe>` (`lodestone::frames`, parts 1 to 3i, **Implemented, partial**): a replaced box
     (`ControlMark::Frame`, `display: inline` is atomic inline) with the natural size 300 x 150
     px and no natural ratio (a lone `width` leaves the height 150), the UA border `2px inset`,
@@ -2665,14 +2666,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   context subtracts all of them). On `min-*` the size is a floor and on `max-*` a cap; an
   indefinite containing block size leaves `stretch` and percentage `stretch()` `auto` (a length
   argument still resolves; an intrinsic contribution treats `stretch` the same way). On the block
-  axis it applies to a box in normal flow, the root, a float and a block-level table (as that
-  table's minimum height); flex items, grid items, table cells, out-of-flow boxes and
-  `inline-block` boxes treat it as `auto` / `0` / `none` (their own algorithm decides the size).
-  On the inline axis it applies to width and the width limits through the ordinary box sizing of
-  block boxes, floats, `inline-block` and other atomic inlines, flex and grid items, out-of-flow
-  boxes, replaced elements and block-level tables (table cells size through the table algorithm).
-  **Not supported:** a vertical writing mode with a size keyword (the vertical box is laid out
-  horizontally).
+  axis it applies to a box in normal flow, the root, a float, an `inline-block`, a block-level
+  table (as that table's minimum height), a replaced element (which keeps its ratio in the other
+  axis and transfers `min-*` / `max-*` through it) and an absolutely positioned box (the
+  stretch-fit area is the containing block's padding box between the insets, or from the static
+  position to its far edge; an aligned static position in a flex or grid container uses the
+  padding box), and a positioned box with an `aspect-ratio` transfers a definite `min-*` /
+  `max-*` block size to the inline axis. On the inline axis it applies to width and the width
+  limits through the ordinary box sizing of block boxes, floats, `inline-block` and other atomic
+  inlines, flex and grid items, out-of-flow boxes, replaced elements and block-level tables
+  (table cells size through the table algorithm).
+  **Not supported:** block-axis `stretch` on flex and grid items, table cells and table parts,
+  and in vertical writing modes (the vertical box is laid out horizontally).
 - `visibility: visible | hidden | collapse`: **Implemented**. Inherited;
   `collapse` computes to `collapse`, paints like `hidden`, and on flex items (CSS Flexbox 1 §4.4)
   removes the item from the main axis and from rendering (including descendants with
