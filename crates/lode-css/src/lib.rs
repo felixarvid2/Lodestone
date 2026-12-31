@@ -184,7 +184,8 @@ pub use sizes::{
     source_size_with_environment,
 };
 pub use smil::{
-    MAX_ANIMATIONS, MAX_SCAN_NODES, MAX_VALUES, animated_attribute, animated_attributes,
+    MAX_ANIMATIONS, MAX_PATH_COMMANDS, MAX_SCAN_NODES, MAX_VALUES, animated_attribute,
+    animated_attributes,
 };
 pub use supports::css_supports;
 pub use svg::{SvgColor, SvgGeometry, SvgOwnStyle, SvgPaint, SvgStyle, has_geometry_rules};

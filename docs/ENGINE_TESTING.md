@@ -374,9 +374,11 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
   parsing, style, layout and paint under the budget.
 - SMIL animated attribute values (`crates/lode-css/src/smil.rs`) use the same bounded lookup for
   the cascade, `lode-svg` snapshots and `animVal`: at most 64 animation elements, 1024 values of
-  at most 4096 bytes each and 16384 nodes per scan, skipped when the document has no SVG
-  `<animate>` or `<set>` element. Moving or pausing the clock logs one mutation that restyles and
-  redraws inline `<svg>`. Tests in `crates/lode-css/tests/svg.rs`,
+  at most 4096 bytes each, 1024 path commands per value and 16384 nodes per scan, skipped when
+  the document has no SVG `<animate>` or `<set>` element. Moving or pausing the clock logs one
+  mutation that restyles and redraws inline `<svg>`. `smil::tests` covers `calcMode` `spline` and
+  `paced`, `keyTimes`, `keySplines`, `additive="sum"`, malformed key controls and bounded path
+  and point parsing. Tests also live in `crates/lode-css/tests/svg.rs`,
   `crates/lode-css/src/share_tests.rs`, `crates/lode-svg/src/tests.rs` and
   `crates/lodestone/tests/smil.rs`.
 - `<meta name="theme-color">` discovery is bounded: the colour parser is capped at 1024-byte
