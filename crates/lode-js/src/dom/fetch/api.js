@@ -499,10 +499,9 @@
         const raw=new RawRequest(previous ? previous.raw : input,options,purpose);
         if(cache==="only-if-cached"&&raw.mode!=="same-origin")
             throw new Type("Only-if-cached requires same-origin mode");
-        // The fetch host cannot perform a cache-only lookup or expose a
-        // manual redirect. Do not silently contact a server or follow a
-        // redirect that the caller has ruled out.
-        if(purpose==="send"&&(cache==="only-if-cached"||redirect==="manual"))
+        // The fetch host cannot perform a cache-only lookup. Do not silently
+        // contact a server.
+        if(purpose==="send"&&cache==="only-if-cached")
             throw new Type("Unsupported fetch policy");
         // Option getters and conversions can consume or lock the source.
         if(inherit&&(get(requests,input)!==previous||unavailable(previous)))throw new Type("Body already used");
@@ -783,7 +782,7 @@
         const hooks=arguments[2]===xhrToken?arguments[3]:null;
         const notify=hooks?(kind,loaded,head)=>hooks.notify(kind,loaded,head===undefined?undefined:wrap(head,true)):undefined;
         const result=await owned(start(raw,undefined,state.keepalive,!!hooks,notify,!!hooks&&hooks.preflight,
-            state.redirect==="error"));
+            state.redirect==="error"?1:state.redirect==="manual"?2:0));
         const status=result.status;
         const empty=raw.method==="HEAD" || status===0 || status===204 || status===205 || status===304;
         const response=wrap(result,empty);

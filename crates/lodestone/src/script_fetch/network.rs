@@ -7,12 +7,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use lode_js::dom::fetch::{Failure, FetchProgress, Progress, Request, Response, WorkerScript};
+use lode_js::dom::fetch::{
+    Failure, FetchProgress, Progress, RedirectMode, Request, Response, WorkerScript,
+};
 use lode_net::{
     BlockReason, CancelToken, CredentialsMode, Csp, Destination, FetchError, FetchRequest, Fetcher,
     Initiator, Method, Origin, ReferrerPolicy, RequestMode, Url,
     preflight::Preflight,
-    redirect::{FetchLimits, FinalResponse, HopDecision, PolicyContext, fetch_with_redirects},
+    redirect::{
+        FetchLimits, FinalResponse, HopDecision, PolicyContext, fetch_with_redirects,
+        is_redirect_status,
+    },
     timing::ResourceTiming,
 };
 
@@ -149,7 +154,8 @@ pub(super) struct Client {
     pub top_level: Option<Url>,
     /// What the request loads for a worker (see [`Request::script`]).
     pub script: Option<WorkerScript>,
-    pub redirect_error: bool,
+    /// See [`Request::redirect`].
+    pub redirect: RedirectMode,
 }
 
 impl Client {
@@ -262,13 +268,22 @@ impl Client {
         if !self.allowed(source, csp, mode, &req.url, false) {
             return Err(FetchError::Blocked(BlockReason::Embedder));
         }
+        // Fetch: a no-cors request to another origin cannot tell a redirect from a response.
+        if self.redirect != RedirectMode::Follow
+            && mode == RequestMode::NoCors
+            && Origin::of(&req.url) != self.origin
+        {
+            return Err(FetchError::Blocked(BlockReason::Embedder));
+        }
         let mut policy = PolicyContext::new(Initiator::Document(source));
         policy.referrer_source = Some(source);
         let mut limits = FetchLimits::new(MAX_RESPONSE_BYTES, cancel.clone());
         // Keep the first response on the normal fetch path. The redirect
         // driver checks CORS and enforces this limit before another hop.
-        if self.redirect_error {
-            limits.max_redirects = 0;
+        match self.redirect {
+            RedirectMode::Follow => {}
+            RedirectMode::Error => limits.max_redirects = 0,
+            RedirectMode::Manual => limits.stop_at_redirect = true,
         }
         let transport = Preflight {
             fetcher: &*self.fetcher,
@@ -318,6 +333,22 @@ impl Client {
             ));
         }
         let status = result.response.status;
+        if self.redirect == RedirectMode::Manual && is_redirect_status(status) {
+            // The page learns that there was a redirect: not its kind, headers or target.
+            result.url.set_fragment(None);
+            return Ok((
+                Response {
+                    url: result.url.to_string(),
+                    status: 0,
+                    kind: "opaqueredirect",
+                    redirected: false,
+                    headers: vec![],
+                    body: vec![],
+                },
+                None,
+                timing,
+            ));
+        }
         if !(200..=599).contains(&status) {
             return Err(FetchError::Blocked(BlockReason::Embedder));
         }

@@ -1086,9 +1086,13 @@ Script requests have both navigation flags set to false. RequestInit validates
 `window` (null or absent), `priority`, `cache` and `redirect` before taking a body.
 Clones and derived requests retain the cache and redirect values. Only
 `same-origin` requests can specify `only-if-cached`. The current host cannot serve
-cache-only requests or implement manual redirects, so those two settings reject
-with TypeError before dispatch. Error mode sets the existing network redirect
-limit to zero. An ordinary response can succeed and no redirect is followed.
+cache-only requests, so that setting rejects with TypeError before dispatch.
+Error mode sets the existing network redirect limit to zero. An ordinary
+response can succeed and no redirect is followed. Manual mode ends at the first
+redirect, once it has passed the CORS check, with a response of the type
+`opaqueredirect`: status 0, no headers and no body, and the URL that was asked
+for, never the target. A no-cors request to another origin cannot have either
+mode.
 Other cache values and priority hints do not change the host's caching or
 scheduling.
 
