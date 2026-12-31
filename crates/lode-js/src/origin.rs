@@ -50,11 +50,13 @@
 //! The host's own frame (`lodestone:base-frame`) is never in the table, so it never counts as a
 //! page or muted origin.
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use boa_engine::job::JobCallback;
 use boa_engine::native_function::NativeFunctionObject;
 use boa_engine::vm::SourcePath;
 use boa_engine::{Context, JsObject};
@@ -83,11 +85,30 @@ pub(crate) struct Origins {
     index: RefCell<HashMap<ScriptLocation, Rc<str>>>,
     /// The table entry of each source path.
     paths: RefCell<HashMap<Rc<str>, usize>>,
+    /// The code of attributed scripts that was asked for last.
+    recent: RefCell<[Option<Known>; RECENT]>,
+    /// The entry of `recent` that goes next.
+    oldest: Cell<usize>,
     /// A muted script has run in this context.
     muted_ran: Cell<bool>,
     /// Code that may not be the page's own compiled a string (`eval`, `Function`).
     dynamic_tainted: Cell<bool>,
 }
+
+/// How many files [`Origins`] knows without looking at their names: a page's promise reactions
+/// come from few scripts at a time.
+const RECENT: usize = 4;
+
+/// An attributed script by the name its code shares. An entry of the table never changes, so this
+/// holds for as long as the context does.
+struct Known {
+    file: Rc<str>,
+    location: Rc<Registered>,
+}
+
+/// The registration location of a promise reaction (HTML's incumbent settings, as far as errors
+/// go), see [`registration`].
+pub(crate) struct Registered(Option<ScriptLocation>);
 
 /// What kind of code a callable runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -147,14 +168,36 @@ impl Origins {
 
     fn lookup(&self, path: &SourcePath) -> Code {
         match path {
-            // By the exact string: `Path` equality compares components (`a//b` equals `a/b`).
             SourcePath::Path(p) => p
                 .to_str()
-                .and_then(|p| self.paths.borrow().get(p).copied())
-                .and_then(|i| self.locations.borrow().get(i).cloned())
+                .and_then(|p| self.script(p))
                 .map_or(Code::Opaque, Code::Script),
             SourcePath::None | SourcePath::Eval | SourcePath::Json => Code::Dynamic,
         }
+    }
+
+    /// The location of the attributed script with the source path `path`. By the exact string:
+    /// `Path` equality compares components (`a//b` equals `a/b`).
+    fn script(&self, path: &str) -> Option<ScriptLocation> {
+        let i = *self.paths.borrow().get(path)?;
+        self.locations.borrow().get(i).cloned()
+    }
+
+    /// The same for the name `file` that a script's code shares, as a registration under it.
+    fn known(&self, file: &Rc<str>) -> Option<Rc<Registered>> {
+        let mut recent = self.recent.borrow_mut();
+        let found = recent.iter().flatten().find(|k| Rc::ptr_eq(&k.file, file));
+        if let Some(known) = found {
+            return Some(known.location.clone());
+        }
+        let location = Rc::new(Registered(Some(self.script(file)?)));
+        let at = self.oldest.get();
+        self.oldest.set((at + 1) % RECENT);
+        recent[at] = Some(Known {
+            file: file.clone(),
+            location: location.clone(),
+        });
+        Some(location)
     }
 }
 
@@ -355,6 +398,35 @@ pub(crate) fn registration(ctx: &mut Context) -> Option<ScriptLocation> {
         Some(_) => current(ctx).filter(|l| l.muted),
         None => current(ctx),
     }
+}
+
+/// [`registration`] for a promise reaction, to be kept with it.
+pub(crate) fn reaction_registration(ctx: &mut Context) -> Rc<Registered> {
+    if let Some(file) = ctx.running_file()
+        && let Some(known) = ctx
+            .get_data::<Rc<Origins>>()
+            .and_then(|table| table.known(&file))
+    {
+        return known;
+    }
+    Rc::new(Registered(registration(ctx)))
+}
+
+/// Puts the location of `callback`, a promise reaction kept with `registered`, in effect: what
+/// [`resolve`] finds for it.
+pub(crate) fn enter_reaction(ctx: &mut Context, callback: &JobCallback, registered: &dyn Any) {
+    let location = if let Some(file) = callback.file(ctx)
+        && let Some(known) = ctx
+            .get_data::<Rc<Origins>>()
+            .and_then(|table| table.known(&file))
+    {
+        known.0.clone()
+    } else {
+        let registered = registered.downcast_ref::<Registered>();
+        let registered = registered.and_then(|r| r.0.clone());
+        resolve(ctx, &callback.callback(ctx), registered)
+    };
+    set_current(ctx, location);
 }
 
 /// `eval` or a `Function` constructor compiles a string now. Unless the caller is attributed

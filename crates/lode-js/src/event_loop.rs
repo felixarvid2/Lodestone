@@ -69,6 +69,7 @@
 //! | tracked unhandled rejections (and messages waiting for the host) | 128 each; more are dropped |
 //! | timer delay | clamped to `i32::MAX` ms |
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
@@ -76,15 +77,13 @@ use std::time::Instant;
 
 use boa_engine::builtins::promise::{OperationType, Promise};
 use boa_engine::context::{HostHooks, RealmHandle};
-use boa_engine::job::{Job, JobExecutor, PromiseJob};
+use boa_engine::job::{Job, JobCallback, JobExecutor, PromiseJob};
 use boa_engine::object::builtins::JsArray;
 use boa_engine::object::{ConstructorBuilder, ObjectInitializer};
 use boa_engine::property::Attribute;
 use boa_engine::{
-    Context, JsData, JsNativeError, JsObject, JsResult, JsValue, NativeFunction, Script, Source,
-    js_string,
+    Context, JsNativeError, JsObject, JsResult, JsValue, NativeFunction, Script, Source, js_string,
 };
-use boa_gc::{Finalize, Trace};
 
 use crate::{Entry, JsContext, JsCtx, JsError, Limits, Parts, Value};
 
@@ -306,9 +305,12 @@ impl JobExecutor for Microtasks {
         let mut first_error = None;
         self.error.replace(None);
         // Each job starts under the checkpoint's location (unknown, or muted in a muted task)
-        // and may set the location of the code it calls (`call_job_callback`, `queueMicrotask`,
+        // and may set the location of the code it calls (`enter_job_callback`, `queueMicrotask`,
         // observer callbacks); the next job starts afresh.
         let base = crate::origin::current(context);
+        let cell = context
+            .get_data::<CurrentLocation>()
+            .map(|cell| cell.0.clone());
         loop {
             // The borrow ends here: a job may enqueue more jobs.
             let Some((job, own_location, realm)) = self.queue.borrow_mut().pop_front() else {
@@ -325,7 +327,9 @@ impl JobExecutor for Microtasks {
                 self.queue.borrow_mut().clear();
                 break;
             }
-            crate::origin::set_current(context, own_location.or_else(|| base.clone()));
+            if let Some(cell) = &cell {
+                *cell.borrow_mut() = own_location.or_else(|| base.clone());
+            }
             context.set_deadline(self.deadline.get());
             let result = if context.is_realm(&realm) {
                 job.call(context)
@@ -405,43 +409,20 @@ pub(crate) fn compiling_handler(ctx: &Context, value: bool) {
     }
 }
 
-/// The registration location of a promise reaction (HTML's incumbent settings, as far as errors
-/// go): see [`crate::origin::registration`].
-#[derive(Trace, Finalize, JsData)]
-#[boa_gc(unsafe_empty_trace)]
-struct Registered(Option<ScriptLocation>);
-
 impl HostHooks for Rejections {
     fn shown_path(&self, path: &str) -> Option<(String, bool)> {
         crate::origin::shown_path(path)
     }
 
-    fn make_job_callback(
-        &self,
-        callback: boa_engine::object::builtins::JsFunction,
-        ctx: &mut Context,
-    ) -> boa_engine::job::JobCallback {
-        boa_engine::job::JobCallback::new(callback, Registered(crate::origin::registration(ctx)))
+    fn register_job_callback(&self, _: &JobCallback, ctx: &mut Context) -> Option<Rc<dyn Any>> {
+        Some(crate::origin::reaction_registration(ctx))
     }
 
     /// A promise reaction runs under the origin of its handler's code, and the rest of its job
     /// (the rejection of the derived promise when the handler throws) too: the job loop resets
     /// the location before the next job.
-    fn call_job_callback(
-        &self,
-        job: &boa_engine::job::JobCallback,
-        this: &JsValue,
-        args: &[JsValue],
-        ctx: &mut Context,
-    ) -> JsResult<JsValue> {
-        let registered = job
-            .host_defined()
-            .downcast_ref::<Registered>()
-            .and_then(|r| r.0.clone());
-        let callback: JsObject = job.callback().clone().into();
-        let location = crate::origin::resolve(ctx, &callback, registered);
-        crate::origin::set_current(ctx, location);
-        job.callback().call(this, args, ctx)
+    fn enter_job_callback(&self, callback: &JobCallback, registered: &dyn Any, ctx: &mut Context) {
+        crate::origin::enter_reaction(ctx, callback, registered);
     }
 
     fn code_for_eval(
