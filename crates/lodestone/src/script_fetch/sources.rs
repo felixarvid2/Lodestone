@@ -12,7 +12,9 @@ use std::{
 };
 
 use lode_dom::Document;
-use lode_js::dom::fetch::{Failure, FetchHost, Request, SourceError, SourceEvent, SourceTask};
+use lode_js::dom::fetch::{
+    Failure, FetchHost, RedirectMode, Request, SourceError, SourceEvent, SourceTask,
+};
 use lode_net::{CacheMode, FetchError, Url, redirect::FinalResponse, sniff::mime_essence};
 
 use super::{
@@ -64,7 +66,7 @@ impl Source {
             .into(),
             referrer_policy: String::new(),
             use_cors_preflight: false,
-            redirect_error: false,
+            redirect: RedirectMode::Follow,
             progress: false,
             script: None,
         }

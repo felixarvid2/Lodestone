@@ -70,6 +70,9 @@ impl<'a> PolicyContext<'a> {
 pub struct FetchLimits {
     /// Redirect hops followed before [`FetchError::TooManyRedirects`].
     pub max_redirects: u32,
+    /// The first redirect response is the final one (Fetch's redirect mode "manual"). It has
+    /// passed every check of a response, its `Location` none: the caller must not show either.
+    pub stop_at_redirect: bool,
     /// Body limit applied by [`FinalResponse::read_body`].
     pub max_body_bytes: u64,
     /// Total time for all hops and the body ([`FinalResponse::read_body`] uses the same deadline).
@@ -83,6 +86,7 @@ impl FetchLimits {
     pub fn new(max_body_bytes: u64, cancel: CancelToken) -> FetchLimits {
         FetchLimits {
             max_redirects: limits::MAX_REDIRECTS,
+            stop_at_redirect: false,
             max_body_bytes,
             timeout: limits::TOTAL_TIMEOUT,
             cancel,
@@ -243,7 +247,8 @@ fn finish(mut response: FetchResponse, deadline: Instant, cancel: &CancelToken) 
     }
 }
 
-fn is_redirect_status(status: u16) -> bool {
+/// Whether a response of this status is a redirect.
+pub fn is_redirect_status(status: u16) -> bool {
     matches!(status, 301 | 302 | 303 | 307 | 308)
 }
 
@@ -319,7 +324,7 @@ pub fn fetch_with_redirects(
         }
         // Every response, redirects included: one failure hides the timings for good.
         tao.check(&response.headers);
-        if !is_redirect_status(response.status) {
+        if limits.stop_at_redirect || !is_redirect_status(response.status) {
             let timing = ResourceTiming {
                 start,
                 redirected: !chain.is_empty(),
