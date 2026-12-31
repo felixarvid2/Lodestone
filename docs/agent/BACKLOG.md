@@ -6941,7 +6941,7 @@ counts other failing pages that match the same area, not all of which need have 
   container, `self-start` / `self-end` by the box's own writing mode and `left` / `right` physically
   in all nine writing-mode and direction combinations. Tests in
   `crates/lodestone/tests/self_alignment.rs`.
-- [ ] Automatic minimum size of grid items
+- [x] Automatic minimum size of grid items
   CSS Grid 2 §6.6: the content-based minimum of an item in `minmax(auto, 0px)` tracks is the smaller
   of its specified size and content size, capped by a definite track maximum, for one or several
   spanned tracks and orthogonal items. `min-height` is honoured on `auto` rows. Failing pages:
@@ -6949,6 +6949,15 @@ counts other failing pages that match the same area, not all of which need have 
   `css/css-grid/grid-items/grid-items-minimum-width-vertical-lr-002.html` (0 of 44 cases pass),
   `css/css-grid/grid-items/grid-minimum-size-grid-items-024.html` (13 of 45 cases pass) and 9 more
   in the sample.
+  Done: grid minimum contributions follow CSS Grid 2 §6.6 / §11.5 in `crates/lode-layout/src/grid.rs`:
+  a definite preferred size uses the min-content contribution (so a specified size is kept on
+  `minmax(auto, 0px)` tracks), otherwise the used minimum size; the content-based minimum clamps its
+  content suggestion to the summed fixed track maxima and gutters for one or several spanned tracks
+  and adds border, padding and margin after the clamp; explicit `min-width` / `min-height` are
+  honoured on `auto` rows; an orthogonal vertical item contributes its inline content height to the
+  rows via the transposed intrinsic (`vertical_inline_intrinsic` in `vertical.rs`). Tests in
+  `crates/lode-layout/src/tests/grid_tests.rs`. Vertical grid containers themselves remain laid out
+  horizontally (`vertical.rs`), so the vertical-lr pages still fail until that is supported.
 - [ ] `IntersectionObserver`: root margins, fractions and `scrollMargin`
   `rootBounds` includes the root margin also for the document root and roots with overflow,
   `isIntersecting` is false below the smallest threshold, ratios of fully visible boxes are exactly
