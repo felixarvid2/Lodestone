@@ -366,8 +366,7 @@ fn a_manual_redirect_is_seen_but_not_followed_and_says_nothing_of_its_target() {
             &[("Location", "/c")],
             b"never",
         );
-        let out = run(
-            &mut v,
+        assert!(v.evaluate_script(
             r#"
           (async()=>{
             const show=async(...a)=>{
@@ -387,7 +386,8 @@ fn a_manual_redirect_is_seen_but_not_followed_and_says_nothing_of_its_target() {
             console.log(await show("https://b.test/api",{redirect:"error",mode:"no-cors"}));
           })().catch(e=>console.log("unexpected",e.message));
         "#,
-        );
+        ));
+        let out = wait(&mut v, 7);
         assert_eq!(
             out,
             [
