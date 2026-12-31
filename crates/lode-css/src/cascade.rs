@@ -5710,6 +5710,7 @@ fn presentational_hint_css(
     doc: &lode_dom::Document,
     el: lode_dom::NodeId,
     data: &lode_dom::ElementData,
+    smil: &std::cell::OnceCell<crate::SmilHrefIndex>,
 ) -> String {
     let mut css = String::new();
     if data.namespace == lode_dom::Namespace::MathMl {
@@ -5734,7 +5735,16 @@ fn presentational_hint_css(
     let html = data.namespace == lode_dom::Namespace::Html;
     // SMIL animations give SVG attributes other values at the document's clock time.
     let animated = if data.namespace == lode_dom::Namespace::Svg {
-        crate::animated_attributes(doc, el)
+        if doc.may_have_smil_animations() {
+            // One document scan for the whole pass, not one per element.
+            crate::animated_attributes_in(
+                doc,
+                el,
+                smil.get_or_init(|| crate::SmilHrefIndex::new(doc)),
+            )
+        } else {
+            Vec::new()
+        }
     } else {
         Vec::new()
     };
@@ -7196,6 +7206,9 @@ pub(crate) struct Pass<'a, 'o> {
     feature_values: Vec<FontFeatureValues>,
     /// Indices of `feature_values` by lower-cased family name, in source order.
     feature_family_index: HashMap<String, Vec<usize>>,
+    /// The SMIL `href` animations of `doc`, scanned once for the pass when an SVG element needs
+    /// them (see [`crate::SmilHrefIndex`]).
+    smil: std::cell::OnceCell<crate::SmilHrefIndex>,
 }
 
 /// Most position try fallback styles one [`Pass`] computes; each is one more style computed from
@@ -7268,6 +7281,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             palettes,
             feature_values,
             feature_family_index,
+            smil: std::cell::OnceCell::new(),
             vp,
             env,
             fonts,
@@ -7599,6 +7613,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             try_left,
             all_below,
             last_change,
+            smil,
             ..
         } = self;
         let data = doc.element(el)?;
@@ -7628,7 +7643,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         stack.enter(el, info, list, &mut *budget);
         let views = stack.views(sets);
         let inline_css = doc.style_attribute(data);
-        let mut hint_css = presentational_hint_css(doc, el, data);
+        let mut hint_css = presentational_hint_css(doc, el, data, smil);
         if Some(el) == *root_el {
             root_hints(doc, el, &mut hint_css);
         }
