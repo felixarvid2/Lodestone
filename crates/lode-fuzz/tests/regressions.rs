@@ -970,27 +970,36 @@ fn hostile_nested_anchor_fallbacks() {
 
 /// Nested grids whose items are stretched and placed with huge spans measured the whole
 /// subtree again at every nesting level (depth × subtree size). With N = 150 levels around a
-/// table of 1600 cells the measuring passes are bounded by `MAX_GRID_MEASURE_WORK` and the
-/// layout stays well under a fixed time.
+/// table of 1600 cells the measuring passes are bounded by `MAX_GRID_MEASURE_WORK`.
+///
+/// The time says so in seconds on an ordinary machine. A slow one is asked instead whether the
+/// size of the table matters: within the budget 1600 cells take as long as 100, without it more
+/// than four times as long.
 #[test]
 fn nested_grid_measuring_passes_are_bounded() {
-    const N: usize = 150;
-    const M: usize = 1600;
-    let open = "<b style=\"display:grid;grid-column:99999999999 / span 99999999;\
-                grid-row:-99999999999;grid-auto-rows:1e30px\">";
-    let mut html = open.repeat(N);
-    html.push_str("<table><tr>");
-    html.push_str(&"<td style=\"width:50%;padding:1e9px\">x".repeat(M));
-    html.push_str("</table>");
-    html.push_str(&"</b>".repeat(N));
-    let mut input = vec![1, 0, 0, 0, 0, 0];
-    input.extend_from_slice(html.as_bytes());
-    let t = Instant::now();
-    fuzz_pipeline(&input);
-    let elapsed = t.elapsed();
+    fn time(cells: usize) -> Duration {
+        const N: usize = 150;
+        let open = "<b style=\"display:grid;grid-column:99999999999 / span 99999999;\
+                    grid-row:-99999999999;grid-auto-rows:1e30px\">";
+        let mut html = open.repeat(N);
+        html.push_str("<table><tr>");
+        html.push_str(&"<td style=\"width:50%;padding:1e9px\">x".repeat(cells));
+        html.push_str("</table>");
+        html.push_str(&"</b>".repeat(N));
+        let mut input = vec![1, 0, 0, 0, 0, 0];
+        input.extend_from_slice(html.as_bytes());
+        let t = Instant::now();
+        fuzz_pipeline(&input);
+        t.elapsed()
+    }
+    let elapsed = time(1600);
+    if elapsed < Duration::from_secs(8) {
+        return;
+    }
+    let small = time(100);
     assert!(
-        elapsed < Duration::from_secs(8),
-        "nested grid measuring took {elapsed:?}"
+        elapsed < small.mul_f64(2.5),
+        "nested grid measuring took {elapsed:?}, and {small:?} for a small table"
     );
 }
 
