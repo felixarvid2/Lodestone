@@ -1335,6 +1335,8 @@ documents is not consulted, by design).
   is denied for every initiator), re-runs the full URL policy (bad ports, mixed content upgrade or
   block), asks the embedder hook (which can veto), and recomputes `Referer`. At most 20 hops
   (`TooManyRedirects`, which also ends loops). A missing, empty or unparsable `Location` is an error.
+  With `FetchLimits::stop_at_redirect`, for a script's `redirect: "manual"`, the first redirect is the
+  response; the page sees neither its status nor its headers (`opaqueredirect`).
   The body of a redirect is read, so that its connection can be used again, only when its
   `Content-Length` is at most 16 KiB.
 - MIME sniffing (`sniff`, WHATWG subset): `X-Content-Type-Options: nosniff` disables sniffing and

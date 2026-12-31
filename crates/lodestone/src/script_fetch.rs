@@ -23,8 +23,8 @@ use std::{
 
 use lode_dom::Document;
 use lode_js::dom::fetch::{
-    Completion, Failure, FetchHost, FetchProgress, MAX_REQUEST_BODY_BYTES, ObjectUrlError, Request,
-    Response, WorkerScript,
+    Completion, Failure, FetchHost, FetchProgress, MAX_REQUEST_BODY_BYTES, ObjectUrlError,
+    RedirectMode, Request, Response, WorkerScript,
 };
 use lode_net::blob::{BlobError, BlobStore, SharedBlobStore};
 use lode_net::limits::MAX_PENDING_BODY_BYTES;
@@ -133,7 +133,7 @@ impl ScriptFetch {
                     fetcher: fetcher.clone(),
                     policy: net.policy.clone(),
                     top_level: net.top_level.clone(),
-                    redirect_error: false,
+                    redirect: RedirectMode::Follow,
                     script: None,
                 }),
             header_policy,
@@ -449,7 +449,7 @@ impl ScriptFetch {
     ) -> Result<(network::Client, lode_net::FetchRequest, Arc<Csp>), Failure> {
         let mut client = self.client.clone().ok_or(Failure::Network)?;
         client.script = request.script;
-        client.redirect_error = request.redirect_error;
+        client.redirect = request.redirect;
         if oversized(&request) || !speaks_at(&client.origin, source) {
             return Err(Failure::Network);
         }
@@ -865,7 +865,7 @@ mod tests {
             credentials: "same-origin".into(),
             referrer_policy: String::new(),
             use_cors_preflight: false,
-            redirect_error: false,
+            redirect: RedirectMode::Follow,
             progress: false,
             script: None,
         }
