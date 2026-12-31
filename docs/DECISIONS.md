@@ -43,6 +43,8 @@ revised by adding a new entry that supersedes it; old entries are kept.
 | D32 | WebAssembly: our own interpreter, `wasmparser` to validate | Accepted |
 | D33 | Documents of one origin in a page share a script engine | Accepted (supersedes D18 and D31 in part) |
 | D34 | A page's dates are in the machine's time zone | Accepted |
+| D35 | Web Crypto on RustCrypto and dalek | Accepted |
+| D36 | Code from the Sanderling browser in the JavaScript engine | Accepted |
 
 ## D1: Separate repository, no Ferrite dependency
 
@@ -908,3 +910,25 @@ years of review.
 **Consequences.** Some 50 small crates more in the tree. Operations run on the thread of the script, so
 a page that makes an RSA key of 4096 bits waits for a few tenths of a second. Development builds
 optimize these crates, since a key would take minutes otherwise.
+
+## D36: Code from the Sanderling browser in the JavaScript engine
+
+Date: 2026-12-31
+
+**Context.** The engine had no code from any browser engine (D21).
+[Sanderling](https://github.com/sanderlingbrowser/sanderling) has solutions to two things that ours
+lacked: a search with a regular expression that ends whatever the pattern, and names in error messages
+(`g.patch is not a function`), which scripts and error reports expect.
+
+**Decision.** The owner allows code of Sanderling's JavaScript engine, its `js/` directory, under
+BSD-3-Clause. Two files of JavaScript-lodestone are adapted from it, `regexp/src/tried.rs` and
+`core/src/vm/naming.rs`. Each names its source, and the licence is in the engine's `NOTICE` and
+`LICENSES/`, which Ferrite's releases include. Sanderling's `engine/` comes from Servo under MPL 2.0
+and is not used, nor is code of any other browser engine.
+
+**Consequences.** The engine is written by this project but for those two files. A pattern such as
+`/^(a+)+$/` answers in milliseconds; before, it took the script's whole time limit. The texts of
+errors follow Chrome's, so scripts that match on them work.
+
+**Alternatives.** A linear-time engine cannot do back-references and would be a second one to maintain.
+Our own code for both: possible, with the same result later.
