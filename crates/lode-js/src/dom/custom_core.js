@@ -5,6 +5,7 @@
     const bind=f=>Function.call.bind(f), def=Object.defineProperty, desc=Object.getOwnPropertyDescriptor;
     const setProto=Object.setPrototypeOf;
     const N=Node.prototype,E=Element.prototype,D=Document.prototype,H=globalThis.HTMLElement;
+    const ElementCtor=globalThis.Element;
     const getter=(p,k)=>bind(desc(p,k).get);
     const owner=getter(N,"ownerDocument");
     const create=bind(D.createElement), clone=bind(N.cloneNode), copy=bind(D.importNode), adopt=bind(D.adoptNode);
@@ -14,14 +15,33 @@
 
     function HTMLElement(){
         if(!active)throw new Type("Illegal constructor");
-        return active.build(new.target);
+        return active.build(new.target, HTMLElement, "HTMLElement", H.prototype);
     }
     HTMLElement.prototype=H.prototype;
-    setProto(HTMLElement,Element);
-    for(const name of Object.getOwnPropertyNames(globalThis)){
+    setProto(HTMLElement,ElementCtor);
+    const names=Object.getOwnPropertyNames(globalThis);
+    for(const name of names){
         if(!name.startsWith("HTML"))continue;
-        const ctor=desc(globalThis,name).value;
-        if(ctor&&Object.getPrototypeOf(ctor)===H)setProto(ctor,HTMLElement);
+        if(name==="HTMLElement"||name==="HTMLUnknownElement"||name==="HTMLDocument"
+            ||name==="HTMLCollection"||name==="HTMLAllCollection")continue;
+        const ctor=desc(globalThis,name)?.value;
+        if(!ctor||!ctor.prototype||!H.prototype.isPrototypeOf(ctor.prototype))continue;
+        const proto=ctor.prototype;
+        const C=function(){
+            if(!active)throw new Type("Illegal constructor");
+            return active.build(new.target,C,name,proto);
+        };
+        def(C,"name",{__proto__:null,value:name,configurable:true});
+        C.prototype=proto;
+        for(const key of Object.getOwnPropertyNames(ctor)){
+            if(key!=="prototype"&&key!=="name"&&key!=="length"){
+                const d=desc(ctor,key);
+                if(d)def(C,key,d);
+            }
+        }
+        setProto(C,HTMLElement);
+        def(globalThis,name,{__proto__:null,value:C,writable:true,configurable:true});
+        def(proto,"constructor",{__proto__:null,value:C,configurable:true,writable:true});
     }
     def(H.prototype,"constructor",{__proto__:null,value:HTMLElement,configurable:true,writable:true});
     def(globalThis,"HTMLElement",{__proto__:null,value:HTMLElement,writable:true,configurable:true});
@@ -31,7 +51,7 @@
     }});
     def(globalThis,"__lodeCustom",{__proto__:null,value:()=>{if(active)active.deliver()}});
     method(D,"createElement",function(name){
-        const el=arguments.length?create(this,name):create(this);
+        const el=!arguments.length?create(this):arguments.length>1?create(this,name,arguments[1]):create(this,name);
         if(active&&this===page)active.upgrade(el);
         return el;
     });

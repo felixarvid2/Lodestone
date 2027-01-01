@@ -1395,11 +1395,12 @@ impl TreeBuilder {
     /// A new element with the same name and attributes as `id` (attributes are
     /// copied directly: they are already de-duplicated).
     fn clone_element(&mut self, id: NodeId) -> NodeId {
-        let (namespace, name, attrs) = match self.doc.element(id) {
-            Some(e) => (e.namespace, e.name.clone(), e.attrs.clone()),
-            None => (Namespace::Html, String::new(), Vec::new()),
+        let (namespace, name, attrs, is) = match self.doc.element(id) {
+            Some(e) => (e.namespace, e.name.clone(), e.attrs.clone(), e.is.clone()),
+            None => (Namespace::Html, String::new(), Vec::new(), None),
         };
-        self.doc.create_element_in(&name, namespace, attrs)
+        self.doc
+            .create_element_in_with_is(&name, namespace, attrs, is)
     }
 
     /// The template contents node of `template`, or `template` itself if it has
@@ -1476,8 +1477,21 @@ impl TreeBuilder {
         }
     }
 
+    /// Creates an element from start-tag attributes: its is value is the value of an
+    /// unqualified `is` attribute (HTML section 13.2.6.1), kept apart from the attributes.
+    fn make_element(&mut self, name: &str, namespace: Namespace, attrs: Vec<Attribute>) -> NodeId {
+        let is = attrs
+            .iter()
+            .find(|a| {
+                a.prefix.is_none() && a.namespace.is_none() && a.name.eq_ignore_ascii_case("is")
+            })
+            .map(|a| a.value.clone());
+        self.doc
+            .create_element_in_with_is(name, namespace, attrs, is)
+    }
+
     fn insert_element_limited(&mut self, name: &str, attrs: Attrs, limit: usize) -> (NodeId, bool) {
-        let id = self.doc.create_element(name, Self::make_attrs(attrs));
+        let id = self.make_element(name, Namespace::Html, Self::make_attrs(attrs));
         self.note_attribute_starts(id);
         let place = self.appropriate_place(None);
         self.insert_at(place, id);
@@ -1515,7 +1529,7 @@ impl TreeBuilder {
         } else {
             name.to_string()
         };
-        let id = self.doc.create_element_in(&name, namespace, attrs);
+        let id = self.make_element(&name, namespace, attrs);
         self.note_attribute_starts(id);
         let place = self.appropriate_place(None);
         self.insert_at(place, id);
@@ -1525,7 +1539,7 @@ impl TreeBuilder {
 
     /// Inserts an element and immediately pops it.
     fn insert_void(&mut self, name: &str, attrs: Attrs) {
-        let id = self.doc.create_element(name, Self::make_attrs(attrs));
+        let id = self.make_element(name, Namespace::Html, Self::make_attrs(attrs));
         self.note_attribute_starts(id);
         let place = self.appropriate_place(None);
         self.insert_at(place, id);
@@ -2176,7 +2190,7 @@ impl TreeBuilder {
                 ..
             } if name == "html" => {
                 let a = std::mem::take(attrs);
-                let html = self.doc.create_element("html", Self::make_attrs(a));
+                let html = self.make_element("html", Namespace::Html, Self::make_attrs(a));
                 self.note_attribute_starts(html);
                 let root = self.doc.root();
                 self.insert_at((root, None), html);
@@ -2192,7 +2206,7 @@ impl TreeBuilder {
             }
             _ => Vec::new(),
         };
-        let html = self.doc.create_element("html", Self::make_attrs(attrs));
+        let html = self.make_element("html", Namespace::Html, Self::make_attrs(attrs));
         let root = self.doc.root();
         self.insert_at((root, None), html);
         self.push_open(html, MAX_OPEN_ELEMENTS);
@@ -2313,7 +2327,8 @@ impl TreeBuilder {
                 "template" => {
                     let (_, pushed) = match self.shadow_from_template(&attrs) {
                         Some(root) => {
-                            let id = self.doc.create_element(&name, Self::make_attrs(attrs));
+                            let id =
+                                self.make_element(&name, Namespace::Html, Self::make_attrs(attrs));
                             let pushed = self.push_open(id, MAX_OPEN_ELEMENTS);
                             self.shadow_templates.push((id, root));
                             (id, pushed)

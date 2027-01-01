@@ -34,13 +34,46 @@ pub(super) fn name(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<J
     let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
     let doc = s.doc()?;
     let e = doc.element(id).ok_or_else(illegal)?;
-    Ok(
-        if e.namespace == Namespace::Html || args.get(1).is_some_and(JsValue::to_boolean) {
-            JsString::from(super::node::local_name(e)).into()
-        } else {
-            JsValue::null()
-        },
-    )
+    let html =
+        e.namespace == Namespace::Html || doc.xml_namespace(id) == Some(super::markup::xml::XHTML);
+    Ok(if html || args.get(1).is_some_and(JsValue::to_boolean) {
+        JsString::from(super::node::local_name(e)).into()
+    } else {
+        JsValue::null()
+    })
+}
+
+/// The is value of an element (`null` when it has none).
+fn is_value(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    let doc = s.doc()?;
+    let e = doc.element(id).ok_or_else(illegal)?;
+    Ok(string_or_null(e.is.clone()))
+}
+
+/// Whether a local name has a real HTML interface (not `HTMLUnknownElement`).
+fn known(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let name = args
+        .first()
+        .and_then(JsValue::as_string)
+        .ok_or_else(illegal)?
+        .to_std_string_lossy();
+    Ok(super::interfaces::known_html_element(&name).into())
+}
+
+/// Whether an HTML element interface owns a local name.
+fn interface_has(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let interface = args
+        .first()
+        .and_then(JsValue::as_string)
+        .ok_or_else(illegal)?
+        .to_std_string_lossy();
+    let local = args
+        .get(1)
+        .and_then(JsValue::as_string)
+        .ok_or_else(illegal)?
+        .to_std_string_lossy();
+    Ok(super::interfaces::interface_has(&interface, &local).into())
 }
 
 fn targets(ctx: &Context) -> Vec<Rc<Shared>> {
@@ -125,7 +158,16 @@ pub(super) fn form_controls(ctx: &Context) -> JsResult<JsObject> {
 
 pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
     source: include_str!("custom.js"),
-    hooks: &[watch, name, take, super::shadow::inside, stale_owners],
+    hooks: &[
+        watch,
+        name,
+        take,
+        super::shadow::inside,
+        stale_owners,
+        is_value,
+        known,
+        interface_has,
+    ],
 };
 
 pub(super) static VALIDATION: super::lazy::Binding = super::lazy::Binding {

@@ -15,8 +15,8 @@ fn allocate(
     match data {
         NodeData::Document => d.root(),
         NodeData::Element(e) => match namespace {
-            Some(ns) => d.create_xml_element(e.name, ns, e.attrs),
-            None => d.create_element_in(e.name, e.namespace, e.attrs),
+            Some(ns) => d.create_xml_element_with_is(e.name, ns, e.attrs, e.is),
+            None => d.create_element_in_with_is(e.name, e.namespace, e.attrs, e.is),
         },
         NodeData::TemplateContents => d.create_template_contents(),
         NodeData::ShadowRoot(init) => d.create_shadow_root(init),

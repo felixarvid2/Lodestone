@@ -142,7 +142,7 @@
         }
     }
     method(HTMLElement.prototype,"attachInternals",function(){
-        const h=get(hosts,this);if(!h||h.internals)fail("NotSupportedError");
+        const h=get(hosts,this);if(!h||!h.allowed||h.internals)fail("NotSupportedError");
         return h.internals=new ElementInternals(key,this);
     });
     function entries(el){
@@ -159,8 +159,8 @@
         flags:Object.freeze(flags),
         connectValidation(ensure){ensureConstraints=ensure},
         connectFormData(ensure){ensureFetch=ensure},
-        init(el,associated){
-            set(hosts,el,{__proto__:null,associated,form:null,disabled:false,items:bare([],null),size:0});
+        init(el,associated,allowed){
+            set(hosts,el,{__proto__:null,associated,form:null,disabled:false,items:bare([],null),size:0,allowed:allowed!==false,internals:null});
             if(associated){op(el,5);controls[controls.length]=el}
         },
         transition(from,to,kind,invoke){

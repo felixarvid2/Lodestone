@@ -102,6 +102,16 @@ impl Output {
 
     fn start_tag(&mut self, element: &ElementData) -> fmt::Result {
         write!(self, "<{}", element.name)?;
+        if !self.xml
+            && let Some(is) = &element.is
+            && !element.attrs.iter().any(|a| {
+                a.prefix.is_none() && a.namespace.is_none() && a.name.eq_ignore_ascii_case("is")
+            })
+        {
+            write!(self, " is=\"")?;
+            self.escape(is, true)?;
+            self.write_char('"')?;
+        }
         for attr in &element.attrs {
             self.write_char(' ')?;
             if let Some(prefix) = &attr.prefix {

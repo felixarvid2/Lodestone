@@ -60,6 +60,73 @@ fn tags_of(name: &str) -> &'static str {
     }
 }
 
+/// The element interface for an HTML local name (HTML section 3.2.2). `None` is
+/// `HTMLUnknownElement` for names that are not valid custom element names.
+pub(super) fn html_interface(local: &str) -> Option<&'static str> {
+    if let Some((_, name)) = idl::HTML
+        .iter()
+        .find(|(tags, _)| tags.split(' ').any(|t| t == local))
+    {
+        return Some(name);
+    }
+    Some(match local {
+        "a" => "HTMLAnchorElement",
+        "area" => "HTMLAreaElement",
+        "audio" => "HTMLAudioElement",
+        "video" => "HTMLVideoElement",
+        "button" => "HTMLButtonElement",
+        "canvas" => "HTMLCanvasElement",
+        "caption" => "HTMLTableCaptionElement",
+        "data" => "HTMLDataElement",
+        "datalist" => "HTMLDataListElement",
+        "details" => "HTMLDetailsElement",
+        "dialog" => "HTMLDialogElement",
+        "fieldset" => "HTMLFieldSetElement",
+        "form" => "HTMLFormElement",
+        "iframe" => "HTMLIFrameElement",
+        "img" => "HTMLImageElement",
+        "input" => "HTMLInputElement",
+        "link" => "HTMLLinkElement",
+        "meta" => "HTMLMetaElement",
+        "meter" => "HTMLMeterElement",
+        "object" => "HTMLObjectElement",
+        "optgroup" => "HTMLOptGroupElement",
+        "option" => "HTMLOptionElement",
+        "output" => "HTMLOutputElement",
+        "progress" => "HTMLProgressElement",
+        "script" => "HTMLScriptElement",
+        "select" => "HTMLSelectElement",
+        "slot" => "HTMLSlotElement",
+        "source" => "HTMLSourceElement",
+        "style" => "HTMLStyleElement",
+        "table" => "HTMLTableElement",
+        "tbody" | "tfoot" | "thead" => "HTMLTableSectionElement",
+        "td" | "th" => "HTMLTableCellElement",
+        "template" => "HTMLTemplateElement",
+        "textarea" => "HTMLTextAreaElement",
+        "time" => "HTMLTimeElement",
+        "tr" => "HTMLTableRowElement",
+        "track" => "HTMLTrackElement",
+        "applet" | "bgsound" | "blink" | "isindex" | "keygen" | "multicol" | "nextid"
+        | "spacer" => "HTMLUnknownElement",
+        _ if idl::is_plain(local) => "HTMLElement",
+        _ => return None,
+    })
+}
+
+/// Whether the HTML element interface `interface` is the one for `local`.
+pub(super) fn interface_has(interface: &str, local: &str) -> bool {
+    if interface == "HTMLElement" {
+        return idl::is_plain(local) && !local.contains('-');
+    }
+    html_interface(local) == Some(interface)
+}
+
+/// Whether `local` names an element with a real HTML interface (not `HTMLUnknownElement`).
+pub(super) fn known_html_element(local: &str) -> bool {
+    !local.contains('-') && html_interface(local).is_some_and(|name| name != "HTMLUnknownElement")
+}
+
 /// Defines the interface `name` below `parent` (`Object.prototype` and `Function.prototype`
 /// when `None`), lets `members` add its properties and registers the global.
 pub(super) fn define(

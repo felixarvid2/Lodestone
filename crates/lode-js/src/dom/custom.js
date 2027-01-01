@@ -1,6 +1,6 @@
 // The per-document registry and reactions. The eager DOM entry points
 // only use this record once a definition has been accepted.
-(function(P,expose,C,watch,local,take,inside,staleOwners){
+(function(P,expose,C,watch,local,take,inside,staleOwners,isValue,known,interfaceHas){
     "use strict";
     const apply=P.reflectApply, construct=C.construct, setProto=P.setPrototypeOf;
     const type=C.type, owner=C.owner, connected=C.connected, first=C.first, next=C.next;
@@ -31,28 +31,56 @@
         depth++;
         try{apply(d[key],el,args)}catch(e){report(e)}finally{depth--}
     }
+    // Look up a definition by local name and is value (HTML section 4.13.3).
+    function lookup(name,is){
+        const d=get(defs,name);
+        if(d&&d.localName===name)return d;
+        if(is!==null&&is!==undefined){
+            const c=get(defs,is);
+            if(c&&c.localName===name)return c;
+        }
+        return null;
+    }
+    function definitionOf(el){
+        const name=local(el);
+        if(name===null)return null;
+        return lookup(name,isValue(el));
+    }
+    function checkConstructor(active,iface,d){
+        if(d.localName===d.name){
+            if(iface!=="HTMLElement")throw new Type("Illegal constructor");
+        }else if(!interfaceHas(iface,d.localName)){
+            throw new Type("Illegal constructor");
+        }
+    }
     // super() consumes the pending wrapper once. Direct new C() instead
-    // allocates an HTML node of the name registered for new.target.
-    function build(ctor){
-        const d=get(ctors,ctor);
+    // allocates an HTML node of the definition's local name and is value.
+    function build(newTarget,active,iface,ifaceProto){
+        if(newTarget===active)throw new Type("Illegal constructor");
+        const d=get(ctors,newTarget);
         if(!d)throw new Type("Illegal constructor");
-        if(building && building.d===d){
+        checkConstructor(active,iface,d);
+        let proto=newTarget.prototype;
+        if(proto===null||(typeof proto!=="object"&&typeof proto!=="function"))proto=ifaceProto;
+        if(building&&building.d===d){
             if(building.used)throw new Type("Already constructed");
             building.used=true;
-            controls.init(building.el,d.associated);
+            setProto(building.el,proto);
+            controls.init(building.el,d.associated,d.internals);
             return building.el;
         }
-        const el=create(page,d.name);
-        setProto(el,d.proto);
+        const is=d.localName===d.name?null:d.name;
+        const el=create(page,d.localName,is===null?undefined:{__proto__:null,is});
+        setProto(el,proto);
         mark(instances,el,d);
         watch(el);
-        controls.init(el,d.associated);
+        controls.init(el,d.associated,d.internals);
         return el;
     }
 
     function upgrade(el){
         if(!size(defs)||type(el)!==1||state(instances,el)!==undefined)return;
-        const d=get(defs,local(el));
+        const d=definitionOf(el);
         if(!d)return;
         if(depth>=MAX_DEPTH)throw limit();
         mark(instances,el,null); // A failed constructor must never be retried.
@@ -66,7 +94,6 @@
         depth++;
         building={__proto__:null,d,el,used:false};
         try{
-            setProto(el,d.proto);
             if(construct(d.ctor,[])!==el||!building.used)throw new Type("Wrong custom element instance");
             mark(instances,el,d);
             watch(el);
@@ -91,7 +118,7 @@
     }
     function upgradeTree(root,only){
         if(!size(defs)){type(root);return}
-        const list=tree(root,n=>only?local(n)===only:!!get(defs,local(n)));
+        const list=tree(root,n=>{const d=definitionOf(n);return only?d===only:!!d});
         for(let i=0;i<list.length;i++)upgrade(list[i]);
     }
     // Drain in mutation order, before control returns to the caller of a DOM
@@ -131,14 +158,25 @@
             name=str(name);
             if(!valid(name))throw new Exception("Invalid custom element name","SyntaxError");
             if(typeof ctor!=="function")throw new Type("Expected constructor");
-            if(options?.extends!==undefined||defining||get(defs,name)||get(ctors,ctor))throw duplicate();
+            if(defining||get(defs,name)||get(ctors,ctor))throw duplicate();
+            let localName=name;
+            if(options!==null&&(typeof options==="object"||typeof options==="function")){
+                const ext=options.extends;
+                if(ext!==undefined){
+                    const value=str(ext);
+                    if(valid(value))throw duplicate();
+                    if(!known(value))throw duplicate();
+                    localName=value;
+                }
+            }
             if(size(defs)>=MAX_NAMES||name.length>1024)throw limit();
             defining=true;
             let d;
             try{
                 const proto=ctor.prototype;
                 if(!proto||typeof proto!=="object")throw new Type("Expected prototype");
-                d={__proto__:null,name,ctor,proto,observed:setProto([],null),associated:!!ctor.formAssociated};
+                d={__proto__:null,name,localName,ctor,proto,observed:setProto([],null),
+                   associated:!!ctor.formAssociated,internals:localName===name};
                 for(let i=0;i<callbacks.length;i++){
                     const key=callbacks[i];
                     const callback=proto[key];
@@ -151,10 +189,18 @@
                         push(d.observed,str(k));
                     }
                 }
+                const features=ctor.disabledFeatures;
+                if(features!==undefined){
+                    let count=0;
+                    for(const feature of features){
+                        if(++count>256)throw limit();
+                        if(str(feature)==="internals")d.internals=false;
+                    }
+                }
             }finally{defining=false}
             set(defs,name,d);set(ctors,ctor,d);watch(page,name);
             C.connect(operations);
-            upgradeTree(page,name);
+            upgradeTree(page,d);
             const pending=get(waiting,name);
             if(pending){remove(waiting,name);pending.resolve(ctor)}
         }

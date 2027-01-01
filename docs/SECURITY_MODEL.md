@@ -2839,7 +2839,8 @@ Registry methods check for the original per-document receiver. An object
 inheriting its prototype cannot define elements or trigger upgrades.
 The registry allows 4096 definitions, 4096 outstanding names and 256 observed
 attribute names per definition. Names for registration are limited to 1024
-UTF-16 units. Instances and failed upgrades are held weakly, by element: the
+UTF-16 units, and a definition's `disabledFeatures` list is read up to 257
+entries; a longer iterable fails with `QuotaExceededError`. Instances and failed upgrades are held weakly, by element: the
 document's node limit bounds them. A mutation batch carries up to 65,536
 reactions and 16 MiB of attribute data. Excess records and reactions beyond 100
 nested calls are dropped; the engine's own limit of nested native calls

@@ -12,7 +12,7 @@ mod instruction;
 pub(super) mod options;
 pub(super) use batch::parent_members;
 
-use boa_engine::{Context, JsResult, JsValue};
+use boa_engine::{Context, JsResult, JsValue, js_string};
 use lode_dom::{Document, DomError, NodeData, NodeId};
 
 use super::{
@@ -742,24 +742,41 @@ pub(super) fn create(
     wrap(shared, id)
 }
 
+/// The `is` value of `createElement`/`createElementNS` options: a dictionary's `is` member,
+/// or none when the argument is missing, null, a primitive, or has no `is` (DOM section 4.6).
+/// Reading and converting it may run page code and throw.
+fn is_option(args: &[JsValue], index: usize, ctx: &mut Context) -> JsResult<Option<String>> {
+    let Some(obj) = args.get(index).and_then(JsValue::as_object) else {
+        return Ok(None);
+    };
+    let value = obj.get(js_string!("is"), ctx)?;
+    if value.is_undefined() {
+        return Ok(None);
+    }
+    Ok(Some(value.to_string(ctx)?.to_std_string_escaped()))
+}
+
 fn create_element(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (_, shared) = this_document(this)?;
     let name = arg_string_required(args, 0, ctx, "createElement")?;
+    let is = is_option(args, 1, ctx)?;
     valid_element_name(&name).map_err(|m| invalid_character(&shared, m))?;
     if let Some(mime) = shared.xml.get() {
         if mime == "application/xhtml+xml"
             && !name.contains(|c: char| c == ':' || c.is_ascii_uppercase())
         {
             return create(&shared, |d| {
-                d.create_element_in(&name, lode_dom::Namespace::Html, vec![])
+                d.create_element_in_with_is(&name, lode_dom::Namespace::Html, vec![], is)
             });
         }
-        return create(&shared, |d| d.create_xml_element(&name, "", vec![]));
+        return create(&shared, |d| {
+            d.create_xml_element_with_is(&name, "", vec![], is)
+        });
     }
     // An HTML document lower-cases the name of an HTML element.
     let lower = name.to_ascii_lowercase();
     create(&shared, |d| {
-        let id = d.create_element(&lower, vec![]);
+        let id = d.create_element_in_with_is(&lower, lode_dom::Namespace::Html, vec![], is);
         if lower == "img" && shared.scripting() {
             d.track_script_image(id);
         }
