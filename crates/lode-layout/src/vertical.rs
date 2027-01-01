@@ -97,8 +97,8 @@ use lode_dom::{Document, NodeData};
 use lode_text::ShapedGlyph;
 
 use crate::block::{
-    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Flow, resolve_margin, resolve_size,
-    solve_width,
+    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Flow, content_size, lp_to_lpa,
+    resolve_lp, resolve_margin, resolve_size, solve_width,
 };
 use crate::box_gen::{
     AtomicItem, BoxContent, BoxExtra, BoxNode, FirstLine, InlineItem, MAX_DEPTH, OpenItem,
@@ -228,16 +228,7 @@ fn eligible_atomic(
     }
     let s = &b.style;
     let k = &s.size_keywords;
-    let no_keywords = [
-        &k.width,
-        &k.min_width,
-        &k.max_width,
-        &k.height,
-        &k.min_height,
-        &k.max_height,
-    ]
-    .iter()
-    .all(|k| **k == SizeKeyword::None);
+    let no_keywords = stretch_only(k);
     let plain = b.kind == BoxKind::InlineBlock
         && s.display == Display::InlineBlock
         && (s.writing_mode == mode || s.writing_mode == WritingMode::HorizontalTb)
@@ -296,16 +287,7 @@ fn eligible(
     }
     let s = &b.style;
     let k = &s.size_keywords;
-    let no_keywords = [
-        &k.width,
-        &k.min_width,
-        &k.max_width,
-        &k.height,
-        &k.min_height,
-        &k.max_height,
-    ]
-    .iter()
-    .all(|k| **k == SizeKeyword::None);
+    let no_keywords = stretch_only(k);
     // An anonymous block keeps the inherited default style, whose `display` is `inline`.
     let plain = matches!(b.kind, BoxKind::Block | BoxKind::AnonymousBlock)
         && (matches!(s.display, Display::Block | Display::FlowRoot)
@@ -410,6 +392,54 @@ fn b_text(budget: &mut Budget, len: usize) -> bool {
     budget.text <= MAX_VERTICAL_TEXT
 }
 
+/// Whether `k` only holds `stretch` / `stretch()` keywords (and no intrinsic keyword): vertical
+/// subtrees lay out in transposed axes, so their physical size keywords are mapped through the
+/// writing mode (see [`transposed_style`]); the other keywords still fall back to horizontal
+/// layout.
+fn stretch_only(k: &lode_css::SizeKeywords) -> bool {
+    [
+        &k.width,
+        &k.min_width,
+        &k.max_width,
+        &k.height,
+        &k.min_height,
+        &k.max_height,
+    ]
+    .iter()
+    .all(|k| {
+        matches!(
+            k,
+            SizeKeyword::None | SizeKeyword::Stretch | SizeKeyword::StretchLp(_)
+        )
+    })
+}
+
+/// The size value of a stretch keyword on a vertical root's physical axis, in the property's
+/// `box_sizing` terms: the argument (a percentage of `base`), or `base` for `stretch`, less
+/// `margins` and `edges` (floored at zero). `None` for a non-stretch keyword or an indefinite
+/// base.
+fn root_stretch_value(
+    kw: &SizeKeyword,
+    base: Option<f32>,
+    margins: f32,
+    edges: f32,
+    sizing: BoxSizing,
+) -> Option<LengthPercentageAuto> {
+    let size = match *kw {
+        SizeKeyword::Stretch => base?,
+        SizeKeyword::StretchLp(ref l) => {
+            content_size(&lp_to_lpa(l), base, 0.0, BoxSizing::ContentBox)?
+        }
+        _ => return None,
+    };
+    let content = non_negative(finite(size - margins - edges));
+    let border = finite(content + edges);
+    Some(LengthPercentageAuto::Px(match sizing {
+        BoxSizing::ContentBox => content,
+        BoxSizing::BorderBox => border,
+    }))
+}
+
 /// The root's size properties resolved against its containing block (the parent's width, and its
 /// height when definite): the root's own properties are placed by the parent's rules.
 #[derive(Copy, Clone)]
@@ -444,6 +474,18 @@ fn transposed_style(
     s.border_width = to_logical(&src.border_width, mode);
     s.border_style = to_logical(&src.border_style, mode);
     s.border_color = to_logical(&src.border_color, mode);
+    // The physical size keywords map to the logical axes through the writing mode: width and
+    // height swap (and the minimums and maximums with them), so `stretch` on the block or inline
+    // axis of a vertical box resolves in the axis it names.
+    let kw = &src.size_keywords;
+    let swapped = lode_css::SizeKeywords {
+        width: kw.height.clone(),
+        min_width: kw.min_height.clone(),
+        max_width: kw.max_height.clone(),
+        height: kw.width.clone(),
+        min_height: kw.min_width.clone(),
+        max_height: kw.max_width.clone(),
+    };
     match root {
         None => {
             s.margin = to_logical(&src.margin, mode);
@@ -453,6 +495,7 @@ fn transposed_style(
             s.min_height = src.min_width.clone();
             s.max_width = src.max_height.clone();
             s.max_height = src.max_width.clone();
+            s.size_keywords = swapped.into();
         }
         Some(r) => {
             let m = |v: &LengthPercentageAuto| {
@@ -464,12 +507,57 @@ fn transposed_style(
                 left: m(&src.margin.top),
                 right: m(&src.margin.bottom),
             };
-            s.width = px(&src.height, r.height);
-            s.height = px(&src.width, Some(r.width));
-            s.min_width = px(&src.min_height, r.height);
-            s.min_height = px(&src.min_width, Some(r.width));
-            s.max_width = px(&src.max_height, r.height);
-            s.max_height = px(&src.max_width, Some(r.width));
+            // Padding percentages use the containing block's inline size (its width), not the
+            // transposed inline size.
+            let pad = Edges {
+                top: LengthPercentage::Px(resolve_lp(&src.padding.top, r.width)),
+                bottom: LengthPercentage::Px(resolve_lp(&src.padding.bottom, r.width)),
+                left: LengthPercentage::Px(resolve_lp(&src.padding.left, r.width)),
+                right: LengthPercentage::Px(resolve_lp(&src.padding.right, r.width)),
+            };
+            s.padding = to_logical(&pad, mode);
+            // Margins and edges of the root's physical axes, resolved against the containing
+            // block's width (percentage margins and padding use the inline size).
+            let m_lr = resolve_margin(&src.margin.left, r.width).unwrap_or(0.0)
+                + resolve_margin(&src.margin.right, r.width).unwrap_or(0.0);
+            let m_tb = resolve_margin(&src.margin.top, r.width).unwrap_or(0.0)
+                + resolve_margin(&src.margin.bottom, r.width).unwrap_or(0.0);
+            let edges = |a: &LengthPercentage, b: &LengthPercentage, ba: f32, bb: f32| {
+                resolve_lp(a, r.width)
+                    + resolve_lp(b, r.width)
+                    + non_negative(ba)
+                    + non_negative(bb)
+            };
+            let edges_lr = edges(
+                &src.padding.left,
+                &src.padding.right,
+                src.border_width.left,
+                src.border_width.right,
+            );
+            let edges_tb = edges(
+                &src.padding.top,
+                &src.padding.bottom,
+                src.border_width.top,
+                src.border_width.bottom,
+            );
+            // A stretch keyword on the physical axes is resolved here: the logical axes pull
+            // their margins and edges from the transposed style, which does not carry the
+            // root's physical block margins (`left` / `right`).
+            let width_value = |kw: &SizeKeyword, lp: &LengthPercentageAuto| {
+                root_stretch_value(kw, Some(r.width), m_lr, edges_lr, src.box_sizing)
+                    .unwrap_or_else(|| px(lp, Some(r.width)))
+            };
+            let height_value = |kw: &SizeKeyword, lp: &LengthPercentageAuto| {
+                root_stretch_value(kw, r.height, m_tb, edges_tb, src.box_sizing)
+                    .unwrap_or_else(|| px(lp, r.height))
+            };
+            s.height = width_value(&kw.width, &src.width);
+            s.min_height = width_value(&kw.min_width, &src.min_width);
+            s.max_height = width_value(&kw.max_width, &src.max_width);
+            s.width = height_value(&kw.height, &src.height);
+            s.min_width = height_value(&kw.min_height, &src.min_height);
+            s.max_width = height_value(&kw.max_height, &src.max_height);
+            s.size_keywords = Default::default();
         }
     }
     SharedStyle::new(s)

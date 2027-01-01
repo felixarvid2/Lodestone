@@ -106,14 +106,14 @@
 use std::rc::Rc;
 
 use lode_css::{
-    BorderCollapse, BorderStyle, CaptionSide, Color, ComputedStyle, Display, Edges, EmptyCells,
-    LengthPercentageAuto, Overflow, Position, SharedStyle, SizeKeyword, TableLayout, VerticalAlign,
-    Visibility,
+    BorderCollapse, BorderStyle, BoxSizing, CaptionSide, Color, ComputedStyle, Display, Edges,
+    EmptyCells, LengthPercentage, LengthPercentageAuto, Overflow, Position, SharedStyle,
+    SizeKeyword, TableLayout, VerticalAlign, Visibility,
 };
 
 use crate::block::{
     BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Flow, PendingAbs, apply_relative,
-    clamp_size, content_size, horizontal_edges, resolve_lp, resolve_margin, size_limits,
+    clamp_size, content_size, horizontal_edges, lp_to_lpa, resolve_lp, resolve_margin, size_limits,
 };
 use crate::box_gen::{BoxContent, BoxExtra, BoxNode};
 use crate::intrinsic::Intrinsic;
@@ -393,7 +393,32 @@ fn px_limits(style: &ComputedStyle, edges: f32) -> (Option<f32>, Option<f32>) {
         }
         _ => None,
     };
-    (one(style.min_width.clone()), one(style.max_width.clone()))
+    // A `stretch(<length>)` limit on a table-internal box is its margin box (cells have no
+    // margins), whatever `box-sizing`; a percentage or the bare `stretch` keyword would need
+    // the table's width and is treated like a percentage / `auto` (see `cell_widths_of`).
+    let limit = |kw: &SizeKeyword| match *kw {
+        SizeKeyword::StretchLp(LengthPercentage::Px(px)) => Some(non_negative(finite(px))),
+        _ => None,
+    };
+    (
+        limit(&style.size_keywords.min_width).or_else(|| one(style.min_width.clone())),
+        limit(&style.size_keywords.max_width).or_else(|| one(style.max_width.clone())),
+    )
+}
+
+/// The border-box size a `stretch` / `stretch()` keyword gives a table-internal box (rows,
+/// row groups, cells and captions): the argument (a percentage of `base`), or `base` for
+/// `stretch`; table-internal margins do not apply, so this is the border box. `None` when `kw`
+/// is not a stretch keyword or has no definite `base` (the property then acts as `auto`).
+fn stretch_box(kw: &SizeKeyword, base: Option<f32>) -> Option<f32> {
+    let size = match *kw {
+        SizeKeyword::Stretch => base?,
+        SizeKeyword::StretchLp(ref l) => {
+            content_size(&lp_to_lpa(l), base, 0.0, BoxSizing::ContentBox)?
+        }
+        _ => return None,
+    };
+    Some(non_negative(finite(size)))
 }
 
 /// Applies a column's / cell's `min-width` and `max-width` (border-box px) to the bounds `min`
@@ -558,7 +583,12 @@ fn pct_max(columns: &[Column]) -> f32 {
 
 /// Whether `table-layout: fixed` applies to `style`: only when the `width` is not `auto`.
 fn fixed_applies(style: &ComputedStyle) -> bool {
-    style.table_layout == TableLayout::Fixed && !matches!(style.width, LengthPercentageAuto::Auto)
+    style.table_layout == TableLayout::Fixed
+        && (!matches!(style.width, LengthPercentageAuto::Auto)
+            || matches!(
+                style.size_keywords.width,
+                SizeKeyword::Stretch | SizeKeyword::StretchLp(_)
+            ))
 }
 
 /// A specified px width clamped by `min-width` / `max-width` (the minimum wins); other specs
@@ -589,8 +619,18 @@ fn fixed_metrics_of(style: &ComputedStyle, g: &Grid<'_>) -> TableMetrics {
     let first = g.groups.iter().flat_map(|gr| &gr.rows).next();
     for cell in first.iter().flat_map(|r| &r.cells) {
         let cs = &cell.node.style;
-        let share = match SizeSpec::of(cs.width.clone()) {
-            SizeSpec::Px(_) => {
+        let share = match (&cs.size_keywords.width, SizeSpec::of(cs.width.clone())) {
+            (SizeKeyword::StretchLp(LengthPercentage::Px(px)), _) => {
+                let total = clamp_spec(SizeSpec::Px(non_negative(finite(*px))), px_limits(cs, 0.0));
+                match total {
+                    SizeSpec::Px(t) => Some(SizeSpec::Px(t / cell.colspan as f32)),
+                    other => Some(other),
+                }
+            }
+            (SizeKeyword::StretchLp(LengthPercentage::Percent(p)), _) => {
+                Some(SizeSpec::Pct(p / cell.colspan as f32))
+            }
+            (_, SizeSpec::Px(_)) => {
                 let edges = horizontal_edges(cs, 0.0);
                 content_size(&cs.width, None, edges, cs.box_sizing).map(|w| {
                     let total = clamp_spec(SizeSpec::Px(finite(w + edges)), px_limits(cs, edges));
@@ -600,8 +640,8 @@ fn fixed_metrics_of(style: &ComputedStyle, g: &Grid<'_>) -> TableMetrics {
                     }
                 })
             }
-            SizeSpec::Pct(p) => Some(SizeSpec::Pct(p / cell.colspan as f32)),
-            SizeSpec::Auto => None,
+            (_, SizeSpec::Pct(p)) => Some(SizeSpec::Pct(p / cell.colspan as f32)),
+            (_, SizeSpec::Auto) => None,
         };
         if let Some(share) = share {
             // A percentage `width` is the cell's content width: its padding and border add to
@@ -662,20 +702,47 @@ fn spacing_total(columns: usize, spacing: f32) -> f32 {
 }
 
 /// `style`'s border and padding height plus its `height` (a minimum) as a border-box height.
-fn min_border_height(style: &ComputedStyle, cbw: f32) -> f32 {
+/// `stretch` / `stretch()` on `height`, `min-height` and `max-height` resolve against `base`,
+/// the table's definite content height (the grid area); without one they act as `auto`.
+fn min_border_height(style: &ComputedStyle, cbw: f32, base: Option<f32>) -> f32 {
     let vedges = resolve_lp(&style.padding.top, cbw)
         + resolve_lp(&style.padding.bottom, cbw)
         + non_negative(style.border_width.top)
         + non_negative(style.border_width.bottom);
-    match content_size(&style.height, None, vedges, style.box_sizing) {
-        Some(h) => finite(h + vedges),
-        None => 0.0,
+    let h = match stretch_box(&style.size_keywords.height, base) {
+        Some(b) => b,
+        None => match content_size(&style.height, None, vedges, style.box_sizing) {
+            Some(h) => finite(h + vedges),
+            None => 0.0,
+        },
+    };
+    let h = match stretch_box(&style.size_keywords.max_height, base) {
+        Some(cap) => h.min(cap),
+        None => h,
+    };
+    match stretch_box(&style.size_keywords.min_height, base) {
+        Some(floor) => h.max(floor),
+        None => h,
     }
 }
 
-/// The `height` of a row: a minimum. The padding, border and `box-sizing` of a row do not apply.
-fn row_height(style: &ComputedStyle) -> f32 {
-    content_size(&style.height, None, 0.0, lode_css::BoxSizing::ContentBox).unwrap_or(0.0)
+/// The `height` of a row or row group: a minimum. The padding, border and `box-sizing` of a row
+/// do not apply; `stretch` keywords resolve like [`min_border_height`], against the table's
+/// definite content height `base`.
+fn row_height(style: &ComputedStyle, base: Option<f32>) -> f32 {
+    let property = |kw: &SizeKeyword, v: &LengthPercentageAuto| -> Option<f32> {
+        stretch_box(kw, base).or_else(|| content_size(v, None, 0.0, BoxSizing::ContentBox))
+    };
+    let k = &style.size_keywords;
+    let h = property(&k.height, &style.height).unwrap_or(0.0);
+    let h = match property(&k.max_height, &style.max_height) {
+        Some(cap) => h.min(cap),
+        None => h,
+    };
+    match property(&k.min_height, &style.min_height) {
+        Some(floor) => h.max(floor),
+        None => h,
+    }
 }
 
 /// The style of a row or row group box: borders do not apply to them in the separated model
@@ -722,6 +789,8 @@ struct LaidCell<'b> {
     baseline: Option<f32>,
     /// Laid out again for the final height of its rows: content that is taller overflows.
     again: bool,
+    /// The table's definite content height for `stretch` on the cell, kept for relay layouts.
+    stretch_base: Option<f32>,
 }
 
 /// The baseline of a row (CSS 2.1 §17.5.3): that of its cells aligned to it, else the lowest
@@ -790,6 +859,8 @@ struct Rows<'b> {
     rows: Vec<RowInfo>,
     /// The final heights of the rows (see [`row_heights`]).
     heights: Vec<f32>,
+    /// Each row group's row index range and its `stretch` minimum height, if any.
+    groups: Vec<(usize, usize, Option<f32>)>,
 }
 
 impl<'b> Rows<'b> {
@@ -800,25 +871,33 @@ impl<'b> Rows<'b> {
             cells: Vec::new(),
             rows: Vec::with_capacity(rows),
             heights: Vec::new(),
+            groups: Vec::new(),
         })
     }
 
-    /// Adds `row`, whose top is at `y`.
+    /// Adds `row`, whose top is at `y`. `base` is the table's definite content height, which
+    /// `stretch` on the row resolves against.
     #[inline(never)]
-    fn start(&mut self, row: &RowRef<'_>, y: f32) {
+    fn start(&mut self, row: &RowRef<'_>, y: f32, base: Option<f32>) {
         self.rows.push(RowInfo {
             top: y,
-            height: row_height(&row.node.style),
+            height: row_height(&row.node.style, base),
             base: 0.0,
             below: 0.0,
         });
     }
 
-    /// Takes the layout `r` of `cell`, which sits in the columns `column`. Out of line: off the
-    /// recursive frame of `layout_cell`.
+    /// Takes the layout `r` of `cell`, which sits in the columns `column`. `base`: see
+    /// [`Rows::start`]. Out of line: off the recursive frame of `layout_cell`.
     #[inline(never)]
-    fn absorb(&mut self, r: Box<BlockResult<'b>>, cell: &CellRef<'b>, column: (f32, f32)) {
-        let laid = LaidCell::new(r, cell, column);
+    fn absorb(
+        &mut self,
+        r: Box<BlockResult<'b>>,
+        cell: &CellRef<'b>,
+        column: (f32, f32),
+        base: Option<f32>,
+    ) {
+        let laid = LaidCell::new(r, cell, column, base);
         let row = &mut self.rows[cell.row];
         if cell.rowspan == 1 {
             if laid.align == CellAlign::Baseline {
@@ -840,21 +919,31 @@ impl<'b> Rows<'b> {
         cell: &CellRef<'b>,
         column: (f32, f32),
     ) {
+        let base = self.cells[k].stretch_base;
         self.cells[k] = LaidCell {
             again: true,
             height: self.cells[k].height,
-            ..LaidCell::new(r, cell, column)
+            ..LaidCell::new(r, cell, column, base)
         };
     }
 }
 
 impl<'b> LaidCell<'b> {
     #[allow(clippy::boxed_local)] // moved out inside: the caller keeps only the pointer
-    fn new(r: Box<BlockResult<'b>>, cell: &CellRef<'b>, column: (f32, f32)) -> Self {
+    fn new(
+        r: Box<BlockResult<'b>>,
+        cell: &CellRef<'b>,
+        column: (f32, f32),
+        stretch_base: Option<f32>,
+    ) -> Self {
         let r = *r;
         let mut layout = r.layout;
         let bb = layout.dimensions.border_box();
-        let height = finite(bb.height.max(min_border_height(&cell.node.style, column.1)));
+        let height = finite(bb.height.max(min_border_height(
+            &cell.node.style,
+            column.1,
+            stretch_base,
+        )));
         let align = match cell_align(&cell.node.style) {
             // A baseline-aligned cell that spans rows is aligned to the top, and so is one
             // without a line of text, which takes no part in the row's baseline.
@@ -878,6 +967,7 @@ impl<'b> LaidCell<'b> {
                 .first_baseline
                 .filter(|_| cell_align(&cell.node.style) == CellAlign::Baseline),
             again: false,
+            stretch_base,
         }
     }
 }
@@ -977,6 +1067,9 @@ struct TableCtx<'b> {
     /// `direction: rtl`: column 0 is the rightmost, so the arrays above are mirrored (a column's
     /// entry is where that column is, whatever its index).
     rtl: bool,
+    /// The table's definite content height, which `stretch` on rows, row groups and cells
+    /// resolves against (`None`: indefinite, so they act as `auto`).
+    area_height: Option<f32>,
 }
 
 impl TableCtx<'_> {
@@ -1193,6 +1286,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             grid_x,
             outer: area.outer,
             rtl,
+            area_height: area.height,
         }
     }
 
@@ -1223,7 +1317,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let mut laid = self.table_rows(&ctx, finite(head.grid_top + ctx.sy));
         row_heights(&ctx, &mut laid, area.height);
         // A percentage counts as a height here even where there is nothing it is of.
-        if area.height.is_some() || !matches!(b.style.height, LengthPercentageAuto::Auto) {
+        let definite =
+            area.height.is_some() || !matches!(b.style.height, LengthPercentageAuto::Auto);
+        if definite {
             self.relay_cells::<true>(&ctx, &mut laid);
         } else {
             self.relay_cells::<false>(&ctx, &mut laid);
@@ -1359,8 +1455,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let mut laid = Rows::boxed(ctx.g.rows);
         let mut y = y;
         for group in &ctx.g.groups {
+            let first = group.rows.first().map_or(0, |r| r.index);
+            let end = group.rows.last().map_or(first, |r| r.index + 1);
+            let target = row_height(&group.node.style, ctx.area_height);
+            laid.groups
+                .push((first, end, (target > 0.0).then_some(target)));
             for row in &group.rows {
-                laid.start(row, y);
+                laid.start(row, y, ctx.area_height);
                 self.layout_row(ctx, row, &mut laid);
                 y = finite(y + laid.rows[row.index].total() + ctx.sy);
             }
@@ -1375,7 +1476,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         for cell in &row.cells {
             let column = ctx.cell_columns(cell);
             let r = self.layout_cell(cell.node, column, laid.rows[cell.row].top, None);
-            laid.absorb(r, cell, column);
+            laid.absorb(r, cell, column, ctx.area_height);
         }
     }
 
@@ -1448,6 +1549,15 @@ fn row_heights(ctx: &TableCtx<'_>, laid: &mut Rows<'_>, height: Option<f32>) {
         grow_rows(&mut rh[c.row..c.row + c.rowspan], c.height, sy);
     }
     let collapsed_row = |i: usize| ctx.rowc.get(i).copied().unwrap_or(false);
+    // A row group's `stretch` height is a minimum on its rows together.
+    for &(first, end, target) in &laid.groups {
+        if let Some(target) = target
+            && end > first
+            && end <= rh.len()
+        {
+            grow_rows(&mut rh[first..end], target, sy);
+        }
+    }
     // Collapsed rows were sized like the others (cells that span into them count) and now give
     // their height back.
     for (i, h) in rh.iter_mut().enumerate() {
@@ -1493,7 +1603,14 @@ fn cell_base(
     (laid, k): (&Rows<'_>, usize),
     definite: bool,
 ) -> Option<f32> {
-    let counts = definite || matches!(cell.node.style.height, LengthPercentageAuto::Px(_));
+    let kw = &cell.node.style.size_keywords;
+    let counts = definite
+        || matches!(cell.node.style.height, LengthPercentageAuto::Px(_))
+        || matches!(
+            (&kw.height, &kw.min_height),
+            (SizeKeyword::StretchLp(LengthPercentage::Px(_)), _)
+                | (_, SizeKeyword::StretchLp(LengthPercentage::Px(_)))
+        );
     let mut budget = crate::flex::HEIGHT_READERS;
     if !counts || !crate::flex::height_read_below(cell.node, &mut budget) {
         return None;
@@ -1521,7 +1638,7 @@ fn cell_widths_of(style: &ComputedStyle, c: Intrinsic) -> CellWidths {
     let min = finite(c.min + edges);
     let mut max = finite(c.max + edges).max(min);
     let mut fixed = false;
-    let pct = match SizeSpec::of(style.width.clone()) {
+    let mut pct = match SizeSpec::of(style.width.clone()) {
         SizeSpec::Pct(p) => Some(p),
         _ => None,
     };
@@ -1529,6 +1646,18 @@ fn cell_widths_of(style: &ComputedStyle, c: Intrinsic) -> CellWidths {
         // A definite `width` is the cell's maximum, never below its minimum.
         max = finite(w + edges).max(min);
         fixed = true;
+    }
+    // `width: stretch(L)`: a length is the cell's border box (margins do not apply to cells and
+    // the stretch-fit size ignores `box-sizing`); a percentage is a share of the table's column
+    // space like `width: <percentage>`. A bare `stretch` needs the table's width, so it behaves
+    // as `auto` while the columns are measured.
+    match style.size_keywords.width {
+        SizeKeyword::StretchLp(LengthPercentage::Px(px)) => {
+            max = non_negative(finite(px)).max(min);
+            fixed = true;
+        }
+        SizeKeyword::StretchLp(LengthPercentage::Percent(p)) => pct = Some(p),
+        _ => {}
     }
     let (min, max) = apply_limits(min, max, px_limits(style, edges));
     CellWidths {
@@ -1644,6 +1773,7 @@ fn table_assemble<'b, T: TextSystem>(
         mut cells,
         rows: infos,
         heights: rh,
+        groups: _,
     } = laid;
     align_columns(&mut cells);
     let n = infos.len();

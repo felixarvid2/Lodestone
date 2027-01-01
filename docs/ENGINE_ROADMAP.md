@@ -2679,9 +2679,20 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   replaced items, whose ratio transfers the stretch size to the other axis. On the inline axis
   it applies to width and the width limits through the ordinary box sizing of block boxes,
   floats, `inline-block` and other atomic inlines, flex and grid items, out-of-flow boxes,
-  replaced elements and block-level tables (table cells size through the table algorithm).
-  **Not supported:** block-axis `stretch` on table cells and table parts, and in vertical
-  writing modes (the vertical box is laid out horizontally).
+  replaced elements and block-level tables. Table row groups, rows and cells resolve block-axis
+  `stretch` against the table's definite content height (an indefinite table height acts as
+  `auto`), as minimums on the row group's rows, the row or the cell; a cell's stretched height is
+  a definite base for percentage-height children. Table cells take `stretch()` widths and
+  `min-width` / `max-width` length limits (the border box, margins not applying); a percentage
+  goes to the column's percentage share and a bare `stretch` width or percentage limit acts as
+  `auto` while columns are measured. A table wrapper's block margins are subtracted by the
+  stretch-fit size even as a parent's last child. In vertical writing modes the physical size
+  keywords map through the writing mode in the transposed layout (width and height swap, with
+  their minimums and maximums): `stretch` works on both axes for vertical roots and their
+  descendants, including percentage children. **Not supported:** intrinsic size keywords
+  (`min-content`, `max-content`, `fit-content`, `calc-size()`) in a vertical subtree, which is
+  still laid out horizontally; table-cell `max-height: stretch` only caps the cell's minimum
+  height (taller content is not clipped).
 - `visibility: visible | hidden | collapse`: **Implemented**. Inherited;
   `collapse` computes to `collapse`, paints like `hidden`, and on flex items (CSS Flexbox 1 §4.4)
   removes the item from the main axis and from rendering (including descendants with

@@ -433,8 +433,12 @@ and highlighting does not change it.
   the insets or from the static position), flex items (row cross size and column main size,
   including wrapping lines) and grid items (their grid area and definite tracks), with replaced
   flex/grid items transferring the ratio and `aspect-ratio` boxes transferring through the ratio;
-  table parts and vertical writing modes are not supported yet; in a vertical writing mode a box
-  with a size keyword is laid out horizontally. `@media` has `update` (fast),
+  table boxes, row groups, rows and cells resolve block-axis `stretch` against the table's
+  definite content height, and table cells take `stretch()` widths and width limits (lengths as
+  the border box, percentages of the table's column space; a bare `stretch` width acts as `auto`
+  while columns are measured); in vertical writing modes the physical axes map through the
+  writing mode, so `stretch` works on both axes including percentage children (intrinsic
+  keywords in a vertical subtree still lay it out horizontally). `@media` has `update` (fast),
   `display-mode` (browser), `prefers-reduced-transparency` (no-preference) and `scripting`
   (`enabled` or `none` from the document's scripting flag, including each frame's sandbox;
   `initial-only` never matches). See the roadmap for the full list.

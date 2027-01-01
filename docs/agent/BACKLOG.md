@@ -7048,12 +7048,23 @@ counts other failing pages that match the same area, not all of which need have 
     and `aspect-ratio` boxes transfer through their ratio, and `min-*` / `max-*` stretch clamp
     (minimum wins). Tests in `lode-layout` (`size_keywords.rs`, `replaced.rs`) and
     `lodestone/tests/size_keywords.rs`. Not done here: tables (the subtask below).
-  - [ ] `stretch` and `stretch()` sizes on tables, table cells and in vertical writing modes
+  - [x] `stretch` and `stretch()` sizes on tables, table cells and in vertical writing modes
     Resolve `stretch` on block-axis of table row groups, rows and cells (the column/row/table
     area), and on both axes in vertical writing modes (mapping the physical axes through the
     writing mode), including percentage children; `stretch-table-001`,
     `stretch-function-table-*`, `stretch-function-table-cell-001` and the vertical
     `stretch-function-*-vertical-*` pages.
+    Done (wave 67): table row groups, rows and cells resolve block-axis `stretch` / `stretch()`
+    against the table's definite content height (minimum for rows and groups, distributed over a
+    group's rows; cell minimum and percentage-children base, acting as `auto` when the table
+    height is indefinite), table wrapper block margins are subtracted from stretch-fit sizes, and
+    cells take `width: stretch()` / `min-width` / `max-width` lengths as their border box and
+    percentages as column shares (bare `stretch` width acts as `auto` while columns are measured;
+    fixed table layout applies to a stretch table width). Vertical transposed layout maps the
+    physical size keywords through the writing mode for both axes (root and descendants) and
+    allows stretch keywords in vertical subtrees, including percentage children. Tests in
+    `lode-layout` (`size_keywords.rs`) and `lodestone/tests/size_keywords.rs`; README, roadmap and
+    `features.toml` updated.
 - [ ] `anchor()` and `anchor-size()` serialization and parsing
   CSS Anchor Positioning 1 §3 and §5: the name and the side may come in either order and serialize
   as `anchor(--foo inside)`; percentages, `calc()` in fallbacks and nested functions are kept; a use

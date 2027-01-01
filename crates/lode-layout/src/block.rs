@@ -1159,8 +1159,21 @@ fn geometry(
         flow,
         Flow::Normal | Flow::Root | Flow::Float { .. } | Flow::Table { .. } | Flow::Atomic { .. }
     );
-    let smt = if adjoin.top { 0.0 } else { mt };
-    let smb = if adjoin.bottom { 0.0 } else { mb };
+    // A table wrapper's block margins are not treated as adjoining to the parent's: the
+    // stretch-fit size of a table subtracts its margins even as a last child
+    // (`stretch-function-table-percentage-001`). Other boxes follow the CSS Box Sizing 4 §4.2
+    // collapsing-margin rule.
+    let table_margins = style.display.is_table();
+    let smt = if adjoin.top && !table_margins {
+        0.0
+    } else {
+        mt
+    };
+    let smb = if adjoin.bottom && !table_margins {
+        0.0
+    } else {
+        mb
+    };
     let stretch = |kw: &SizeKeyword| -> Option<f32> {
         if !block_flow {
             return None;
