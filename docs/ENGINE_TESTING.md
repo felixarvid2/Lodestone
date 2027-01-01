@@ -342,6 +342,14 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
   `lode-layout` (`tests/forms.rs`) and `lode-paint` (`file_selector_button_tests.rs`) check the
   button box's style and paint; `crates/lodestone/tests/form_controls_part5.rs` and `cssom.rs`
   check author styles, hover, incremental restyle, `display: none` and `getComputedStyle`.
+- `:heading` and `:heading()` (Selectors 5 §8, HTML §4.3.11.1): `crates/lode-css/tests/heading.rs`
+  checks parsing (integer lists, decimals, `an+b` forms, `calc()`/`var()` and empty lists),
+  `h1`–`h6` matching with `aria-level` and `role=heading` ignored, nested `headingoffset` and
+  `headingreset`, clamping, negative and unparsable offsets, non-HTML ancestors, shadow roots and
+  slots, inert XML elements in the XHTML and SVG namespaces, specificity, DOM queries, incremental
+  restyle equality after `headingoffset`, `headingreset` and `xmlns` changes, and a 5 000-deep
+  chain with a 20 000-digit offset; `crates/lode-js/tests/reflection.rs` checks the
+  `headingOffset`/`headingReset` IDL reflection and `matches()` on prefixed XHTML elements.
 - Scroll snapping considers at most 4,096 targets per document (`MAX_SNAP_TARGETS`), built in
   one iterative walk of the DOM and the layout tree; wheel, key, fragment and after-layout
   re-snaps clamp every offset to the scrollable overflow. The re-snap walks only the old and

@@ -7078,12 +7078,21 @@ counts other failing pages that match the same area, not all of which need have 
   single-term `calc(anchor(...))`); invalid uses in other properties are rejected. Tests in
   `crates/lode-css/tests/anchor.rs` cover all 2359 `anchor-parse-valid` and 4305 `anchor-size-parse-valid`
   cases, the parse-invalid cases and bounded serialization.
-- [ ] `:heading` and `:heading()` in nested contexts and other namespaces
+- [x] `:heading` and `:heading()` in nested contexts and other namespaces
   Selectors 5: `:heading` matches `h1` to `h6` in the HTML namespace; `:heading(1, 3)` takes
   integers and matches the outline level, with attribute `headingoffset` and `headingreset` on
   ancestors where these pages use them. Invalidate on attribute changes. Failing pages:
   `html/semantics/sections/headingoffset-and-headingreset.html` (0 of 61 cases pass),
   `css/selectors/heading-prefixed.html` (0 of 6 cases pass).
+  Done: `crates/lode-css/src/selector.rs` parses `:heading`/`:heading(<integer>#)` (unforgiving
+  integer list, specificity `(0,1,0)`), computes HTML §4.3.11.1 heading levels for HTML-namespace
+  `h1`–`h6` elements (including prefixed inert XML elements in the XHTML namespace), crossing
+  shadow roots to hosts and ignoring non-HTML attributes, caches offsets per node in the sibling
+  index, and invalidates on `headingoffset`, `headingreset` and `xmlns` changes;
+  `crates/lode-js/src/dom/idl.rs` reflects `HTMLElement.headingOffset` (unsigned long clamped to
+  0–8) and `headingReset` (boolean). Tests in `crates/lode-css/tests/heading.rs` and
+  `crates/lode-js/tests/reflection.rs`; README, roadmap, security model, testing doc and
+  `features.toml` updated.
 - [ ] `execCommand` line and paragraph breaks by `white-space`
   In `contenteditable` with `white-space: pre`, `pre-wrap` or `pre-line`, `insertLineBreak` and
   Enter insert a line feed or `<br>`, and a trailing one that makes the last line visible;

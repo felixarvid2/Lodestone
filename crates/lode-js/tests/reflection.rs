@@ -99,3 +99,77 @@ fn class_token_cap_and_missing_arguments_leave_no_partial_write() {
         "TypeError|RangeError| one  one two ",
     );
 }
+
+#[test]
+fn heading_offset_and_reset_reflect_and_change_matching() {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            let d = lode_html::parse_document(
+                "<body><div id=p><h1 id=h></h1></div><h2 id=other></h2></body>",
+            )
+            .document;
+            let mut js = JsContext::new(Limits::default());
+            js.attach_document(Rc::new(RefCell::new(d))).unwrap();
+            assert_eq!(
+                js.eval(
+                    r#"
+                    const h=document.getElementById('h'), p=document.getElementById('p'), out=[];
+                    out.push(h.headingOffset, h.headingReset, p.headingOffset, p.headingReset);
+                    out.push(h.matches(':heading'), h.matches(':heading(1)'));
+                    h.headingOffset=3;
+                    out.push(h.getAttribute('headingoffset'), h.headingOffset, h.matches(':heading(4)'), h.matches(':heading(1)'));
+                    p.headingOffset=3;
+                    out.push(h.matches(':heading(4)'), h.matches(':heading(7)'));
+                    h.headingReset=true;
+                    out.push(h.getAttribute('headingreset'), h.headingReset, h.matches(':heading(4)'), h.matches(':heading(7)'));
+                    h.headingReset=false;
+                    out.push(h.hasAttribute('headingreset'), h.matches(':heading(7)'));
+                    h.headingOffset=20;
+                    out.push(h.getAttribute('headingoffset'), h.headingOffset, h.matches(':heading(9)'));
+                    h.setAttribute('headingoffset','-3');out.push(h.headingOffset);
+                    h.setAttribute('headingoffset',' 2 ');out.push(h.headingOffset);
+                    h.setAttribute('headingoffset','abc');out.push(h.headingOffset);
+                    h.headingOffset=-1;out.push(h.getAttribute('headingoffset'),h.headingOffset);
+                    h.removeAttribute('headingoffset');out.push(h.headingOffset);
+                    out.join('|')
+                    "#
+                ),
+                Ok(Value::String(
+                    "0|false|0|false|true|true|3|3|true|false|false|true||true|true|false|false|true|20|8|true|0|2|0|0|0|0"
+                        .into()
+                ))
+            );
+            // A prefixed element in the XHTML namespace is an HTML heading too.
+            assert_eq!(
+                js.eval(
+                    r#"
+                    const e=document.createElementNS('http://www.w3.org/1999/xhtml','h:h3');
+                    document.body.append(e);
+                    e.matches(':heading(3)')&&e.matches(':heading')&&!e.matches(':heading(2)')
+                    "#
+                ),
+                Ok(Value::Bool(true))
+            );
+            // Detached elements and detached ancestors work too, as the headingoffset tests use
+            // them before insertion.
+            assert_eq!(
+                js.eval(
+                    r#"
+                    const el=document.createElement('h1');
+                    const ok1=el.matches(':heading(1)')&&el.headingOffset===0&&el.headingReset===false;
+                    const parent=document.createElement('div');
+                    parent.append(el);
+                    parent.headingOffset=3;
+                    const ok2=el.matches(':heading(4)')&&!el.matches(':heading(1)');
+                    el.headingReset=true;
+                    ok1&&ok2&&el.matches(':heading(1)')&&!el.matches(':heading(4)')
+                    "#
+                ),
+                Ok(Value::Bool(true))
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
