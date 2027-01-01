@@ -41,8 +41,9 @@
 use std::collections::BTreeMap;
 
 use lode_css::{
-    BorderRadius, BreakBetween, BreakInside, ColumnFill, ColumnSpan, ComputedStyle, Display, Float,
-    LengthPercentage, LengthPercentageAuto, MAX_COLUMN_COUNT, Overflow, Position,
+    BorderRadius, BorderStyle, BreakBetween, BreakInside, Color, ColumnFill, ColumnSpan,
+    ComputedStyle, Display, Float, LengthPercentage, LengthPercentageAuto, MAX_COLUMN_COUNT,
+    Overflow, Position,
 };
 
 use crate::box_gen::{AbsChild, BoxContent, BoxNode};
@@ -1088,13 +1089,27 @@ fn column_box(rect: Rect, children: Vec<LayoutBox>, lines: Vec<LineBox>) -> Layo
 }
 
 /// The column rule between two columns: a box whose only visible part is a left border.
+/// The gap decoration lists are not assigned to individual gaps yet: painting uses the first
+/// value of each `column-rule-*` list.
 fn rule_box(style: &ComputedStyle, x: f32, y: f32, height: f32) -> LayoutBox {
-    let w = style.column_rule_width;
+    let w = style
+        .column_rule_width
+        .first_value()
+        .copied()
+        .unwrap_or(0.0);
     let mut s = lode_css::SharedStyle::default();
     s.display = Display::Block;
     s.border_width.left = w;
-    s.border_style.left = style.column_rule_style;
-    s.border_color.left = style.column_rule_color;
+    s.border_style.left = style
+        .column_rule_style
+        .first_value()
+        .copied()
+        .unwrap_or(BorderStyle::None);
+    s.border_color.left = style
+        .column_rule_color
+        .first_value()
+        .copied()
+        .unwrap_or(Color::BLACK);
     LayoutBox {
         kind: BoxKind::AnonymousBlock,
         node: None,
@@ -1186,13 +1201,23 @@ pub(crate) fn layout_columns(style: &ComputedStyle, mut input: Input) -> Output 
         used.push(col);
     }
     let mut out = wrappers;
-    if style.column_rule_width > 0.0 && style.column_rule_style.paints() {
+    let rule_width = style
+        .column_rule_width
+        .first_value()
+        .copied()
+        .unwrap_or(0.0);
+    let rule_style = style
+        .column_rule_style
+        .first_value()
+        .copied()
+        .unwrap_or(BorderStyle::None);
+    if rule_width > 0.0 && rule_style.paints() {
         for pair in used.windows(2) {
             if pair[1] != pair[0] + 1 {
                 continue;
             }
             let left_edge = input.x + pair[0] as f32 * stride + input.columns.width;
-            let x = left_edge + (input.gap - style.column_rule_width) / 2.0;
+            let x = left_edge + (input.gap - rule_width) / 2.0;
             out.push(rule_box(style, x, input.top, height));
         }
     }

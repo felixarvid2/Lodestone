@@ -1857,7 +1857,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Multi-column layout, part 1 (`lode_layout::multicol`, CSS Multicol 1): **Implemented**. `column-count` (integer >= 1, clamped
   to 1000), `column-width` (positive length), `columns`, `column-gap` (shared with flex / grid; `normal` is 1em here),
   `column-rule-width / -style / -color` and `column-rule` (painted by the border painter between two columns that both have
-  content, centred in the gap) and `column-fill: balance | auto`. A block container with a `column-count` or `column-width`
+  content, centred in the gap) and `column-fill: balance | auto`. The CSS Gaps 1 §4 gap decoration lists
+  (`column-rule-*`, `row-rule-*` and the bidirectional `rule-width / -style / -color` shorthands with
+  `repeat(<integer> | auto, …)`) parse, compute and serialize under the list caps, but assigning values to
+  individual gaps and painting gap decorations outside multicol are still pending: multicol paints the first
+  value of each list. A block container with a `column-count` or `column-width`
   other than `auto` is a multicol container and establishes a block formatting context. The used count and width follow the
   §3.4 pseudo-algorithm. There is no fragmentation engine: the content is laid out once as one column of the used width, then
   cut between sibling blocks, stacked flex/grid items and line boxes (never inside a line; tables, non-linear flex/grid containers, boxes with

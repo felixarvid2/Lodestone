@@ -1617,11 +1617,16 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         .into()
     }),
     ("column-gap", |s, _| gap(s.column_gap.clone())),
-    ("column-rule-color", |s, _| color(s.column_rule_color)),
-    ("column-rule-style", |s, _| {
-        border_style(s.column_rule_style).into()
+    ("column-rule-color", |s, _| {
+        s.column_rule_color.serialize_with(|c| color(*c))
     }),
-    ("column-rule-width", |s, _| px(s.column_rule_width)),
+    ("column-rule-style", |s, _| {
+        s.column_rule_style
+            .serialize_with(|b| border_style(*b).into())
+    }),
+    ("column-rule-width", |s, _| {
+        s.column_rule_width.serialize_with(|w| px(*w))
+    }),
     ("column-span", |s, _| {
         match s.column_span {
             crate::ColumnSpan::None => "none",
@@ -2170,6 +2175,15 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("right", |s, u| inset(s, u, 1)),
     ("rotate", |s, _| rotate(s)),
     ("row-gap", |s, _| gap(s.row_gap.clone())),
+    ("row-rule-color", |s, _| {
+        s.row_rule_color.serialize_with(|c| color(*c))
+    }),
+    ("row-rule-style", |s, _| {
+        s.row_rule_style.serialize_with(|b| border_style(*b).into())
+    }),
+    ("row-rule-width", |s, _| {
+        s.row_rule_width.serialize_with(|w| px(*w))
+    }),
     ("ruby-align", |s, _| {
         match s.ruby_align {
             crate::RubyAlign::Start => "start",
@@ -3222,6 +3236,9 @@ mod tests {
             ("text-decoration-line", "none"),
             ("float", "none"),
             ("row-gap", "normal"),
+            ("row-rule-color", "rgb(0, 0, 0)"),
+            ("row-rule-style", "none"),
+            ("row-rule-width", "3px"),
             ("ruby-align", "space-around"),
             ("ruby-position", "over"),
         ] {

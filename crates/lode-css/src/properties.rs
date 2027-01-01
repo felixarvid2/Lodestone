@@ -87,6 +87,9 @@ pub(crate) enum Prop {
     ColumnRuleWidth,
     ColumnRuleStyle,
     ColumnRuleColor,
+    RowRuleWidth,
+    RowRuleStyle,
+    RowRuleColor,
     ColumnFill,
     ColumnSpan,
     BreakBefore,
@@ -430,6 +433,9 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::ColumnRuleWidth,
     Prop::ColumnRuleStyle,
     Prop::ColumnRuleColor,
+    Prop::RowRuleWidth,
+    Prop::RowRuleStyle,
+    Prop::RowRuleColor,
     Prop::ColumnFill,
     Prop::ColumnSpan,
     Prop::BreakBefore,
@@ -1349,6 +1355,13 @@ pub(crate) enum Value {
     ColumnCount(Option<u32>),
     /// `column-width`: `None` is `auto`; otherwise a positive length.
     ColumnWidth(Option<Lp>),
+    /// `column-rule-width`, `row-rule-width` and `rule-width` (CSS Gaps 1 §4.3): a value list
+    /// with `repeat()`.
+    GapRuleWidth(crate::gap_rules::SpecGapList<Lp>),
+    /// `column-rule-style`, `row-rule-style` and `rule-style` (CSS Gaps 1 §4.2).
+    GapRuleStyle(crate::gap_rules::SpecGapList<BorderStyle>),
+    /// `column-rule-color`, `row-rule-color` and `rule-color` (CSS Gaps 1 §4.1).
+    GapRuleColor(crate::gap_rules::SpecGapList<ColorValue>),
     /// `contain-intrinsic-width` / `-height`: `auto?` and a length (`None` is `none`).
     ContainIntrinsic(bool, Option<Lp>),
     ColumnFill(crate::ColumnFill),
@@ -2654,6 +2667,12 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "column-rule-width" => vec![Prop::ColumnRuleWidth],
         "column-rule-style" => vec![Prop::ColumnRuleStyle],
         "column-rule-color" => vec![Prop::ColumnRuleColor],
+        "row-rule-width" => vec![Prop::RowRuleWidth],
+        "row-rule-style" => vec![Prop::RowRuleStyle],
+        "row-rule-color" => vec![Prop::RowRuleColor],
+        "rule-width" => vec![Prop::ColumnRuleWidth, Prop::RowRuleWidth],
+        "rule-style" => vec![Prop::ColumnRuleStyle, Prop::RowRuleStyle],
+        "rule-color" => vec![Prop::ColumnRuleColor, Prop::RowRuleColor],
         "column-rule" => vec![
             Prop::ColumnRuleWidth,
             Prop::ColumnRuleStyle,
@@ -6830,26 +6849,59 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 Value::ColumnCount(c.unwrap_or(None)),
             );
         }
-        "column-rule-width" => spec(
-            out,
-            Prop::ColumnRuleWidth,
-            Value::BorderWidth(border_width_one(toks)?),
-        ),
-        "column-rule-style" => spec(
-            out,
-            Prop::ColumnRuleStyle,
-            Value::BorderStyle(border_style_one(toks)?),
-        ),
-        "column-rule-color" => spec(
-            out,
-            Prop::ColumnRuleColor,
-            Value::Color(parse_single_color(toks)?),
-        ),
+        "column-rule-width" | "row-rule-width" | "rule-width" => {
+            let list = crate::gap_rules::parse_list(toks, border_width_one)?;
+            let p = match name {
+                "column-rule-width" => Prop::ColumnRuleWidth,
+                "row-rule-width" => Prop::RowRuleWidth,
+                _ => {
+                    spec(out, Prop::RowRuleWidth, Value::GapRuleWidth(list.clone()));
+                    Prop::ColumnRuleWidth
+                }
+            };
+            spec(out, p, Value::GapRuleWidth(list));
+        }
+        "column-rule-style" | "row-rule-style" | "rule-style" => {
+            let list = crate::gap_rules::parse_list(toks, border_style_one)?;
+            let p = match name {
+                "column-rule-style" => Prop::ColumnRuleStyle,
+                "row-rule-style" => Prop::RowRuleStyle,
+                _ => {
+                    spec(out, Prop::RowRuleStyle, Value::GapRuleStyle(list.clone()));
+                    Prop::ColumnRuleStyle
+                }
+            };
+            spec(out, p, Value::GapRuleStyle(list));
+        }
+        "column-rule-color" | "row-rule-color" | "rule-color" => {
+            let list = crate::gap_rules::parse_list(toks, parse_single_color)?;
+            let p = match name {
+                "column-rule-color" => Prop::ColumnRuleColor,
+                "row-rule-color" => Prop::RowRuleColor,
+                _ => {
+                    spec(out, Prop::RowRuleColor, Value::GapRuleColor(list.clone()));
+                    Prop::ColumnRuleColor
+                }
+            };
+            spec(out, p, Value::GapRuleColor(list));
+        }
         "column-rule" => {
             let (w, s, c) = line_components(toks, border_style_one)?;
-            spec(out, Prop::ColumnRuleWidth, Value::BorderWidth(w));
-            spec(out, Prop::ColumnRuleStyle, Value::BorderStyle(s));
-            spec(out, Prop::ColumnRuleColor, Value::Color(c));
+            spec(
+                out,
+                Prop::ColumnRuleWidth,
+                Value::GapRuleWidth(crate::gap_rules::SpecGapList::single(w)),
+            );
+            spec(
+                out,
+                Prop::ColumnRuleStyle,
+                Value::GapRuleStyle(crate::gap_rules::SpecGapList::single(s)),
+            );
+            spec(
+                out,
+                Prop::ColumnRuleColor,
+                Value::GapRuleColor(crate::gap_rules::SpecGapList::single(c)),
+            );
         }
         "column-fill" => {
             let [t] = toks else {

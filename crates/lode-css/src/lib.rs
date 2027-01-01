@@ -50,6 +50,11 @@ mod font_face;
 mod font_feature_values;
 mod font_features;
 mod font_palette;
+mod gap_rules;
+pub use gap_rules::{
+    GapItem, GapList, GapRepeat, MAX_GAP_RULE_ITEMS, MAX_GAP_RULE_REPEAT_COUNT,
+    MAX_GAP_RULE_REPEAT_VALUES,
+};
 mod page;
 pub use font_palette::{
     BasePalette, FontPalette, FontPaletteValues, MAX_FONT_PALETTE_RULES, ResolvedFontPalette,
@@ -5014,11 +5019,19 @@ pub struct ComputedStyle {
     pub column_count: Option<u32>,
     /// `column-width` in px: `None` is `auto`; otherwise > 0 (not inherited).
     pub column_width: Option<f32>,
-    /// `column-rule-width` in px (0 when the style is `none` / `hidden`, like a border).
-    pub column_rule_width: f32,
-    pub column_rule_style: BorderStyle,
-    /// `column-rule-color` with `currentcolor` resolved.
-    pub column_rule_color: Color,
+    /// `column-rule-width` (CSS Gaps 1 §4.3): a list of absolute lengths in px, snapped as a
+    /// border width. Multicol painting uses the first value of the list.
+    pub column_rule_width: GapList<f32>,
+    /// `column-rule-style` (CSS Gaps 1 §4.2): a list of border styles.
+    pub column_rule_style: GapList<BorderStyle>,
+    /// `column-rule-color` (CSS Gaps 1 §4.1) with `currentcolor` resolved.
+    pub column_rule_color: GapList<Color>,
+    /// `row-rule-width` (CSS Gaps 1 §4.3): the row-axis counterpart of `column-rule-width`.
+    pub row_rule_width: GapList<f32>,
+    /// `row-rule-style` (CSS Gaps 1 §4.2): the row-axis counterpart of `column-rule-style`.
+    pub row_rule_style: GapList<BorderStyle>,
+    /// `row-rule-color` (CSS Gaps 1 §4.1): the row-axis counterpart of `column-rule-color`.
+    pub row_rule_color: GapList<Color>,
     pub column_fill: ColumnFill,
     /// `column-span` (not inherited).
     pub column_span: ColumnSpan,
@@ -5568,9 +5581,12 @@ impl Default for ComputedStyle {
             column_gap: Gap::Normal,
             column_count: None,
             column_width: None,
-            column_rule_width: 3.0,
-            column_rule_style: BorderStyle::None,
-            column_rule_color: Color::BLACK,
+            column_rule_width: GapList::single(3.0),
+            column_rule_style: GapList::single(BorderStyle::None),
+            column_rule_color: GapList::single(Color::BLACK),
+            row_rule_width: GapList::single(3.0),
+            row_rule_style: GapList::single(BorderStyle::None),
+            row_rule_color: GapList::single(Color::BLACK),
             column_fill: ColumnFill::Balance,
             column_span: ColumnSpan::None,
             break_before: BreakBetween::Auto,

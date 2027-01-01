@@ -77,9 +77,20 @@ fn two(name: &str) -> Option<[&'static str; 2]> {
     })
 }
 
+/// The axis of the bidirectional `rule-width` / `rule-style` / `rule-color` shorthands
+/// (CSS Gaps 1 §4.1–4.3).
+fn rule_axis(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "rule-width" => "width",
+        "rule-style" => "style",
+        "rule-color" => "color",
+        _ => return None,
+    })
+}
+
 /// The longhands of a shorthand that is written as one value of each in any order.
 fn any_order(name: &str) -> Option<Vec<(String, &'static str)>> {
-    if name != "outline" && !SIDES.contains(&name) {
+    if name != "outline" && name != "column-rule" && !SIDES.contains(&name) {
         return None;
     }
     let part = |suffix: &str| format!("{name}-{suffix}");
@@ -375,6 +386,10 @@ fn split(name: &str, value: &str) -> Option<Vec<(String, String)>> {
     if name == "border" {
         return one_each(&SIDES, &[value; 4]);
     }
+    if let Some(axis) = rule_axis(name) {
+        let names = [format!("column-rule-{axis}"), format!("row-rule-{axis}")];
+        return Some(names.into_iter().map(|n| (n, value.to_owned())).collect());
+    }
     let wide = matches!(
         lower.as_str(),
         "inherit" | "initial" | "unset" | "revert" | "revert-layer"
@@ -488,6 +503,9 @@ pub(super) fn read_from(name: &str) -> Vec<String> {
     if name == "border" {
         return own(&SIDES);
     }
+    if let Some(axis) = rule_axis(name) {
+        return vec![format!("column-rule-{axis}"), format!("row-rule-{axis}")];
+    }
     any_order(name).map_or_else(Vec::new, |all| all.into_iter().map(|(n, _)| n).collect())
 }
 
@@ -575,6 +593,12 @@ fn join_corner(
 pub(super) fn join(name: &str, mut values: Vec<String>) -> String {
     if let Some((shape_only, shapes, radii)) = corner_longhands(name) {
         return join_corner(shape_only, shapes, radii, &values);
+    }
+    if rule_axis(name).is_some() {
+        return match values.as_slice() {
+            [a, b] if a == b => a.clone(),
+            _ => String::new(),
+        };
     }
     if name != "flex" && values.windows(2).all(|v| v[0] == v[1]) {
         return values.swap_remove(0);

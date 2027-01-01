@@ -583,7 +583,12 @@ impl ComputedStyle {
         if let Some(w) = &mut s.column_width {
             *w = scale_len(*w, zoom);
         }
-        s.column_rule_width = scale_len(s.column_rule_width, zoom);
+        for w in s.column_rule_width.values_mut() {
+            *w = scale_len(*w, zoom);
+        }
+        for w in s.row_rule_width.values_mut() {
+            *w = scale_len(*w, zoom);
+        }
         match &mut s.flex_basis {
             FlexBasis::Size(l) => scale_lp(l, zoom),
             FlexBasis::Intrinsic(k) => scale_size_keyword(k, zoom),
