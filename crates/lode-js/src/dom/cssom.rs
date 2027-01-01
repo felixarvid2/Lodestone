@@ -191,6 +191,38 @@ impl Pseudo {
     }
 }
 
+/// The CSS box that `GeometryUtils` measures on a fragment (CSSOM View 1 §11.1).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BoxKind {
+    Border,
+    Margin,
+    Padding,
+    Content,
+}
+
+/// Where the border box of a `GeometryUtils` node is in viewport coordinates, and the box's
+/// origin in its border-box local coordinates.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeTransform {
+    /// The 2D affine transform `[a, b, c, d, e, f]` (CSS `matrix()` order) from the node's
+    /// border-box local coordinates to its document's viewport.
+    pub matrix: [f64; 6],
+    /// The top-left corner of the requested CSS box in border-box local coordinates.
+    pub origin: [f64; 2],
+    /// Whether the node has a box at all (`display: none` has none).
+    pub has_box: bool,
+}
+
+impl Default for NodeTransform {
+    fn default() -> Self {
+        Self {
+            matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            origin: [0.0, 0.0],
+            has_box: false,
+        }
+    }
+}
+
 /// Why a [`LayoutHost`] could not answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LayoutError {
@@ -345,6 +377,29 @@ pub trait LayoutHost {
         node: NodeId,
     ) -> Result<Vec<[f64; 4]>, LayoutError> {
         Ok(vec![self.bounding_rect(doc, node)?])
+    }
+
+    /// Where the border box of a `GeometryUtils` node (an element, text node or document) is,
+    /// for a coordinate conversion. `box_kind` selects the box whose top-left corner `origin`
+    /// reports in the node's border-box local coordinates.
+    fn geometry_transform(
+        &mut self,
+        _: &mut Document,
+        _: NodeId,
+        _: BoxKind,
+    ) -> Result<NodeTransform, LayoutError> {
+        Ok(NodeTransform::default())
+    }
+
+    /// The box fragments of a `GeometryUtils` node, as four corners each in viewport
+    /// coordinates, capped at 16,384 like `getClientRects`.
+    fn box_quads(
+        &mut self,
+        _: &mut Document,
+        _: NodeId,
+        _: BoxKind,
+    ) -> Result<Vec<[[f64; 2]; 4]>, LayoutError> {
+        Ok(Vec::new())
     }
 
     /// The bounding box of an element in an inline `<svg>` in its own coordinates: `x`, `y`,

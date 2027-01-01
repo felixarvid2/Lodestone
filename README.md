@@ -27,6 +27,12 @@ Last updated: 2026-12-28
   (32 items, 32 values per repeat, repeat counts clamped to 1000). Assigning the lists to
   individual gaps and painting gap decorations outside multicol are not implemented yet: multicol
   paints the first value of each list.
+- CSSOM View GeometryUtils (`getBoxQuads({box, relativeTo})` and `convertQuadFromNode`,
+  `convertRectFromNode`, `convertPointFromNode`): elements, text nodes and documents report
+  border, margin, padding and content box quads per fragment (inline fragments included) with
+  the existing transform code, so rotated corners survive; same-origin iframe chains convert
+  across documents and unreachable documents throw `SecurityError`. Pseudo-element support waits
+  for `CSSPseudoElement` and `Element.pseudo()`.
 - Milestones: **M1 (minimal pipeline)** is functionally complete; most of **M2 (static web)** and
   **M3 (interactive static web)** is implemented; **M4 (scripted basics)** passes both
   application tests with scripting enabled; **M5 (modern sites)** was reached on 2026-12-21 on
