@@ -7093,7 +7093,7 @@ counts other failing pages that match the same area, not all of which need have 
   0–8) and `headingReset` (boolean). Tests in `crates/lode-css/tests/heading.rs` and
   `crates/lode-js/tests/reflection.rs`; README, roadmap, security model, testing doc and
   `features.toml` updated.
-- [ ] `execCommand` line and paragraph breaks by `white-space`
+- [x] `execCommand` line and paragraph breaks by `white-space`
   In `contenteditable` with `white-space: pre`, `pre-wrap` or `pre-line`, `insertLineBreak` and
   Enter insert a line feed or `<br>`, and a trailing one that makes the last line visible;
   `insertParagraph` splits at the caret as Chromium does. All 138 cases per page. Failing pages:
@@ -7101,6 +7101,16 @@ counts other failing pages that match the same area, not all of which need have 
   pass), `editing/other/insertlinebreak-with-white-space-style.tentative.html?pre` (0 of 138 cases
   pass), `editing/other/insertlinebreak-with-white-space-style.tentative.html?pre-line` (0 of 138
   cases pass) and 9 more in the sample.
+  Done: `crates/lode-js/src/dom/interaction.js` reads the caret element's computed
+  `white-space-collapse` and `display`: `insertLineBreak` (and `insertParagraph`/`insertText`
+  `"\n"` in an inline or inline-block editing host) inserts a line feed inside preserved
+  white-space and `<br>` otherwise, adding a trailing break so the last line stays visible;
+  `insertParagraph` splits the nearest `p`/`div`/`li` (cloning it, wrapping an inline one in a
+  `div`) or the block editing host with `defaultparagraphseparator` (`div` or `p`), carries inline
+  ancestors and the temporary italic typing style, and keeps an empty new block's `<br>`
+  placeholder until typed into. `italic`, `insertLineBreak` and `defaultParagraphSeparator` were
+  added to `queryCommandSupported`. Tests in `crates/lodestone/tests/content_editing.rs`;
+  `docs/design/JS_GATE.md`, `docs/SECURITY_MODEL.md` and `docs/features.toml` updated.
 - [ ] `clamp()` with `none` and colour channels in math functions
   CSS Values 4 §10.2 lets `clamp(none, VAL, MAX)` and `clamp(MIN, VAL, none)` leave a side open, in
   every property and in colour channels (`rgb(clamp(none, 30, 33) 0 0)`). `calc(0px - clamp(30px,
