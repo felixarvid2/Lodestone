@@ -1,9 +1,9 @@
 // Private records never reach page code. Style updates are separate from the
 // DOM attributes; the document clock and the native cascade sample the effect.
-(function(P,share,clock,send,list,valid,ease){
+(function(P,share,clock,send,list,valid,ease,percent){
     "use strict";
     const get=P.weakMapGet, set=P.weakMapSet, state=new P.WeakMap(), effects=new P.WeakMap();
-    const origins=new P.WeakMap(), str=P.String, page=P.page;
+    const origins=new P.WeakMap(), scrolls=new P.WeakMap(), str=P.String, page=P.page;
     const array=()=>P.setPrototypeOf([],null), live=array();
     // Number of values per animation row built by `list` in motion.rs.
     const ROW=18, ops=["replace","add","accumulate"];
@@ -211,9 +211,25 @@
     class AnimationTimeline{
         constructor(){if(new.target===AnimationTimeline)invalid();}
         get currentTime(){const origin=get(origins,this);if(origin===undefined)invalid();return clock()-origin;}
+        // Web Animations 2 §4.1: a document timeline has no duration; a scroll-driven one is
+        // always 100% (CSS Scroll-driven Animations 1 §2.2.2).
+        get duration(){
+            const origin=get(origins,this);if(origin===undefined)invalid();
+            return get(scrolls,this)?percent():null;
+        }
     }
     class DocumentTimeline extends AnimationTimeline{
         constructor(options){super();set(origins,this,bounded(options?.originTime??0));}
+    }
+    // A CSS scroll-driven animation's timeline. Its scroll progress is sampled natively, so
+    // only its duration is exposed until the ScrollTimeline API lands.
+    class ScrollDrivenTimeline extends AnimationTimeline{
+        constructor(){super();}
+    }
+    function scrollTimeline(){
+        const t=new ScrollDrivenTimeline();
+        set(origins,t,0);set(scrolls,t,true);
+        return t;
     }
     const timeline=new DocumentTimeline();
     const now=s=>s.timeline===null?null:clock()-get(origins,s.timeline);
@@ -367,6 +383,18 @@
             return current(s)===null?"idle":s.paused?"paused":finished(s)?"finished":"running";
         }
         get currentTime(){return current(anim(this));}
+        // Web Animations 2 §2.3.11.
+        get overallProgress(){
+            const s=anim(this),e=s.effect?effect(s.effect):null;
+            if(!e)return null;
+            const time=current(s);
+            if(time===null)return null;
+            const endTime=end(e.timing);
+            if(endTime===0)return time<0?0:1;
+            if(endTime===Infinity)return 0;
+            const p=time/endTime;
+            return p<0?0:p>1?1:p;
+        }
         set currentTime(v){
             const s=anim(this);if(v===null){if(current(s)!==null)invalid();return;}
             if(current(s)===null)s.paused=true;seek(s,bounded(v));
@@ -491,6 +519,7 @@
             const a=P.setPrototypeOf(new Animation(e),rows[i+12]?CSSTransition.prototype:CSSAnimation.prototype);
             found=anim(a);found.transition=rows[i+12];found.css=rows[i+1];found.slot=rows[i+2];found.last=rows[i];
             found.pseudo=pseudo;found.hold=rows[i+3];found.rate=rows[i+4];found.paused=rows[i+5];found.scroll=rows[i+14];
+            if(found.scroll)found.timeline=scrollTimeline();
             if(!found.scroll&&!found.paused&&found.rate)found.start=now(found)-found.hold/found.rate;
             remember(found);
             if(!quiet){if(!found.scroll&&!found.paused)wake();if(!found.transition)pendingTask(found);}

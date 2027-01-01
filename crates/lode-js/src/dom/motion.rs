@@ -252,9 +252,12 @@ fn ease(_: &JsValue, a: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     Ok(lode_css::sample_easing(&name, t as f32)
         .map_or_else(JsValue::null, |v| JsValue::from(f64::from(v))))
 }
+fn percent(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    super::inline_style::css_percent(ctx)
+}
 pub(super) static BINDING: lazy::Binding = lazy::Binding {
     source: include_str!("motion.js"),
-    hooks: &[clock, send, list, valid, ease],
+    hooks: &[clock, send, list, valid, ease, percent],
 };
 pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, p: &super::Protos) -> JsResult<()> {
     let g = ctx.global_object();

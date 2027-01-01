@@ -241,5 +241,5 @@
             const d=P.computedStyle(this);
             return map(shown,this,StylePropertyMapReadOnly,()=>({__proto__:null,d,element:this}));
         }}).computedStyleMap});
-    return {__proto__:null,declared};
+    return {__proto__:null,declared,percent(){return numbers.make(100,"percent")}};
 })

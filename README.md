@@ -27,6 +27,13 @@ Last updated: 2027-01-01
   (32 items, 32 values per repeat, repeat counts clamped to 1000). Assigning the lists to
   individual gaps and painting gap decorations outside multicol are not implemented yet: multicol
   paints the first value of each list.
+- Web Animations 2 progress and timeline duration: `Animation.overallProgress` reports null without an
+  effect or resolved current time, 0 for a negative current time or an infinite effect end, 1 for a
+  non-negative current time with a zero effect end, and the current time divided by the effect end
+  clamped to 0..1 otherwise. `AnimationTimeline.duration` is null on document timelines and a
+  `CSSUnitValue` of `100%` on the scroll-driven timeline that `Animation.timeline` of a CSS
+  scroll-driven animation returns; `ScrollTimeline` and `ViewTimeline` constructors are not
+  implemented yet.
 - CSSOM View GeometryUtils (`getBoxQuads({box, relativeTo})` and `convertQuadFromNode`,
   `convertRectFromNode`, `convertPointFromNode`): elements, text nodes and documents report
   border, margin, padding and content box quads per fragment (inline fragments included) with

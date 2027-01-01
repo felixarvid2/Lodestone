@@ -176,6 +176,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   while parsing; subtree and document queries list `::before`, `::after` and `::marker`
   animations with `effect.pseudoElement`, while an element without `subtree` lists only its
   own. Script creating effects on pseudo-elements and script-created scroll timelines remain open.
+  `Animation.overallProgress` follows Web Animations 2 §2.3.11 and `AnimationTimeline.duration` is
+  null on document timelines and `100%` (a `CSSUnitValue`) on the scroll-driven timeline returned
+  for a CSS scroll-driven animation; `ScrollTimeline` and `ViewTimeline` constructors and
+  progress-based timeline times remain open.
   CSS transitions start, retarget (with reversing shortening) or cancel at the style flush a
   script read causes, return their value from the same read, and transitions started during
   parsing continue in the built page. Transitions created, cancelled or hidden by such a flush
@@ -617,11 +621,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   resolved against its element's computed style and sampled in `lode_css::Transitions`; a
   scroll-driven one takes its progress from the timeline (`Transitions::set_timelines`, after
   each layout and scroll) instead of the clock, so `var()`, custom properties, pseudo-elements,
-  fill modes, events and `getAnimations()` work for both. Not supported: the `ScrollTimeline`
-  and `ViewTimeline` APIs (`getAnimations()` reports scroll-driven ones as running at time 0),
-  timeline range names in keyframe selectors, `view()` on pseudo-elements, relative units in
-  view-timeline insets, the `contain` range when the subject is larger than its scrollport, and
-  active timelines in frame documents.
+  fill modes, events and `getAnimations()` work for both. Scroll-driven animations report a
+  scroll-driven `Animation.timeline` whose `duration` is `100%` (`AnimationTimeline.duration` is
+  null for document timelines). Not supported: the `ScrollTimeline` and `ViewTimeline`
+  constructors and progress-based timeline times (`getAnimations()` reports scroll-driven ones as
+  running at time 0), timeline range names in keyframe selectors, `view()` on pseudo-elements,
+  relative units in view-timeline insets, the `contain` range when the subject is larger than its
+  scrollport, and active timelines in frame documents.
 - Custom properties and `var()`: **Implemented**. Cascade and inheritance, fallback, cycle detection
   (Tarjan; every property in a cycle is guaranteed-invalid), invalid at computed-value time,
   `initial`, `inherit`, `unset`, and `var()` inside calc and shorthands. In custom properties `revert`
