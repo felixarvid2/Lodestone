@@ -111,17 +111,250 @@
         if(extend)r.place(s.anchor,s.anchorOffset,n,x);else r.place(n,x);
         return true;
     }
-    function paragraph(el,n,x,r,K){
-        const parent=isText(n,K)?K.parentElement(n):n;
-        const block=K.closest(parent,"p,div,li");
-        const split=block&&block!==el&&K.contains(el,block)?block:el;
-        const contents=r.extract(n,x,split);
-        const p=P.createElement(doc,"p");K.append(p,contents);
-        if(!K.first(p))K.append(p,P.createElement(doc,"br"));
-        if(split===el)K.append(el,p);else K.insert(K.parent(split),p,K.next(split));
-        r.collapse(C.find(textNodes(el,K),t=>K.contains(p,t))??p,0);
+    const SCAN_LIMIT=8192;
+    const placeholders=new P.WeakMap();
+    let paragraphSeparator="p";
+    let typingItalic=false,typingAt=null;
+    function placeholder(K){
+        const br=P.createElement(doc,"br");
+        P.weakMapSet(placeholders,br,true);
+        return br;
     }
-    const input={__proto__:null,insertFromComposition:"insertFromComposition",insertText:"insertText",insertParagraph:"insertParagraph",delete:"deleteContentBackward",
+    // A block created empty carries one marked <br> placeholder; typing into it
+    // replaces that placeholder instead of keeping an empty line.
+    function dropPlaceholder(parent,K){
+        const list=K.children(parent),n=K.count(list);
+        for(let i=0;i<n&&i<SCAN_LIMIT;i++){
+            const c=K.item(list,i);
+            if(K.type(c)===1&&C.local(c)==="br"&&P.weakMapGet(placeholders,c)){
+                K.remove(parent,c);return true;
+            }
+        }
+        return false;
+    }
+    function dropNearest(n,K){
+        let e=isText(n,K)?K.parentElement(n):(K.type(n)===1?n:null);
+        for(let i=0;e&&i<512;i++,e=K.parentElement(e)){
+            if(dropPlaceholder(e,K))return;
+        }
+    }
+    // The computed style the editing commands read. A full edit returns a stray
+    // exception as defaults: no layout host means no style, which keeps block
+    // and collapsible white-space behaviour.
+    function styleText(node,prop,K){
+        const e=isText(node,K)?K.parentElement(node):(K.type(node)===1?node:null);
+        if(!e)return "";
+        try{return P.computedGet(P.computedStyle(e),prop)}catch(_e){return ""}
+    }
+    function blockLevel(node,K){
+        const d=styleText(node,"display",K);
+        if(!d)return true;
+        return d!=="inline"&&d!=="inline-block"&&d!=="inline-flex"&&d!=="inline-grid"&&d!=="inline-table"&&d!=="contents";
+    }
+    // CSS Text 4 §4.1: preserve, preserve-breaks and break-spaces keep segment
+    // breaks; preserve-spaces turns them into spaces.
+    function keepsNewlines(node,K){
+        const c=styleText(node,"white-space-collapse",K);
+        return c==="preserve"||c==="preserve-breaks"||c==="break-spaces";
+    }
+    function contentNode(n,K){
+        if(isText(n,K))return K.data(n).length>0;
+        return K.type(n)===1;
+    }
+    // Bounded scans for whether the caret has content before or after it in its
+    // block; on a huge sibling list they stop conservatively.
+    function hasBefore(container,n,x,K){
+        let steps=0;
+        if(isText(n,K)){if(x>0)return true}
+        else{
+            const list=K.children(n),cnt=K.count(list);
+            for(let i=0;i<x&&i<cnt;i++){
+                if(++steps>SCAN_LIMIT)return true;
+                if(contentNode(K.item(list,i),K))return true;
+            }
+        }
+        let cur=n;
+        while(cur&&cur!==container){
+            for(let s=K.previous(cur);s;s=K.previous(s)){
+                if(++steps>SCAN_LIMIT)return true;
+                if(contentNode(s,K))return true;
+            }
+            cur=K.parent(cur);
+        }
+        return false;
+    }
+    function hasAfter(container,n,x,K){
+        let steps=0;
+        if(isText(n,K)){if(x<K.data(n).length)return true}
+        else{
+            const list=K.children(n),cnt=K.count(list);
+            for(let i=x;i<cnt;i++){
+                if(++steps>SCAN_LIMIT)return true;
+                if(contentNode(K.item(list,i),K))return true;
+            }
+        }
+        let cur=n;
+        while(cur&&cur!==container){
+            for(let s=K.next(cur);s;s=K.next(s)){
+                if(++steps>SCAN_LIMIT)return true;
+                if(contentNode(s,K))return true;
+            }
+            cur=K.parent(cur);
+        }
+        return false;
+    }
+    // The nearest splittable block (p, div or li) below the editing host.
+    function splitParent(el,n,K){
+        let e=isText(n,K)?K.parentElement(n):n;
+        if(!e||K.type(e)!==1||e===el||!K.contains(el,e))return null;
+        for(let i=0;e&&e!==el&&i<SCAN_LIMIT;i++){
+            const name=C.local(e);
+            if(name==="p"||name==="div"||name==="li")return e;
+            e=K.parentElement(e);
+        }
+        return null;
+    }
+    function firstText(root,K){
+        const stack=bare([root],null);let seen=0;
+        while(stack.length){
+            const node=pop(stack);
+            if(++seen>SCAN_LIMIT)return null;
+            if(isText(node,K))return node;
+            if(K.type(node)===1||K.type(node)===11){
+                for(let c=K.last(node);c;c=K.previous(c)){
+                    if(stack.length>=SCAN_LIMIT)return null;
+                    push(stack,c);
+                }
+            }
+        }
+        return null;
+    }
+    function childIndex(parent,node,K){
+        let i=0;
+        for(let c=K.first(parent);c&&c!==node&&i<SCAN_LIMIT;c=K.next(c))i++;
+        return i;
+    }
+    function placeIn(r,target,K){
+        const t=firstText(target,K);
+        if(t)r.place(t,0);else r.place(target,0);
+    }
+    // insertLineBreak and insertParagraph in an inline editing host: a line feed
+    // where white-space keeps newlines, else <br>. A trailing break adds one more
+    // so the last line stays visible.
+    function insertBreak(el,n,x,r,K){
+        const par=splitParent(el,n,K),box=par??el;
+        const end=!hasAfter(box,n,x,K);
+        if(keepsNewlines(n,K)){
+            const text=end?"\n\n":"\n";
+            if(isText(n,K)){K.insertData(n,x,text);r.place(n,x+1)}
+            else{
+                const t=K.textNode(doc,text);
+                K.insert(n,t,K.item(K.children(n),x));
+                r.place(t,1);
+            }
+            return;
+        }
+        let parent,ref;
+        if(isText(n,K)){
+            parent=K.parent(n);
+            const len=K.data(n).length;
+            if(x<=0)ref=n;
+            else if(x>=len)ref=K.next(n);
+            else ref=K.split(n,x);
+        }else{parent=n;ref=K.item(K.children(n),x)}
+        const br=P.createElement(doc,"br");K.insert(parent,br,ref);
+        if(end){const br2=P.createElement(doc,"br");K.insert(parent,br2,ref)}
+        r.place(parent,childIndex(parent,br,K)+1);
+    }
+    function insertTextAt(n,x,text,r,K,italic){
+        if(!text){r.place(n,x);return}
+        dropNearest(n,K);
+        if(italic&&isText(n,K)){
+            const parent=K.parent(n);
+            if(parent&&K.type(parent)===1&&C.local(parent)==="i"){
+                K.insertData(n,x,text);r.place(n,x+text.length);
+                return;
+            }
+        }
+        if(italic){
+            let parent,ref;
+            if(isText(n,K)){
+                parent=K.parent(n);
+                const len=K.data(n).length;
+                if(x<=0)ref=n;
+                else if(x>=len)ref=K.next(n);
+                else ref=K.split(n,x);
+            }else{
+                parent=n;
+                const list=K.children(n);
+                if(K.count(list)===1){
+                    const only=K.item(list,0);
+                    if(K.type(only)===1&&C.local(only)==="br")K.remove(n,only);
+                }
+                ref=K.item(K.children(n),x);
+            }
+            const i=P.createElement(doc,"i"),t=K.textNode(doc,text);
+            K.append(i,t);K.insert(parent,i,ref);
+            r.place(t,text.length);
+            return;
+        }
+        if(isText(n,K)){K.insertData(n,x,text);r.place(n,x+text.length);return}
+        const list=K.children(n);
+        if(K.count(list)===1){
+            const only=K.item(list,0);
+            if(K.type(only)===1&&C.local(only)==="br")K.remove(n,only);
+        }
+        const t=K.textNode(doc,text);
+        K.insert(n,t,K.item(K.children(n),x));
+        r.place(t,text.length);
+    }
+    function splitParagraph(par,n,x,r,K){
+        const block=blockLevel(par,K);
+        if(!hasBefore(par,n,x,K)){
+            let holder,target;
+            if(block){holder=K.clone(par,false);target=holder}
+            else{holder=P.createElement(doc,"div");target=K.clone(par,false);K.append(holder,target)}
+            K.append(target,placeholder(K));
+            K.insert(K.parent(par),holder,par);
+            r.place(target,0);
+            return;
+        }
+        const end=!hasAfter(par,n,x,K);
+        const contents=r.extract(n,x,par);
+        let outer,container;
+        if(block){outer=K.clone(par,false);container=outer}
+        else{outer=P.createElement(doc,"div");container=K.clone(par,false);K.append(outer,container)}
+        if(contents)K.append(container,contents);
+        if(end)K.append(container,placeholder(K));
+        K.insert(K.parent(par),outer,K.next(par));
+        placeIn(r,container,K);
+    }
+    function splitHost(el,n,x,r,K){
+        if(!hasBefore(el,n,x,K)){
+            const sep=P.createElement(doc,paragraphSeparator);
+            K.append(sep,placeholder(K));
+            K.insert(el,sep,K.first(el));
+            r.place(sep,0);
+            return;
+        }
+        const end=!hasAfter(el,n,x,K);
+        const contents=r.extract(n,x,el);
+        const sep=P.createElement(doc,paragraphSeparator);
+        if(contents)K.append(sep,contents);
+        if(end)K.append(sep,placeholder(K));
+        K.append(el,sep);
+        placeIn(r,sep,K);
+    }
+    function paragraph(el,n,x,r,K){
+        const par=splitParent(el,n,K);
+        if(par)splitParagraph(par,n,x,r,K);
+        else if(blockLevel(el,K))splitHost(el,n,x,r,K);
+        else insertBreak(el,n,x,r,K);
+    }
+    function samePosition(a,b){
+        return !!a&&!!b&&a.collapsed&&b.collapsed&&a.start===b.start&&a.startOffset===b.startOffset;
+    }
+    const input={__proto__:null,insertFromComposition:"insertFromComposition",insertText:"insertText",insertParagraph:"insertParagraph",insertLineBreak:"insertLineBreak",delete:"deleteContentBackward",
         forwardDelete:"deleteContentForward",paste:"insertFromPaste",cut:"deleteByCut"};
     let editing=false;
     function command(el,cmd,value,extend=false){
@@ -131,7 +364,19 @@
             const nodes=textNodes(el,K),end=nodes[nodes.length-1];
             r.collapse(end??el,end?K.data(end).length:0);
         }
-        if(!input[cmd])return move(el,cmd,extend);
+        if(cmd==="defaultParagraphSeparator"){
+            const v=lower(value);
+            if(v!=="div"&&v!=="p")return false;
+            paragraphSeparator=v;return true;
+        }
+        if(cmd==="italic"){
+            const s=r.snapshot();
+            if(!s||!s.collapsed)return false;
+            if(typingItalic&&samePosition(s,typingAt)){typingItalic=false;typingAt=null}
+            else{typingItalic=true;typingAt=s}
+            return true;
+        }
+        if(!input[cmd]){typingItalic=false;typingAt=null;return move(el,cmd,extend)}
         const kind=input[cmd], data=cmd==="insertText"||cmd==="insertFromComposition"||cmd==="paste"?value:null;
         const event=type=>new Input(type,{__proto__:null,bubbles:true,cancelable:type==="beforeinput",inputType:kind,data});
         const inside=n=>K.contains(el,n)&&host(isText(n,K)?K.parentElement(n):n)===el;
@@ -152,28 +397,38 @@
                 s=r.snapshot();
                 if(!s||!inside(s.start))return false;
             }
-            let n=s.start,x=s.startOffset;
-            if(cmd==="insertParagraph"&&content(el)!=="plaintext-only")paragraph(el,n,x,r,K);
-            else{
-                if(data!==null||cmd==="insertParagraph"){
-                    const text=data??"\n";
-                    if(isText(n,K)){K.insertData(n,x,text);x+=text.length}
-                    else{
-                        const first=K.first(n),list=K.children(n);
-                        if(first&&K.type(first)===1&&C.local(first)==="br"&&K.count(list)===1)K.remove(n,first);
-                        const t=K.textNode(doc,text);K.insert(n,t,K.item(list,x));n=t;x=text.length;
-                    }
-                }
-                r.place(n,x);
+            if(typingItalic&&!samePosition(s,typingAt)){typingItalic=false;typingAt=null}
+            const n=s.start,x=s.startOffset,plain=content(el)==="plaintext-only";
+            if(cmd==="insertLineBreak"){
+                if(plain)insertTextAt(n,x,"\n",r,K,false);
+                else insertBreak(el,n,x,r,K);
+            }else if(cmd==="insertParagraph"||(cmd==="insertText"&&data==="\n")){
+                if(plain)insertTextAt(n,x,"\n",r,K,false);
+                else paragraph(el,n,x,r,K);
+            }else if(data!==null){
+                insertTextAt(n,x,data,r,K,typingItalic&&cmd==="insertText");
+            }
+            if(typingItalic){
+                const after=r.snapshot();
+                if(after&&after.collapsed)typingAt=after;
+                else{typingItalic=false;typingAt=null}
             }
             dispatch(el,event("input"));return true;
         }finally{editing=false}
     }
-    const commands=["insertText","delete","forwardDelete","insertParagraph","selectAll"];
+    const commands=["insertText","delete","forwardDelete","insertParagraph","insertLineBreak","selectAll","italic","defaultParagraphSeparator"];
     function edit(name,value=""){
         const c=C.find(commands,k=>lower(k)===name);
+        if(!c)return false;
+        value=str(value);
+        if(lower(c)==="defaultparagraphseparator"){
+            if(value.length>65536)return false;
+            const v=lower(value);
+            if(v!=="div"&&v!=="p")return false;
+            paragraphSeparator=v;return true;
+        }
         const el=C.active(doc)??C.body(doc);
-        return !!c&&!!el&&command(host(el),c,str(value));
+        return !!el&&command(host(el),c,value);
     }
     function deliver(cmd,el,n,data,x,extend){
         if(cmd==="compositionstart"||cmd==="compositionupdate"||cmd==="compositionend"||cmd==="cancelComposition"){

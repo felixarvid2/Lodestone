@@ -77,6 +77,8 @@ mod container_queries;
 mod container_units;
 #[path = "containment.rs"]
 mod containment;
+#[path = "content_editing.rs"]
+mod content_editing;
 #[path = "context_menu.rs"]
 mod context_menu;
 #[path = "control_look.rs"]
