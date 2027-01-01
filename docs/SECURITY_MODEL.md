@@ -465,6 +465,10 @@ In place or being built:
     value makes the declaration invalid, and layout resolves nested fallbacks with a
     remaining-depth counter, so recursion and the number of nested lookups are bounded (each
     nested fallback is evaluated at most once and its lookup spends the same work budget).
+    Canonicalizing a specified `anchor()` or `anchor-size()` value for CSSOM follows nested
+    anchor functions at most `MAX_ANCHOR_TEXT_DEPTH` (16) deep with work linear in the value
+    tokens and the produced text limited to the declaration byte limit; a deeper or
+    unrecognized value falls back to generic token serialization without recursion.
     The anchor index of a containing block is built only when such a box is resolved,
     indexes at most `MAX_ANCHOR_BOXES` (16 384) element boxes and at most `MAX_ANCHOR_ENTRIES`
     (1 024) anchors, and one layout pass spends at most `MAX_ANCHOR_WORK` (1 048 576) box and

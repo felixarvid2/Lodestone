@@ -450,6 +450,254 @@ fn family(name: &str) -> String {
     }
 }
 
+/// Most nested anchor functions the specified-value serializer follows.
+const MAX_ANCHOR_TEXT_DEPTH: usize = 16;
+
+/// The top-level components of an anchor function's argument: single tokens or whole
+/// `(...)` / `function(...)` groups, without whitespace between them.
+fn anchor_components(toks: &[Token]) -> Option<Vec<&[Token]>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < toks.len() {
+        if toks[i] == Token::Whitespace {
+            i += 1;
+            continue;
+        }
+        let end = match toks[i] {
+            Token::Function(_) | Token::LParen => {
+                let (end, closed) = crate::parser::skip_block(toks, i);
+                if !closed {
+                    return None;
+                }
+                end
+            }
+            _ => i + 1,
+        };
+        out.push(&toks[i..end]);
+        i = end;
+    }
+    Some(out)
+}
+
+/// The `<dashed-ident>` anchor name of a component, if it is one.
+fn anchor_name(comp: &[Token]) -> Option<&str> {
+    match comp {
+        [Token::Ident(v)] if v.starts_with("--") && v.len() > 2 => Some(v),
+        _ => None,
+    }
+}
+
+/// The canonical `<anchor-size>` keyword of a component, if it is one.
+fn anchor_size_keyword(comp: &[Token]) -> Option<&'static str> {
+    let [Token::Ident(v)] = comp else {
+        return None;
+    };
+    match v.to_ascii_lowercase().as_str() {
+        "width" => Some("width"),
+        "height" => Some("height"),
+        "block" => Some("block"),
+        "inline" => Some("inline"),
+        "self-block" => Some("self-block"),
+        "self-inline" => Some("self-inline"),
+        _ => None,
+    }
+}
+
+/// The canonical text of an `<anchor-side>` component of `anchor()`: a keyword, a
+/// `<percentage>` (a math function keeps its function form) or a percentage math function.
+fn anchor_side_text(comp: &[Token], limit: usize) -> Option<String> {
+    match comp {
+        [Token::Percentage(p)] => {
+            if !p.is_finite() {
+                return None;
+            }
+            let mut out = String::new();
+            push_number(&mut out, *p);
+            out.push('%');
+            (out.len() <= limit).then_some(out)
+        }
+        [Token::Ident(v)] => {
+            let low = v.to_ascii_lowercase();
+            matches!(
+                low.as_str(),
+                "inside"
+                    | "outside"
+                    | "left"
+                    | "right"
+                    | "top"
+                    | "bottom"
+                    | "start"
+                    | "end"
+                    | "self-start"
+                    | "self-end"
+                    | "center"
+            )
+            .then_some(low)
+        }
+        [Token::Function(f), ..] if crate::fold::is_math(f) => {
+            let (text, used) = crate::fold::serialize_math_anchored(comp, limit, 0)?;
+            (used == comp.len()).then_some(text)
+        }
+        _ => None,
+    }
+}
+
+/// An anchor function's fallback: a nested `anchor()` / `anchor-size()`, a math function
+/// (which may hold anchor terms), or a `<length-percentage>` token with unitless zero as
+/// `0px`.
+fn anchor_fallback_text(toks: &[Token], limit: usize, depth: usize) -> Option<String> {
+    let toks = crate::custom::trim_whitespace(toks);
+    if let Some(Token::Function(name)) = toks.first() {
+        if name.eq_ignore_ascii_case("anchor") || name.eq_ignore_ascii_case("anchor-size") {
+            let (text, used) = anchor_function_text(toks, limit, depth + 1)?;
+            return (used == toks.len()).then_some(text);
+        }
+        if crate::fold::is_math(name) {
+            let (text, used) = crate::fold::serialize_math_anchored(toks, limit, depth)?;
+            return (used == toks.len()).then_some(text);
+        }
+    }
+    if let [Token::Number { value: 0.0, .. }] = toks {
+        return Some("0px".into());
+    }
+    let [t] = toks else {
+        return None;
+    };
+    let mut out = String::new();
+    token_text(&mut out, t, true);
+    (out.len() <= limit).then_some(out)
+}
+
+/// The canonical specified-value text of the `anchor()` or `anchor-size()` function at the
+/// start of `toks` (CSS Anchor Positioning 1 §3.1, §5.1), and how many tokens it used.
+/// The anchor name comes first (`anchor(--foo inside)`), the side or size keyword is in lower
+/// case, and fallbacks keep their math functions and nested anchor functions.
+pub(crate) fn anchor_function_text(
+    toks: &[Token],
+    limit: usize,
+    depth: usize,
+) -> Option<(String, usize)> {
+    if depth > MAX_ANCHOR_TEXT_DEPTH || limit == 0 {
+        return None;
+    }
+    let Some(Token::Function(name)) = toks.first() else {
+        return None;
+    };
+    let is_anchor = name.eq_ignore_ascii_case("anchor");
+    let is_size = name.eq_ignore_ascii_case("anchor-size");
+    if !is_anchor && !is_size {
+        return None;
+    }
+    let (end, closed) = crate::parser::skip_block(toks, 0);
+    if !closed || end < 2 || end > toks.len() {
+        return None;
+    }
+    let inner = &toks[1..end - 1];
+    let args = crate::gradient::split_commas(inner);
+    let mut out = String::new();
+    if is_size && crate::custom::trim_whitespace(inner).is_empty() {
+        out.push_str("anchor-size()");
+        return (out.len() <= limit).then_some((out, end));
+    }
+    if args.is_empty() || args.len() > 2 {
+        return None;
+    }
+    let first = crate::custom::trim_whitespace(args[0]);
+    if first.is_empty() {
+        return None;
+    }
+    let parts = anchor_components(first)?;
+    if is_size {
+        let mut anchor_name_part = None;
+        let mut size = None;
+        let mut is_first_args = !parts.is_empty();
+        for comp in &parts {
+            if let Some(n) = anchor_name(comp) {
+                if anchor_name_part.is_some() {
+                    is_first_args = false;
+                    break;
+                }
+                anchor_name_part = Some(n);
+            } else if let Some(k) = anchor_size_keyword(comp) {
+                if size.is_some() {
+                    is_first_args = false;
+                    break;
+                }
+                size = Some(k);
+            } else {
+                is_first_args = false;
+                break;
+            }
+        }
+        if args.len() == 1 && (!is_first_args || (anchor_name_part.is_none() && size.is_none())) {
+            // A lone `<length-percentage>` fallback: `anchor-size(10px)`.
+            if parts.len() != 1 || anchor_name_part.is_some() || size.is_some() {
+                return None;
+            }
+            let fallback = anchor_fallback_text(first, limit, depth)?;
+            out.push_str("anchor-size(");
+            out.push_str(&fallback);
+            out.push(')');
+            return (out.len() <= limit).then_some((out, end));
+        }
+        if !is_first_args || (anchor_name_part.is_none() && size.is_none()) {
+            return None;
+        }
+        out.push_str("anchor-size(");
+        let mut wrote = false;
+        if let Some(n) = anchor_name_part {
+            push_ident(&mut out, n);
+            wrote = true;
+        }
+        if let Some(k) = size {
+            if wrote {
+                out.push(' ');
+            }
+            out.push_str(k);
+        }
+        if let Some(fb) = args.get(1) {
+            out.push_str(", ");
+            out.push_str(&anchor_fallback_text(
+                crate::custom::trim_whitespace(fb),
+                limit,
+                depth,
+            )?);
+        }
+        out.push(')');
+    } else {
+        let (name, side) = match parts.as_slice() {
+            [a] => {
+                if anchor_name(a).is_some() {
+                    return None;
+                }
+                (None, anchor_side_text(a, limit)?)
+            }
+            [a, b] => match (anchor_name(a), anchor_name(b)) {
+                (Some(n), None) => (Some(n), anchor_side_text(b, limit)?),
+                (None, Some(n)) => (Some(n), anchor_side_text(a, limit)?),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        out.push_str("anchor(");
+        if let Some(n) = name {
+            push_ident(&mut out, n);
+            out.push(' ');
+        }
+        out.push_str(&side);
+        if let Some(fb) = args.get(1) {
+            out.push_str(", ");
+            out.push_str(&anchor_fallback_text(
+                crate::custom::trim_whitespace(fb),
+                limit,
+                depth,
+            )?);
+        }
+        out.push(')');
+    }
+    (out.len() <= limit).then_some((out, end))
+}
+
 /// The text of `source` as the value of `property`, whose name is known and in lower case.
 /// `tokens` are those of `source`. `None` when it is longer than `limit`.
 pub(super) fn value(
@@ -532,6 +780,20 @@ pub(super) fn value(
                 out.push_str(unit);
             }
             Function(f) => {
+                if f.eq_ignore_ascii_case("anchor") || f.eq_ignore_ascii_case("anchor-size") {
+                    let start = i - 1;
+                    if let Some((text, used)) =
+                        anchor_function_text(&tokens[start..], limit.saturating_sub(out.len()), 1)
+                    {
+                        out.push_str(&text);
+                        i = start + used;
+                        prev = &tokens[i - 1];
+                        if out.len() > limit {
+                            return None;
+                        }
+                        continue;
+                    }
+                }
                 if crate::fold::is_math(f) {
                     let start = i - 1;
                     if let Some((text, used)) = crate::fold::serialize_math(

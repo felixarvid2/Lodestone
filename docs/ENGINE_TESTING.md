@@ -359,7 +359,11 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
   the existing `MAX_ANCHOR_WORK` budget. Tests in `crates/lode-css/tests/anchor.rs`,
   `crates/lode-layout/src/tests/anchor.rs` and `crates/lodestone/tests/anchor_position.rs`
   cover the functions, nested fallbacks in each permitted property, missing anchors,
-  self-reference cycles, scope and caps; `hostile_nested_anchor_fallbacks` in
+  self-reference cycles, scope and caps, as well as every `anchor-parse-valid` and
+  `anchor-size-parse-valid` CSSOM serialization case, the parse-invalid cases and bounded
+  serialization (the canonicalizer follows at most `MAX_ANCHOR_TEXT_DEPTH` 16 nested anchor
+  functions and leaves deeper or malformed text to the generic token serializer);
+  `hostile_nested_anchor_fallbacks` in
   `crates/lode-fuzz/tests/regressions.rs` feeds deep nesting, huge token lists and malformed
   functions through parsing, style and layout.
 - `image-set()` parsing is bounded: at most 64 options, 8192-byte URLs and 256-byte `type()`

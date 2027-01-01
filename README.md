@@ -119,7 +119,10 @@ Last updated: 2026-12-28
   fallback of another anchor function, directly or inside a math function, where the property
   permits them and up to 8 nested anchor functions deep. Layout resolves each term and nested
   fallback against the chosen anchor box under the anchor work budget, with its own fallback
-  (else `0` in math, or the property's initial value) when the anchor is missing.
+  (else `0` in math, or the property's initial value) when the anchor is missing. In CSSOM
+  specified values they parse with the name and side or size in either order, serialize with
+  the name first, keep percentages, `calc()` and nested functions in fallbacks, and simplify
+  math functions containing anchor terms.
 - CSS `if()` (CSS Values 5) also substitutes in generated `content` (`::before` / `::after`):
   its `style()`, `media()` and `supports()` conditions select a content list at computed-value
   time, keeping untyped `attr()` lazy and the existing branch, nesting and token caps.

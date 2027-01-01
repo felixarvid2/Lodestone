@@ -7065,12 +7065,19 @@ counts other failing pages that match the same area, not all of which need have 
     allows stretch keywords in vertical subtrees, including percentage children. Tests in
     `lode-layout` (`size_keywords.rs`) and `lodestone/tests/size_keywords.rs`; README, roadmap and
     `features.toml` updated.
-- [ ] `anchor()` and `anchor-size()` serialization and parsing
+- [x] `anchor()` and `anchor-size()` serialization and parsing
   CSS Anchor Positioning 1 §3 and §5: the name and the side may come in either order and serialize
   as `anchor(--foo inside)`; percentages, `calc()` in fallbacks and nested functions are kept; a use
   in a property that does not take them is invalid. Failing pages:
   `css/css-anchor-position/anchor-size-parse-valid.html` (2869 of 4305 cases pass),
   `css/css-anchor-position/anchor-parse-valid.html` (1571 of 2359 cases pass).
+  Done: `crates/lode-css/src/inline_style/specified.rs` canonicalizes `anchor()` and `anchor-size()`
+  specified values with the name first, keeps percentage sides, math functions and nested anchor
+  fallbacks, serializes unitless `0` fallbacks as `0px`, and `crates/lode-css/src/fold.rs`
+  canonicalizes math functions containing anchor terms (`calc(0.5 * (...))`, `calc(10% + anchor(...))`,
+  single-term `calc(anchor(...))`); invalid uses in other properties are rejected. Tests in
+  `crates/lode-css/tests/anchor.rs` cover all 2359 `anchor-parse-valid` and 4305 `anchor-size-parse-valid`
+  cases, the parse-invalid cases and bounded serialization.
 - [ ] `:heading` and `:heading()` in nested contexts and other namespaces
   Selectors 5: `:heading` matches `h1` to `h6` in the HTML namespace; `:heading(1, 3)` takes
   integers and matches the outline level, with attribute `headingoffset` and `headingreset` on

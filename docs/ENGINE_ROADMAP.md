@@ -903,8 +903,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   fallback that is a `<length-percentage>` (including `calc()`/`min()`/`max()`/`clamp()` with
   anchor terms) or a nested `anchor()` / `anchor-size()` function (nested up to
   `MAX_ANCHOR_DEPTH` 8 anchor functions, and `anchor-size()` only where the property permits
-  it). `anchor()` also works as a term of a math function in the inset properties. Layout
-  resolves it against block-level anchors in the
+  it). In CSSOM specified values (`element.style`), `anchor()` and `anchor-size()` take the
+  name and side or size in either order and serialize with the name first
+  (`anchor(--foo inside)`), keep percentages, `calc()` and nested anchor functions in
+  fallbacks (unitless `0` as `0px`), simplify math functions that contain anchor terms
+  (`calc(0.5 * (...))`, `calc(10% + anchor(...))`), and reject a use in a property that
+  does not take the function. `anchor()` also works as a term of a math function in the
+  inset properties. Layout resolves it against block-level anchors in the
   containing block element and its already laid out subtree (the nearest ancestor anchor is
   tried first, else the last in tree order), rejects anchors inside the positioned box and
   applies `anchor-scope` (`all` or names: an anchor defined in a scope element's subtree is
