@@ -522,7 +522,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   serialize math functions canonically (CSS Values 4 §10.13): simplified, nested `calc()`
   flattened, absolute units in px, terms sorted number, percentage and dimensions alphabetically,
   with `min()`/`max()`/`clamp()` arguments without an inner `calc()`, and `1 *` kept before a
-  NaN- or infinity-containing product. A number or angle whose value needs relative units
+  NaN- or infinity-containing product. `clamp()` accepts `none` as its first or third argument
+  (CSS Values 4 §10.2), leaving that side open in every property and in colour channels
+  (`clamp(none, VAL, MAX)` is `min(VAL, MAX)`, `clamp(MIN, VAL, none)` is `max(MIN, VAL)`, both
+  `none` gives `VAL`) and serializing partially as `min()`/`max()`; negating a `clamp()` whose
+  minimum exceeds its maximum keeps the minimum winning. A number or angle whose value needs relative units
   (`calc(10 + sign(2cqw - 10px) * 5)`) is resolved at computed-value time in numeric properties
   (z-index, order, opacity, flex factors, tab-size, line-height, scale, aspect-ratio,
   font-size-adjust, border-image-outset/width, counter-increment/reset/set, filter amounts,

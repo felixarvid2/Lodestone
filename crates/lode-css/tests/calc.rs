@@ -331,6 +331,84 @@ fn min_max_clamp_of_one_kind_fold() {
 }
 
 #[test]
+fn clamp_none_leaves_a_side_open_and_negation_keeps_the_minimum_winning() {
+    // CSS Values 4 §10.2: `none` as the first or third argument of clamp() leaves that side
+    // open. The minimum still wins over the maximum when they are in the wrong order.
+    assert_eq!(w("clamp(none, 30px, 33px)"), px(30.0));
+    assert_eq!(w("clamp(none, 33px, 30px)"), px(30.0));
+    assert_eq!(w("clamp(30px, 33px, none)"), px(33.0));
+    assert_eq!(w("clamp(33px, 30px, none)"), px(33.0));
+    assert_eq!(w("clamp(none, 30px, none)"), px(30.0));
+    assert_eq!(w("clamp(NONE, 30px, 33px)"), px(30.0));
+    assert_eq!(w("clamp(none, 1em / 1rem * 1px, none)"), px(1.0));
+    assert_eq!(w("clamp(1000px, 1em / 1rem * 1px, none)"), px(1000.0));
+    // Negative bounds and negating the whole clamp.
+    assert_eq!(w("clamp(-30px, -20px, -10px)"), px(-20.0));
+    assert_eq!(w("clamp(-30px, -100px, -10px)"), px(-30.0));
+    assert_eq!(w("clamp(-30px, 100px, -10px)"), px(-10.0));
+    assert_eq!(w("clamp(-10px, 100px, -30px)"), px(-10.0));
+    assert_eq!(w("clamp(-10px, -100px, -30px)"), px(-10.0));
+    assert_eq!(w("calc(0px + clamp(10px, 20px, 30px))"), px(20.0));
+    assert_eq!(w("calc(0px - clamp(10px, 20px, 30px))"), px(-20.0));
+    assert_eq!(w("calc(0px + clamp(30px, 100px, 20px))"), px(30.0));
+    assert_eq!(w("calc(0px - clamp(30px, 100px, 20px))"), px(-30.0));
+    // Bounds that only cross after relative units resolve are negated exactly too.
+    let s = at(
+        "font-size: 20px; width: calc(0px - clamp(1em, 2px, 0.5em))",
+        800.0,
+        600.0,
+    );
+    assert_eq!(s.width, px(-20.0));
+    let s = at(
+        "font-size: 20px; width: calc(0px - clamp(1em, 2em, 3em))",
+        800.0,
+        600.0,
+    );
+    assert_eq!(s.width, px(-40.0));
+    // A percentage clamp whose bounds cross keeps the minimum winning (`-30%`).
+    assert_eq!(
+        w("calc(0% - clamp(30%, 100%, 20%))"),
+        LengthPercentageAuto::Percent(-30.0)
+    );
+    // Bounds that cannot be compared at parse time keep an exact calculation term.
+    let c = calc_of(w("calc(0% - clamp(1em, 2px, 1rem))"));
+    assert_eq!(c.resolve(1000.0), -16.0);
+    // The same syntax computes in colour channels, numbers and letter-spacing.
+    assert_eq!(
+        one("color: rgb(clamp(none, 30, 33) 0 0)").color,
+        Color::rgb(30, 0, 0)
+    );
+    assert_eq!(one("z-index: clamp(none, 30, 33)").z_index, Some(30));
+    for bad in [
+        "clamp(10, none, 20)",
+        "clamp(10, 15 + none, 20)",
+        "clamp(none + 10, 15, 20)",
+        "clamp(-none, 15, 20)",
+        "clamp(10, abs(none), 20)",
+        "clamp(10, sign(none), 20)",
+        "clamp(10, progress(none, none, none), 20)",
+    ] {
+        assert_eq!(one(&format!("z-index: {bad}")).z_index, None, "{bad}");
+    }
+    assert_eq!(
+        one("letter-spacing: clamp(none, 30px, 33px)").letter_spacing,
+        30.0
+    );
+}
+
+#[test]
+fn clamp_none_with_relative_units_resolves_at_computed_time() {
+    let s = at(
+        "font-size: 20px; width: clamp(1600px / 1em * 1px, 1em / 1rem * 1px, none); \
+         letter-spacing: clamp(1000px, 1em / 1rem * 1px, none)",
+        800.0,
+        600.0,
+    );
+    assert_eq!(s.width, px(80.0));
+    assert_eq!(s.letter_spacing, 1000.0);
+}
+
+#[test]
 fn min_max_clamp_with_percentages_resolve_at_layout_time() {
     let c = calc_of(w("min(100%, 600px)"));
     assert_eq!((c.resolve(1000.0), c.resolve(300.0)), (600.0, 300.0));
@@ -390,6 +468,16 @@ fn invalid_expressions_drop_the_declaration() {
         "clamp(1px, 2px)",
         "clamp(1px, 2px, 3px, 4px)",
         "clamp(1px, 2, 3px)",
+        "clamp(none, none, none)",
+        "clamp(10px, none, 20px)",
+        "clamp(none, none + 1, none)",
+        "clamp(none + 10px, 15px, 20px)",
+        "clamp(none / 10, 15px, 20px)",
+        "clamp(-none, 1px, 1px)",
+        "clamp(10px, 15px, abs(none))",
+        "clamp(none, 1px)",
+        "clamp(none, 1px, none, 2px)",
+        "calc(clamp(none, 1px, 2px) + clamp(none, 2px, 3px, 4px))",
         "calc(1px + [2px])",
         "calc(1px + {2px})",
         "calc(inf * 1px)",
@@ -450,6 +538,23 @@ fn number_of_terms_is_capped() {
         one(&format!("line-height: {product}")).line_height,
         LineHeight::Normal
     );
+}
+
+#[test]
+fn clamp_none_with_many_arguments_stays_bounded() {
+    // The new `none` path is linear in its input and keeps the term and depth caps.
+    let many = format!("clamp({})", vec!["none"; 5000].join(", "));
+    assert_eq!(w(&many), LengthPercentageAuto::Auto);
+    let mut deep = String::from("1px");
+    for _ in 0..40 {
+        deep = format!("clamp(none, {deep}, none)");
+    }
+    assert_eq!(w(&deep), LengthPercentageAuto::Auto);
+    let mut valid = String::from("1px");
+    for _ in 0..8 {
+        valid = format!("clamp(none, {valid}, none)");
+    }
+    assert_eq!(w(&valid), px(1.0));
 }
 
 #[test]

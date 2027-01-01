@@ -339,7 +339,47 @@ impl SCalc {
             pct_only: self.pct_only,
         }
     }
+    /// Whether every lower bound is at most every upper bound for every unit. When that
+    /// holds, negating can swap and negate the bounds.
+    fn bounds_ordered(&self) -> bool {
+        self.lo.is_empty()
+            || self.hi.is_empty()
+            || self.lo.iter().all(|l| self.hi.iter().all(|h| l.le(h)))
+    }
+    /// Whether every upper bound is at most every lower bound for every unit. The maximum
+    /// then wins over the value and the minimum (`clamp()` with the bounds in the wrong
+    /// order), so the expression is the maximum of the lower bounds alone.
+    fn bounds_crossed(&self) -> bool {
+        !self.lo.is_empty()
+            && !self.hi.is_empty()
+            && self.hi.iter().all(|h| self.lo.iter().all(|l| h.le(l)))
+    }
     pub(crate) fn neg(&self) -> SCalc {
+        if self.bounds_crossed() {
+            let mut neg: Vec<Lin> = self.lo.iter().map(|l| l.scale(-1.0)).collect();
+            let first = neg.remove(0);
+            return SCalc {
+                value: first,
+                lo: Vec::new(),
+                hi: neg,
+                nl: None,
+                hypot: None,
+                term: None,
+                anchors: self.anchors.clone(),
+                pct_only: self.pct_only,
+            };
+        }
+        if !self.bounds_ordered() {
+            let mut c = SCalc::plain(Lin::default());
+            c.term = Some(Box::new(STerm {
+                op: TermOp::Sum,
+                k: -1.0,
+                args: vec![self.clone()],
+            }));
+            c.anchors = self.anchors.clone();
+            c.pct_only = self.pct_only;
+            return c;
+        }
         SCalc {
             value: self.value.scale(-1.0),
             lo: self.hi.iter().map(|l| l.scale(-1.0)).collect(),
@@ -1763,6 +1803,18 @@ impl Parser<'_> {
                         CalcValue::Number(end),
                     ]);
                 }
+                if name == "clamp" {
+                    let (lo, v, hi) = self.clamp_args(depth)?;
+                    return match (lo, hi) {
+                        (Some(lo), Some(hi)) => same_type(vec![lo, v, hi], clamp_fn),
+                        // `clamp(none, VAL, MAX)` leaves the lower side open: `min(VAL, MAX)`.
+                        (None, Some(hi)) => same_type(vec![v, hi], |a| min_max(true, a)),
+                        // `clamp(MIN, VAL, none)` leaves the upper side open: `max(MIN, VAL)`.
+                        (Some(lo), None) => same_type(vec![lo, v], |a| min_max(false, a)),
+                        // `clamp(none, VAL, none)` is VAL.
+                        (None, None) => same_type(vec![v], |mut a| a.pop()),
+                    };
+                }
                 let mut strategy = None;
                 if name == "round"
                     && let Some(Token::Ident(id)) = self.peek()
@@ -1790,7 +1842,6 @@ impl Parser<'_> {
                     "calc" | "-webkit-calc" if args.len() == 1 => args.pop(),
                     "min" => same_type(args, |args| min_max(true, args)),
                     "max" => same_type(args, |args| min_max(false, args)),
-                    "clamp" => same_type(args, clamp_fn),
                     "round" | "mod" | "rem" | "abs" | "sign" => {
                         // The step of `round(A)` is the number 1.
                         if name == "round" && args.len() == 1 {
@@ -1812,6 +1863,45 @@ impl Parser<'_> {
             }
             _ => None,
         }
+    }
+
+    /// `clamp()` arguments. `none` is allowed as the first or third argument only and leaves
+    /// that side open (CSS Values 4 §10.2); the middle argument must be a calculation.
+    fn clamp_args(
+        &mut self,
+        depth: usize,
+    ) -> Option<(Option<CalcValue>, CalcValue, Option<CalcValue>)> {
+        let is_none = |t: Option<&Token>| matches!(t, Some(Token::Ident(id)) if id.eq_ignore_ascii_case("none"));
+        let lo = if is_none(self.peek()) {
+            self.pos += 1;
+            self.count_term()?;
+            None
+        } else {
+            Some(self.sum(depth + 1)?)
+        };
+        if !matches!(self.peek(), Some(Token::Comma)) {
+            return None;
+        }
+        self.pos += 1;
+        let v = self.sum(depth + 1)?;
+        if !matches!(self.peek(), Some(Token::Comma)) {
+            return None;
+        }
+        self.pos += 1;
+        let hi = if is_none(self.peek()) {
+            self.pos += 1;
+            self.count_term()?;
+            None
+        } else {
+            Some(self.sum(depth + 1)?)
+        };
+        self.expect_rparen()?;
+        Some((lo, v, hi))
+    }
+
+    fn count_term(&mut self) -> Option<()> {
+        self.terms += 1;
+        (self.terms <= MAX_TERMS).then_some(())
     }
 
     fn expect_rparen(&mut self) -> Option<()> {
