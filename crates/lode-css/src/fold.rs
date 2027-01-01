@@ -267,6 +267,8 @@ enum Node {
     Product(Vec<Node>),
     Negate(Box<Node>),
     Invert(Box<Node>),
+    /// A canonical `anchor()` or `anchor-size()` function kept as a term of a calculation.
+    Anchor(String),
     Func {
         name: String,
         args: Vec<Node>,
@@ -351,6 +353,9 @@ struct CanonParser<'a> {
     toks: &'a [Token],
     pos: usize,
     terms: usize,
+    limit: usize,
+    /// Number of enclosing anchor functions outside this calculation.
+    anchor_depth: usize,
 }
 
 impl CanonParser<'_> {
@@ -521,7 +526,24 @@ impl CanonParser<'_> {
                 self.pos += 1;
                 Some(v)
             }
-            Token::Function(_) => {
+            Token::Function(name) => {
+                if name.eq_ignore_ascii_case("anchor") || name.eq_ignore_ascii_case("anchor-size") {
+                    let start = self.pos - 1;
+                    let (end, closed) = skip_block(self.toks, start);
+                    if !closed || end > self.toks.len() {
+                        return None;
+                    }
+                    let (text, used) = crate::inline_style::specified::anchor_function_text(
+                        &self.toks[start..end],
+                        self.limit,
+                        self.anchor_depth + 1,
+                    )?;
+                    if used != end - start {
+                        return None;
+                    }
+                    self.pos = end;
+                    return Some(Node::Anchor(text));
+                }
                 self.pos -= 1;
                 self.parse_function(depth)
             }
@@ -692,6 +714,7 @@ fn contains_non_finite(node: &Node) -> bool {
         Node::Value(v) => !v.value.is_finite(),
         Node::Negate(inner) | Node::Invert(inner) => contains_non_finite(inner),
         Node::Sum(children) | Node::Product(children) => children.iter().any(contains_non_finite),
+        Node::Anchor(_) => false,
         Node::Func { args, .. } => args.iter().any(contains_non_finite),
     }
 }
@@ -1057,6 +1080,7 @@ fn simplify_func(name: String, mut args: Vec<Node>, strategy: Option<String>) ->
 fn simplify(node: Node) -> Option<Node> {
     match node {
         Node::Value(v) => Some(Node::Value(v)),
+        Node::Anchor(text) => Some(Node::Anchor(text)),
         Node::Negate(inner) => {
             let inner = simplify(*inner)?;
             negate(inner)
@@ -1222,6 +1246,7 @@ fn write_node(node: &Node, out: &mut String) {
         }
         Node::Sum(children) => write_sum(children, out),
         Node::Product(children) => write_product(children, out),
+        Node::Anchor(text) => out.push_str(text),
         Node::Func {
             name,
             args,
@@ -1265,7 +1290,7 @@ fn write_root(node: &Node, out: &mut String) {
             write_unit_value(v.value, &v.unit, out);
             out.push(')');
         }
-        Node::Func { .. } => write_node(node, out),
+        Node::Func { .. } | Node::Anchor(_) => write_node(node, out),
         _ => {
             let mut tree = String::new();
             write_node(node, &mut tree);
@@ -1280,10 +1305,22 @@ fn write_root(node: &Node, out: &mut String) {
 /// §10.13) and the number of tokens it used. `None` when the function is not a valid
 /// calculation this serializer understands or its text is longer than `limit`.
 pub(crate) fn serialize_math(toks: &[Token], limit: usize) -> Option<(String, usize)> {
+    serialize_math_anchored(toks, limit, 0)
+}
+
+/// [`serialize_math`] when the expression is nested inside `anchor_depth` enclosing anchor
+/// functions (a fallback of one of them).
+pub(crate) fn serialize_math_anchored(
+    toks: &[Token],
+    limit: usize,
+    anchor_depth: usize,
+) -> Option<(String, usize)> {
     let mut parser = CanonParser {
         toks,
         pos: 0,
         terms: 0,
+        limit,
+        anchor_depth,
     };
     let node = parser.parse_function(0)?;
     let node = simplify(node)?;

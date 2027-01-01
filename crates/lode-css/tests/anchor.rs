@@ -2004,3 +2004,386 @@ fn position_try_fallbacks_accepts_sixteen_full_items() {
         Some("flip-block")
     );
 }
+
+fn specified_value(property: &str, value: &str) -> Option<String> {
+    let mut style = InlineStyle::default();
+    style
+        .set(property, value, "")
+        .then(|| style.value(property).into_owned())
+}
+
+/// The `anchor()` and `anchor-size()` parse-valid cases of CSS Anchor Positioning 1 §3.1 and
+/// §5.1 (the `anchor-parse-valid.html` and `anchor-size-parse-valid.html` WPT cases): the name
+/// and the side (or size) may come in either order, both serialize with the name first, and
+/// percentages, math functions and nested anchor functions stay in fallbacks.
+#[test]
+fn specified_anchor_values_parse_and_serialize_canonically() {
+    let mut wrong = Vec::new();
+    let mut check =
+        |property: &str, value: &str, expected: &[String]| match specified_value(property, value) {
+            Some(got) if expected.contains(&got) => {
+                if specified_value(property, &got).as_deref() != Some(got.as_str()) {
+                    wrong.push(format!("{property}: {got:?} does not round-trip"));
+                }
+            }
+            Some(got) => wrong.push(format!(
+                "{property}: {value:?} gave {got:?}, want {expected:?}"
+            )),
+            None => wrong.push(format!("{property}: {value:?} was rejected")),
+        };
+    let anchor_names = ["", "--foo"];
+    let inset_properties = [
+        "left",
+        "right",
+        "top",
+        "bottom",
+        "inset-block-start",
+        "inset-block-end",
+        "inset-inline-start",
+        "inset-inline-end",
+    ];
+    let anchor_sides: &[(&str, &[&str])] = &[
+        ("inside", &["inside"]),
+        ("outside", &["outside"]),
+        ("left", &["left"]),
+        ("right", &["right"]),
+        ("top", &["top"]),
+        ("bottom", &["bottom"]),
+        ("start", &["start"]),
+        ("end", &["end"]),
+        ("self-start", &["self-start"]),
+        ("self-end", &["self-end"]),
+        ("center", &["center"]),
+        ("50%", &["50%"]),
+        ("calc(50%)", &["calc(50%)"]),
+        ("min(50%, 100%)", &["min(50%, 100%)", "calc(50%)"]),
+    ];
+    let anchor_fallbacks = [
+        None,
+        Some("1px"),
+        Some("50%"),
+        Some("calc(50% + 1px)"),
+        Some("anchor(left)"),
+        Some("anchor(--bar left)"),
+        Some("anchor(--bar left, anchor(--baz right))"),
+    ];
+    for property in inset_properties {
+        for name in anchor_names {
+            let name_prefix = if name.is_empty() {
+                String::new()
+            } else {
+                format!("{name} ")
+            };
+            for (side, serializations) in anchor_sides {
+                for fallback in anchor_fallbacks {
+                    let suffix = fallback.map(|f| format!(", {f}")).unwrap_or_default();
+                    let value = format!("anchor({name_prefix}{side}{suffix})");
+                    let expected: Vec<String> = serializations
+                        .iter()
+                        .map(|s| format!("anchor({name_prefix}{s}{suffix})"))
+                        .collect();
+                    check(property, &value, &expected);
+                    if !name.is_empty() {
+                        let flipped = format!("anchor({side} {name}{suffix})");
+                        check(property, &flipped, &expected);
+                    }
+                }
+            }
+        }
+    }
+    for (property, value, expected) in [
+        (
+            "top",
+            "calc((anchor(--foo top) + anchor(--bar bottom)) / 2)",
+            "calc(0.5 * (anchor(--foo top) + anchor(--bar bottom)))",
+        ),
+        (
+            "top",
+            "calc(0.5 * (anchor(--foo top) + anchor(--bar bottom)))",
+            "calc(0.5 * (anchor(--foo top) + anchor(--bar bottom)))",
+        ),
+        (
+            "top",
+            "anchor(--foo top, calc(0.5 * anchor(--bar bottom)))",
+            "anchor(--foo top, calc(0.5 * anchor(--bar bottom)))",
+        ),
+        (
+            "top",
+            "min(100px, 10%, anchor(--foo top), anchor(--bar bottom))",
+            "min(100px, 10%, anchor(--foo top), anchor(--bar bottom))",
+        ),
+        (
+            "top",
+            "calc(anchor(--foo left, 1px) + 10%)",
+            "calc(10% + anchor(--foo left, 1px))",
+        ),
+        ("top", "anchor(--foo left, 0)", "anchor(--foo left, 0px)"),
+        (
+            "top",
+            "calc(anchor(--foo left, 0))",
+            "anchor(--foo left, 0px)",
+        ),
+    ] {
+        check(property, value, &[expected.to_string()]);
+    }
+
+    let size_properties = [
+        "width",
+        "min-width",
+        "max-width",
+        "height",
+        "min-height",
+        "max-height",
+        "block-size",
+        "min-block-size",
+        "max-block-size",
+        "inline-size",
+        "min-inline-size",
+        "max-inline-size",
+    ];
+    let inset_properties = [
+        "left",
+        "right",
+        "top",
+        "bottom",
+        "inset",
+        "inset-block",
+        "inset-block-start",
+        "inset-block-end",
+        "inset-inline",
+        "inset-inline-start",
+        "inset-inline-end",
+    ];
+    let margin_properties = [
+        "margin",
+        "margin-left",
+        "margin-right",
+        "margin-top",
+        "margin-bottom",
+        "margin-block",
+        "margin-block-start",
+        "margin-block-end",
+        "margin-inline",
+        "margin-inline-start",
+        "margin-inline-end",
+    ];
+    let anchor_sizes = [
+        "width",
+        "height",
+        "block",
+        "inline",
+        "self-block",
+        "self-inline",
+    ];
+    let size_fallbacks = [
+        None,
+        Some("1px"),
+        Some("50%"),
+        Some("calc(50% + 1px)"),
+        Some("anchor-size(block)"),
+        Some("anchor-size(--bar block)"),
+        Some("anchor-size(--bar block, anchor-size(--baz inline))"),
+    ];
+    for property in size_properties
+        .into_iter()
+        .chain(inset_properties)
+        .chain(margin_properties)
+    {
+        for name in ["--foo", ""] {
+            let name_prefix = if name.is_empty() {
+                String::new()
+            } else {
+                format!("{name} ")
+            };
+            for size in anchor_sizes {
+                for fallback in size_fallbacks {
+                    let suffix = fallback.map(|f| format!(", {f}")).unwrap_or_default();
+                    let canonical = format!("anchor-size({name_prefix}{size}{suffix})");
+                    check(property, &canonical, std::slice::from_ref(&canonical));
+                    if !name.is_empty() {
+                        let flipped = format!("anchor-size({size} {name}{suffix})");
+                        check(property, &flipped, &[canonical]);
+                    }
+                }
+            }
+        }
+    }
+    for (property, value, expected) in [
+        ("width", "anchor-size()", "anchor-size()"),
+        ("width", "anchor-size(--foo)", "anchor-size(--foo)"),
+        (
+            "width",
+            "anchor-size(--foo, 10px)",
+            "anchor-size(--foo, 10px)",
+        ),
+        ("width", "anchor-size(10px)", "anchor-size(10px)"),
+        (
+            "width",
+            "anchor-size(--foo width, 0)",
+            "anchor-size(--foo width, 0px)",
+        ),
+        (
+            "width",
+            "calc(anchor-size(--foo width, 0))",
+            "anchor-size(--foo width, 0px)",
+        ),
+    ] {
+        check(property, value, &[expected.to_string()]);
+    }
+    for property in ["width", "max-width", "margin-left"] {
+        for (value, expected) in [
+            (
+                "calc((anchor-size(--foo width) + anchor-size(--bar height)) / 2)",
+                "calc(0.5 * (anchor-size(--foo width) + anchor-size(--bar height)))",
+            ),
+            (
+                "calc(0.5 * (anchor-size(--foo width) + anchor-size(--bar height)))",
+                "calc(0.5 * (anchor-size(--foo width) + anchor-size(--bar height)))",
+            ),
+            (
+                "anchor-size(--foo width, calc(0.5 * anchor-size(--bar height)))",
+                "anchor-size(--foo width, calc(0.5 * anchor-size(--bar height)))",
+            ),
+            (
+                "min(100px, 10%, anchor-size(--foo width), anchor-size(--bar height))",
+                "min(100px, 10%, anchor-size(--foo width), anchor-size(--bar height))",
+            ),
+            (
+                "calc(anchor-size(--foo width, 1px) + 10%)",
+                "calc(10% + anchor-size(--foo width, 1px))",
+            ),
+        ] {
+            check(property, value, &[expected.to_string()]);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Invalid anchor() and anchor-size() uses (the `anchor-parse-invalid.html` and
+/// `anchor-size-parse-invalid.html` WPT cases) must not set the declaration.
+#[test]
+fn specified_anchor_values_reject_invalid_uses() {
+    let cases: &[(&str, &str)] = &[
+        // anchor() can only be used in inset properties.
+        ("margin-top", "anchor(--foo top)"),
+        ("height", "anchor(--foo top)"),
+        ("font-size", "anchor(--foo top)"),
+        // Invalid parameter format.
+        ("top", "anchor(--foo, top)"),
+        ("top", "anchor(--foo top,)"),
+        ("top", "anchor(--foo top bottom)"),
+        ("top", "anchor(--foo top, 10px 20%)"),
+        ("top", "anchor(--foo top, 10px, 20%)"),
+        ("top", "anchor(2 * 20%)"),
+        ("top", "anchor((2 * 20%))"),
+        // Anchors must be dashed idents.
+        ("top", "anchor(foo top)"),
+        ("top", "anchor(top foo)"),
+        // Invalid sides and fallbacks.
+        ("top", "anchor(--foo height)"),
+        ("top", "anchor(--foo 10em)"),
+        ("top", "anchor(--foo 100s)"),
+        ("top", "anchor(--foo top, 1)"),
+        ("top", "anchor(--foo top, 100s)"),
+        ("top", "anchor(--foo top, bottom)"),
+        ("top", "anchor(--foo top, anchor(bar top))"),
+        ("top", "anchor(--foo top, anchor-size(bar height))"),
+        ("top", "anchor(--foo top, auto"),
+        ("top", "calc(anchor(foo top) + 10px + 10%)"),
+        (
+            "top",
+            "calc(10px + 100 * anchor(--foo top, anchor(bar bottom)))",
+        ),
+        (
+            "top",
+            "min(anchor(--foo top), anchor(--bar bottom), anchor-size(baz height))",
+        ),
+        ("top", "calc(anchor(--foo top, 1) + 1px)"),
+        // anchor-size() can only be used in sizing, margin and inset properties.
+        ("font-size", "anchor-size(--foo width)"),
+        ("padding-left", "anchor-size(--foo width)"),
+        ("border-width", "anchor-size(--foo width)"),
+        ("flex-basis", "anchor-size(--foo width)"),
+        ("background-position", "anchor-size(--foo width)"),
+        // Invalid parameter format.
+        ("width", "anchor-size(--foo, width)"),
+        ("width", "anchor-size(--foo width,)"),
+        ("width", "anchor-size(--foo width height)"),
+        ("width", "anchor-size(--foo width, 10px 20%)"),
+        ("width", "anchor-size(--foo width, 10px, 20%)"),
+        ("width", "anchor-size(--foo,)"),
+        ("width", "anchor-size(, 10px)"),
+        // Anchors must be dashed idents; sizes and fallbacks must be valid.
+        ("width", "anchor-size(foo width)"),
+        ("width", "anchor-size(--foo top)"),
+        ("width", "anchor-size(--foo 10em)"),
+        ("width", "anchor-size(--foo 100s)"),
+        ("width", "anchor-size(--foo 50%)"),
+        ("width", "anchor-size(--foo width, 1)"),
+        ("width", "anchor-size(--foo width, 100s)"),
+        ("width", "anchor-size(--foo width, height)"),
+        ("width", "anchor-size(--foo width, anchor-size(bar width))"),
+        ("width", "anchor-size(--foo width, anchor(--bar top))"),
+        ("width", "calc(anchor-size(foo width) + 10px + 10%)"),
+        (
+            "width",
+            "calc(10px + 100 * anchor-size(--foo width, anchor-size(bar bottom)))",
+        ),
+        (
+            "width",
+            "min(anchor-size(--foo width), anchor-size(--bar height), anchor(--baz top))",
+        ),
+        ("top", "calc(anchor-size(--foo width, 1) + 1px)"),
+    ];
+    for (property, value) in cases {
+        assert_eq!(
+            specified_value(property, value),
+            None,
+            "{property}: {value}"
+        );
+    }
+}
+
+#[test]
+fn specified_anchor_serialization_round_trips_and_is_bounded() {
+    for (property, value, expected) in [
+        ("top", "anchor(left --foo)", "anchor(--foo left)"),
+        ("top", "anchor(50% --foo, 0)", "anchor(--foo 50%, 0px)"),
+        (
+            "top",
+            "anchor(--foo top, calc(anchor(--bar left) + 10%))",
+            "anchor(--foo top, calc(10% + anchor(--bar left)))",
+        ),
+        (
+            "width",
+            "anchor-size(block --foo, calc(50% + 1px))",
+            "anchor-size(--foo block, calc(50% + 1px))",
+        ),
+    ] {
+        let first = specified_value(property, value).unwrap();
+        assert_eq!(first, expected, "{property}: {value}");
+        // The canonical text parses back to itself and is a fixed point.
+        assert_eq!(specified_value(property, &first).as_deref(), Some(expected));
+        let mut style = InlineStyle::default();
+        assert!(style.set(property, value, ""));
+        assert_eq!(style.value(property), expected);
+        assert!(!style.set(property, expected, ""), "{property}: {expected}");
+    }
+    // Hostile nesting is capped by the parser and serialized without recursion overflow.
+    let nested = format!(
+        "anchor(--a top, {}anchor(--b top){} )",
+        "anchor(--a top, ".repeat(10_000),
+        ")".repeat(10_000)
+    );
+    let mut deep = InlineStyle::default();
+    let _ = deep.set("top", &nested, "");
+    let nested_size = format!(
+        "anchor-size(--a width, {}anchor-size(--b width){} )",
+        "anchor-size(--a width, ".repeat(10_000),
+        ")".repeat(10_000)
+    );
+    let _ = deep.set("width", &nested_size, "");
+    let long = format!("anchor(--a top, {})", "1px + ".repeat(10_000));
+    let mut long_style = InlineStyle::default();
+    let _ = long_style.set("top", &long, "");
+}
