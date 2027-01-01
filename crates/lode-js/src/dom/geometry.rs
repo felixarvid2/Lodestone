@@ -1,7 +1,7 @@
 //! CSSOM View bindings. Only primitive numbers cross the lease, and all
 //! Web IDL coercions happen before taking the document borrow.
 use super::{
-    cssom::{new_rect, query},
+    cssom::{BoxKind, new_rect, query},
     events, illegal,
     lazy::{self, Lazy},
     this_element, wrap_opt,
@@ -92,6 +92,65 @@ pub(super) fn fragments(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsR
         ctx,
     )
     .into())
+}
+
+fn box_kind(args: &[JsValue], i: usize) -> JsResult<BoxKind> {
+    match args.get(i).and_then(JsValue::as_number) {
+        Some(0.0) => Ok(BoxKind::Border),
+        Some(1.0) => Ok(BoxKind::Margin),
+        Some(2.0) => Ok(BoxKind::Padding),
+        Some(3.0) => Ok(BoxKind::Content),
+        _ => Err(illegal()),
+    }
+}
+
+/// `GeometryUtils` coordinate conversion data for an element, text node or document:
+/// `[a, b, c, d, e, f, originX, originY, hasBox]`.
+fn node_transform(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (id, shared) = super::this_wrapper(args.first().ok_or_else(illegal)?)?;
+    let kind = box_kind(args, 1)?;
+    let t = query(&shared, |host, doc| host.geometry_transform(doc, id, kind))?;
+    let values = t
+        .matrix
+        .into_iter()
+        .chain(t.origin)
+        .map(JsValue::from)
+        .chain([t.has_box.into()]);
+    Ok(JsArray::from_iter(values, ctx).into())
+}
+
+/// The box quads of a node as a flat list of viewport coordinates, 8 per quad (p1..p4).
+fn box_quads(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (id, shared) = super::this_wrapper(args.first().ok_or_else(illegal)?)?;
+    let kind = box_kind(args, 1)?;
+    let quads = query(&shared, |host, doc| host.box_quads(doc, id, kind))?;
+    let mut values = Vec::with_capacity(quads.len() * 8);
+    for quad in quads {
+        for point in quad {
+            values.push(JsValue::from(point[0]));
+            values.push(JsValue::from(point[1]));
+        }
+    }
+    Ok(JsArray::from_iter(values, ctx).into())
+}
+
+/// The parent document and its `iframe` element for a frame document of this agent; `null` for
+/// a top-level document or one whose container is not reachable.
+fn container(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (id, shared) = super::this_wrapper(args.first().ok_or_else(illegal)?)?;
+    let is_document = super::read(&shared, id, |d| {
+        matches!(d.data(id), lode_dom::NodeData::Document)
+    })?;
+    if !is_document {
+        return Err(super::type_error("Expected a Document"));
+    }
+    let Some((parent, iframe)) = super::windows::container_of(&shared, ctx) else {
+        return Ok(JsValue::null());
+    };
+    let root = parent.doc()?.root();
+    let doc = super::wrap(&parent, root)?;
+    let element = super::wrap(&parent, iframe)?;
+    Ok(JsArray::from_iter([doc, element], ctx).into())
 }
 
 fn scroll(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -197,13 +256,24 @@ fn observe(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
 
 pub(super) static VIEW: lazy::Binding = lazy::Binding {
     source: include_str!("geometry.js"),
-    hooks: &[metrics, fragments, scroll, super::media::size, observe],
+    hooks: &[
+        metrics,
+        fragments,
+        scroll,
+        super::media::size,
+        observe,
+        node_transform,
+        box_quads,
+        container,
+    ],
 };
 
 pub(super) fn install(ctx: &mut Context, lazy: &Lazy, element: &JsObject) -> JsResult<JsObject> {
     ctx.insert_data(Delivery::default());
     let global = ctx.global_object();
     let html = super::prototype(ctx, "HTMLElement")?;
+    let text = super::prototype(ctx, "Text")?;
+    let document_proto = super::prototype(ctx, "Document")?;
     let captured = lazy::capture(ctx, include_str!("geometry_capture.js"))?;
     let method = lazy::METHOD | lazy::ENUMERABLE;
     let read = lazy::READ_ONLY | lazy::ENUMERABLE;
@@ -236,6 +306,14 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, element: &JsObject) -> JsR
             (&global, "visualViewport", lazy::REPLACEABLE),
             (&global, "DOMRectList", lazy::HIDDEN),
             (element, "getClientRects", method),
+            (&text, "getBoxQuads", method),
+            (&text, "convertQuadFromNode", method),
+            (&text, "convertRectFromNode", method),
+            (&text, "convertPointFromNode", method),
+            (&document_proto, "getBoxQuads", method),
+            (&document_proto, "convertQuadFromNode", method),
+            (&document_proto, "convertRectFromNode", method),
+            (&document_proto, "convertPointFromNode", method),
             (element, "scroll", method),
             (element, "scrollTo", method),
             (element, "scrollBy", method),
@@ -244,6 +322,12 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, element: &JsObject) -> JsR
             (&global, "scrollBy", method),
             (element, "scrollIntoView", method),
             (element, "scrollIntoViewIfNeeded", method),
+            // `geometryMembers` defines these on `Element.prototype` last in `geometry.js`;
+            // the placeholders keep the same order as the eager install.
+            (element, "getBoxQuads", method),
+            (element, "convertQuadFromNode", method),
+            (element, "convertRectFromNode", method),
+            (element, "convertPointFromNode", method),
         ],
         Some(captured),
     )?;

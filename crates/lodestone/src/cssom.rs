@@ -45,6 +45,31 @@
 //! - Not supported: multicolumn fragmentation (the box is reported where it is
 //!   laid out), `transform-box` other than the border box.
 //!
+//! # `GeometryUtils` rules
+//!
+//! `getBoxQuads` and the three `convert*FromNode` methods (CSSOM View 1 §11.1, bindings in
+//! `lode_js::dom::geometry`) use the same fragments and transforms:
+//!
+//! - An element's own box returns one quad per box fragment in the requested border, margin,
+//!   padding or content box; a fragmented inline element returns one quad per line, with the
+//!   horizontal margins, borders and padding sliced to the first and last fragment.
+//! - A `Text` node returns the fragments of its range (as `Range.getClientRects` does). Its
+//!   coordinate space is the border box of its parent element; the text fragments are mapped
+//!   into it through the parent's transform.
+//! - A `Document` returns the layout viewport without the root's scrollbar gutters.
+//! - An element in an inline `<svg>` returns its geometry bounding box; every box kind gives
+//!   that box (a deliberate simplification: SVG has no CSS box model).
+//! - A transform is applied corner by corner, so rotated quads keep their corners and `scale(0)`
+//!   collapses to a point. A non-invertible matrix is treated as the identity when a conversion
+//!   needs its inverse; non-finite corners are dropped.
+//! - Boxless nodes (`display: none`, `display: contents`, `<defs>`, detached) return no quads
+//!   and throw `NotFoundError` in a conversion.
+//! - Conversions between documents follow the chain of same-origin container frames (at most 64
+//!   documents up) to a common ancestor; documents without one throw `SecurityError`.
+//! - Quads are capped at 16,384 per call, as `getClientRects`.
+//! - Not supported: pseudo-element targets (no `CSSPseudoElement`), multicolumn fragmentation
+//!   and `transform-box` other than the border box.
+//!
 //! # `getComputedStyle` rules
 //!
 //! The values are those of [`lode_css::computed_property_value`]: used values for `width`,
@@ -74,7 +99,9 @@ use lode_css::{ComputedStyle, Display, Position, StyledDocument, UsedValues};
 use lode_dom::{Document, NodeId, NodeMap};
 use lode_js::dom::cssom::{CaretQuery, CaretUnit};
 use lode_js::dom::windows::WindowId;
-use lode_js::{Geometry, LayoutError, LayoutHost, Pseudo, ScrollMargin, VisiblePart};
+use lode_js::{
+    BoxKind, Geometry, LayoutError, LayoutHost, NodeTransform, Pseudo, ScrollMargin, VisiblePart,
+};
 use lode_layout::{LayoutBox, LayoutTree, Point, Rect};
 use lode_net::Csp;
 use lode_paint::Matrix;
@@ -791,6 +818,224 @@ impl Snapshot<'_> {
         rects
     }
 
+    /// `GeometryUtils`: the transform and box origin of an element, text node or document.
+    pub(crate) fn geometry_transform(&self, node: NodeId, kind: BoxKind) -> NodeTransform {
+        match self.doc.data(node) {
+            lode_dom::NodeData::Document => NodeTransform {
+                matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                origin: [0.0, 0.0],
+                has_box: true,
+            },
+            lode_dom::NodeData::Text(_) => {
+                let parent = self
+                    .doc
+                    .flat_parent(node)
+                    .filter(|&p| self.doc.element(p).is_some());
+                let Some(frag) = parent.and_then(|p| {
+                    self.element_fragments(p, BoxKind::Border, 1)
+                        .into_iter()
+                        .next()
+                }) else {
+                    return NodeTransform::default();
+                };
+                let m = frag.matrix;
+                NodeTransform {
+                    matrix: [m.a, m.b, m.c, m.d, m.e, m.f],
+                    origin: [0.0, 0.0],
+                    has_box: true,
+                }
+            }
+            lode_dom::NodeData::Element(_) => {
+                match self.element_fragments(node, kind, 1).into_iter().next() {
+                    Some(frag) => {
+                        let m = frag.matrix;
+                        NodeTransform {
+                            matrix: [m.a, m.b, m.c, m.d, m.e, m.f],
+                            origin: [f64::from(frag.rect.x), f64::from(frag.rect.y)],
+                            has_box: true,
+                        }
+                    }
+                    None => NodeTransform::default(),
+                }
+            }
+            _ => NodeTransform::default(),
+        }
+    }
+
+    /// `GeometryUtils`: the box fragments of a node as quads in viewport coordinates.
+    pub(crate) fn box_quads(&self, node: NodeId, kind: BoxKind) -> Vec<[[f64; 2]; 4]> {
+        match self.doc.data(node) {
+            lode_dom::NodeData::Document => vec![rect_corners(self.document_rect())],
+            lode_dom::NodeData::Text(text) => {
+                let len: usize = text.chars().map(char::len_utf16).sum();
+                self.text_rects(node, [0, len])
+                    .into_iter()
+                    .map(|[x, y, w, h]| [[x, y], [x + w, y], [x + w, y + h], [x, y + h]])
+                    .take(16384)
+                    .collect()
+            }
+            lode_dom::NodeData::Element(_) => self
+                .element_fragments(node, kind, 16384)
+                .into_iter()
+                .filter_map(|frag| quad_of(frag.matrix, frag.rect))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The viewport rectangle of the document's layout viewport, without the root's scrollbar
+    /// gutters (CSSOM View 1 §11.1: `Document.getBoxQuads`).
+    fn document_rect(&self) -> Rect {
+        let vp = self.layout.viewport;
+        let root = self.doc.document_element();
+        let [gl, gr, gt, gb] = root
+            .and_then(|r| self.styles.get(r))
+            .map_or([0.0; 4], lode_layout::scrollbar_gutters);
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            width: (vp.width - gl - gr).max(0.0),
+            height: (vp.height - gt - gb).max(0.0),
+        }
+    }
+
+    /// The box fragments of an element: its own boxes, its geometry in an inline `<svg>`, or
+    /// its inline fragments on the lines, each with a transform from fragment border-box local
+    /// coordinates to the viewport.
+    fn element_fragments(&self, node: NodeId, kind: BoxKind, limit: usize) -> Vec<BoxFragment> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let Some(style) = self.styles.get(node) else {
+            return Vec::new();
+        };
+        if lode_css::has_no_box(style) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let own = self.boxes.outermost(self.layout, node);
+        if !own.is_empty() {
+            for at in own {
+                if out.len() >= limit {
+                    break;
+                }
+                let Some(p) = self.place(at, true) else {
+                    continue;
+                };
+                let d = lode_layout::placed(p.b, p.frame);
+                let bb = d.border_box();
+                let matrix = p
+                    .matrix
+                    .compose(Matrix::translate(f64::from(bb.x), f64::from(bb.y)));
+                out.push(BoxFragment {
+                    matrix,
+                    rect: local_box_rect(&d, kind),
+                });
+            }
+            return out;
+        }
+        if self
+            .doc
+            .element(node)
+            .is_some_and(|e| e.namespace == lode_dom::Namespace::Svg)
+        {
+            if let Some((svg, place)) = self.shape(node)
+                && let Some(&at) = self.boxes.outermost(self.layout, svg).first()
+                && let Some(p) = self.place(at, true)
+            {
+                let own = lode_layout::content_origin(p.b, p.frame);
+                let full = p
+                    .matrix
+                    .compose(Matrix::translate(own.x.into(), own.y.into()))
+                    .compose(Matrix::from_f32(place.matrix));
+                let [bx, by, bw, bh] = place.bbox;
+                let matrix = full.compose(Matrix::translate(bx.into(), by.into()));
+                out.push(BoxFragment {
+                    matrix,
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: bw.max(0.0),
+                        height: bh.max(0.0),
+                    },
+                });
+            }
+            return out;
+        }
+        // A fragmented inline element: one fragment per line it is on.
+        let mut lines: Vec<Line> = self.boxes.lines(self.layout, node).to_vec();
+        lines.sort_unstable();
+        lines.dedup();
+        let total = lines.len();
+        for (i, Line { holder, line }) in lines.into_iter().enumerate() {
+            if out.len() >= limit {
+                break;
+            }
+            let Some(p) = self.place(holder, true) else {
+                continue;
+            };
+            let Some(linebox) = p.b.lines.get(line as usize) else {
+                continue;
+            };
+            let Some(ib) = linebox.inline_boxes.iter().find(|ib| ib.node == node) else {
+                continue;
+            };
+            let own = lode_layout::content_origin(p.b, p.frame);
+            let (x, y) = (own.x + ib.rect.x, own.y + ib.rect.y);
+            let matrix = p
+                .matrix
+                .compose(Matrix::translate(f64::from(x), f64::from(y)));
+            out.push(BoxFragment {
+                matrix,
+                rect: inline_box_rect(
+                    style,
+                    ib,
+                    kind,
+                    i == 0,
+                    i + 1 == total,
+                    p.b.dimensions.content.width,
+                ),
+            });
+        }
+        if !out.is_empty() {
+            return out;
+        }
+        // No fragment of its own (a `<br>`, or an element on a line that shows nothing).
+        let mut rects: Vec<Rect> = Vec::new();
+        self.visit_rects(node, true, |[x, y, w, h]| {
+            if rects.len() < limit {
+                rects.push(Rect {
+                    x: x as f32,
+                    y: y as f32,
+                    width: w as f32,
+                    height: h as f32,
+                });
+            }
+        });
+        if rects.is_empty()
+            && let Some([x, y, w, h]) = self.empty_place(node, true)
+        {
+            rects.push(Rect {
+                x: x as f32,
+                y: y as f32,
+                width: w as f32,
+                height: h as f32,
+            });
+        }
+        for r in rects {
+            out.push(BoxFragment {
+                matrix: Matrix::translate(f64::from(r.x), f64::from(r.y)),
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: r.width,
+                    height: r.height,
+                },
+            });
+        }
+        out
+    }
+
     /// How far the content area of the text that is in the element around `node` reaches above
     /// and below its baseline.
     fn content_area(&self, node: NodeId) -> (f32, f32) {
@@ -1360,6 +1605,163 @@ impl Snapshot<'_> {
     }
 }
 
+/// One box fragment of a `GeometryUtils` node.
+struct BoxFragment {
+    /// Fragment border-box local coordinates to viewport CSS px.
+    matrix: Matrix,
+    /// The requested CSS box in the fragment's border-box local coordinates.
+    rect: Rect,
+}
+
+/// The local rectangle of the CSS box `kind` of an own layout box.
+fn local_box_rect(d: &lode_layout::Dimensions, kind: BoxKind) -> Rect {
+    let bb = d.border_box();
+    match kind {
+        BoxKind::Border => Rect {
+            x: 0.0,
+            y: 0.0,
+            width: bb.width,
+            height: bb.height,
+        },
+        BoxKind::Padding => {
+            let p = d.padding_box();
+            Rect {
+                x: d.border.left,
+                y: d.border.top,
+                width: p.width,
+                height: p.height,
+            }
+        }
+        BoxKind::Content => Rect {
+            x: d.border.left + d.padding.left,
+            y: d.border.top + d.padding.top,
+            width: d.content.width,
+            height: d.content.height,
+        },
+        BoxKind::Margin => Rect {
+            x: -d.margin.left,
+            y: -d.margin.top,
+            width: bb.width + d.margin.left + d.margin.right,
+            height: bb.height + d.margin.top + d.margin.bottom,
+        },
+    }
+}
+
+/// The local rectangle of the CSS box `kind` of one inline fragment. Horizontal margins,
+/// borders and padding apply only to the first / last fragment (CSS Fragmentation 3 §5.1), as
+/// the inline layout already slices the borders.
+fn inline_box_rect(
+    style: &ComputedStyle,
+    ib: &lode_layout::InlineBoxFragment,
+    kind: BoxKind,
+    first: bool,
+    last: bool,
+    base: f32,
+) -> Rect {
+    let (w, h) = (ib.rect.width, ib.rect.height);
+    let z = zoom_factor(style.effective_zoom);
+    let pad = |v: &lode_css::LengthPercentage| scaled_lp(v, base, z).max(0.0);
+    match kind {
+        BoxKind::Border => Rect {
+            x: 0.0,
+            y: 0.0,
+            width: w,
+            height: h,
+        },
+        BoxKind::Padding => {
+            let b = &ib.border;
+            Rect {
+                x: b.left,
+                y: b.top,
+                width: (w - b.left - b.right).max(0.0),
+                height: (h - b.top - b.bottom).max(0.0),
+            }
+        }
+        BoxKind::Content => {
+            let b = &ib.border;
+            let pl = if first { pad(&style.padding.left) } else { 0.0 };
+            let pr = if last { pad(&style.padding.right) } else { 0.0 };
+            let pt = pad(&style.padding.top);
+            let pb = pad(&style.padding.bottom);
+            Rect {
+                x: b.left + pl,
+                y: b.top + pt,
+                width: (w - b.left - b.right - pl - pr).max(0.0),
+                height: (h - b.top - b.bottom - pt - pb).max(0.0),
+            }
+        }
+        BoxKind::Margin => {
+            let ml = if first {
+                scaled_margin(&style.margin.left, base, z)
+            } else {
+                0.0
+            };
+            let mr = if last {
+                scaled_margin(&style.margin.right, base, z)
+            } else {
+                0.0
+            };
+            let mt = scaled_margin(&style.margin.top, base, z);
+            let mb = scaled_margin(&style.margin.bottom, base, z);
+            Rect {
+                x: -ml,
+                y: -mt,
+                width: (w + ml + mr).max(0.0),
+                height: (h + mt + mb).max(0.0),
+            }
+        }
+    }
+}
+
+/// `value` in layout px for a layout base size already multiplied by `zoom`.
+fn scaled_lp(value: &lode_css::LengthPercentage, base: f32, zoom: f32) -> f32 {
+    let z = if zoom > 0.0 && zoom.is_finite() {
+        zoom
+    } else {
+        1.0
+    };
+    let unscaled = base / z;
+    match *value {
+        lode_css::LengthPercentage::Px(px) => px * z,
+        lode_css::LengthPercentage::Percent(p) => p / 100.0 * base,
+        lode_css::LengthPercentage::Calc(ref c) => c.resolve(unscaled) * z,
+    }
+}
+
+fn scaled_margin(value: &lode_css::LengthPercentageAuto, base: f32, zoom: f32) -> f32 {
+    use lode_css::LengthPercentageAuto as L;
+    let z = if zoom > 0.0 && zoom.is_finite() {
+        zoom
+    } else {
+        1.0
+    };
+    let unscaled = base / z;
+    match *value {
+        L::Px(px) => px * z,
+        L::Percent(p) => p / 100.0 * base,
+        L::Calc(ref c) => c.resolve(unscaled) * z,
+        L::Auto | L::Anchor(_) | L::AnchorSize(_) => 0.0,
+    }
+}
+
+fn rect_corners(r: Rect) -> [[f64; 2]; 4] {
+    let (x, y) = (f64::from(r.x), f64::from(r.y));
+    let (w, h) = (f64::from(r.width), f64::from(r.height));
+    [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
+}
+
+fn quad_of(m: Matrix, r: Rect) -> Option<[[f64; 2]; 4]> {
+    let mut out = [[0.0; 2]; 4];
+    for (slot, [x, y]) in out.iter_mut().zip(rect_corners(r)) {
+        let (qx, qy) = m.apply(x, y);
+        if !qx.is_finite() || !qy.is_finite() {
+            return None;
+        }
+        *slot = [qx, qy];
+    }
+    Some(out)
+}
+
 /// A finite positive effective zoom, else 1 (a zero zoom is treated as 1).
 pub(crate) fn zoom_factor(z: f32) -> f32 {
     if z.is_finite() && z > 0.0 { z } else { 1.0 }
@@ -1737,6 +2139,30 @@ impl LayoutHost for PageLease {
             .as_mut()
             .ok_or_else(gone)?
             .with_fresh_page(doc, |h| h.snapshot().client_rects(node)))
+    }
+    fn geometry_transform(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+        kind: BoxKind,
+    ) -> Result<NodeTransform, LayoutError> {
+        let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
+        Ok(slot
+            .as_mut()
+            .ok_or_else(gone)?
+            .with_fresh_page(doc, |h| h.snapshot().geometry_transform(node, kind)))
+    }
+    fn box_quads(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+        kind: BoxKind,
+    ) -> Result<Vec<[[f64; 2]; 4]>, LayoutError> {
+        let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
+        Ok(slot
+            .as_mut()
+            .ok_or_else(gone)?
+            .with_fresh_page(doc, |h| h.snapshot().box_quads(node, kind)))
     }
     fn shape_box(
         &mut self,
@@ -2723,6 +3149,22 @@ impl LayoutHost for ParseHost {
         node: NodeId,
     ) -> Result<Vec<[f64; 4]>, LayoutError> {
         self.with_snapshot(doc, |s| s.client_rects(node))
+    }
+    fn geometry_transform(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+        kind: BoxKind,
+    ) -> Result<NodeTransform, LayoutError> {
+        self.with_snapshot(doc, |s| s.geometry_transform(node, kind))
+    }
+    fn box_quads(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+        kind: BoxKind,
+    ) -> Result<Vec<[[f64; 2]; 4]>, LayoutError> {
+        self.with_snapshot(doc, |s| s.box_quads(node, kind))
     }
     fn shape_box(
         &mut self,

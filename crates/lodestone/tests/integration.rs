@@ -185,6 +185,8 @@ mod frame_access;
 mod frame_sheets;
 #[path = "generated_content.rs"]
 mod generated_content;
+#[path = "geometry_utils.rs"]
+mod geometry_utils;
 #[path = "gradients.rs"]
 mod gradients;
 #[path = "grid.rs"]

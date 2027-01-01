@@ -232,6 +232,18 @@ pub(super) fn host_of(s: &Shared) -> Option<Rc<dyn WindowsHost>> {
     s.windows.borrow().host.clone()
 }
 
+/// The parent document of the frame that shows `s`'s document and its `iframe` element in that
+/// document, when the parent is in this agent (same origin).
+pub(super) fn container_of(s: &Shared, ctx: &Context) -> Option<(Rc<Shared>, NodeId)> {
+    let host = host_of(s)?;
+    let id = host.own();
+    let parent_id = host.parent_of(id)?;
+    let parent = names::names(ctx)?.document(parent_id)?;
+    let iframe = host.frame_element()?;
+    parent.doc().ok()?.get(iframe)?;
+    Some((parent, iframe))
+}
+
 /// Whether `object` is another window of this agent (its `WindowProxy` name).
 pub(super) fn other_window(object: &JsObject, ctx: &Context) -> bool {
     names::other_window(object, ctx).is_some()

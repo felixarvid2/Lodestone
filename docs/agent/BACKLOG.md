@@ -7157,13 +7157,33 @@ counts other failing pages that match the same area, not all of which need have 
   `column-rule` from their longhands. Multicol painting still uses the first value of each list.
   Tests: 10 cases in `crates/lode-css/tests/gap_rules.rs`; module docs, `docs/features.toml`,
   `docs/ENGINE_ROADMAP.md`, `README.md` and `docs/SECURITY_MODEL.md` updated.
-- [ ] `getBoxQuads()` and `convertQuadFromNode()`
+- [x] `getBoxQuads()` and `convertQuadFromNode()`
   CSSOM View GeometryUtils: `getBoxQuads({box, relativeTo})` on elements, text nodes,
   pseudo-elements and documents, and `convertQuad…`, `convertRect…` and `convertPointFromNode()`,
   using the existing transform code. Cross-origin documents throw. Cap the number of quads as
   `getClientRects()` does. Failing pages:
   `css/cssom-view/cssom-geometryutils-convertQuadFromNode.html` (0 of 18 cases pass),
   `css/cssom-view/cssom-geometryutils-convertRectFromNode.html` (0 of 18 cases pass).
+  Done: `Element`, `Text` and `Document` implement `getBoxQuads`, `convertQuadFromNode`,
+  `convertRectFromNode` and `convertPointFromNode` in `geometry.js` over a new host pair
+  (`geometry_transform`, `box_quads`): border/margin/padding/content boxes for own boxes and
+  inline fragments, text fragments matching `Range.getClientRects`, the document viewport, SVG
+  geometry quads, transforms (including rotated corners and `scale(0)`), same-origin iframe
+  coordinate chains (refreshing dirty container layouts) and `SecurityError` for documents
+  outside the reachable same-origin chain; boxless nodes throw `NotFoundError` on conversion and
+  return no quads; quads capped at 16,384. Box types other than border on inline-SVG geometry
+  elements use the geometry bounding box. Split: pseudo-element targets need `CSSPseudoElement`
+  and `Element.pseudo()`, which are a separate task below (follow-up task added).
+  Tests: 7 cases in `lodestone/tests/geometry_utils.rs`; module docs and `docs/SECURITY_MODEL.md`
+  updated.
+- [ ] GeometryUtils on `CSSPseudoElement`
+  Once `CSSPseudoElement and Element.pseudo()` exists, mix CSSOM View GeometryUtils
+  (`getBoxQuads` and the three `convert*` methods) into `CSSPseudoElement`: measure the boxes of
+  `::before` and `::after` (including out-of-flow generated boxes), return an empty list when the
+  pseudo-element generates no boxes, and resolve coordinates relative to its originating element.
+  The host geometry methods already take the originating element and box kind; extend them with
+  the pseudo-element style/box lookup and add the interface members. Failing pages:
+  `css/cssom-view/cssom-geometryutils-element-types.html` (pseudo-element case).
 - [ ] `Animation.overallProgress` and `AnimationTimeline.duration`
   Web Animations 2: `overallProgress` is null when the effect, the current time or the end time is
   unresolved, 0 or 1 for a zero end time (by the sign of the current time), 0 for an infinite end
