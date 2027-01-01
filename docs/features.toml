@@ -1031,9 +1031,9 @@ status = "supported"
 note = "With scripting enabled, both task-list pages pass DOM and pixel tests through the public input API. The routed page clones templates, delegates clicks and filters through history and hashchange."
 
 [[category.feature]]
-name = "Autonomous custom elements"
+name = "Custom elements"
 status = "supported"
-note = "CustomElementRegistry, upgrades, connected, disconnected, adopted and observed attribute callbacks, and :defined. ElementInternals supplies form values, validation, association, reset and disabled callbacks and :state(). No customized built-ins. Registry lookups check required arguments, reject non-callable constructors and distinguish missing names from explicit undefined."
+note = "CustomElementRegistry for autonomous and customized built-in elements (define with extends, is in createElement and createElementNS, the parser's is attribute, cloning, serializing the is value, upgrades of existing elements), connected, disconnected, adopted and observed attribute callbacks, and :defined. ElementInternals supplies form values, validation, association, reset and disabled callbacks and :state(); attachInternals rejects customized built-ins and disabled internals. Parser-created elements are upgraded when reactions run, after their attributes are set. Registry lookups check required arguments, reject non-callable constructors and distinguish missing names from explicit undefined."
 
 [[category.feature]]
 name = "Shadow DOM"

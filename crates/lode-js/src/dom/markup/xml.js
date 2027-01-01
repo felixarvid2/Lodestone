@@ -79,7 +79,9 @@
         if(arguments.length<2)throw new Invalid("Expected namespace and name");
         ns=string(ns??"");name=string(name);
         // The element of createElement(), with its custom element reactions.
-        return op("html",this,ns,name)?C.create(this,name):op("create",this,ns,name);
+        if(op("html",this,ns,name))
+            return arguments.length>2?C.create(this,name,arguments[2]):C.create(this,name);
+        return op("create",this,ns,name);
     });
     share(E,"namespaceURI",{__proto__:null,get(){return op("uri",this)}});
     share(E,"prefix",{__proto__:null,get(){return op("prefix",this)}});

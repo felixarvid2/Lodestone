@@ -234,6 +234,10 @@ pub struct ElementData {
     pub name: String,
     /// Attributes in source order, without duplicates (first one wins, as in HTML).
     pub attrs: Vec<Attribute>,
+    /// The element's is value (DOM §4.9): the custom element name passed to
+    /// `createElement()` or the parser's `is` attribute, kept apart from the
+    /// attribute list. `Some("")` is distinct from `None`.
+    pub is: Option<String>,
 }
 
 impl ElementData {
@@ -245,6 +249,16 @@ impl ElementData {
     /// An element in `namespace`. HTML names are lower-cased; foreign names
     /// keep their case (the parser already adjusted SVG tag names).
     pub fn new_in(namespace: Namespace, name: impl Into<String>, attrs: Vec<Attribute>) -> Self {
+        Self::new_in_with_is(namespace, name, attrs, None)
+    }
+
+    /// An element in `namespace` with an is value.
+    pub fn new_in_with_is(
+        namespace: Namespace,
+        name: impl Into<String>,
+        attrs: Vec<Attribute>,
+        is: Option<String>,
+    ) -> Self {
         let same = |b: &Attribute, a: &Attribute| {
             if namespace == Namespace::Html {
                 b.same_name(a)
@@ -270,6 +284,7 @@ impl ElementData {
             namespace,
             name,
             attrs,
+            is,
         }
     }
 
@@ -2248,9 +2263,25 @@ impl Document {
         namespace: Namespace,
         attrs: Vec<Attribute>,
     ) -> NodeId {
-        let element = ElementData::new_in(namespace, name, attrs);
+        self.create_element_in_with_is(name, namespace, attrs, None)
+    }
+
+    /// Creates a detached element in `namespace` with an is value.
+    pub fn create_element_in_with_is(
+        &mut self,
+        name: impl Into<String>,
+        namespace: Namespace,
+        attrs: Vec<Attribute>,
+        is: Option<String>,
+    ) -> NodeId {
+        let element = ElementData::new_in_with_is(namespace, name, attrs, is);
         self.enter_element(&element);
         self.push(NodeData::Element(element))
+    }
+
+    /// The is value of an element.
+    pub fn element_is(&self, id: NodeId) -> Option<&str> {
+        self.element(id).and_then(|e| e.is.as_deref())
     }
 
     /// Create an inert XML element with a namespace fixed at creation time.
@@ -2261,7 +2292,18 @@ impl Document {
         uri: &str,
         attrs: Vec<Attribute>,
     ) -> NodeId {
-        let id = self.create_element_in(name, Namespace::Xml, attrs);
+        self.create_xml_element_with_is(name, uri, attrs, None)
+    }
+
+    /// Create an inert XML element with a namespace and an is value.
+    pub fn create_xml_element_with_is(
+        &mut self,
+        name: impl Into<String>,
+        uri: &str,
+        attrs: Vec<Attribute>,
+        is: Option<String>,
+    ) -> NodeId {
+        let id = self.create_element_in_with_is(name, Namespace::Xml, attrs, is);
         self.xml_namespaces.insert(id, uri.into());
         id
     }

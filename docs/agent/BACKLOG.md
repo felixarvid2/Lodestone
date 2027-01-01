@@ -7211,7 +7211,7 @@ counts other failing pages that match the same area, not all of which need have 
   (and progress-based `currentTime`) remain the separate next task. Tests: 1 case in
   `crates/lode-js/tests/platform.rs` and 1 in `lodestone/tests/scroll_animation.rs`; docs and
   `docs/features.toml` updated.
-- [ ] Customized built-in elements: `is` in `define()`, `createElement()` and the parser (tag: ce-is)
+- [x] Customized built-in elements: `is` in `define()`, `createElement()` and the parser (tag: ce-is)
   `customElements.define(name, class, {extends: 'button'})` throws `NotSupportedError` today. Store
   the local name with the definition, create through `document.createElement('button', {is})`, the
   parser's `is` attribute and cloning, upgrade elements already there, and keep the `is` value for
@@ -7220,6 +7220,16 @@ counts other failing pages that match the same area, not all of which need have 
   `custom-elements/HTMLElement-attachInternals.html` (1 of 4 cases pass),
   `custom-elements/connected-callback-before-insertion-steps.html`,
   `custom-elements/parser/parser-sets-attributes-after-built-in-constructor.html`.
+  Done: definitions keep their local name and validate `extends` (not a custom element name, a
+  known HTML interface, not unknown); `createElement`/`createElementNS` take `{is}`; the parser
+  records the `is` attribute as the is value and cloning/importing copies it; elements with an is
+  value stay `:not(:defined)` until upgraded; HTML element constructors use the definition's local
+  name and is value, take a dynamic NewTarget prototype with the interface fallback, and check
+  that the active interface matches; serialization emits `is` when the is value has no `is`
+  attribute; `attachInternals` rejects customized built-ins and `disabledFeatures: ['internals']`.
+  Parser-created elements are still upgraded when reactions are delivered, after their attributes
+  are stored. Tests: 6 cases in `lode-js/tests/custom_elements.rs`; docs and
+  `docs/features.toml` updated.
 - [ ] MathML: `mspace` and rows of space-like elements (tag: mspace)
   `mspace` with `width`, `height` and `depth` (MathML Core §3.2.5), preferred widths of `mrow` with
   it, space-like elements in embellished operators, and the unknown elements that act as `mrow`.

@@ -30,11 +30,12 @@ impl Document {
     }
 
     /// The CSS :defined state. Foreign elements and ordinary HTML elements
-    /// start defined. Autonomous custom elements wait for construction.
+    /// start defined. Autonomous custom elements and elements with an is value
+    /// wait for construction.
     pub fn is_defined(&self, id: NodeId) -> bool {
         self.element(id).is_some_and(|e| {
             e.namespace != Namespace::Html
-                || !e.name.contains('-')
+                || !(e.name.contains('-') || e.is.is_some())
                 || self
                     .custom
                     .as_ref()
@@ -171,7 +172,10 @@ impl Registry {
                                 || (connecting
                                     && doc.element(n).is_some_and(|e| {
                                         e.namespace == Namespace::Html
-                                            && self.names.contains(&e.name)
+                                            && (self.names.contains(&e.name)
+                                                || e.is
+                                                    .as_deref()
+                                                    .is_some_and(|i| self.names.contains(i)))
                                     }))
                             {
                                 self.pending.push(if connecting {
