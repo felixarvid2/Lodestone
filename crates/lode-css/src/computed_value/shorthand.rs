@@ -9,6 +9,16 @@ use crate::{BorderImage, GridAutoFlow, GridLine, GridPlacement, TrackSize};
 fn get(s: &ComputedStyle, name: &str) -> String {
     super::longhand(s, name, None).unwrap_or_default()
 }
+/// The bidirectional `rule-width` / `rule-style` / `rule-color` shorthand (CSS Gaps 1 §4.1–4.3):
+/// the value when both axis longhands serialize alike, otherwise the empty string.
+fn same_axes(s: &ComputedStyle, axis: &str) -> String {
+    let column = get(s, &format!("column-rule-{axis}"));
+    if column == get(s, &format!("row-rule-{axis}")) {
+        column
+    } else {
+        String::new()
+    }
+}
 fn parts(s: &ComputedStyle, names: &[&str]) -> String {
     names
         .iter()
@@ -473,6 +483,9 @@ pub(super) static SHORTHANDS: &[(&str, Serialize)] = &[
             ],
         )
     }),
+    ("rule-width", |s, _| same_axes(s, "width")),
+    ("rule-style", |s, _| same_axes(s, "style")),
+    ("rule-color", |s, _| same_axes(s, "color")),
     ("flex", |s, _| {
         parts(s, &["flex-grow", "flex-shrink", "flex-basis"])
     }),

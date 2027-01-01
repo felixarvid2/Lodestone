@@ -1114,6 +1114,9 @@ pub enum AnimValue {
     Overflow(crate::Overflow),
     /// `caret-color`; `None` is `auto`.
     CaretColor(Option<Color>),
+    /// `column-rule-color`: only single-value lists interpolate (CSS Gaps 1 §4.7 list
+    /// interpolation is not implemented yet); other lists are discrete.
+    GapColor(crate::GapList<Color>),
     /// `scroll-snap-align` (CSS Scroll Snap 1 §2.2); discrete.
     ScrollSnapAlign(crate::ScrollSnapAlign),
     FlexBasis(crate::FlexBasis),
@@ -1323,7 +1326,7 @@ pub(crate) fn read(s: &ComputedStyle, p: Prop) -> Option<AnimValue> {
         Prop::TransformOrigin => V::Origin(s.transform_origin.clone()),
         Prop::PerspectiveOrigin => V::Origin(s.perspective_origin.clone()),
         Prop::CaretColor => V::CaretColor(s.caret_color),
-        Prop::ColumnRuleColor => V::Color(s.column_rule_color),
+        Prop::ColumnRuleColor => V::GapColor(s.column_rule_color.clone()),
         // `currentcolor` stays: a change of `color` is not a change of these.
         Prop::Fill => V::Paint(svg_style(s).fill.clone()),
         Prop::Stroke => V::Paint(svg_style(s).stroke.clone()),
@@ -1674,7 +1677,7 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
         (Prop::TransformOrigin, V::Origin(o)) => s.transform_origin = o.clone(),
         (Prop::PerspectiveOrigin, V::Origin(o)) => s.perspective_origin = o.clone(),
         (Prop::CaretColor, V::CaretColor(c)) => s.caret_color = *c,
-        (Prop::ColumnRuleColor, V::Color(c)) => s.column_rule_color = *c,
+        (Prop::ColumnRuleColor, V::GapColor(c)) => s.column_rule_color = c.clone(),
         (Prop::Fill, V::Paint(v)) => set_svg(s, |svg| svg.fill = v.clone()),
         (Prop::Stroke, V::Paint(v)) => set_svg(s, |svg| svg.stroke = v.clone()),
         (Prop::FillOpacity, V::Number(n)) => set_svg(s, |svg| svg.fill_opacity = n.clamp(0., 1.)),
@@ -2488,6 +2491,12 @@ fn interpolate_with(
         (V::ShapeOutside(x), V::ShapeOutside(y)) => {
             V::ShapeOutside(interpolate_shape_outside(x, y, p)?)
         }
+        (V::GapColor(x), V::GapColor(y)) => match (x.0.as_slice(), y.0.as_slice()) {
+            ([crate::GapItem::Value(x)], [crate::GapItem::Value(y)]) => {
+                V::GapColor(crate::GapList::single(interpolate_color(*x, *y, p)))
+            }
+            _ => return None,
+        },
         (V::CaretColor(Some(x)), V::CaretColor(Some(y))) => {
             V::CaretColor(Some(interpolate_color(*x, *y, p)))
         }

@@ -71,6 +71,8 @@ mod font_size_adjust;
 mod font_variation;
 #[path = "form_states.rs"]
 mod form_states;
+#[path = "gap_rules.rs"]
+mod gap_rules;
 #[path = "grid_lanes.rs"]
 mod grid_lanes;
 #[path = "has.rs"]

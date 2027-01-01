@@ -7139,7 +7139,7 @@ counts other failing pages that match the same area, not all of which need have 
   their own axes, and at the 8-level nesting cap a mixed-mode child transposes in the enclosing
   axes so a deep chain stays bounded. Tests: 10 cases in `tests/vertical.rs`; module docs and
   `docs/features.toml` updated.
-- [ ] Gap decorations: value lists and `repeat()` for `column-rule-*` and `row-rule-*` (tag: gap-lists)
+- [x] Gap decorations: value lists and `repeat()` for `column-rule-*` and `row-rule-*` (tag: gap-lists)
   CSS Gaps 1 §4: `column-rule-width`, `-style` and `-color` take lists with `repeat(3, 1px 2px)` and
   `repeat(auto, …)`, and `row-rule-*` are the same for rows, with the `rule-*` shorthands for both.
   Parse, compute (`2px, 4px, 6px`), serialize and cap the lists. Paint comes next. Failing pages:
@@ -7147,6 +7147,16 @@ counts other failing pages that match the same area, not all of which need have 
   `css/css-gaps/parsing/gap-decorations-width-computed.html` (2 of 24 cases pass),
   `css/css-gaps/parsing/gap-decorations-bidirectional-shorthands.html` (7 of 14 cases pass) and 1
   more in the sample.
+  Done: `lode-css/src/gap_rules.rs` parses comma-separated lists and `repeat(<integer> | auto, …)`
+  for `column-rule-width`, `-style`, `-color`, their `row-rule-*` counterparts and the bidirectional
+  `rule-width` / `rule-style` / `rule-color` shorthands (which set both axes and serialize only when
+  they agree); computed values resolve units and `calc()`, resolve `currentcolor` and relative
+  colours, round integer calculations half up, keep the repeater structure for `getComputedStyle`,
+  and cap the lists (`MAX_GAP_RULE_ITEMS` 32, `MAX_GAP_RULE_REPEAT_VALUES` 32,
+  `MAX_GAP_RULE_REPEAT_COUNT` 1000); CSSOM specified values read the `rule-*` shorthands and
+  `column-rule` from their longhands. Multicol painting still uses the first value of each list.
+  Tests: 10 cases in `crates/lode-css/tests/gap_rules.rs`; module docs, `docs/features.toml`,
+  `docs/ENGINE_ROADMAP.md`, `README.md` and `docs/SECURITY_MODEL.md` updated.
 - [ ] `getBoxQuads()` and `convertQuadFromNode()`
   CSSOM View GeometryUtils: `getBoxQuads({box, relativeTo})` on elements, text nodes,
   pseudo-elements and documents, and `convertQuad…`, `convertRect…` and `convertPointFromNode()`,

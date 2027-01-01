@@ -312,6 +312,12 @@ In place or being built:
     spanners per container (`lode_layout::multicol::MAX_SPANNERS`), counting direct and promoted
     ones in tree order, further ones act as `column-span: none`, so the extra work is linear in
     the boxes plus at most 65 segment passes.
+  - Gap decoration value lists (`lode_css`, CSS Gaps 1 §4): `column-rule-*`, `row-rule-*` and
+    `rule-*` lists keep at most `MAX_GAP_RULE_ITEMS` (32) top-level items and each `repeat()` at
+    most `MAX_GAP_RULE_REPEAT_VALUES` (32) values; integer repeat counts are clamped to
+    `MAX_GAP_RULE_REPEAT_COUNT` (1000) at parse/computed-value time. A list is never expanded
+    while parsing or computing; expanding one for gap assignment can produce at most 32 x 1000 x
+    32 values, so painting work must stay bounded by that when it is added.
   - Tables: at most 1000 columns (`lode_layout::table_grid::MAX_TABLE_COLUMNS`: also the most
     cells taken from one row, the cap of `colspan` and of a `<col>` / `<colgroup>` `span`, and
     the total of the columns that `<col>` elements make; a `<colgroup>` keeps at most that many

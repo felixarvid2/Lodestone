@@ -2702,6 +2702,55 @@ fn resolve_border_width(v: &Lp, ctx: &Ctx) -> f32 {
     }
 }
 
+/// A `column-rule-width` / `row-rule-width` list (CSS Gaps 1 §4.3): the lengths resolve to
+/// px, clamp at zero and snap as border widths.
+fn gap_rule_width(a: Act<'_>, parent: &crate::GapList<f32>, ctx: &Ctx) -> crate::GapList<f32> {
+    let initial = || crate::GapList::single(crate::snap_line_width(MEDIUM_BORDER_WIDTH, ctx.dpr));
+    match a {
+        Act::Inherit => parent.clone(),
+        Act::Value(Value::GapRuleWidth(list)) => list
+            .compute(ctx, |lp| {
+                crate::snap_line_width(clamp_non_negative(resolve_border_width(lp, ctx)), ctx.dpr)
+            })
+            .unwrap_or_else(initial),
+        Act::Initial | Act::Value(_) => initial(),
+    }
+}
+
+/// A `column-rule-style` / `row-rule-style` list (CSS Gaps 1 §4.2).
+fn gap_rule_style(
+    a: Act<'_>,
+    parent: &crate::GapList<BorderStyle>,
+    ctx: &Ctx,
+) -> crate::GapList<BorderStyle> {
+    match a {
+        Act::Inherit => parent.clone(),
+        Act::Value(Value::GapRuleStyle(list)) => list
+            .compute(ctx, |s| *s)
+            .unwrap_or_else(|| crate::GapList::single(BorderStyle::None)),
+        Act::Initial | Act::Value(_) => crate::GapList::single(BorderStyle::None),
+    }
+}
+
+/// A `column-rule-color` / `row-rule-color` list (CSS Gaps 1 §4.1), `currentcolor` resolved
+/// against the element's `color` (and `light-dark()` against the used colour scheme).
+fn gap_rule_color(
+    a: Act<'_>,
+    parent: &crate::GapList<Color>,
+    current: Color,
+    dark: bool,
+    ctx: &Ctx,
+) -> crate::GapList<Color> {
+    let initial = || crate::GapList::single(current);
+    match a {
+        Act::Inherit => parent.clone(),
+        Act::Value(Value::GapRuleColor(list)) => list
+            .compute(ctx, |c| c.resolve(current, dark))
+            .unwrap_or_else(initial),
+        Act::Initial | Act::Value(_) => initial(),
+    }
+}
+
 /// For properties whose grammar excludes percentages, even in math.
 fn resolve_pure_length(v: &Lp, ctx: &Ctx) -> f32 {
     match v {
@@ -4465,26 +4514,40 @@ fn compute_element_into(
         Act::Value(Value::FragmentLines(v)) => *v,
         Act::Initial | Act::Value(_) => 2,
     };
-    s.column_rule_style = match act(cascaded, Prop::ColumnRuleStyle) {
-        Act::Inherit => parent.column_rule_style,
-        Act::Value(Value::BorderStyle(v)) => *v,
-        Act::Initial | Act::Value(_) => BorderStyle::None,
-    };
-    s.column_rule_width = match act(cascaded, Prop::ColumnRuleWidth) {
-        Act::Inherit => parent.column_rule_width,
-        Act::Value(Value::BorderWidth(l)) => clamp_non_negative(resolve_border_width(l, &ctx)),
-        Act::Initial | Act::Value(_) => MEDIUM_BORDER_WIDTH,
-    };
-    // Like a border, the rule has no width where its style is `none` or `hidden`.
-    if !s.column_rule_style.paints() {
-        s.column_rule_width = 0.0;
-    }
-    s.column_rule_color = match act(cascaded, Prop::ColumnRuleColor) {
-        Act::Inherit => parent.column_rule_color,
-        Act::Initial => s.color,
-        Act::Value(Value::Color(c)) => c.resolve(s.color, dark),
-        Act::Value(_) => s.color,
-    };
+    s.column_rule_style = gap_rule_style(
+        act(cascaded, Prop::ColumnRuleStyle),
+        &parent.column_rule_style,
+        &ctx,
+    );
+    s.column_rule_width = gap_rule_width(
+        act(cascaded, Prop::ColumnRuleWidth),
+        &parent.column_rule_width,
+        &ctx,
+    );
+    s.column_rule_color = gap_rule_color(
+        act(cascaded, Prop::ColumnRuleColor),
+        &parent.column_rule_color,
+        s.color,
+        dark,
+        &ctx,
+    );
+    s.row_rule_style = gap_rule_style(
+        act(cascaded, Prop::RowRuleStyle),
+        &parent.row_rule_style,
+        &ctx,
+    );
+    s.row_rule_width = gap_rule_width(
+        act(cascaded, Prop::RowRuleWidth),
+        &parent.row_rule_width,
+        &ctx,
+    );
+    s.row_rule_color = gap_rule_color(
+        act(cascaded, Prop::RowRuleColor),
+        &parent.row_rule_color,
+        s.color,
+        dark,
+        &ctx,
+    );
     (s.grid_template_columns, s.grid_columns_extra) = template(
         act(cascaded, Prop::GridTemplateColumns),
         (&parent.grid_template_columns, &parent.grid_columns_extra),

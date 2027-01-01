@@ -18,6 +18,15 @@ Progress page: <https://felixarvid2.github.io/Lodestone/> (backlog, tests, agent
 
 Last updated: 2026-12-28
 
+- Gap decoration value lists (CSS Gaps 1 §4): `column-rule-width`, `column-rule-style`,
+  `column-rule-color` and their `row-rule-*` counterparts accept comma-separated lists and
+  `repeat(<integer> | auto, …)`; values compute (lengths resolved and snapped as border widths,
+  `currentcolor` and relative colours resolved, integer calculations rounded half up) and
+  serialize with the repeater kept, and the bidirectional `rule-width` / `rule-style` /
+  `rule-color` shorthands set both axes and serialize only when the axes agree. Lists are capped
+  (32 items, 32 values per repeat, repeat counts clamped to 1000). Assigning the lists to
+  individual gaps and painting gap decorations outside multicol are not implemented yet: multicol
+  paints the first value of each list.
 - Milestones: **M1 (minimal pipeline)** is functionally complete; most of **M2 (static web)** and
   **M3 (interactive static web)** is implemented; **M4 (scripted basics)** passes both
   application tests with scripting enabled; **M5 (modern sites)** was reached on 2026-12-21 on

@@ -29,8 +29,9 @@ fn initial_values() {
     assert_eq!(s.column_width, None);
     assert!(!s.is_multicol());
     assert_eq!(s.column_fill, ColumnFill::Balance);
-    assert_eq!(s.column_rule_style, BorderStyle::None);
-    assert_eq!(s.column_rule_width, 0.0, "no style, no width");
+    assert_eq!(s.column_rule_style, GapList::single(BorderStyle::None));
+    // CSS Gaps 1 supersedes the multicol definition: the width is independent of the style.
+    assert_eq!(s.column_rule_width, GapList::single(3.0));
 }
 
 #[test]
@@ -114,43 +115,49 @@ fn columns_shorthand_rejects_invalid_values() {
 #[test]
 fn column_rule_longhands_and_shorthand() {
     let s = one("column-rule: 2px dashed red");
-    assert_eq!(s.column_rule_width, 2.0);
-    assert_eq!(s.column_rule_style, BorderStyle::Dashed);
-    assert_eq!(s.column_rule_color, Color::rgb(255, 0, 0));
+    assert_eq!(s.column_rule_width, GapList::single(2.0));
+    assert_eq!(s.column_rule_style, GapList::single(BorderStyle::Dashed));
+    assert_eq!(s.column_rule_color, GapList::single(Color::rgb(255, 0, 0)));
     // Any order; width defaults to medium; colour to currentcolor.
     let s = one("color: #00f; column-rule: solid");
-    assert_eq!(s.column_rule_width, 3.0);
-    assert_eq!(s.column_rule_color, s.color);
+    assert_eq!(s.column_rule_width, GapList::single(3.0));
+    assert_eq!(s.column_rule_color, GapList::single(s.color));
     let s = one("column-rule: green 5px double");
-    assert_eq!(s.column_rule_style, BorderStyle::Double);
-    assert_eq!(s.column_rule_width, 5.0);
-    // `none` and `hidden` compute the width to 0.
-    assert_eq!(one("column-rule: 4px none").column_rule_width, 0.0);
-    assert_eq!(one("column-rule: 4px hidden").column_rule_width, 0.0);
+    assert_eq!(s.column_rule_style, GapList::single(BorderStyle::Double));
+    assert_eq!(s.column_rule_width, GapList::single(5.0));
+    // CSS Gaps 1: the width is computed independently of the style.
+    assert_eq!(
+        one("column-rule: 4px none").column_rule_width,
+        GapList::single(4.0)
+    );
+    assert_eq!(
+        one("column-rule: 4px hidden").column_rule_width,
+        GapList::single(4.0)
+    );
     assert_eq!(
         one("column-rule-width: thick; column-rule-style: solid").column_rule_width,
-        5.0
+        GapList::single(5.0)
     );
     // The shorthand resets all three.
     let s = one("column-rule-style: solid; column-rule-width: 9px; column-rule: 1px");
-    assert_eq!(s.column_rule_style, BorderStyle::None);
+    assert_eq!(s.column_rule_style, GapList::single(BorderStyle::None));
     // Invalid values are dropped.
     assert_eq!(
         one("column-rule-style: solid; column-rule-style: wavy").column_rule_style,
-        BorderStyle::Solid
+        GapList::single(BorderStyle::Solid)
     );
     assert_eq!(
         one("column-rule-style: solid; column-rule-width: 2px; column-rule-width: -1px")
             .column_rule_width,
-        2.0
+        GapList::single(2.0)
     );
     assert_eq!(
         one("column-rule-style: solid; column-rule: 1px solid red blue").column_rule_style,
-        BorderStyle::Solid
+        GapList::single(BorderStyle::Solid)
     );
     assert_eq!(
         one("column-rule-style: solid; column-rule: auto").column_rule_style,
-        BorderStyle::Solid,
+        GapList::single(BorderStyle::Solid),
         "column-rule-style has no `auto`"
     );
 }
@@ -200,7 +207,7 @@ fn column_properties_are_not_inherited_unless_asked() {
     let i = styles.get(inheriting).unwrap();
     assert_eq!(i.column_count, Some(3));
     assert_eq!(i.column_fill, ColumnFill::Auto);
-    assert_eq!(i.column_rule_width, 2.0);
+    assert_eq!(i.column_rule_width, GapList::single(2.0));
 }
 
 #[test]

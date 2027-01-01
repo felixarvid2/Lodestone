@@ -3,7 +3,8 @@
 //! input.
 
 use lode_css::{
-    BorderStyle, BreakBetween, BreakInside, Color, ColumnFill, ComputedStyle, Gap, Overflow,
+    BorderStyle, BreakBetween, BreakInside, Color, ColumnFill, ComputedStyle, Gap, GapList,
+    Overflow,
 };
 
 use super::*;
@@ -146,8 +147,8 @@ fn fewer_blocks_than_columns_use_fewer_columns_and_no_rule_beyond() {
     let (_, body) = d.html_body();
     let c = container(&mut d, body, |s| {
         s.column_count = Some(4);
-        s.column_rule_style = BorderStyle::Solid;
-        s.column_rule_width = 2.0;
+        s.column_rule_style = GapList::single(BorderStyle::Solid);
+        s.column_rule_width = GapList::single(2.0);
     });
     blocks(&mut d, c, 2, 60.0);
     let t = d.layout();
@@ -440,9 +441,9 @@ fn rules_are_boxes_with_a_left_border_centred_in_the_gap() {
         s.column_count = Some(3);
         s.width = LPA::Px(320.0);
         s.column_gap = Gap::Size(LP::Px(20.0));
-        s.column_rule_style = BorderStyle::Dashed;
-        s.column_rule_width = 4.0;
-        s.column_rule_color = Color::rgb(255, 0, 0);
+        s.column_rule_style = GapList::single(BorderStyle::Dashed);
+        s.column_rule_width = GapList::single(4.0);
+        s.column_rule_color = GapList::single(Color::rgb(255, 0, 0));
     });
     blocks(&mut d, c, 3, 40.0);
     let t = d.layout();
@@ -471,8 +472,8 @@ fn no_rule_without_a_style_or_width() {
         let (_, body) = d.html_body();
         let c = container(&mut d, body, |s| {
             s.column_count = Some(2);
-            s.column_rule_style = style;
-            s.column_rule_width = width;
+            s.column_rule_style = GapList::single(style);
+            s.column_rule_width = GapList::single(width);
         });
         blocks(&mut d, c, 2, 40.0);
         let t = d.layout();
