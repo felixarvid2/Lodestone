@@ -1,7 +1,7 @@
 //! Vertical block flow, step 1 (`writing-mode: vertical-rl | vertical-lr`, see
 //! [`crate::vertical`]). The viewport is 800 x 600 px.
 
-use lode_css::{LengthPercentageAuto as LPA, WritingMode};
+use lode_css::{AlignItems, Direction, LengthPercentageAuto as LPA, WritingMode};
 
 use super::*;
 use crate::Rect;
@@ -1761,4 +1761,525 @@ fn absolute_children_of_vertical_blocks_use_physical_padding_edges_and_fixed_esc
         assert_rect(&t, absolute, 126., 225., 20., 10.);
         assert_rect(&t, fixed, 776., 585., 20., 10.);
     }
+}
+
+// ---------------------------------------------------------------- block justify-self in vertical and mixed modes
+
+const INLINE: f32 = 40.0;
+const CONTENT: f32 = 20.0;
+const FREE: f32 = INLINE - CONTENT;
+
+/// A vertical container (or horizontal when `wm` is horizontal) of 40 x 40, with the given
+/// direction and justify-items, holding one block child with `justify-self`.
+fn aligned_child(
+    container_wm: WritingMode,
+    container_dir: Direction,
+    justify_items: AlignItems,
+    item_wm: WritingMode,
+    item_dir: Direction,
+    justify_self: Option<AlignItems>,
+) -> (LayoutTree, NodeId, NodeId) {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            display: Display::Block,
+            writing_mode: container_wm,
+            direction: container_dir,
+            justify_items,
+            width: LPA::Px(40.0),
+            height: LPA::Px(40.0),
+            ..block()
+        },
+    );
+    let item = d.el(
+        c,
+        "div",
+        ComputedStyle {
+            display: Display::Block,
+            writing_mode: item_wm,
+            direction: item_dir,
+            justify_self,
+            ..block()
+        },
+    );
+    d.el(
+        item,
+        "div",
+        ComputedStyle {
+            display: Display::Block,
+            writing_mode: item_wm,
+            width: LPA::Px(20.0),
+            height: LPA::Px(20.0),
+            ..block()
+        },
+    );
+    let t = d.layout();
+    (t, c, item)
+}
+
+/// The expected physical offset along a container's inline axis (y for a vertical container,
+/// x for a horizontal one) and the item's inline size for a `justify-self` value. `self_start`
+/// is the item's start side in the container's inline axis (CSS Box Alignment 3 §6.1.1).
+fn expected_alignment(
+    align: AlignItems,
+    container_rtl: bool,
+    self_start_is_end: bool,
+) -> (f32, f32) {
+    let start = if container_rtl { FREE } else { 0.0 };
+    let end = FREE - start;
+    let (offset, size) = match align {
+        AlignItems::Stretch => (0.0, INLINE),
+        AlignItems::Start | AlignItems::FlexStart => (start, CONTENT),
+        AlignItems::End | AlignItems::FlexEnd => (end, CONTENT),
+        AlignItems::Center => (FREE / 2.0, CONTENT),
+        AlignItems::Left => (0.0, CONTENT),
+        AlignItems::Right => (FREE, CONTENT),
+        AlignItems::SelfStart => (if self_start_is_end { FREE } else { 0.0 }, CONTENT),
+        AlignItems::SelfEnd => (if self_start_is_end { 0.0 } else { FREE }, CONTENT),
+        _ => unreachable!(),
+    };
+    (offset, size)
+}
+
+#[test]
+fn justify_self_aligns_a_vertical_child_in_a_vertical_container() {
+    for container_wm in [WritingMode::VerticalLr, WritingMode::VerticalRl] {
+        for container_rtl in [false, true] {
+            let container_dir = if container_rtl {
+                Direction::Rtl
+            } else {
+                Direction::Ltr
+            };
+            for item_wm in [WritingMode::VerticalLr, WritingMode::VerticalRl] {
+                for item_rtl in [false, true] {
+                    let item_dir = if item_rtl {
+                        Direction::Rtl
+                    } else {
+                        Direction::Ltr
+                    };
+                    for align in [
+                        AlignItems::Start,
+                        AlignItems::End,
+                        AlignItems::Center,
+                        AlignItems::Left,
+                        AlignItems::Right,
+                        AlignItems::SelfStart,
+                        AlignItems::SelfEnd,
+                        AlignItems::Stretch,
+                    ] {
+                        let (t, c, item) = aligned_child(
+                            container_wm,
+                            container_dir,
+                            AlignItems::Stretch,
+                            item_wm,
+                            item_dir,
+                            Some(align),
+                        );
+                        let (y, h) = expected_alignment(align, container_rtl, item_rtl);
+                        let r = rect(&t, item);
+                        let rc = rect(&t, c);
+                        assert!(
+                            approx(r.y - rc.y, y) && approx(r.height, h),
+                            "{container_wm:?} {container_dir:?} {item_wm:?} {item_dir:?} {align:?}: \
+                             item {r:?} in {rc:?}, want y {y} h {h}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn justify_self_aligns_a_horizontal_child_in_a_vertical_container() {
+    for container_wm in [WritingMode::VerticalLr, WritingMode::VerticalRl] {
+        for container_rtl in [false, true] {
+            let container_dir = if container_rtl {
+                Direction::Rtl
+            } else {
+                Direction::Ltr
+            };
+            for item_rtl in [false, true] {
+                let item_dir = if item_rtl {
+                    Direction::Rtl
+                } else {
+                    Direction::Ltr
+                };
+                for align in [
+                    AlignItems::Start,
+                    AlignItems::End,
+                    AlignItems::Center,
+                    AlignItems::Left,
+                    AlignItems::Right,
+                    AlignItems::SelfStart,
+                    AlignItems::SelfEnd,
+                    AlignItems::Stretch,
+                ] {
+                    let (t, c, item) = aligned_child(
+                        container_wm,
+                        container_dir,
+                        AlignItems::Stretch,
+                        WritingMode::HorizontalTb,
+                        item_dir,
+                        Some(align),
+                    );
+                    // A horizontal box's inline axis is perpendicular to the vertical
+                    // container's: its self-start in that axis is its block-start (top).
+                    let (y, h) = expected_alignment(align, container_rtl, false);
+                    let r = rect(&t, item);
+                    let rc = rect(&t, c);
+                    assert!(
+                        approx(r.y - rc.y, y) && approx(r.height, h),
+                        "{container_wm:?} {container_dir:?} {item_dir:?} {align:?}: \
+                         item {r:?} in {rc:?}, want y {y} h {h}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn justify_self_aligns_a_vertical_child_in_a_horizontal_container() {
+    for container_rtl in [false, true] {
+        let container_dir = if container_rtl {
+            Direction::Rtl
+        } else {
+            Direction::Ltr
+        };
+        for item_wm in [WritingMode::VerticalLr, WritingMode::VerticalRl] {
+            for item_rtl in [false, true] {
+                let item_dir = if item_rtl {
+                    Direction::Rtl
+                } else {
+                    Direction::Ltr
+                };
+                for align in [
+                    AlignItems::Start,
+                    AlignItems::End,
+                    AlignItems::Center,
+                    AlignItems::Left,
+                    AlignItems::Right,
+                    AlignItems::SelfStart,
+                    AlignItems::SelfEnd,
+                    AlignItems::Stretch,
+                ] {
+                    let (t, c, item) = aligned_child(
+                        WritingMode::HorizontalTb,
+                        container_dir,
+                        AlignItems::Stretch,
+                        item_wm,
+                        item_dir,
+                        Some(align),
+                    );
+                    // A vertical box's block-start side is the physical left (vertical-lr) or
+                    // right (vertical-rl), independent of its direction.
+                    let self_start_is_end = item_wm == WritingMode::VerticalRl;
+                    let (x, w) = expected_alignment(align, container_rtl, self_start_is_end);
+                    let r = rect(&t, item);
+                    let rc = rect(&t, c);
+                    assert!(
+                        approx(r.x - rc.x, x) && approx(r.width, w),
+                        "{container_dir:?} {item_wm:?} {item_dir:?} {align:?}: \
+                         item {r:?} in {rc:?}, want x {x} w {w}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn justify_items_aligns_vertical_and_mixed_children_with_auto_justify_self() {
+    for container_wm in [WritingMode::VerticalLr, WritingMode::VerticalRl] {
+        for align in [AlignItems::Start, AlignItems::End, AlignItems::Center] {
+            for child_wm in [
+                WritingMode::VerticalLr,
+                WritingMode::VerticalRl,
+                WritingMode::HorizontalTb,
+            ] {
+                let (t, c, item) = aligned_child(
+                    container_wm,
+                    Direction::Ltr,
+                    align,
+                    child_wm,
+                    Direction::Ltr,
+                    None,
+                );
+                let (y, h) = expected_alignment(align, false, false);
+                let r = rect(&t, item);
+                let rc = rect(&t, c);
+                assert!(
+                    approx(r.y - rc.y, y) && approx(r.height, h),
+                    "{container_wm:?} {align:?} {child_wm:?}: item {r:?} in {rc:?}, want y {y} h {h}"
+                );
+            }
+        }
+    }
+}
+
+fn overflowing_child(
+    container_wm: WritingMode,
+    container_dir: Direction,
+    item_wm: WritingMode,
+    justify_self: AlignItems,
+) -> (LayoutTree, NodeId, NodeId) {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            display: Display::Block,
+            writing_mode: container_wm,
+            direction: container_dir,
+            width: LPA::Px(40.0),
+            height: LPA::Px(40.0),
+            ..block()
+        },
+    );
+    let item = d.el(
+        c,
+        "div",
+        ComputedStyle {
+            display: Display::Block,
+            writing_mode: item_wm,
+            direction: Direction::Ltr,
+            justify_self: Some(justify_self),
+            width: LPA::Px(50.0),
+            height: LPA::Px(50.0),
+            ..block()
+        },
+    );
+    let t = d.layout();
+    (t, c, item)
+}
+
+#[test]
+fn justify_self_safe_start_and_unsafe_end_on_an_overflowing_box() {
+    // 50 px box in a 40 px container: `safe end` falls back to the container's start; `unsafe
+    // end` keeps the box aligned to the end (offset -10 along the inline axis).
+    let modes = [
+        (WritingMode::HorizontalTb, WritingMode::HorizontalTb),
+        (WritingMode::HorizontalTb, WritingMode::VerticalLr),
+        (WritingMode::HorizontalTb, WritingMode::VerticalRl),
+        (WritingMode::VerticalLr, WritingMode::VerticalLr),
+        (WritingMode::VerticalLr, WritingMode::VerticalRl),
+        (WritingMode::VerticalLr, WritingMode::HorizontalTb),
+        (WritingMode::VerticalRl, WritingMode::VerticalLr),
+        (WritingMode::VerticalRl, WritingMode::VerticalRl),
+        (WritingMode::VerticalRl, WritingMode::HorizontalTb),
+    ];
+    for (container_wm, item_wm) in modes {
+        let vertical = container_wm.is_vertical();
+        for container_rtl in [false, true] {
+            let dir = if container_rtl {
+                Direction::Rtl
+            } else {
+                Direction::Ltr
+            };
+            let safe_start = if container_rtl { -10.0 } else { 0.0 };
+            let unsafe_end = if container_rtl { 0.0 } else { -10.0 };
+            for (value, want) in [
+                (AlignItems::SafeEnd, safe_start),
+                (AlignItems::End, unsafe_end),
+            ] {
+                let (t, c, item) = overflowing_child(container_wm, dir, item_wm, value);
+                let r = rect(&t, item);
+                let rc = rect(&t, c);
+                let got = if vertical { r.y - rc.y } else { r.x - rc.x };
+                assert!(
+                    approx(got, want),
+                    "{container_wm:?} {item_wm:?} rtl {container_rtl} {value:?}: \
+                     got offset {got} (item {r:?} in {rc:?}), want {want}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_vertical_inline_block_in_a_horizontal_parent_uses_vertical_layout() {
+    for (mode, first_x) in [
+        (WritingMode::VerticalLr, 0.0),
+        (WritingMode::VerticalRl, 20.0),
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            ComputedStyle {
+                display: Display::InlineBlock,
+                writing_mode: mode,
+                width: LPA::Px(40.0),
+                height: LPA::Px(40.0),
+                ..block()
+            },
+        );
+        let a = d.el(
+            c,
+            "div",
+            ComputedStyle {
+                display: Display::Block,
+                writing_mode: mode,
+                width: LPA::Px(20.0),
+                ..block()
+            },
+        );
+        let b = d.el(
+            c,
+            "div",
+            ComputedStyle {
+                display: Display::Block,
+                writing_mode: mode,
+                width: LPA::Px(10.0),
+                ..block()
+            },
+        );
+        let t = d.layout();
+        let rc = rect(&t, c);
+        assert!(approx(rc.width, 40.0) && approx(rc.height, 40.0), "{rc:?}");
+        let second_x = if mode == WritingMode::VerticalLr {
+            20.0
+        } else {
+            10.0
+        };
+        assert_rect(&t, a, rc.x + first_x, rc.y, 20.0, 40.0);
+        assert_rect(&t, b, rc.x + second_x, rc.y, 10.0, 40.0);
+    }
+}
+
+#[test]
+fn a_vertical_inline_block_with_auto_height_shrink_fits_its_content() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            display: Display::InlineBlock,
+            writing_mode: WritingMode::VerticalLr,
+            width: LPA::Px(30.0),
+            ..block()
+        },
+    );
+    d.el(
+        c,
+        "div",
+        ComputedStyle {
+            display: Display::Block,
+            writing_mode: WritingMode::VerticalLr,
+            width: LPA::Px(30.0),
+            height: LPA::Px(25.0),
+            ..block()
+        },
+    );
+    let t = d.layout();
+    let rc = rect(&t, c);
+    assert!(
+        approx(rc.width, 30.0) && approx(rc.height, 25.0),
+        "auto inline size should shrink-fit content: {rc:?}"
+    );
+}
+
+#[test]
+fn a_mixed_vertical_child_keeps_its_own_block_direction() {
+    // vertical-rl inside vertical-lr: the child's own block flow runs right to left even
+    // though its parent stacks left to right.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        vertical(WritingMode::VerticalLr, |s| {
+            s.width = LPA::Px(200.0);
+            s.height = LPA::Px(100.0);
+        }),
+    );
+    let item = d.el(
+        c,
+        "div",
+        child(WritingMode::VerticalRl, |s| s.height = LPA::Px(100.0)),
+    );
+    let a = d.el(
+        item,
+        "div",
+        child(WritingMode::VerticalRl, |s| s.width = LPA::Px(30.0)),
+    );
+    let b = d.el(
+        item,
+        "div",
+        child(WritingMode::VerticalRl, |s| s.width = LPA::Px(30.0)),
+    );
+    let t = d.layout();
+    // The child wraps its two 30 px columns (60 physical width) and is placed at the
+    // parent's block start (left, x = 0).
+    let ri = rect(&t, item);
+    assert!(approx(ri.x, 0.0) && approx(ri.width, 60.0), "{ri:?}");
+    assert_rect(&t, a, 30.0, 0.0, 30.0, 100.0);
+    assert_rect(&t, b, 0.0, 0.0, 30.0, 100.0);
+}
+
+#[test]
+fn stretch_leaves_room_for_the_margins_of_a_vertical_child() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        vertical(WritingMode::VerticalLr, |s| {
+            s.width = LPA::Px(40.0);
+            s.height = LPA::Px(40.0);
+        }),
+    );
+    let item = d.el(
+        c,
+        "div",
+        child(WritingMode::VerticalLr, |s| {
+            s.justify_self = Some(AlignItems::Stretch);
+            s.margin.top = LPA::Px(5.0);
+            s.margin.bottom = LPA::Px(5.0);
+        }),
+    );
+    d.el(
+        item,
+        "div",
+        child(WritingMode::VerticalLr, |s| {
+            s.width = LPA::Px(20.0);
+            s.height = LPA::Px(20.0);
+        }),
+    );
+    let t = d.layout();
+    assert_rect(&t, item, 0.0, 5.0, 20.0, 30.0);
+}
+
+#[test]
+fn deeply_nested_mixed_vertical_modes_stay_bounded() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let mut parent = body;
+    let mut last = parent;
+    for i in 0..30 {
+        let mode = if i % 2 == 0 {
+            WritingMode::VerticalLr
+        } else {
+            WritingMode::VerticalRl
+        };
+        last = d.el(
+            parent,
+            "div",
+            vertical(mode, |s| {
+                s.width = LPA::Px(10.0);
+                s.height = LPA::Px(10.0);
+            }),
+        );
+        parent = last;
+    }
+    let t = d.layout();
+    let r = rect(&t, last);
+    assert!(r.width.is_finite() && r.height.is_finite(), "{r:?}");
 }

@@ -137,8 +137,10 @@ Last updated: 2026-12-28
 - Block containers apply `justify-items` to normal-flow block children whose `justify-self` is
   `auto`, and resolve `justify-self`'s `left`, `right`, `self-start` and `self-end` against the
   containing block's and item's directions (CSS Box Alignment 3 §6.1). A non-`stretch` effective
-  alignment makes an `auto` width shrink to fit; auto margins take precedence and overflow
-  follows `safe` / `unsafe`; floats stay unaligned.
+  alignment makes an `auto` inline size shrink to fit (the width in horizontal modes, the height
+  in vertical ones); auto margins take precedence and overflow follows `safe` / `unsafe`; floats
+  stay unaligned. Works in vertical containers and for orthogonal children in either vertical
+  mode.
 - An absolutely positioned box with both insets set in an axis is aligned in its inset-modified
   containing block by `justify-self` (the containing block's inline axis) and `align-self` (its
   block axis) (CSS Position 3 §4.3, CSS Box Alignment 3 §6.1.2, §6.2.2): `normal` and `stretch`
@@ -499,7 +501,7 @@ and highlighting does not change it.
   level, bounded, and `math-depth` transitions and animates as an integer; the UA sheet sets
   `math-style: compact` on `math` and the script-depth rules on script and fraction children;
   MathML layout, `math-shift`, `math-auto` and the OpenType MATH table constants are not
-  supported). Bidirectional text (`direction`, `unicode-bidi`, `dir`, `<bdo>`, `<bdi>`, UAX #9 reordering) works in block, inline, flex, grid and table layout (`text-overflow` with `clip`, `ellipsis`, `<string>` and two values included). `writing-mode: vertical-rl | vertical-lr` lays out block-level boxes with block-level children or inline content in vertical columns, lays out a horizontal box inside a vertical one in its own axes (nested orthogonal boxes up to 8 deep), supports inline-blocks and floats on vertical lines, and paints text rotated 90° clockwise or upright per character (`text-orientation`), with a small Unicode Vertical_Orientation table; logical properties resolve their axes through the writing mode and direction; `text-decoration` lines (with styles, thickness and `text-decoration-skip-ink`), `text-emphasis`, shadows, overflow markers, bidi and ellipsis follow the columns; tables, flex, grid, multicol, list items, `::first-line`, `initial-letter` and relative inline positioning in vertical modes are not supported.
+  supported). Bidirectional text (`direction`, `unicode-bidi`, `dir`, `<bdo>`, `<bdi>`, UAX #9 reordering) works in block, inline, flex, grid and table layout (`text-overflow` with `clip`, `ellipsis`, `<string>` and two values included). `writing-mode: vertical-rl | vertical-lr` lays out block-level boxes with block-level children or inline content in vertical columns, lays out a horizontal box inside a vertical one in its own axes (nested orthogonal boxes up to 8 deep), supports mixed vertical writing modes, vertical inline-blocks in horizontal parents, inline-blocks and floats on vertical lines, and paints text rotated 90° clockwise or upright per character (`text-orientation`), with a small Unicode Vertical_Orientation table; logical properties resolve their axes through the writing mode and direction; `text-decoration` lines (with styles, thickness and `text-decoration-skip-ink`), `text-emphasis`, shadows, overflow markers, bidi and ellipsis follow the columns; tables, flex, grid, multicol, list items, `::first-line`, `initial-letter` and relative inline positioning in vertical modes are not supported.
 - Floats accept `shape-outside` (`inset()` with round, `rect()`, `xywh()`, `circle()`, `ellipse()`,
   `polygon()` with nonzero or evenodd fill and at most 1024 points, `shape()` and `path()` (SVG
   path data; flattened within a 1024-point budget across contours), a reference box

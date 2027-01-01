@@ -7120,7 +7120,7 @@ counts other failing pages that match the same area, not all of which need have 
   is `-30px`) in computed values and layout calculations. Tests in
   `crates/lode-css/tests/calc.rs`, `crates/lode-css/tests/specified_values.rs` and
   `crates/lode-css/src/color4.rs`; `docs/ENGINE_ROADMAP.md` and `docs/features.toml` updated.
-- [ ] `justify-self` on block-level boxes in vertical and mixed writing modes
+- [x] `justify-self` on block-level boxes in vertical and mixed writing modes
   CSS Box Alignment 3 §5.1.1: a block's `justify-self` aligns it in the containing block's inline
   axis; `start` shrinks to fit. 14 of 16 cases fail when the container is vertical. `unsafe` keeps
   an overflowing box where it is, `safe` starts it, also for orthogonal children. Failing pages:
@@ -7129,6 +7129,16 @@ counts other failing pages that match the same area, not all of which need have 
   `css/css-align/blocks/justify-self-vlr-rtl-vrl.html` (2 of 16 cases pass),
   `css/css-align/blocks/align-content-block-break-content-020.html`,
   `css/css-align/blocks/align-content-block-break-overflow-010.html` and 15 more in the sample.
+  Done: `lode-layout/src/block.rs` exposes the effective block `justify-self` and routes
+  atomic in-flow boxes to the writing-mode path; `lode-layout/src/vertical.rs` applies the
+  effective alignment (own or container `justify-items`, `left`/`right` physical, `self-start` /
+  `self-end` per the item, `safe` falling back on overflow, `unsafe` overflowing, auto margins
+  first) to vertical roots, horizontal orthogonal children and children of the other vertical
+  mode, with `stretch` filling the container's inline size and an `auto` inline size shrink-fitting
+  otherwise; mixed vertical modes and vertical inline-blocks in horizontal parents now lay out in
+  their own axes, and at the 8-level nesting cap a mixed-mode child transposes in the enclosing
+  axes so a deep chain stays bounded. Tests: 10 cases in `tests/vertical.rs`; module docs and
+  `docs/features.toml` updated.
 - [ ] Gap decorations: value lists and `repeat()` for `column-rule-*` and `row-rule-*` (tag: gap-lists)
   CSS Gaps 1 §4: `column-rule-width`, `-style` and `-color` take lists with `repeat(3, 1px 2px)` and
   `repeat(auto, …)`, and `row-rule-*` are the same for rows, with the `rule-*` shorthands for both.
