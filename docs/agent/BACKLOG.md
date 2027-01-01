@@ -7034,12 +7034,20 @@ counts other failing pages that match the same area, not all of which need have 
     (vertical percentages of the containing block's inline size, ratio transfer); block flow
     applies stretch to `inline-block` (`Flow::Atomic`) boxes. Not done here: flex/grid items and
     tables (the two subtasks below).
-  - [ ] `stretch` and `stretch()` block-axis sizes on flex and grid items
+  - [x] `stretch` and `stretch()` block-axis sizes on flex and grid items
     Resolve `height`, `min-height` and `max-height` `stretch` / `stretch()` on flex items
     against the flex line (row and column, wrapping) and on grid items against their grid area
     and definite tracks, including replaced flex/grid items and `aspect-ratio` transfers;
     `stretch-inline-size-001`/`stretch-block-size-001` flex and grid cases and the
     `stretch-function-flex-items-*` / `stretch-function-grid-*` pages.
+    Done (wave 66): `block::stretch_block_size` / `block::block_limits` resolve stretch keywords
+    against the flex line or grid area; row flex items take the line's cross size (initial
+    contribution from the container's definite cross size, final against the line, wrapping
+    lines included), column flex items resolve main-axis height and cross width against the
+    line, grid items resolve against their area and definite tracks, replaced flex/grid items
+    and `aspect-ratio` boxes transfer through their ratio, and `min-*` / `max-*` stretch clamp
+    (minimum wins). Tests in `lode-layout` (`size_keywords.rs`, `replaced.rs`) and
+    `lodestone/tests/size_keywords.rs`. Not done here: tables (the subtask below).
   - [ ] `stretch` and `stretch()` sizes on tables, table cells and in vertical writing modes
     Resolve `stretch` on block-axis of table row groups, rows and cells (the column/row/table
     area), and on both axes in vertical writing modes (mapping the physical axes through the

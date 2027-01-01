@@ -186,3 +186,20 @@ fn stretch_sizes_positioned_boxes_in_both_axes() {
     assert_eq!(px(&f, 30, 50), RED);
     assert_eq!(px(&f, 10, 105), WHITE);
 }
+
+#[test]
+fn stretch_sizes_flex_and_grid_items_in_the_block_axis() {
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0;background:#fff}</style>\
+         <div style='display:flex;width:200px;height:100px'>\
+         <div style='width:20px;height:stretch;background:red'></div></div>\
+         <div style='display:grid;grid-template-rows:60px;grid-template-columns:40px'>\
+         <div style='height:stretch;background:red'></div></div>",
+    );
+    // The flex item fills the 100px flex line's height.
+    assert_eq!(px(&f, 10, 50), RED);
+    assert_eq!(px(&f, 10, 15), RED);
+    // The grid item fills its 60px row track (starting below the flex container).
+    assert_eq!(px(&f, 10, 130), RED);
+    assert_eq!(px(&f, 10, 165), WHITE);
+}

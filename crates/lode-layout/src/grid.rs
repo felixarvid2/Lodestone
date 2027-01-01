@@ -262,8 +262,8 @@ use lode_css::{
 
 use crate::LayoutBox;
 use crate::block::{
-    BlockLayout, ContainingBlock, apply_relative, clamp_size, content_size, horizontal_edges,
-    resolve_lp, resolve_margin, size_limits, width_sizes,
+    BlockLayout, ContainingBlock, apply_relative, block_limits, clamp_size, content_size,
+    horizontal_edges, resolve_lp, resolve_margin, size_limits, stretch_block_size, width_sizes,
 };
 use crate::box_gen::{AbsChild, BoxContent, BoxNode};
 use crate::flex::{FlexArea, FlexOutput, ItemSize, Measured, gap_px, vertical_edges};
@@ -3001,31 +3001,39 @@ fn own_size(node: &BoxNode) -> Option<Option<crate::replaced::Natural>> {
     own.then(|| r.natural(&node.style))
 }
 
-/// The forced content height of a stretched item in an area `area_h` tall, if it is stretched.
+/// The forced content height of a grid item in an area `area_h` tall, if its block-axis
+/// sizing keywords or stretch alignment decide it. `height`, `min-height` and `max-height`
+/// `stretch` / `stretch()` resolve against the grid area height (CSS Box Sizing 4 §4.2).
 /// An intrinsic block-axis keyword (`height: min-content`, `max-content`, `fit-content(...)`)
 /// makes the height its content's block size (see [`crate::block::Geometry`]'s block-axis
 /// keywords), so it is not stretched.
 fn stretched_height(it: &GItem, area_h: f32) -> Option<f32> {
-    if it.fills.1 {
-        return Some(non_negative(area_h - it.margin_sum(0, 2) - it.pv));
-    }
     let st = &it.node.style;
+    let k = &st.size_keywords;
+    let margins = it.margin_sum(0, 2);
+    if it.fills.1 {
+        return Some(non_negative(area_h - margins - it.pv));
+    }
+    let base = Some(area_h);
+    let preferred = stretch_block_size(&k.height, base, it.pv, margins);
     let stretched = it.align == AlignItems::Stretch
         && (st.align_self == Some(AlignItems::Stretch) || own_size(it.node).is_none())
         && matches!(st.height, LengthPercentageAuto::Auto)
-        && !st.size_keywords.height.is_intrinsic()
+        && !k.height.is_intrinsic()
         && it.margins[0].is_some()
         && it.margins[2].is_some();
-    stretched.then(|| {
-        let limits = size_limits(
-            st,
-            st.min_height.clone(),
-            st.max_height.clone(),
-            Some(area_h),
-            it.pv,
-        );
-        clamp_size(area_h - it.margin_sum(0, 2) - it.pv, limits)
-    })
+    if preferred.is_none() && !stretched && !k.any_height() {
+        return None;
+    }
+    let h = preferred.unwrap_or_else(|| {
+        if stretched {
+            non_negative(area_h - margins - it.pv)
+        } else {
+            it.natural
+        }
+    });
+    let (lo, hi) = block_limits(st, base, base, it.pv, margins);
+    Some(clamp_size(h, (lo, hi)))
 }
 
 /// How the container's tracks stretch: `normal` and `stretch` stretch `auto` tracks.
@@ -4477,7 +4485,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             width: 0.0,
             pct_height: is_pct(st.height.clone())
                 || is_pct(st.min_height.clone())
-                || is_pct(st.max_height.clone()),
+                || is_pct(st.max_height.clone())
+                || st.size_keywords.any_height(),
             base: None,
             shift: 0.0,
             last_base: None,
@@ -5194,7 +5203,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         for it in items.iter_mut() {
             let (cx, aw) = extent(col_sizes, col_pos, it.area.col, it.area.cols);
             let (ry, ah) = extent(row_sizes, row_pos, it.area.row, it.area.rows);
-            if it.pct_height
+            if (it.pct_height || it.node.style.size_keywords.any_height())
                 && it.node.style.justify_self != Some(AlignItems::Stretch)
                 && let Some(natural) = own_size(it.node)
             {
