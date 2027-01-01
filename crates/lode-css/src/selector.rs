@@ -52,6 +52,23 @@
 //! (Selectors 4 only requires CSS identifiers and strings), so an empty subtag (`-fr` or
 //! `fr-`) makes the range match nothing rather than the selector invalid.
 //!
+//! `:heading` and `:heading(<integer>#)` (Selectors 5 §8): `:heading` matches an element that
+//! has a heading level as HTML defines it; `:heading(1, 3)` matches when that level is one of
+//! the listed integers. Only HTML elements in the HTML (XHTML) namespace with local name
+//! `h1`–`h6` are headings (a prefixed inert XML element in the XHTML namespace, as
+//! `createElementNS(w3.org/1999/xhtml, "h:h1")` makes, is one; an `h1` in the SVG or MathML
+//! namespace is not, and `aria-level` and `role=heading` are not read). The level is the tag
+//! digit plus the computed heading offset (HTML §4.3.11.1): the `headingoffset` attributes of
+//! the element and its HTML ancestors up to and including the first with `headingreset`,
+//! crossing a shadow root to its host, clamped to 9. `headingoffset` is parsed with HTML's
+//! rules for parsing non-negative integers (a negative or invalid value adds 0); the attribute
+//! on a non-HTML element is ignored. The list is unforgiving and every level is an integer
+//! number token (`1.0`, `calc()` and `an+b` forms are invalid); specificity is `(0,1,0)`.
+//! Computed offsets are cached per node in the [`SiblingIndex`] (built for one style
+//! computation or query), so matching costs `O(1)` amortized and `O(n)` overall; a change to
+//! `headingoffset`, `headingreset` or `xmlns` on an ancestor invalidates the element's
+//! subjects incrementally.
+//!
 //! A complex argument is matched against the element on its own, independently of the
 //! selector around it: its rightmost compound must match the element and its combinators then
 //! reach out to ancestors and siblings of that element, whatever the outer selector says
@@ -437,6 +454,79 @@ pub(crate) fn attribute_value<'a>(
     None
 }
 
+/// HTML §2.3.4.2 "rules for parsing non-negative integers": skip ASCII whitespace, an optional
+/// `+`, then one or more ASCII digits; the rest of the string is ignored, and a leading `-` is
+/// an error. Values past 9 saturate at 9, since heading levels clamp at 9, and the scan stops
+/// once it reaches 9; an attribute of leading zeros is still read once per element (the
+/// result is cached in the [`SiblingIndex`]).
+fn parse_heading_offset(text: &str) -> Option<u8> {
+    let text = text.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let text = text.strip_prefix('+').unwrap_or(text);
+    let mut any = false;
+    let mut value: u8 = 0;
+    for byte in text.bytes() {
+        if !byte.is_ascii_digit() {
+            break;
+        }
+        any = true;
+        value = value.saturating_mul(10).saturating_add(byte - b'0').min(9);
+        if value == 9 {
+            break;
+        }
+    }
+    any.then_some(value)
+}
+
+/// The next ancestor element in the heading offset walk: the parent, or the host when the
+/// parent is a shadow root (HTML §4.3.11.1). A document, template contents or other non-element
+/// parent ends the walk.
+fn next_heading_ancestor(doc: &Document, node: NodeId) -> Option<NodeId> {
+    let p = doc.node(node).parent()?;
+    if doc.element(p).is_some() {
+        return Some(p);
+    }
+    if matches!(doc.data(p), lode_dom::NodeData::ShadowRoot(_)) {
+        let host = doc.node(p).parent()?;
+        return doc.element(host).is_some().then_some(host);
+    }
+    None
+}
+
+/// Whether an inert XML element `data` at `node` is in the XHTML namespace, without a recorded
+/// `create_xml_element` namespace: its prefix (none for a default namespace element) is resolved
+/// from the nearest matching `xmlns` declaration on itself and its ancestors, within
+/// [`MAX_ATTR_NAMESPACE_STEPS`] steps.
+fn xml_element_is_html(doc: &Document, node: NodeId, data: &ElementData) -> bool {
+    let prefix = data.name.split_once(':').map(|(p, _)| p);
+    if matches!(prefix, Some("xml" | "xmlns")) {
+        return false;
+    }
+    let mut steps = MAX_ATTR_NAMESPACE_STEPS;
+    let mut cur = Some(node);
+    while let Some(id) = cur {
+        let Some(d) = doc.element(id) else {
+            break;
+        };
+        let cost = 1 + d.attrs.len();
+        if steps < cost {
+            return false;
+        }
+        steps -= cost;
+        for a in &d.attrs {
+            let found = match (prefix, a.prefix.as_deref()) {
+                (Some(p), Some("xmlns")) if a.name == p => true,
+                (None, None) if a.name == "xmlns" => true,
+                _ => false,
+            };
+            if found {
+                return a.value == XHTML_NS;
+            }
+        }
+        cur = doc.node(id).parent();
+    }
+    false
+}
+
 /// The local name of an element. An inert XML element keeps its qualified name (with its
 /// prefix) in `name`; selectors match the local part after the single colon.
 pub(crate) fn element_local_name(data: &ElementData) -> &str {
@@ -672,6 +762,12 @@ pub(crate) enum Pseudo {
     /// `:dir(ltr)` / `:dir(rtl)` (HTML §4.16.3): the element's directionality. Another
     /// identifier is valid and matches nothing (`None`).
     Dir(Option<crate::Direction>),
+    /// `:heading` (an empty list) and `:heading(<integer>#)` (Selectors 5 §8): an HTML
+    /// heading `h1`–`h6` in the HTML namespace whose computed heading level (HTML §4.3.11.1,
+    /// from `headingoffset` and `headingreset` on it and its HTML ancestors) is one of the
+    /// listed integers. A non-empty list is never empty at parse time. The integers are kept
+    /// saturated to `i64`.
+    Heading(Vec<i64>),
     /// A state pseudo-class: `:hover`, `:active`, `:target`, `:target-within`, `:link` /
     /// `:any-link`, the focus ones.
     State(State),
@@ -1166,6 +1262,7 @@ fn parse_compound(
                         }
                         "required" => Some(Pseudo::State(State::Form(FormState::Required))),
                         "optional" => Some(Pseudo::State(State::Form(FormState::Optional))),
+                        "heading" => Some(Pseudo::Heading(Vec::new())),
                         other => return Err(format!("unsupported pseudo-class `:{other}`")),
                     };
                     c.pseudos.extend(pseudo);
@@ -1243,6 +1340,7 @@ fn parse_compound(
                             Pseudo::CustomState(name.clone())
                         }
                         "lang" => Pseudo::Lang(parse_lang_list(toks, pos, nodes)?),
+                        "heading" => Pseudo::Heading(parse_heading_levels(toks, pos, nodes)?),
                         "dir" => {
                             let i = skip_ws_at(toks, *pos);
                             let Some(Token::Ident(name)) = toks.get(i) else {
@@ -1539,6 +1637,7 @@ fn compound_contains_has(c: &Compound) -> bool {
         | Pseudo::CustomState(_)
         | Pseudo::Lang(_)
         | Pseudo::Dir(_)
+        | Pseudo::Heading(_)
         | Pseudo::Nesting => false,
     })
 }
@@ -1624,7 +1723,8 @@ fn compound_uses_pointer_state(c: &Compound) -> bool {
         | Pseudo::Nesting
         | Pseudo::CustomState(_)
         | Pseudo::Lang(_)
-        | Pseudo::Dir(_) => false,
+        | Pseudo::Dir(_)
+        | Pseudo::Heading(_) => false,
     })
 }
 
@@ -1661,7 +1761,8 @@ fn compound_uses_target_state(c: &Compound) -> bool {
         | Pseudo::Nesting
         | Pseudo::CustomState(_)
         | Pseudo::Lang(_)
-        | Pseudo::Dir(_) => false,
+        | Pseudo::Dir(_)
+        | Pseudo::Heading(_) => false,
     })
 }
 
@@ -2317,6 +2418,24 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
                     f.sib.add_attr(name, &to);
                 }
             }
+            Pseudo::Heading(_) => {
+                // HTML §4.3.11.1: the computed level reads `headingoffset` and `headingreset`
+                // on the element and every HTML ancestor; an inert XML heading's namespace
+                // reads `xmlns` declarations up the ancestors as well. A change to either
+                // attribute on an ancestor changes every descendant's level, and on the
+                // element itself changes what it matches (and what a sibling selector asks
+                // of it).
+                mark(f, pos, |n| {
+                    for name in ["headingoffset", "headingreset", "xmlns"] {
+                        n.add_attr(name, to);
+                    }
+                });
+                let to = to.clone().at_any_level();
+                for name in ["headingoffset", "headingreset", "xmlns"] {
+                    f.anc.add_attr(name, &to);
+                    f.sib.add_attr(name, &to);
+                }
+            }
             Pseudo::Dir(_) => {
                 // As with `lang`; and the text below an element with `dir=auto` gives its.
                 let to = to.clone().at_any_level();
@@ -2549,6 +2668,43 @@ fn parse_lang_list(
     }
     *pos = end + 1;
     Ok(ranges)
+}
+
+/// Parses the comma-separated integer levels of `:heading()` (Selectors 5 §8); `pos` is just
+/// after the `(`. Consumes the closing `)`. Every level must be a number token whose type flag
+/// is "integer" (so decimals, exponents, identifiers, `an+b` forms, `calc()` and `var()` are
+/// invalid), and the list must not be empty. Each level counts as a selector node against
+/// [`MAX_SELECTOR_NODES`].
+fn parse_heading_levels(
+    toks: &[Token],
+    pos: &mut usize,
+    nodes: &mut usize,
+) -> Result<Vec<i64>, String> {
+    let end = closing_paren(toks, *pos).ok_or_else(|| String::from("unclosed `(`"))?;
+    let inner = &toks[*pos..end];
+    let mut levels = Vec::new();
+    let mut i = 0;
+    loop {
+        i = skip_ws_at(inner, i);
+        let level = match inner.get(i) {
+            Some(&Token::Number { value, is_int }) => int_value(value, is_int)
+                .ok_or_else(|| String::from("expected an integer heading level"))?,
+            _ => return Err(String::from("expected an integer heading level")),
+        };
+        levels.push(level);
+        *nodes += 1;
+        if *nodes > MAX_SELECTOR_NODES {
+            return Err("selector too complex".into());
+        }
+        i = skip_ws_at(inner, i + 1);
+        match inner.get(i) {
+            None => break,
+            Some(Token::Comma) => i += 1,
+            Some(_) => return Err(String::from("expected `,` between heading levels")),
+        }
+    }
+    *pos = end + 1;
+    Ok(levels)
 }
 
 /// The index of the first non-whitespace token at or after `i` in `toks`.
@@ -2853,7 +3009,8 @@ fn compound_specificity(c: &Compound) -> Specificity {
             | Pseudo::State(_)
             | Pseudo::CustomState(_)
             | Pseudo::Lang(_)
-            | Pseudo::Dir(_) => (0, 1, 0),
+            | Pseudo::Dir(_)
+            | Pseudo::Heading(_) => (0, 1, 0),
             // Replaced before the selector is used (see `Pseudo::Nesting`).
             Pseudo::Nesting => (0, 0, 0),
             // The pseudo-class itself plus the most specific selector of S (Selectors 4).
@@ -3194,7 +3351,8 @@ fn count_nesting(c: &Compound) -> usize {
             | Pseudo::State(_)
             | Pseudo::CustomState(_)
             | Pseudo::Lang(_)
-            | Pseudo::Dir(_) => 0,
+            | Pseudo::Dir(_)
+            | Pseudo::Heading(_) => 0,
         })
         .sum()
 }
@@ -3238,7 +3396,8 @@ fn resolve_compound(c: &mut Compound, repl: &Repl<'_>) {
             | Pseudo::State(_)
             | Pseudo::CustomState(_)
             | Pseudo::Lang(_)
-            | Pseudo::Dir(_) => {}
+            | Pseudo::Dir(_)
+            | Pseudo::Heading(_) => {}
         }
         c.pseudos.push(p);
     }
@@ -3267,6 +3426,7 @@ fn complex_depth(parts: &[Part]) -> usize {
             | Pseudo::CustomState(_)
             | Pseudo::Lang(_)
             | Pseudo::Dir(_)
+            | Pseudo::Heading(_)
             | Pseudo::Nesting => 0,
         })
         .max()
@@ -3289,6 +3449,7 @@ fn complex_nodes(parts: &[Part]) -> usize {
                     Pseudo::NthOf { of, .. } => of.iter().map(|x| complex_nodes(x)).sum(),
                     Pseudo::Has(rels) => rels.iter().map(|r| complex_nodes(&r.parts)).sum(),
                     Pseudo::Lang(ranges) => ranges.len(),
+                    Pseudo::Heading(levels) => levels.len().max(1),
                     Pseudo::CustomState(_) => 1,
                     Pseudo::Nth(_)
                     | Pseudo::Only { .. }
@@ -3483,7 +3644,8 @@ pub(crate) fn compound_contains_scope(c: &Compound) -> bool {
             | Pseudo::Nesting
             | Pseudo::CustomState(_)
             | Pseudo::Lang(_)
-            | Pseudo::Dir(_) => false,
+            | Pseudo::Dir(_)
+            | Pseudo::Heading(_) => false,
         })
 }
 
@@ -3721,7 +3883,7 @@ fn name_bits(c: &Compound) -> u128 {
 /// Whether testing `p` spends no budget, whatever the element.
 fn spends_nothing(p: &Pseudo) -> bool {
     match p {
-        Pseudo::State(_) | Pseudo::Nth(_) | Pseudo::Only { .. } => true,
+        Pseudo::State(_) | Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::Heading(_) => true,
         Pseudo::Logical(_, args) => args
             .iter()
             .all(|a| a.len() == 1 && a[0].compound.spends_nothing()),
@@ -3861,6 +4023,12 @@ pub(crate) struct SiblingIndex {
     dirs: std::cell::RefCell<NodeTable<u8>>,
     /// Nodes that `dir=auto` elements may still visit for `dirs`.
     dir_budget: std::cell::Cell<usize>,
+    /// For `:heading`: the computed heading offset of an element (0: not computed yet, otherwise
+    /// 1 + offset, clamped to 9).
+    heading_offsets: std::cell::RefCell<NodeTable<u8>>,
+    /// For `:heading` on inert XML elements without a recorded namespace: whether it is in the
+    /// HTML (XHTML) namespace (0: not computed yet, 1: yes, 2: no).
+    html_namespace: std::cell::RefCell<NodeTable<u8>>,
 }
 
 impl SiblingIndex {
@@ -3882,7 +4050,99 @@ impl SiblingIndex {
             inside: Default::default(),
             dirs: Default::default(),
             dir_budget: crate::MAX_AUTO_DIR_VISITS.into(),
+            heading_offsets: Default::default(),
+            html_namespace: Default::default(),
         }
+    }
+
+    /// Whether `data`, the element at `node`, is an HTML element: its namespace is the XHTML
+    /// namespace (HTML §13.1.2). Inert XML elements resolve their namespace from the namespace
+    /// `createElementNS`/the XML parser recorded, or else from `xmlns` declarations on themselves
+    /// and their ancestors, under one shared [`MAX_ATTR_NAMESPACE_STEPS`] bound per lookup.
+    fn is_html_element(&self, doc: &Document, node: NodeId, data: &ElementData) -> bool {
+        match data.namespace {
+            lode_dom::Namespace::Html => true,
+            lode_dom::Namespace::Svg | lode_dom::Namespace::MathMl => false,
+            lode_dom::Namespace::Xml => {
+                if let Some(uri) = doc.xml_namespace(node) {
+                    return uri == XHTML_NS;
+                }
+                let mut cache = self.html_namespace.borrow_mut();
+                let known = cache.get(node);
+                if known != 0 {
+                    return known == 1;
+                }
+                let html = xml_element_is_html(doc, node, data);
+                cache.set(node, self.nodes, |v| *v = 1 + u8::from(!html));
+                html
+            }
+        }
+    }
+
+    /// The computed heading level of `node` (HTML §4.3.11.1), or `None` when it is not an HTML
+    /// heading `h1`–`h6` in the HTML namespace. The tag digit is incremented by the heading
+    /// offset of the element and its ancestors up to the first `headingreset`, and clamped to 9.
+    /// Computed offsets are cached in the index, so matching `:heading` across a whole style
+    /// computation or query costs `O(nodes)` in total (each element is walked once).
+    pub(crate) fn heading_level(&self, doc: &Document, node: NodeId) -> Option<u8> {
+        let data = doc.element(node)?;
+        if !self.is_html_element(doc, node, data) {
+            return None;
+        }
+        let base = match element_local_name(data) {
+            "h1" => 1u8,
+            "h2" => 2,
+            "h3" => 3,
+            "h4" => 4,
+            "h5" => 5,
+            "h6" => 6,
+            _ => return None,
+        };
+        Some(base.saturating_add(self.heading_offset(doc, node)).min(9))
+    }
+
+    /// HTML §4.3.11.1 "get an element's computed heading offset": the sum, clamped at 9, of the
+    /// `headingoffset` attributes of the HTML elements from `node` up to and including the first
+    /// with a `headingreset` attribute, crossing a shadow root to its host. A non-HTML element
+    /// contributes nothing but is still traversed, as the algorithm says. Results are cached by
+    /// element; the walk is iterative and stores each element on the way up, so every element's
+    /// offset is computed at most once per index.
+    fn heading_offset(&self, doc: &Document, node: NodeId) -> u8 {
+        let mut cache = self.heading_offsets.borrow_mut();
+        let mut chain: Vec<(NodeId, u8, bool)> = Vec::new();
+        let mut base: u8 = 0;
+        let mut cur = Some(node);
+        while let Some(n) = cur {
+            let known = cache.get(n);
+            if known != 0 {
+                base = known - 1;
+                break;
+            }
+            let Some(data) = doc.element(n) else {
+                break;
+            };
+            let html = self.is_html_element(doc, n, data);
+            let own = match html {
+                true => data
+                    .attr("headingoffset")
+                    .and_then(parse_heading_offset)
+                    .unwrap_or(0),
+                false => 0,
+            };
+            let reset = html && data.attr("headingreset").is_some();
+            chain.push((n, own, reset));
+            cur = next_heading_ancestor(doc, n);
+        }
+        let mut sum = base;
+        for &(n, own, reset) in chain.iter().rev() {
+            sum = if reset {
+                own
+            } else {
+                own.saturating_add(sum).min(9)
+            };
+            cache.set(n, self.nodes, |v| *v = 1 + sum);
+        }
+        cache.get(node).saturating_sub(1)
     }
 
     /// The directionality of `node` (HTML §3.2.6.4): what the nearest `dir` attribute at or
@@ -4526,6 +4786,10 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter<'_>) -> bool {
         },
         Pseudo::CustomState(name) => el.doc.custom_state(el.node, name),
         Pseudo::Lang(ranges) => matches_lang(ranges, el, m),
+        Pseudo::Heading(levels) => el
+            .sibling_index
+            .heading_level(el.doc, el.node)
+            .is_some_and(|level| levels.is_empty() || levels.contains(&i64::from(level))),
         Pseudo::Dir(dir) => {
             dir.is_some_and(|d| el.sibling_index.directionality(el.doc, el.node) == d)
         }

@@ -349,6 +349,15 @@ In place or being built:
     range and the caps, not by the attribute (a 100 KB `lang` on the root no longer makes every
     element × every range rescan it). Real tags are far shorter (§4.4.1 asks buffers for 35
     characters).
+  - `:heading`: the computed heading level reads `headingoffset` and `headingreset` on the
+    element and its HTML ancestors (crossing shadow roots to hosts) and is cached per node in the
+    sibling index for one style computation or query: each element's offset is computed at most
+    once per index, with an iterative walk and O(nodes) memory, so no new match budget is spent.
+    `headingoffset` is parsed with a scan that stops once the value reaches 9 (bounded by the
+    attribute length and parsed once per element per index). An inert XML element without a
+    recorded namespace resolves `xmlns` declarations within `MAX_ATTR_NAMESPACE_STEPS` steps per
+    element, and XML namespace lookups otherwise use the recorded namespace. Attribute changes to either name restyle affected descendants through
+    the ordinary ancestor-invalidation path.
   - `:has()`: every node visited while matching a relative selector (descendants, children,
     following siblings) spends one unit of a per-document budget of 2^22 + 32 × node-count visits
     and one of 2^18 per match call. Running out fails the whole match, also under `:not()`, so

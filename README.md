@@ -404,7 +404,9 @@ and highlighting does not change it.
   `:has()` with relative selector lists (descendant, `>`, `+`, `~`; budgeted).
   `:nth-child(An+B of S)` takes a complex selector list. `:lang()` takes a list of identifiers or
   strings, matched against the element's content language (the nearest `lang` or `xml:lang`
-  attribute) with the RFC 4647 extended filtering algorithm. `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, `:link` and `:any-link` are supported. Not supported: other pseudo-classes and pseudo-elements (only `::before` and
+  attribute) with the RFC 4647 extended filtering algorithm. `:heading` and `:heading()` match
+  HTML headings at their computed heading level (`headingoffset` and `headingreset` on ancestors,
+  crossing shadow roots; `headingOffset` and `headingReset` IDL attributes). `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, `:link` and `:any-link` are supported. Not supported: other pseudo-classes and pseudo-elements (only `::before` and
   `::after` with `content` made of strings, counters, `attr()`, quotes and a single `url()` / `image-set()`, `::marker`,
   `::first-letter`, `::first-line`, `::placeholder`, `::details-content` and `::file-selector-button`
   (the last accepting user action pseudo-classes after it) are supported).

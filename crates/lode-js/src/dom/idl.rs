@@ -24,10 +24,15 @@ pub(super) enum Kind {
     Int(i32),
     /// `unsigned long` limited to only positive numbers.
     Positive(i32),
+    /// An `unsigned long` clamped to the inclusive range `(minimum, maximum)` (HTML §2.6.1,
+    /// `[ReflectRange]`): the getter parses a non-negative integer and clamps it to the range
+    /// (or returns the minimum when parsing fails), and the setter stores the given value when
+    /// it fits in 0..=2^31-1 and the minimum otherwise.
+    Range(i32, i32),
     /// The keywords, the value of a missing attribute and the value of any other text.
     Enum(&'static [&'static str], &'static str, &'static str),
 }
-use Kind::{Bool, Enum, Int, Positive, Str, Url};
+use Kind::{Bool, Enum, Int, Positive, Range, Str, Url};
 
 pub(super) struct Row(&'static str, &'static str, Kind);
 
@@ -62,6 +67,8 @@ fn rows(name: &str) -> &'static [Row] {
     match name {
         "HTMLElement" => &[
             Row("accessKey", "accesskey", Str),
+            Row("headingOffset", "headingoffset", Range(0, 8)),
+            Row("headingReset", "headingreset", Bool),
             Row("nonce", "nonce", Str),
         ],
         "HTMLAnchorElement" => &[
@@ -507,6 +514,24 @@ pub(super) fn integer(text: &str) -> Option<i32> {
     s[..end].parse().ok()
 }
 
+/// HTML "rules for parsing non-negative integers": skip ASCII whitespace, an optional `+`, then
+/// one or more ASCII digits, ignoring what follows; a leading `-` or no digit is an error. A value
+/// past `i32::MAX` saturates, so the comparison with a reflected range still sees it as large.
+fn non_negative(text: &str) -> Option<i32> {
+    let s = text.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let s = s.strip_prefix('+').unwrap_or(s);
+    let mut any = false;
+    let mut n: i32 = 0;
+    for byte in s.bytes() {
+        if !byte.is_ascii_digit() {
+            break;
+        }
+        any = true;
+        n = n.saturating_mul(10).saturating_add(i32::from(byte - b'0'));
+    }
+    any.then_some(n)
+}
+
 /// The element `this` of an interface whose elements are `tags` (any HTML element for `""`).
 fn receiver(
     this: &JsValue,
@@ -537,6 +562,10 @@ fn get(this: &JsValue, tags: &'static str, row: &Row) -> JsResult<JsValue> {
             .and_then(|v| integer(&v))
             .filter(|n| *n > 0)
             .unwrap_or(default)
+            .into(),
+        Range(min, max) => value
+            .and_then(|v| non_negative(&v))
+            .map_or(min, |n| n.clamp(min, max))
             .into(),
         Enum(words, missing, invalid) => {
             let word = value.map_or(missing, |v| {
@@ -587,6 +616,10 @@ fn set(
         Positive(default) => match value.to_u32(ctx)? {
             n @ 1..=0x7fff_ffff => n.to_string(),
             _ => default.to_string(),
+        },
+        Range(min, _) => match value.to_u32(ctx)? {
+            n if n <= 0x7fff_ffff => n.to_string(),
+            _ => min.to_string(),
         },
         _ => node::attribute_value(&shared, id, row.1, value, ctx)?,
     };

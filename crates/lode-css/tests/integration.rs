@@ -75,6 +75,8 @@ mod form_states;
 mod grid_lanes;
 #[path = "has.rs"]
 mod has;
+#[path = "heading.rs"]
+mod heading;
 #[path = "if_function.rs"]
 mod if_function;
 #[path = "image_orientation.rs"]

@@ -312,6 +312,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     a 2000-sibling list with a complex S stays linear (tested). Elements further than 512
     siblings from the counting end do not match `of S` (documented deviation).
     **Implemented** (partial: no `of S` on `*-of-type`).
+  - `:heading` and `:heading(<integer>#)` (Selectors 5 §8, HTML §4.3.11.1): `:heading`
+    matches HTML-namespace `h1`–`h6` elements and `:heading(1, 3)` matches when the computed
+    heading level is one of the listed integers (unforgiving integer list; decimals, `an+b`
+    forms, `calc()` and `var()` are invalid; specificity `(0,1,0)`). The level is the tag digit
+    plus the `headingoffset` values of the element and its HTML ancestors up to and including
+    the first with `headingreset`, crossing shadow roots to their hosts, clamped to 9; offsets on
+    non-HTML elements are ignored, negative or unparsable values add 0, and `aria-level` /
+    `role=heading` are not read. Prefixed inert XML elements in the XHTML namespace match like
+    HTML ones. Computed offsets are cached per node in the sibling index for one style
+    computation or query (`O(n)` total), and changes to `headingoffset`, `headingreset` or `xmlns`
+    restyle the affected elements incrementally. `HTMLElement.headingOffset` and
+    `HTMLElement.headingReset` reflect the content attributes (`headingOffset` clamped to 0–8).
+    **Implemented**.
   - `:has()` (Selectors 4): relative selector lists (`:has(p)`, `:has(> p)`, `:has(+ p)`,
     `:has(~ p)`, compound and complex arguments such as `:has(> ul li.active)`, comma lists),
     matched forward from the anchor. Specificity of the most specific argument; allowed inside
