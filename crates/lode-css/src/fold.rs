@@ -393,9 +393,23 @@ impl CanonParser<'_> {
                 }
             }
         }
-        let mut args = Vec::new();
+        let mut args: Vec<Option<Node>> = Vec::new();
         loop {
-            let arg = self.parse_sum(depth + 1)?;
+            let index = args.len();
+            self.skip_ws();
+            // `none` is a whole argument of `clamp()` in the first or third position.
+            let none = name == "clamp"
+                && (index == 0 || index == 2)
+                && matches!(
+                    self.toks.get(self.pos),
+                    Some(Token::Ident(id)) if id.eq_ignore_ascii_case("none")
+                );
+            let arg = if none {
+                self.pos += 1;
+                None
+            } else {
+                Some(self.parse_sum(depth + 1)?)
+            };
             args.push(arg);
             self.skip_ws();
             match self.toks.get(self.pos) {
@@ -422,11 +436,41 @@ impl CanonParser<'_> {
             return None;
         }
         if name == "calc" || name == "-webkit-calc" {
-            return args.into_iter().next();
+            return args.into_iter().next()?;
+        }
+        if name == "clamp" {
+            let mut it = args.into_iter();
+            let lo = it.next()?;
+            let v = it.next()??;
+            let hi = it.next()?;
+            return Some(match (lo, hi) {
+                (Some(lo), Some(hi)) => Node::Func {
+                    name: "clamp".into(),
+                    args: vec![lo, v, hi],
+                    strategy: None,
+                },
+                // Tentatively partially serialize `clamp(none, VAL, MAX)` as `min(VAL, MAX)`.
+                (None, Some(hi)) => Node::Func {
+                    name: "min".into(),
+                    args: vec![v, hi],
+                    strategy: None,
+                },
+                // And `clamp(MIN, VAL, none)` as `max(MIN, VAL)`.
+                (Some(lo), None) => Node::Func {
+                    name: "max".into(),
+                    args: vec![lo, v],
+                    strategy: None,
+                },
+                (None, None) => v,
+            });
+        }
+        let mut nodes = Vec::with_capacity(args.len());
+        for arg in args {
+            nodes.push(arg?);
         }
         Some(Node::Func {
             name,
-            args,
+            args: nodes,
             strategy,
         })
     }
@@ -1359,6 +1403,11 @@ mod tests {
             "calc(calc(1px)",
             "calc(1px))",
             "min(1px, )",
+            "clamp(none,",
+            "clamp(none, 1px, none",
+            "clamp(none, none, none)",
+            "clamp(1px, none, 2px)",
+            "clamp(none + 1px, 2px, 3px)",
             "calc(1px / 0)",
             "calc(1e308px * 1e308px)",
             "calc(1px + infinity)",

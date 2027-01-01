@@ -7111,13 +7111,15 @@ counts other failing pages that match the same area, not all of which need have 
   placeholder until typed into. `italic`, `insertLineBreak` and `defaultParagraphSeparator` were
   added to `queryCommandSupported`. Tests in `crates/lodestone/tests/content_editing.rs`;
   `docs/design/JS_GATE.md`, `docs/SECURITY_MODEL.md` and `docs/features.toml` updated.
-- [ ] `clamp()` with `none` and colour channels in math functions
-  CSS Values 4 §10.2 lets `clamp(none, VAL, MAX)` and `clamp(MIN, VAL, none)` leave a side open, in
-  every property and in colour channels (`rgb(clamp(none, 30, 33) 0 0)`). `calc(0px - clamp(30px,
-  100px, 20px))` must be `-30px`: the minimum wins over the maximum. Parsing, computed values and
-  serialization. Failing pages: `css/css-values/clamp-partial-serialize.tentative.html` (0 of 16
-  cases pass), `css/css-values/clamp-color-computed.html` (1 of 15 cases pass),
-  `css/css-values/clamp-length-computed.html` (16 of 24 cases pass) and 1 more in the sample.
+- [x] `clamp()` with `none` and colour channels in math functions
+  Done: `clamp()` accepts `none` as its first or third argument (CSS Values 4 §10.2), leaving that
+  side open (`clamp(none, VAL, MAX)` is `min(VAL, MAX)`, `clamp(MIN, VAL, none)` is
+  `max(MIN, VAL)`, both `none` is `VAL`) in lengths, numbers, angles, relative numeric expressions
+  and colour channels; partial serialization writes `min()`/`max()`. Negating a `clamp()` whose
+  minimum exceeds its maximum keeps the minimum winning (`calc(0px - clamp(30px, 100px, 20px))`
+  is `-30px`) in computed values and layout calculations. Tests in
+  `crates/lode-css/tests/calc.rs`, `crates/lode-css/tests/specified_values.rs` and
+  `crates/lode-css/src/color4.rs`; `docs/ENGINE_ROADMAP.md` and `docs/features.toml` updated.
 - [ ] `justify-self` on block-level boxes in vertical and mixed writing modes
   CSS Box Alignment 3 §5.1.1: a block's `justify-self` aligns it in the containing block's inline
   axis; `start` shrinks to fit. 14 of 16 cases fail when the container is vertical. `unsafe` keeps

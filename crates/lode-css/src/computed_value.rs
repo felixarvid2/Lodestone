@@ -354,7 +354,15 @@ fn calc_inner(c: &crate::Calc) -> (String, bool) {
         String::new()
     };
     for (i, (k, t)) in terms.into_iter().enumerate() {
-        push_term(&mut out, i == 0 && !has_value, k < 0.0, &times_text(k, t));
+        // `-(...)` is not a valid CSS calculation, so write the `-1 *` before a parenthesized
+        // term.
+        let negative = k < 0.0;
+        let text = if k == -1.0 && t.starts_with('(') {
+            format!("1 * {t}")
+        } else {
+            times_text(k, t)
+        };
+        push_term(&mut out, i == 0 && !has_value, negative, &text);
     }
     let bounds = |b: &[Option<crate::Linear>; 2]| -> Vec<String> {
         b.iter()

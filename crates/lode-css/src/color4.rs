@@ -1639,6 +1639,35 @@ mod tests {
             ("rgb(calc(50% + 10%) 0% 0%)", "rgb(60% 0% 0%)"),
             ("hwb(calc(60 * 2) 10% calc(10% * 2))", "hwb(120 10% 20%)"),
             ("lab(calc(50) 10 clamp(0, 5, 9))", "lab(50 10 5)"),
+            ("rgb(clamp(10, 20, 30) 0 0)", "rgb(20 0 0)"),
+            ("rgb(clamp(none, 30, 33) 0 0)", "rgb(30 0 0)"),
+            ("rgb(clamp(none, 33, 30) 0 0)", "rgb(30 0 0)"),
+            ("rgb(clamp(30, 33, none) 0 0)", "rgb(33 0 0)"),
+            ("rgb(clamp(33, 30, none) 0 0)", "rgb(33 0 0)"),
+            ("rgb(clamp(none, 30, none) 0 0)", "rgb(30 0 0)"),
+            ("rgb(from red clamp(r, 30, 300) g b)", "rgb(from red r g b)"),
+            ("rgb(from red clamp(30, 300, r) g b)", "rgb(from red r g b)"),
+            (
+                "rgb(from red clamp(3, r, r + 30) g b)",
+                "rgb(from red r g b)",
+            ),
+            (
+                "rgb(from red clamp(r - 30, r, 300) g b)",
+                "rgb(from red r g b)",
+            ),
+            ("rgb(from red clamp(3, r, none) g b)", "rgb(from red r g b)"),
+            (
+                "rgb(from red clamp(r, 30, none) g b)",
+                "rgb(from red r g b)",
+            ),
+            (
+                "rgb(from red clamp(none, r, 300) g b)",
+                "rgb(from red r g b)",
+            ),
+            (
+                "rgb(from red clamp(none, r, r + 30) g b)",
+                "rgb(from red r g b)",
+            ),
             (
                 "oklch(0.5 calc(0.1 + 0.05) 40 / calc(100% - 40%))",
                 "oklch(0.5 0.15 40 / 60%)",
@@ -1665,6 +1694,15 @@ mod tests {
             "rgb(calc(1 0 0)",
             "lab(foo(1) 0 0)",
             "color-mix(in srgb, red calc(150%), blue)",
+            "rgb(clamp(10, -none, 20) 0 0)",
+            "rgb(clamp(10, none, 20) 0 0)",
+            "rgb(clamp(10, 15 + none, 20) 0 0)",
+            "rgb(clamp(none + 10, 15, 20) 0 0)",
+            "rgb(clamp(none / 10, 15, 20) 0 0)",
+            "rgb(clamp(-none, 15, 20) 0 0)",
+            "rgb(clamp(10, abs(none), 20) 0 0)",
+            "rgb(clamp(10, 15, abs(none)) 0 0)",
+            "rgb(clamp(10, progress(none, none, none), 20) 0 0)",
         ] {
             assert_eq!(col(bad), None, "{bad}");
         }
