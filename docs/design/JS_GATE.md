@@ -1567,10 +1567,14 @@ With scripting enabled, the top document edits contenteditable hosts and designM
 the live selection. Click, drag, Shift, arrows, Home and End work on rendered text and logical
 lines. The caret and selection are painted. Backspace, Delete, Enter and inserted text run
 cancelable beforeinput followed by input on success. execCommand supports insertText, delete,
-forwardDelete, insertParagraph, selectAll and host-mediated copy. It returns false
-for other commands. Paragraph
-splitting is basic, with a newline for plaintext-only. The host displays
-preedit text. There is no rich text toolbar or undo.
+forwardDelete, insertParagraph, insertLineBreak, selectAll, defaultParagraphSeparator (div or p),
+italic (a temporary typing style at a collapsed caret) and host-mediated copy. It returns false
+for other commands. Line breaks follow the caret's computed white-space: a line feed where
+white-space-collapse keeps segment breaks, else `<br>`, with a trailing break when at the end of
+the block. insertParagraph and insertText of a line feed split the nearest p/div/li or the block
+editing host (cloning its attributes and inline ancestors, wrapping an inline paragraph in a div);
+an inline or inline-block host inserts a line break instead, and plaintext-only inserts a newline.
+The host displays preedit text. There is no rich text toolbar, italic on a selected range, or undo.
 
 Send InputEvent::Paste for an explicit paste, or Text immediately after Ctrl/Meta+V. Copy, cut
 and paste use string DataTransfer items. CopyRequested remains the host output. Within the page

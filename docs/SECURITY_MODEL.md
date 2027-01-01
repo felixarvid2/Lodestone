@@ -2974,7 +2974,7 @@ A drag store has at most 64 items including files and 524288 UTF-16 code units o
 Script may add genuine File objects in write mode, up to 32 files and 16 MiB of file data.
 Each script file name and MIME type is limited to 255 UTF-16 units. Host file checks
 still apply independently to external drops. Earlier event facades close after dispatch.
-A FileList copied into a file input during an accepted drop retains the permitted files. Editor traversal stops at 8192 nodes and a single insertion at 65536 code units.
+A FileList copied into a file input during an accepted drop retains the permitted files. Editor traversal stops at 8192 nodes and a single insertion at 65536 code units. Editing commands read the caret element's computed style, walk at most 512 ancestors and 8192 siblings, clone at most the DOM's bounded inline ancestor path into a new paragraph, and mark empty-block `<br>` placeholders in a private WeakMap keyed by the created nodes.
 
 ### Performance timeline and messaging
 

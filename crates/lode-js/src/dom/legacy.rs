@@ -65,7 +65,15 @@ pub(super) fn document_members(b: &mut Builder<'_>) {
         let name = arg_string(args, 0, ctx)?.to_ascii_lowercase();
         Ok(matches!(
             name.as_str(),
-            "copy" | "inserttext" | "delete" | "forwarddelete" | "insertparagraph" | "selectall"
+            "copy"
+                | "inserttext"
+                | "delete"
+                | "forwarddelete"
+                | "insertparagraph"
+                | "insertlinebreak"
+                | "selectall"
+                | "italic"
+                | "defaultparagraphseparator"
         )
         .into())
     });

@@ -73,20 +73,45 @@
     function beside(r,n,after,end){
         const p=relative(n,after);boundary(r,p[0],p[1],end);
     }
-    function plan(p){
-        const a=p[0],x=p[1],b=p[2],y=p[3],ancestor=common(a,b);
+    // The ancestors of `n` up to and including `stop`, which must contain it.
+    function chain(n,stop){
+        const out=bareList();
+        for(let at=n;;at=parent(at)){
+            push(out,at);
+            if(at===stop)return out;
+        }
+    }
+    // `pathA` and `pathB` are the boundary nodes' ancestor chains at `ia` and `ib`;
+    // descending reuses them instead of climbing from each boundary at every level.
+    function plan(p,pathA,pathB,ia,ib,ancestor){
+        const a=p[0],x=p[1],b=p[2],y=p[3];
+        if(!pathA){
+            ancestor=common(a,b);
+            pathA=chain(a,ancestor);pathB=chain(b,ancestor);
+            ia=pathA.length-1;ib=pathB.length-1;
+        }
         const items=bareList();
         if(a===b && x===y&&!chars(a))return items;
         if(chars(ancestor)){
             push(items,{__proto__:null,node:ancestor,from:x,to:y});return items;
         }
-        const first=a===ancestor?child(ancestor,x):below(a,ancestor);
-        const last=b===ancestor?child(ancestor,y):next(below(b,ancestor));
+        const first=ia===0?child(ancestor,x):pathA[ia-1];
+        const last=ib===0?child(ancestor,y):next(pathB[ib-1]);
         for(let n=first;n && n!==last;n=next(n)){
-            const left=n===first && a!==ancestor, right=b!==ancestor && next(n)===last;
+            const left=ia>0 && n===first, right=ib>0 && n===pathB[ib-1];
             if(!left && !right)push(items,{__proto__:null,node:n,whole:true});
             else if(chars(n))push(items,{__proto__:null,node:n,from:left?x:0,to:right?y:length(n)});
-            else push(items,{__proto__:null,node:n,children:plan([left?a:n,left?x:0,right?b:n,right?y:length(n)])});
+            else{
+                let nia,nib,nanc;
+                if(left && right){
+                    let s=0;
+                    while(s<ia && s<ib && pathA[ia-1-s]===pathB[ib-1-s])s++;
+                    nia=ia-s;nib=ib-s;nanc=pathA[nia];
+                }else if(left){nia=ia-1;nib=0;nanc=pathA[nia]}
+                else{nia=0;nib=ib-1;nanc=pathB[nib]}
+                push(items,{__proto__:null,node:n,children:plan(
+                    [left?a:n,left?x:0,right?b:n,right?y:length(n)],pathA,pathB,nia,nib,nanc)});
+            }
         }
         return items;
     }
