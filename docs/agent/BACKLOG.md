@@ -7195,12 +7195,22 @@ counts other failing pages that match the same area, not all of which need have 
   Tests: 2 cases in `lodestone/tests/geometry_utils.rs` and 1 in `lode-js/tests/dom_cssom.rs`;
   module docs, `docs/features.toml`, `README.md`, `docs/ENGINE_ROADMAP.md` and
   `docs/ENGINE_TESTING.md` updated.
-- [ ] `Animation.overallProgress` and `AnimationTimeline.duration`
+- [x] `Animation.overallProgress` and `AnimationTimeline.duration`
   Web Animations 2: `overallProgress` is null when the effect, the current time or the end time is
   unresolved, 0 or 1 for a zero end time (by the sign of the current time), 0 for an infinite end
   time, and otherwise the current time divided by the end time, clamped to 0..1. `duration` on a
   timeline is null for a document timeline and `100%` as a `CSSNumericValue` for a scroll-driven
   one. All three major browsers have both.
+  Done: `Animation.overallProgress` follows Web Animations 2 §2.3.11 (null without an effect or
+  resolved current time, 0 for a negative current time or an infinite effect end, 1 for a
+  non-negative current time with a zero effect end, and the clamped current/end ratio otherwise).
+  `AnimationTimeline.duration` follows §4.1: null on `DocumentTimeline`, and a fresh
+  `CSSUnitValue` of `100%` on the scroll-driven timeline that `Animation.timeline` of a CSS
+  scroll-driven animation now returns. The unit value is built by an internal typed-OM hook, so
+  replacing `CSS.percent` does not affect it. `ScrollTimeline` and `ViewTimeline` constructors
+  (and progress-based `currentTime`) remain the separate next task. Tests: 1 case in
+  `crates/lode-js/tests/platform.rs` and 1 in `lodestone/tests/scroll_animation.rs`; docs and
+  `docs/features.toml` updated.
 - [ ] Customized built-in elements: `is` in `define()`, `createElement()` and the parser (tag: ce-is)
   `customElements.define(name, class, {extends: 'button'})` throws `NotSupportedError` today. Store
   the local name with the definition, create through `document.createElement('button', {is})`, the

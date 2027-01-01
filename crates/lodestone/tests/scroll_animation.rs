@@ -332,6 +332,35 @@ fn scripts_see_the_computed_value_and_the_animation() {
 }
 
 #[test]
+fn scroll_animation_timeline_duration_is_100_percent() {
+    let html = "<!DOCTYPE html><style>\
+        html,body{margin:0} body{height:600px}\
+        @keyframes fade{from{opacity:0} to{opacity:1}}\
+        #box{width:100px;height:100px;animation:fade 1s linear}\
+        #scroller{width:100px;height:100px;animation:fade linear;animation-timeline:scroll(root)}\
+        </style><div id=box></div><div id=scroller></div><script>setTimeout(()=>{\
+        const s=document.getElementById('scroller').getAnimations()[0];\
+        const b=document.getElementById('box').getAnimations()[0];\
+        const t=s.timeline;\
+        console.log([t instanceof AnimationTimeline,t===document.timeline,t.duration.toString(),\
+            t.duration instanceof CSSUnitValue,t.duration.value,t.duration.unit,\
+            b.timeline===document.timeline,b.timeline.duration===null,\
+            document.timeline.duration===null].join('/'));\
+        CSS.percent=()=>{throw Error('page factory')};\
+        console.log(t.duration.toString());\
+        },0)</script>";
+    let mut v = view(html);
+    v.render();
+    let start = Instant::now();
+    v.pump(start);
+    v.pump(start + Duration::from_millis(20));
+    assert_eq!(
+        console(&mut v),
+        ["true/false/100%/true/100/percent/true/true/true", "100%"]
+    );
+}
+
+#[test]
 fn pseudo_elements_and_custom_properties_follow_the_timeline() {
     let html = "<!DOCTYPE html><style>\
         html,body{margin:0;background:#fff} body{height:400px}\

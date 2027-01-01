@@ -3462,6 +3462,50 @@ fn motion_keyframes_timing_handles_and_limits() {
 }
 
 #[test]
+fn motion_overall_progress_and_timeline_duration() {
+    check(
+        r###"
+    ok(d.timeline.duration===null && new DocumentTimeline().duration===null && new DocumentTimeline({originTime:5}).duration===null,"document timeline duration");
+    throws("TypeError",()=>AnimationTimeline.prototype.duration.get.call({}));
+    const now=d.timeline.currentTime;
+    const none=new Animation(null);
+    ok(none.overallProgress===null && none.currentTime===null,"no effect");
+    none.startTime=now;
+    ok(none.overallProgress===null,"no effect with time");
+    const x=new Animation(new KeyframeEffect(a,null,{duration:200}));
+    ok(x.overallProgress===null,"unresolved time");
+    x.playbackRate=2;x.startTime=now-50;
+    ok(x.currentTime===100 && x.overallProgress===.5,"ratio");
+    x.startTime=now-100;
+    ok(x.currentTime===200 && x.overallProgress===1,"clamped");
+    x.startTime=now-150;
+    ok(x.currentTime===200 && x.overallProgress===1,"still one");
+    const zero=new Animation(new KeyframeEffect(a,null,{duration:0}));
+    zero.startTime=now+20000;
+    ok(zero.currentTime<0 && zero.overallProgress===0,"zero end negative");
+    zero.startTime=now;
+    ok(zero.currentTime===0 && zero.overallProgress===1,"zero end zero");
+    zero.startTime=now-20000;
+    ok(zero.currentTime===0 && zero.overallProgress===1,"zero end positive");
+    const inf=new Animation(new KeyframeEffect(a,null,{duration:10,iterations:Infinity}));
+    inf.startTime=now-20000;
+    ok(inf.currentTime>0 && inf.overallProgress===0,"infinite end");
+    const delayed=new Animation(new KeyframeEffect(a,null,{duration:200,delay:100,endDelay:100}));
+    delayed.pause();delayed.currentTime=200;
+    ok(delayed.overallProgress===.5,"delay and end delay");
+    delayed.currentTime=-100;
+    ok(delayed.overallProgress===0,"clamp low");
+    delayed.currentTime=1000;
+    ok(delayed.overallProgress===1,"clamp high");
+    delayed.effect=null;
+    ok(delayed.overallProgress===null,"detached effect");
+    const live=new DocumentTimeline({originTime:10});
+    ok(live.currentTime!==null && live.duration===null,"live timeline");
+    "###,
+    );
+}
+
+#[test]
 fn layout_observers_keep_distinct_receivers_and_convert_box_once() {
     check(
         r###"

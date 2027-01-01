@@ -199,7 +199,13 @@ They check pixels during delays, alternating iterations, fractional fills, pause
 cancellation when hidden, idle wakeups, script edits, generated boxes and frame events.
 `crates/lode-css/tests/css.rs` covers list parsing, serialization and limits.
 `crates/lode-js/tests/platform.rs` exercises live keyframe lists, selector edits,
-timing, playback handles and quotas. View tests also cover registered and discrete
+timing, playback handles and quotas, and `platform::motion_overall_progress_and_timeline_duration`
+checks `Animation.overallProgress` (missing effect, unresolved time, zero and infinite effect ends,
+delays, clamping) and `AnimationTimeline.duration` on document timelines;
+`scroll_animation::scroll_animation_timeline_duration_is_100_percent` checks that a CSS
+scroll-driven animation's timeline is not `document.timeline`, reports `100%` as a fresh
+`CSSUnitValue` even after the page replaces `CSS.percent`, and that document timelines report
+null. View tests also cover registered and discrete
 variables, inheritance, priority, reversal, script controls and computed style, and
 `transitions::css_animations_start_in_the_script_that_sets_them` checks that a script during
 parsing sees CSS animations it starts (setting `animation-name`, inserting an element or a

@@ -437,18 +437,33 @@ pub(super) static TYPED: super::lazy::Binding = super::lazy::Binding {
 /// Per context: what installs Typed OM and gives its functions.
 struct TypedFactory(JsObject);
 
+fn typed_functions(ctx: &mut Context) -> JsResult<JsObject> {
+    let ensure = ctx.get_data::<Rc<TypedFactory>>().ok_or_else(illegal)?;
+    Ok(ensure
+        .0
+        .clone()
+        .call(&JsValue::undefined(), &[], ctx)?
+        .as_object()
+        .ok_or_else(illegal)?
+        .clone())
+}
+
+/// A fresh `CSSUnitValue` of 100% for bindings that must not call a page-replaceable factory.
+pub(super) fn css_percent(ctx: &mut Context) -> JsResult<JsValue> {
+    let functions = typed_functions(ctx)?;
+    functions
+        .get(js_string!("percent"), ctx)?
+        .as_callable()
+        .ok_or_else(illegal)?
+        .call(&JsValue::undefined(), &[], ctx)
+}
+
 /// `CSSStyleRule.styleMap`: the map of the rule with the declarations given.
 pub(super) fn style_map(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (Some(rule), Some(style)) = (args.first(), args.get(1)) else {
         return Err(illegal());
     };
-    let ensure = ctx.get_data::<Rc<TypedFactory>>().ok_or_else(illegal)?;
-    let functions = ensure
-        .0
-        .clone()
-        .call(&JsValue::undefined(), &[], ctx)?
-        .as_object()
-        .ok_or_else(illegal)?;
+    let functions = typed_functions(ctx)?;
     functions
         .get(js_string!("declared"), ctx)?
         .as_callable()
