@@ -291,6 +291,14 @@
         // What is left of it in the plane.
         flat:o=>{const a=get(o),m=unit();for(let i=0;i<6;i++)m[aliases[i]]=a[aliases[i]];return result(m)},
         text,
-        multiply:(a,b)=>result(mul(get(a),data(b)))
+        multiply:(a,b)=>result(mul(get(a),data(b))),
+        // GeometryUtils creates results without running page-replaceable constructors.
+        point:(x=0,y=0)=>makePoint(x,y),
+        quad:(x1,y1,x2,y2,x3,y3,x4,y4)=>{
+            const q=C.create(DOMQuad.prototype);
+            store(quads,q,[makePoint(x1,y1),makePoint(x2,y2),
+                makePoint(x3,y3),makePoint(x4,y4)]);
+            return q;
+        }
     });
 })

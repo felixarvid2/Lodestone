@@ -1,6 +1,6 @@
 // CSSOM View. The host supplies CSS pixels from the current layout, in
 // groups of four (client, scroll, offset and content), then parent and clips.
-(function (P, expose, C, metrics, fragments, scroll, size, observe) {
+(function (P, expose, C, metrics, fragments, scroll, size, observe, nodeTransform, nodeQuads, container) {
     "use strict";
     const define = P.defineProperty, round = P.mathRound, number = C.Number;
     const proto = P.ElementPrototype, window = P.global;
@@ -193,5 +193,212 @@
                 g[5] + (y >= 0 && y+r.height <= g[3] ? 0 : delta(y, r.height, g[3], place)));
         }
     });
+    // ---- CSSOM View GeometryUtils (CSSOM View 1 section 11.1) ----
+    const Matrix = P.matrix(), identity = [1, 0, 0, 1, 0, 0];
+    function multiply(m, n) {
+        return [
+            m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1],
+            m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3],
+            m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]
+        ];
+    }
+    function invert(m) {
+        const det = m[0] * m[3] - m[1] * m[2];
+        if (!det || !P.isFinite(det)) return identity;
+        const a = m[3] / det, b = -m[1] / det, c = -m[2] / det, d = m[0] / det;
+        const r = [a, b, c, d, -(a * m[4] + c * m[5]), -(b * m[4] + d * m[5])];
+        for (let i = 0; i < 6; i++) if (!P.isFinite(r[i])) return identity;
+        return r;
+    }
+    function translate(x, y) { return [1, 0, 0, 1, x, y]; }
+    function apply(m, x, y) {
+        return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+    }
+    function checkNode(v) {
+        if (v === null || (typeof v !== "object" && typeof v !== "function"))
+            throw new P.TypeError("parameter is not of type GeometryNode");
+        const t = C.type(v);
+        if (t !== 1 && t !== 3 && t !== 9)
+            throw new P.TypeError("parameter is not of type GeometryNode");
+        return v;
+    }
+    function documentOf(v) {
+        const d = C.owner(v);
+        return d === null ? v : d;
+    }
+    function dictionary(v) {
+        if (v === undefined || v === null) return null;
+        if (typeof v !== "object" && typeof v !== "function")
+            throw new P.TypeError("Expected a dictionary");
+        return v;
+    }
+    function boxType(v) {
+        if (v === undefined) return 0;
+        const s = P.String(v);
+        if (s === "border") return 0;
+        if (s === "margin") return 1;
+        if (s === "padding") return 2;
+        if (s === "content") return 3;
+        throw new P.TypeError("Invalid CSSBoxType value: " + s);
+    }
+    function convertOptions(opts) {
+        if (opts === null) return [0, 0];
+        const fromBox = boxType(opts.fromBox);
+        const toBox = boxType(opts.toBox);
+        return [fromBox, toBox];
+    }
+    function readPoint(v) {
+        if (v === undefined || v === null) return [0, 0];
+        if (typeof v !== "object" && typeof v !== "function")
+            throw new P.TypeError("Expected DOMPointInit");
+        const x = v.x, rx = number(x === undefined ? 0 : x);
+        const y = v.y, ry = number(y === undefined ? 0 : y);
+        const z = v.z; if (z !== undefined) number(z);
+        const w = v.w; if (w !== undefined) number(w);
+        return [rx, ry];
+    }
+    function notFound() {
+        return new P.DOMException("The node has no layout box", "NotFoundError");
+    }
+    function geometryInfo(node, kind) {
+        const g = nodeTransform(node, kind);
+        return {__proto__: null, m: [g[0], g[1], g[2], g[3], g[4], g[5]],
+            ox: g[6], oy: g[7], has: !!g[8]};
+    }
+    function docChain(doc) {
+        const docs = [doc], frames = [];
+        let current = doc;
+        for (let i = 0; i < 64; i++) {
+            const c = container(current);
+            if (!c) break;
+            const parent = c[0];
+            let seen = false;
+            for (let j = 0; j < docs.length; j++) if (docs[j] === parent) seen = true;
+            if (seen) break;
+            docs.push(parent);
+            frames.push(c[1]);
+            current = parent;
+        }
+        return {__proto__: null, docs, frames};
+    }
+    function checkDocuments(a, b) {
+        const ca = docChain(a), cb = docChain(b);
+        let best = null;
+        for (let i = 0; i < ca.docs.length; i++)
+            for (let j = 0; j < cb.docs.length; j++)
+                if (ca.docs[i] === cb.docs[j] && (!best || i + j < best[0] + best[1]))
+                    best = [i, j];
+        if (!best)
+            throw new P.DOMException("The documents are not same origin", "SecurityError");
+        return [ca, cb];
+    }
+    // Where a document's viewport is in the top document's viewport.
+    function viewportChain(chain) {
+        let m = identity;
+        for (let k = chain.docs.length - 2; k >= 0; k--) {
+            const g = geometryInfo(chain.frames[k], 3);
+            let step = identity;
+            if (g.has)
+                step = multiply([g.m[0], g.m[1], g.m[2], g.m[3], g.m[4], g.m[5]],
+                    translate(g.ox, g.oy));
+            m = multiply(m, step);
+        }
+        return m;
+    }
+    function conversion(node, from, fromBox, toBox) {
+        const nodeDoc = documentOf(node), fromDoc = documentOf(from);
+        const [thisChain, fromChain] = checkDocuments(nodeDoc, fromDoc);
+        const fromGeo = geometryInfo(from, fromBox);
+        const thisGeo = geometryInfo(node, toBox);
+        if (!fromGeo.has || !thisGeo.has) throw notFound();
+        const thisM = multiply(viewportChain(thisChain), thisGeo.m);
+        const fromM = multiply(viewportChain(fromChain), fromGeo.m);
+        return {__proto__: null, fromGeo, thisGeo,
+            map: multiply(invert(thisM), fromM)};
+    }
+    function mapPoint(info, x, y) {
+        const p = apply(info.map, x + info.fromGeo.ox, y + info.fromGeo.oy);
+        return [p[0] - info.thisGeo.ox, p[1] - info.thisGeo.oy];
+    }
+    function convertQuad(node, points, from, fromBox, toBox) {
+        const info = conversion(node, from, fromBox, toBox);
+        const a = mapPoint(info, points[0][0], points[0][1]);
+        const b = mapPoint(info, points[1][0], points[1][1]);
+        const c = mapPoint(info, points[2][0], points[2][1]);
+        const d = mapPoint(info, points[3][0], points[3][1]);
+        return Matrix.quad(a[0], a[1], b[0], b[1], c[0], c[1], d[0], d[1]);
+    }
+    function getBoxQuads(node, options) {
+        const opts = dictionary(options);
+        let box = 0, rel;
+        if (opts === null) {
+            rel = documentOf(node);
+        } else {
+            box = boxType(opts.box);
+            const raw = opts.relativeTo;
+            if (raw === undefined) rel = documentOf(node);
+            else if (raw === null) throw new P.TypeError("relativeTo is not of type GeometryNode");
+            else rel = checkNode(raw);
+        }
+        checkNode(node);
+        const nodeDoc = documentOf(node), relDoc = documentOf(rel);
+        const [nodeChain, relChain] = checkDocuments(nodeDoc, relDoc);
+        const relGeo = geometryInfo(rel, 0);
+        if (!relGeo.has) throw notFound();
+        const relM = multiply(viewportChain(relChain), relGeo.m);
+        const m = multiply(invert(relM), viewportChain(nodeChain));
+        const flat = nodeQuads(node, box), out = [];
+        for (let i = 0; i + 7 < flat.length; i += 8) {
+            const a = apply(m, flat[i], flat[i + 1]);
+            const b = apply(m, flat[i + 2], flat[i + 3]);
+            const c = apply(m, flat[i + 4], flat[i + 5]);
+            const d = apply(m, flat[i + 6], flat[i + 7]);
+            out.push(Matrix.quad(a[0], a[1], b[0], b[1], c[0], c[1], d[0], d[1]));
+        }
+        return out;
+    }
+    function geometryMembers(proto) {
+        method(proto, "getBoxQuads", function () {
+            return getBoxQuads(this, arguments.length > 0 ? arguments[0] : undefined);
+        });
+        method(proto, "convertQuadFromNode", function (quad, from) {
+            if (arguments.length < 2) throw new P.TypeError("2 arguments required");
+            const dict = dictionary(quad);
+            const points = [
+                readPoint(dict ? dict.p1 : undefined), readPoint(dict ? dict.p2 : undefined),
+                readPoint(dict ? dict.p3 : undefined), readPoint(dict ? dict.p4 : undefined)
+            ];
+            const source = checkNode(from);
+            const opts = convertOptions(dictionary(arguments.length > 2 ? arguments[2] : undefined));
+            checkNode(this);
+            return convertQuad(this, points, source, opts[0], opts[1]);
+        });
+        method(proto, "convertRectFromNode", function (rect, from) {
+            if (arguments.length < 2) throw new P.TypeError("2 arguments required");
+            if (rect === null || (typeof rect !== "object" && typeof rect !== "function"))
+                throw new P.TypeError("parameter 1 is not of type DOMRectReadOnly");
+            const data = C.rectData(rect);
+            const x = data.x, y = data.y, w = data.width, h = data.height;
+            const source = checkNode(from);
+            const opts = convertOptions(dictionary(arguments.length > 2 ? arguments[2] : undefined));
+            checkNode(this);
+            return convertQuad(this,
+                [[x, y], [x + w, y], [x + w, y + h], [x, y + h]],
+                source, opts[0], opts[1]);
+        });
+        method(proto, "convertPointFromNode", function (point, from) {
+            if (arguments.length < 2) throw new P.TypeError("2 arguments required");
+            const p = readPoint(point);
+            const source = checkNode(from);
+            const opts = convertOptions(dictionary(arguments.length > 2 ? arguments[2] : undefined));
+            checkNode(this);
+            const info = conversion(this, source, opts[0], opts[1]);
+            const out = mapPoint(info, p[0], p[1]);
+            return Matrix.point(out[0], out[1]);
+        });
+    }
+    geometryMembers(proto);
+    geometryMembers(C.TextProto);
+    geometryMembers(C.DocumentProto);
     return {__proto__:null,fragments,rectList};
 })
