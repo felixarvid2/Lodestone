@@ -1330,3 +1330,72 @@ fn video_hostile_dimension_attributes_are_bounded() {
     assert!(w.is_finite() && h.is_finite());
     assert!(w <= 1e9 && h <= 1e9);
 }
+
+#[test]
+fn flex_replaced_item_height_stretch_transfers_ratio_to_width() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let flex = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            display: Display::Flex,
+            width: LPA::Px(200.0),
+            height: LPA::Px(100.0),
+            ..block()
+        },
+    );
+    let mut s = block();
+    s.replaced = true;
+    s.flex_grow = 0.0;
+    s.flex_shrink = 0.0;
+    s.size_keywords = lode_css::SizeKeywords {
+        height: lode_css::SizeKeyword::Stretch,
+        ..Default::default()
+    }
+    .into();
+    let img = d.el(flex, "img", s);
+    let mut images = ImageMap::new();
+    images.insert(img, image(10, 10).into());
+    let t = layout_images(&d.doc, &d.styles, &FakeText, VIEWPORT, None, &images);
+    let b = get(&t, img);
+    // The stretched cross size (100px) transfers through the 1:1 ratio to the width.
+    assert_eq!(b.dimensions.content.width, 100.0);
+    assert_eq!(b.dimensions.content.height, 100.0);
+}
+
+#[test]
+fn grid_replaced_item_height_stretch_transfers_ratio_to_width() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let grid = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            display: Display::Grid,
+            grid_template_rows: vec![lode_css::TrackSize {
+                min: lode_css::TrackBreadth::Length(LP::Px(60.0)),
+                max: lode_css::TrackBreadth::Length(LP::Px(60.0)),
+            }],
+            grid_template_columns: vec![lode_css::TrackSize {
+                min: lode_css::TrackBreadth::Length(LP::Px(60.0)),
+                max: lode_css::TrackBreadth::Length(LP::Px(60.0)),
+            }],
+            ..block()
+        },
+    );
+    let mut s = block();
+    s.replaced = true;
+    s.size_keywords = lode_css::SizeKeywords {
+        height: lode_css::SizeKeyword::Stretch,
+        ..Default::default()
+    }
+    .into();
+    let img = d.el(grid, "img", s);
+    let mut images = ImageMap::new();
+    images.insert(img, image(10, 10).into());
+    let t = layout_images(&d.doc, &d.styles, &FakeText, VIEWPORT, None, &images);
+    let b = get(&t, img);
+    assert_eq!(b.dimensions.content.width, 60.0);
+    assert_eq!(b.dimensions.content.height, 60.0);
+}

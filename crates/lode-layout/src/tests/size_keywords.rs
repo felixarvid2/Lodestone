@@ -1538,3 +1538,450 @@ fn stretch_block_axis_positioned_robustness() {
         assert_finite_box(t.root.as_ref().unwrap());
     }
 }
+
+// ---------- `stretch` and `stretch()` on flex and grid items ----------
+
+fn grid_px(v: f32) -> lode_css::TrackSize {
+    let b = lode_css::TrackBreadth::Length(LP::Px(v));
+    lode_css::TrackSize {
+        min: b.clone(),
+        max: b,
+    }
+}
+
+fn flex_style(direction: lode_css::FlexDirection) -> ComputedStyle {
+    ComputedStyle {
+        display: Display::Flex,
+        flex_direction: direction,
+        ..block()
+    }
+}
+
+fn stretch_height_style(f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
+    let mut s = block();
+    f(&mut s);
+    s.size_keywords = lode_css::SizeKeywords {
+        height: K::Stretch,
+        ..Default::default()
+    }
+    .into();
+    s
+}
+
+#[test]
+fn flex_row_stretch_height_fills_the_line() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let flex = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            height: LPA::Px(100.0),
+            ..flex_style(lode_css::FlexDirection::Row)
+        },
+    );
+    let item = d.el(
+        flex,
+        "div",
+        stretch_height_style(|s| {
+            s.margin = Edges::all(LPA::Px(5.0));
+            s.padding = Edges::all(LP::Px(2.0));
+            s.border_width = Edges::all(3.0);
+        }),
+    );
+    let t = d.layout();
+    let b = get(&t, item);
+    // 100 - 10 margins - 4 padding - 6 border = 80 content, 90 border box.
+    assert_eq!(b.dimensions.content.height, 80.0);
+    assert_eq!(b.dimensions.border_box().height, 90.0);
+}
+
+#[test]
+fn flex_row_wrap_stretch_height_uses_the_line_cross_size() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let flex = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            width: LPA::Px(200.0),
+            height: LPA::Px(50.0),
+            flex_wrap: lode_css::FlexWrap::Wrap,
+            align_content: lode_css::AlignContent::Start,
+            ..flex_style(lode_css::FlexDirection::Row)
+        },
+    );
+    let item = d.el(
+        flex,
+        "div",
+        stretch_height_style(|s| {
+            s.width = LPA::Px(20.0);
+            s.margin.top = LPA::Px(2.0);
+            s.margin.bottom = LPA::Px(3.0);
+        }),
+    );
+    d.el(
+        flex,
+        "div",
+        ComputedStyle {
+            width: LPA::Px(20.0),
+            height: LPA::Px(60.0),
+            ..block()
+        },
+    );
+    let t = d.layout();
+    // The line is 60px tall (its tallest item), taller than the 50px container.
+    assert_eq!(get(&t, item).dimensions.border_box().height, 55.0);
+
+    // An indefinite container height: the line is as tall as its content.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let flex = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            width: LPA::Px(200.0),
+            flex_wrap: lode_css::FlexWrap::Wrap,
+            align_content: lode_css::AlignContent::Start,
+            ..flex_style(lode_css::FlexDirection::Row)
+        },
+    );
+    let item = d.el(
+        flex,
+        "div",
+        stretch_height_style(|s| s.width = LPA::Px(20.0)),
+    );
+    d.el(
+        flex,
+        "div",
+        ComputedStyle {
+            width: LPA::Px(20.0),
+            height: LPA::Px(100.0),
+            ..block()
+        },
+    );
+    let t = d.layout();
+    assert_eq!(get(&t, item).dimensions.content.height, 100.0);
+}
+
+#[test]
+fn flex_column_stretch_height_fills_the_main_axis() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let flex = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            height: LPA::Px(100.0),
+            ..flex_style(lode_css::FlexDirection::Column)
+        },
+    );
+    let item = d.el(
+        flex,
+        "div",
+        stretch_height_style(|s| s.margin = Edges::all(LPA::Px(5.0))),
+    );
+    let t = d.layout();
+    assert_eq!(get(&t, item).dimensions.border_box().height, 90.0);
+
+    // `min-height: stretch` floors and `max-height: stretch` caps; the minimum wins.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let flex = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            height: LPA::Px(200.0),
+            ..flex_style(lode_css::FlexDirection::Column)
+        },
+    );
+    let capped = d.el(
+        flex,
+        "div",
+        ComputedStyle {
+            height: LPA::Px(300.0),
+            min_height: LPA::Px(250.0),
+            size_keywords: lode_css::SizeKeywords {
+                max_height: K::Stretch,
+                ..Default::default()
+            }
+            .into(),
+            ..block()
+        },
+    );
+    let floored = d.el(
+        flex,
+        "div",
+        ComputedStyle {
+            height: LPA::Px(10.0),
+            size_keywords: lode_css::SizeKeywords {
+                min_height: K::Stretch,
+                ..Default::default()
+            }
+            .into(),
+            ..block()
+        },
+    );
+    let t = d.layout();
+    // 300 clamped to 200, then floored at 250; min wins over max.
+    assert_eq!(get(&t, capped).dimensions.content.height, 250.0);
+    assert_eq!(get(&t, floored).dimensions.content.height, 200.0);
+}
+
+#[test]
+fn flex_stretch_minimum_never_gives_a_negative_content_size() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let flex = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            height: LPA::Px(0.0),
+            ..flex_style(lode_css::FlexDirection::Row)
+        },
+    );
+    let item = d.el(
+        flex,
+        "div",
+        ComputedStyle {
+            border_width: Edges::all(100.0),
+            size_keywords: lode_css::SizeKeywords {
+                min_height: K::Stretch,
+                ..Default::default()
+            }
+            .into(),
+            ..block()
+        },
+    );
+    let t = d.layout();
+    let b = get(&t, item);
+    assert_eq!(b.dimensions.content.height, 0.0);
+    assert_eq!(b.dimensions.border_box().height, 200.0);
+}
+
+#[test]
+fn flex_wrap_column_width_stretch_uses_the_line_cross_size() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let flex = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            width: LPA::Px(100.0),
+            height: LPA::Px(100.0),
+            flex_wrap: lode_css::FlexWrap::Wrap,
+            align_content: lode_css::AlignContent::Start,
+            ..flex_style(lode_css::FlexDirection::Column)
+        },
+    );
+    let width_stretch = |h: f32| ComputedStyle {
+        height: LPA::Px(h),
+        size_keywords: lode_css::SizeKeywords {
+            width: K::Stretch,
+            ..Default::default()
+        }
+        .into(),
+        ..block()
+    };
+    let a = d.el(flex, "div", width_stretch(75.0));
+    d.el(
+        flex,
+        "div",
+        ComputedStyle {
+            width: LPA::Px(150.0),
+            height: LPA::Px(20.0),
+            ..block()
+        },
+    );
+    let b = d.el(flex, "div", width_stretch(75.0));
+    let t = d.layout();
+    assert_eq!(get(&t, a).dimensions.content.width, 150.0);
+    assert_eq!(get(&t, b).dimensions.content.width, 100.0);
+}
+
+#[test]
+fn flex_aspect_ratio_height_stretch_transfers_to_width() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let flex = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            width: LPA::Px(50.0),
+            height: LPA::Px(100.0),
+            align_items: lode_css::AlignItems::FlexStart,
+            ..flex_style(lode_css::FlexDirection::Row)
+        },
+    );
+    let item = d.el(
+        flex,
+        "div",
+        ComputedStyle {
+            flex_grow: 0.0,
+            flex_shrink: 0.0,
+            aspect_ratio: Some(0.5),
+            margin: Edges {
+                bottom: LPA::Px(50.0),
+                ..Edges::all(LPA::Px(0.0))
+            },
+            size_keywords: lode_css::SizeKeywords {
+                height: K::StretchLp(LP::Px(150.0)),
+                ..Default::default()
+            }
+            .into(),
+            ..block()
+        },
+    );
+    let t = d.layout();
+    let b = get(&t, item);
+    // The 150px margin box less its 50px margin is 100px tall; ratio 1/2 gives 50px wide.
+    assert_eq!(b.dimensions.content.height, 100.0);
+    assert_eq!(b.dimensions.content.width, 50.0);
+}
+
+#[test]
+fn grid_item_height_stretch_uses_the_grid_area() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let grid = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            display: Display::Grid,
+            grid_template_rows: vec![grid_px(35.0)],
+            ..block()
+        },
+    );
+    let item = d.el(
+        grid,
+        "div",
+        stretch_height_style(|s| {
+            s.margin.top = LPA::Px(2.0);
+            s.margin.bottom = LPA::Px(3.0);
+            s.padding = Edges::all(LP::Px(2.0));
+            s.border_width = Edges::all(3.0);
+        }),
+    );
+    let t = d.layout();
+    let b = get(&t, item);
+    assert_eq!(b.dimensions.border_box().height, 30.0);
+    assert_eq!(b.dimensions.content.height, 20.0);
+
+    // An auto row track stretched to the container's definite height.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let grid = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            display: Display::Grid,
+            height: LPA::Px(50.0),
+            ..block()
+        },
+    );
+    let item = d.el(
+        grid,
+        "div",
+        stretch_height_style(|s| {
+            s.margin.top = LPA::Px(2.0);
+            s.margin.bottom = LPA::Px(3.0);
+        }),
+    );
+    let t = d.layout();
+    assert_eq!(get(&t, item).dimensions.border_box().height, 45.0);
+}
+
+#[test]
+fn grid_item_min_and_max_stretch_clamp_the_height() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let grid = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            display: Display::Grid,
+            grid_template_rows: vec![grid_px(35.0)],
+            ..block()
+        },
+    );
+    let capped = d.el(
+        grid,
+        "div",
+        ComputedStyle {
+            height: LPA::Px(55.0),
+            margin: Edges {
+                top: LPA::Px(2.0),
+                bottom: LPA::Px(3.0),
+                ..Edges::all(LPA::Px(0.0))
+            },
+            size_keywords: lode_css::SizeKeywords {
+                max_height: K::Stretch,
+                ..Default::default()
+            }
+            .into(),
+            ..block()
+        },
+    );
+    let t = d.layout();
+    // 35px area less the 5px margins: a 30px border box.
+    assert_eq!(get(&t, capped).dimensions.border_box().height, 30.0);
+
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let grid = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            display: Display::Grid,
+            grid_template_rows: vec![grid_px(35.0)],
+            ..block()
+        },
+    );
+    let floored = d.el(
+        grid,
+        "div",
+        ComputedStyle {
+            height: LPA::Px(0.0),
+            margin: Edges {
+                top: LPA::Px(2.0),
+                bottom: LPA::Px(3.0),
+                ..Edges::all(LPA::Px(0.0))
+            },
+            size_keywords: lode_css::SizeKeywords {
+                min_height: K::StretchLp(LP::Px(50.0)),
+                ..Default::default()
+            }
+            .into(),
+            ..block()
+        },
+    );
+    let t = d.layout();
+    // stretch(50px) less the 5px margins: a 45px box.
+    assert_eq!(get(&t, floored).dimensions.border_box().height, 45.0);
+}
+
+#[test]
+fn grid_item_height_stretch_respects_auto_track_contribution() {
+    // An indefinite-height auto track falls back to the content size for `stretch`
+    // (WPT grid-item-height-001), and `max-height: stretch` resolves against the track.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let grid = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            display: Display::Grid,
+            ..block()
+        },
+    );
+    let item = d.el(
+        grid,
+        "div",
+        stretch_height_style(|s| {
+            s.height = LPA::Auto;
+        }),
+    );
+    d.el(item, "div", sized(20.0));
+    let t = d.layout();
+    assert_eq!(get(&t, item).dimensions.content.height, 20.0);
+}

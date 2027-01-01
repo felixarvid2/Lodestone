@@ -2672,12 +2672,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   stretch-fit area is the containing block's padding box between the insets, or from the static
   position to its far edge; an aligned static position in a flex or grid container uses the
   padding box), and a positioned box with an `aspect-ratio` transfers a definite `min-*` /
-  `max-*` block size to the inline axis. On the inline axis it applies to width and the width
-  limits through the ordinary box sizing of block boxes, floats, `inline-block` and other atomic
-  inlines, flex and grid items, out-of-flow boxes, replaced elements and block-level tables
-  (table cells size through the table algorithm).
-  **Not supported:** block-axis `stretch` on flex and grid items, table cells and table parts,
-  and in vertical writing modes (the vertical box is laid out horizontally).
+  `max-*` block size to the inline axis. On flex items it resolves against the flex line: the
+  cross size of a row or column line (including wrapping lines, where the stretch-fit size
+  contributes to the line before resolving against it) and the container's main size in a
+  column. On grid items it resolves against the grid area and definite tracks, including
+  replaced items, whose ratio transfers the stretch size to the other axis. On the inline axis
+  it applies to width and the width limits through the ordinary box sizing of block boxes,
+  floats, `inline-block` and other atomic inlines, flex and grid items, out-of-flow boxes,
+  replaced elements and block-level tables (table cells size through the table algorithm).
+  **Not supported:** block-axis `stretch` on table cells and table parts, and in vertical
+  writing modes (the vertical box is laid out horizontally).
 - `visibility: visible | hidden | collapse`: **Implemented**. Inherited;
   `collapse` computes to `collapse`, paints like `hidden`, and on flex items (CSS Flexbox 1 §4.4)
   removes the item from the main axis and from rendering (including descendants with

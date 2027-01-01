@@ -2798,6 +2798,44 @@ pub(crate) fn content_size(
     })
 }
 
+/// `stretch` / `stretch()` as a content-box block size (CSS Box Sizing 4 §4.2): the
+/// stretch-fit into `base` (CSS Sizing 3 §4.2: the base minus margins, border and padding,
+/// floored at zero). `None` when `kw` is not a stretch keyword, or when `stretch` / a
+/// percentage `stretch()` has an indefinite base and so behaves as `auto`.
+pub(crate) fn stretch_block_size(
+    kw: &SizeKeyword,
+    base: Option<f32>,
+    edges: f32,
+    margins: f32,
+) -> Option<f32> {
+    let size = match kw {
+        SizeKeyword::Stretch => base?,
+        SizeKeyword::StretchLp(l) => content_size(&lp_to_lpa(l), base, 0.0, BoxSizing::ContentBox)?,
+        _ => return None,
+    };
+    Some(non_negative(finite(size - margins - edges)))
+}
+
+/// The content-box (minimum, maximum) block-size limits of `style`: stretch keywords resolve
+/// against `stretch_base` (the flex line or grid area height), ordinary lengths and
+/// percentages against `normal_base` (the containing block height).
+pub(crate) fn block_limits(
+    style: &ComputedStyle,
+    stretch_base: Option<f32>,
+    normal_base: Option<f32>,
+    edges: f32,
+    margins: f32,
+) -> (f32, f32) {
+    let k = &style.size_keywords;
+    let min = stretch_block_size(&k.min_height, stretch_base, edges, margins)
+        .or_else(|| content_min_size(&style.min_height, normal_base, edges, style.box_sizing))
+        .unwrap_or(0.0);
+    let max = stretch_block_size(&k.max_height, stretch_base, edges, margins)
+        .or_else(|| content_size(&style.max_height, normal_base, edges, style.box_sizing))
+        .unwrap_or(MAX_COORD);
+    (non_negative(finite(min)), non_negative(finite(max)))
+}
+
 /// `lp` as a [`LengthPercentageAuto`], for the shared size resolution.
 pub(crate) fn lp_to_lpa(v: &LengthPercentage) -> LengthPercentageAuto {
     match *v {

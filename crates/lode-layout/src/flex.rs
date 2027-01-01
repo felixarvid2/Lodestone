@@ -111,9 +111,9 @@ use lode_css::{
 
 use crate::LayoutBox;
 use crate::block::{
-    BlockLayout, CollapsedMargin, ContainingBlock, Flow, PendingAbs, apply_relative, clamp_size,
-    content_size, horizontal_edges, lp_to_lpa, resolve_lp, resolve_margin, size_limits,
-    width_sizes,
+    BlockLayout, CollapsedMargin, ContainingBlock, Flow, PendingAbs, apply_relative, block_limits,
+    clamp_size, content_size, horizontal_edges, lp_to_lpa, resolve_lp, resolve_margin, size_limits,
+    stretch_block_size, width_sizes,
 };
 use crate::box_gen::{BoxContent, BoxNode};
 use crate::intrinsic::Intrinsic;
@@ -433,14 +433,10 @@ impl Item<'_> {
 fn cross_size(it: &Item, axis: Axis, area: FlexArea) -> Option<f32> {
     if axis.row {
         let st = &it.node.style;
-        let h = content_size(&st.height, area.height, it.cross_pb, st.box_sizing)?;
-        let limits = size_limits(
-            st,
-            st.min_height.clone(),
-            st.max_height.clone(),
-            area.height,
-            it.cross_pb,
-        );
+        let margins = it.cross_margins();
+        let h = stretch_block_size(&st.size_keywords.height, area.height, it.cross_pb, margins)
+            .or_else(|| content_size(&st.height, area.height, it.cross_pb, st.box_sizing))?;
+        let limits = block_limits(st, area.height, area.height, it.cross_pb, margins);
         Some(clamp_size(h, limits))
     } else {
         it.cross_definite.then_some(it.cross)
@@ -797,10 +793,66 @@ fn plan_item(it: &mut Item, f: &Frame, offset: f32) -> Placement {
     let outer_main = finite(it.target + it.main_pb + ms + me);
 
     let st = &it.node.style;
+    let kw = &st.size_keywords;
+    let mut forced_cross: Option<f32> = None;
+    if axis.row {
+        let margins = it.cross_margins();
+        let pv = it.cross_pb;
+        let measured = it.cross;
+        let preferred =
+            if let Some(v) = stretch_block_size(&kw.height, Some(f.line_cross), pv, margins) {
+                Some(v)
+            } else if !matches!(
+                st.height,
+                LengthPercentageAuto::Percent(_) | LengthPercentageAuto::Calc(_)
+            ) && content_size(&st.height, f.area.height, pv, st.box_sizing).is_none()
+                && !kw.height.is_intrinsic()
+                && it.align == AlignItems::Stretch
+                && !it.auto_cross()
+            {
+                Some(non_negative(f.line_cross - margins - pv))
+            } else {
+                None
+            };
+        let stretched_here = preferred.is_some();
+        if stretched_here || kw.any_height() {
+            let (mut lo, mut hi) = block_limits(st, Some(f.line_cross), f.area.height, pv, margins);
+            if kw.min_height.is_intrinsic() {
+                lo = measured;
+            }
+            if kw.max_height.is_intrinsic() {
+                hi = measured;
+            }
+            let h = clamp_size(preferred.unwrap_or(measured), (lo, hi));
+            it.cross = h;
+            if stretched_here
+                || (h - measured).abs() > 0.000_1
+                || matches!(kw.height, SizeKeyword::Stretch | SizeKeyword::StretchLp(_))
+            {
+                forced_cross = Some(h);
+            }
+        }
+    } else if [&kw.width, &kw.min_width, &kw.max_width]
+        .into_iter()
+        .any(|k| matches!(k, SizeKeyword::Stretch | SizeKeyword::StretchLp(_)))
+    {
+        let margins = it.cross_margins();
+        let avail = non_negative(f.line_cross - margins - it.cross_pb);
+        let sizes = width_sizes(
+            st,
+            Some(f.area.width),
+            it.cross_pb,
+            Some(avail),
+            it.intrinsic,
+            margins,
+        );
+        let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
+        let w = sizes.width.unwrap_or(it.cross);
+        it.cross = clamp_size(w, limits);
+    }
     let free_cross = finite(f.line_cross - it.outer_cross());
     let (mut cs, mut ce) = (it.margins.cs.unwrap_or(0.0), it.margins.ce.unwrap_or(0.0));
     let mut cross_offset = 0.0;
-    let mut stretched = false;
     if it.auto_cross() {
         if free_cross > 0.0 {
             let autos = usize::from(it.margins.cs.is_none()) + usize::from(it.margins.ce.is_none());
@@ -815,35 +867,8 @@ fn plan_item(it: &mut Item, f: &Frame, offset: f32) -> Placement {
     } else {
         match it.align.with_room(free_cross) {
             AlignItems::Stretch if axis.row => {
-                let pv = it.cross_pb;
-                let h = f.area.height;
-                // Only `auto` stretches (§9.4 step 11): a percentage of a height that is not known
-                // gives the height of the content, but is not `auto`.
-                let auto = !matches!(
-                    st.height,
-                    LengthPercentageAuto::Percent(_) | LengthPercentageAuto::Calc(_)
-                );
-                if auto
-                    && content_size(&st.height, h, pv, st.box_sizing).is_none()
-                    && !st.size_keywords.height.is_intrinsic()
-                {
-                    let limits =
-                        size_limits(st, st.min_height.clone(), st.max_height.clone(), h, pv);
-                    let content = it.cross;
-                    let cap = if st.size_keywords.max_height.is_intrinsic() {
-                        content
-                    } else {
-                        limits.1
-                    };
-                    let floor = if st.size_keywords.min_height.is_intrinsic() {
-                        content
-                    } else {
-                        limits.0
-                    };
-                    it.cross = clamp_size(f.line_cross - it.cross_margins() - pv, (floor, cap));
-                    stretched = true;
-                }
-                // An item that does not fill the line acts as `flex-start`.
+                // The stretched cross size was resolved above. An item that does not fill the
+                // line acts as `flex-start`.
                 if f.flip {
                     cross_offset = finite(f.line_cross - it.outer_cross());
                 }
@@ -942,7 +967,7 @@ fn plan_item(it: &mut Item, f: &Frame, offset: f32) -> Placement {
         (across, along)
     };
     let (width, forced) = if axis.row {
-        (it.target, stretched.then_some(it.cross))
+        (it.target, forced_cross)
     } else {
         (it.cross, Some(it.target))
     };
@@ -1575,6 +1600,30 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     self.charge_collapse_round(before, m.is_some());
                 }
                 it.cross = non_negative(size.height);
+                let st = &it.node.style;
+                if st.size_keywords.any_height() {
+                    // The initial block-axis size a `stretch` / `stretch()` keyword contributes
+                    // to the line's cross size: stretch-fit into the container's definite cross
+                    // size, else `auto` (CSS Sizing 3 §4.2).
+                    let margins = it.cross_margins();
+                    let measured = it.cross;
+                    let preferred = stretch_block_size(
+                        &st.size_keywords.height,
+                        area.height,
+                        it.cross_pb,
+                        margins,
+                    )
+                    .unwrap_or(measured);
+                    let (mut lo, mut hi) =
+                        block_limits(st, area.height, area.height, it.cross_pb, margins);
+                    if st.size_keywords.min_height.is_intrinsic() {
+                        lo = measured;
+                    }
+                    if st.size_keywords.max_height.is_intrinsic() {
+                        hi = measured;
+                    }
+                    it.cross = clamp_size(preferred, (lo, hi));
+                }
                 it.measured_width = it.target;
                 it.size = Some(size);
                 it.measured = m;
@@ -1833,7 +1882,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 main_margins,
             )
         });
-        let main_size = ws.as_ref().map_or_else(|| size(main_prop), |w| w.width);
+        let main_size = if axis.row {
+            ws.as_ref().map_or_else(|| size(main_prop), |w| w.width)
+        } else {
+            stretch_block_size(
+                &st.size_keywords.height,
+                main_base,
+                it.main_pb,
+                main_margins,
+            )
+            .or_else(|| size(main_prop))
+        };
         let basis = match &st.flex_basis {
             FlexBasis::Content => None,
             FlexBasis::Intrinsic(k) if axis.row => {
@@ -1892,13 +1951,21 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }),
             _ => None,
         };
-        let max = non_negative(
+        let (block_min, block_max) =
+            block_limits(st, main_base, main_base, it.main_pb, main_margins);
+        let max = non_negative(if axis.row {
             ws.as_ref()
                 .map_or_else(|| size(max_prop), |w| w.max)
-                .unwrap_or(MAX_COORD),
-        );
+                .unwrap_or(MAX_COORD)
+        } else {
+            block_max
+        });
         let min_auto = matches!(min_prop, LengthPercentageAuto::Auto)
-            && (!axis.row || st.size_keywords.min_width == SizeKeyword::None);
+            && if axis.row {
+                st.size_keywords.min_width == SizeKeyword::None
+            } else {
+                st.size_keywords.min_height == SizeKeyword::None
+            };
         let scrolls = self.scrolls_content(it.node);
         let wants_content = basis.is_none() || (min_auto && !scrolls);
         if it.natural.is_none() && it.intrinsic.is_none() && wants_content {
@@ -1922,10 +1989,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             } else {
                 0.0
             }
-        } else {
+        } else if axis.row {
             ws.as_ref()
                 .map_or_else(|| size(min_prop), |w| w.min)
                 .unwrap_or(0.0)
+        } else {
+            block_min
         };
         let min = non_negative(finite(min));
         it.base = base;
@@ -2119,6 +2188,13 @@ fn replaced_main_size(it: &Item, area: FlexArea, wrap: bool) -> Option<f32> {
     let auto = |v: &LengthPercentageAuto| matches!(v, LengthPercentageAuto::Auto);
     if !auto(&st.width) {
         return None;
+    }
+    let k = &st.size_keywords;
+    let stretch_height = [&k.height, &k.min_height, &k.max_height]
+        .into_iter()
+        .any(|kw| matches!(kw, SizeKeyword::Stretch | SizeKeyword::StretchLp(_)));
+    if stretch_height && let Some(nat) = replaced.natural(st) {
+        return Some(crate::replaced::used_size(st, Some(nat), Some(area.width), area.height).0);
     }
     if !auto(&st.height) {
         return width_from_percent_height(it.node, area);
