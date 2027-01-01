@@ -3667,8 +3667,12 @@ Next, in order (the milestone each item serves in brackets):
 - Block containers apply `justify-items` to normal-flow block children whose `justify-self` is
   `auto`, and `justify-self`'s `left`, `right`, `self-start` and `self-end` resolve against the
   containing block's and the item's directions (CSS Box Alignment 3 §6.1). A non-`stretch`
-  effective alignment makes an `auto` width shrink to fit; auto margins take precedence and
-  overflow follows `safe` / `unsafe`; floats and out-of-flow boxes stay unaligned.
+  effective alignment makes an `auto` inline size shrink to fit; auto margins take precedence and
+  overflow follows `safe` / `unsafe`; floats and out-of-flow boxes stay unaligned. This also
+  applies in vertical containers and to orthogonal or other-vertical-mode children, which are laid
+  out in their own axes and aligned in the container's inline axis; mixed vertical modes and
+  vertical inline-blocks in horizontal parents are supported, with the nesting cap transposing a
+  deeper mixed child in the enclosing axes.
 
 ### Web platform part 28
 

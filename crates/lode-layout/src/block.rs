@@ -2136,7 +2136,7 @@ fn abs_alignment(
 /// The effective `justify-self` of a block-level box in normal flow: its own, or its containing
 /// block's `justify-items` when it is `auto`, with `left`, `right`, `self-start` and `self-end`
 /// resolved against the item's and the container's directions (CSS Box Alignment 3 §6.1).
-fn block_justify(style: &ComputedStyle, cb: ContainingBlock) -> AlignItems {
+pub(crate) fn block_justify(style: &ComputedStyle, cb: ContainingBlock) -> AlignItems {
     let item_rtl = style.direction == lode_css::Direction::Rtl;
     style
         .justify_self
@@ -3586,10 +3586,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     ) -> Box<BlockResult<'b>> {
         // Each route is out of line: this frame is on the stack once or twice per nesting level,
         // and in a debug build it would hold the locals of every route.
+        if matches!(flow, Flow::Normal | Flow::Atomic { .. })
+            && let Some(result) = self.layout_in_writing_mode(b, cb, y, incoming, flow)
+        {
+            return result;
+        }
         if matches!(flow, Flow::Normal) {
-            if let Some(result) = self.layout_in_writing_mode(b, cb, y, incoming) {
-                return result;
-            }
             // The caches do not know the margins after the box, nor which floats wait for them.
             if self.following.get().is_some() || self.adjoining.get() != 0 {
                 return self.block_pass(b, cb, y, incoming, flow, adjoin);
@@ -3640,15 +3642,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         cb: ContainingBlock,
         y: f32,
         incoming: CollapsedMargin,
+        flow: Flow,
     ) -> Option<Box<BlockResult<'b>>> {
-        if let Some(mode) = self.vertical_mode.get()
+        if matches!(flow, Flow::Normal)
+            && let Some(mode) = self.vertical_mode.get()
             && matches!(b.extra.as_deref(), Some(BoxExtra::Orthogonal))
             && let Some(result) = self.layout_orthogonal(b, mode, cb, y, incoming)
         {
             return Some(result);
         }
         if self.style_of(b).writing_mode.is_vertical() {
-            return self.layout_vertical(b, cb, y, incoming);
+            return self.layout_vertical(b, cb, y, incoming, flow);
         }
         None
     }
