@@ -1985,3 +1985,516 @@ fn grid_item_height_stretch_respects_auto_track_contribution() {
     let t = d.layout();
     assert_eq!(get(&t, item).dimensions.content.height, 20.0);
 }
+
+// ---------- `stretch` and `stretch()` on tables ----------
+
+/// A table `t` inside a `section` with `f` applied, with one row and one cell with `cf`
+/// applied. Returns (tree, table, row, cell).
+fn table_in(
+    outer: Option<f32>,
+    f: impl FnOnce(&mut ComputedStyle),
+    cf: impl FnOnce(&mut ComputedStyle),
+) -> (LayoutTree, NodeId, NodeId, NodeId) {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let wrap = d.el(
+        body,
+        "section",
+        ComputedStyle {
+            width: LPA::Px(200.0),
+            height: outer.map_or(LPA::Auto, LPA::Px),
+            display: Display::Block,
+            ..block()
+        },
+    );
+    let mut ts = block();
+    ts.display = Display::Table;
+    f(&mut ts);
+    let table = d.el(wrap, "table", ts);
+    let row = d.el(
+        table,
+        "tr",
+        ComputedStyle {
+            display: Display::TableRow,
+            ..ComputedStyle::default()
+        },
+    );
+    let mut cs = ComputedStyle {
+        display: Display::TableCell,
+        ..ComputedStyle::default()
+    };
+    cf(&mut cs);
+    let cell = d.el(row, "td", cs);
+    (d.layout(), table, row, cell)
+}
+
+#[test]
+fn table_block_axis_stretch() {
+    let kw = |s: &mut ComputedStyle| s.size_keywords.height = K::Stretch;
+    // Indefinite containing block height: acts as `auto` (no content, height 0).
+    let (t, table, _, cell) = table_in(None, kw, |_| {});
+    assert_eq!(get(&t, table).dimensions.content.height, 0.0);
+    assert_eq!(get(&t, cell).dimensions.content.height, 0.0);
+    // Definite containing block height: the table fills it.
+    let (t, table, _, cell) = table_in(Some(200.0), kw, |_| {});
+    assert_eq!(get(&t, table).dimensions.content.height, 200.0);
+    assert_eq!(get(&t, cell).dimensions.content.height, 200.0);
+    // `stretch(140px)` with a 40px bottom margin: 100px margin box.
+    let (t, table, _, _) = table_in(
+        Some(300.0),
+        |s| {
+            s.size_keywords.height = K::StretchLp(LP::Px(140.0));
+            s.margin.bottom = LPA::Px(40.0);
+        },
+        |_| {},
+    );
+    assert_eq!(get(&t, table).dimensions.content.height, 100.0);
+    // A percentage argument resolves against the definite containing block; min wins.
+    let (t, table, _, _) = table_in(
+        Some(400.0),
+        |s| {
+            s.size_keywords.height = K::StretchLp(LP::Percent(25.0));
+            s.size_keywords.min_height = K::StretchLp(LP::Px(150.0));
+            s.size_keywords.max_height = K::StretchLp(LP::Px(50.0));
+        },
+        |_| {},
+    );
+    assert_eq!(get(&t, table).dimensions.content.height, 150.0);
+}
+
+#[test]
+fn row_row_group_and_cell_block_axis_stretch() {
+    // In a table without a definite height `stretch` acts as `auto`.
+    let (t, _, row, cell) = table_in(None, |_| {}, |s| s.size_keywords.height = K::Stretch);
+    assert_eq!(get(&t, row).dimensions.content.height, 0.0);
+    assert_eq!(get(&t, cell).dimensions.content.height, 0.0);
+    // In a table with a definite height the cell fills the table's content height.
+    let (t, table, row, cell) = table_in(
+        Some(200.0),
+        |s| s.size_keywords.height = K::StretchLp(LP::Px(80.0)),
+        |s| s.size_keywords.height = K::Stretch,
+    );
+    assert_eq!(get(&t, table).dimensions.content.height, 80.0);
+    assert_eq!(get(&t, row).dimensions.content.height, 80.0);
+    assert_eq!(get(&t, cell).dimensions.content.height, 80.0);
+    // A `stretch()` length on the cell is definite even in an indefinite table.
+    let (t, _, row, cell) = table_in(
+        None,
+        |_| {},
+        |s| {
+            s.size_keywords.height = K::StretchLp(LP::Px(45.0));
+        },
+    );
+    assert_eq!(get(&t, row).dimensions.content.height, 45.0);
+    assert_eq!(get(&t, cell).dimensions.content.height, 45.0);
+}
+
+#[test]
+fn row_group_stretch_is_a_minimum_on_its_rows() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let table = d.el(
+        body,
+        "table",
+        ComputedStyle {
+            display: Display::Table,
+            height: LPA::Px(100.0),
+            ..block()
+        },
+    );
+    let group = d.el(
+        table,
+        "tbody",
+        ComputedStyle {
+            display: Display::TableRowGroup,
+            size_keywords: lode_css::SizeKeywords {
+                height: K::Stretch,
+                ..Default::default()
+            }
+            .into(),
+            ..ComputedStyle::default()
+        },
+    );
+    let mut rows = Vec::new();
+    for _ in 0..2 {
+        let row = d.el(
+            group,
+            "tr",
+            ComputedStyle {
+                display: Display::TableRow,
+                ..ComputedStyle::default()
+            },
+        );
+        let cell = d.el(
+            row,
+            "td",
+            ComputedStyle {
+                display: Display::TableCell,
+                ..ComputedStyle::default()
+            },
+        );
+        d.el(cell, "div", sized(10.0));
+        rows.push((row, cell));
+    }
+    let t = d.layout();
+    assert_eq!(get(&t, table).dimensions.content.height, 100.0);
+    for (row, cell) in rows {
+        assert_eq!(get(&t, row).dimensions.content.height, 50.0);
+        assert_eq!(get(&t, cell).dimensions.content.height, 50.0);
+    }
+}
+
+#[test]
+fn stretch_cell_height_gives_percentage_children_a_definite_base() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let table = d.el(
+        body,
+        "table",
+        ComputedStyle {
+            display: Display::Table,
+            height: LPA::Px(100.0),
+            ..block()
+        },
+    );
+    let row = d.el(
+        table,
+        "tr",
+        ComputedStyle {
+            display: Display::TableRow,
+            ..ComputedStyle::default()
+        },
+    );
+    let cell = d.el(
+        row,
+        "td",
+        ComputedStyle {
+            display: Display::TableCell,
+            size_keywords: lode_css::SizeKeywords {
+                height: K::Stretch,
+                ..Default::default()
+            }
+            .into(),
+            ..ComputedStyle::default()
+        },
+    );
+    let child = d.el(
+        cell,
+        "div",
+        ComputedStyle {
+            height: LPA::Percent(50.0),
+            ..block()
+        },
+    );
+    let t = d.layout();
+    assert_eq!(get(&t, cell).dimensions.content.height, 100.0);
+    assert_eq!(get(&t, child).dimensions.content.height, 50.0);
+}
+
+#[test]
+fn stretch_cell_inline_axis() {
+    // A `stretch()` length on a cell is its border box, whatever its padding or box-sizing.
+    for sizing in [BoxSizing::ContentBox, BoxSizing::BorderBox] {
+        let (t, table, _, cell) = table_in(
+            None,
+            |_| {},
+            |s| {
+                s.size_keywords.width = K::StretchLp(LP::Px(100.0));
+                s.padding.right = LP::Px(20.0);
+                s.box_sizing = sizing;
+            },
+        );
+        assert_eq!(get(&t, table).dimensions.content.width, 100.0, "{sizing:?}");
+        assert_eq!(
+            get(&t, cell).dimensions.border_box().width,
+            100.0,
+            "{sizing:?}"
+        );
+        assert_eq!(get(&t, cell).dimensions.content.width, 80.0, "{sizing:?}");
+    }
+    // `max-width: stretch()` caps a wider cell.
+    let (t, _, _, cell) = table_in(
+        None,
+        |_| {},
+        |s| {
+            s.size_keywords.width = K::StretchLp(LP::Px(200.0));
+            s.size_keywords.max_width = K::StretchLp(LP::Px(100.0));
+        },
+    );
+    assert_eq!(get(&t, cell).dimensions.border_box().width, 100.0);
+    // Fixed table layout takes the first-row cell's `stretch()` width as the column width.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let table = d.el(
+        body,
+        "table",
+        ComputedStyle {
+            display: Display::Table,
+            width: LPA::Px(10.0),
+            table_layout: lode_css::TableLayout::Fixed,
+            ..block()
+        },
+    );
+    let row = d.el(
+        table,
+        "tr",
+        ComputedStyle {
+            display: Display::TableRow,
+            ..ComputedStyle::default()
+        },
+    );
+    let cell = d.el(
+        row,
+        "td",
+        ComputedStyle {
+            display: Display::TableCell,
+            size_keywords: lode_css::SizeKeywords {
+                width: K::StretchLp(LP::Px(100.0)),
+                ..Default::default()
+            }
+            .into(),
+            ..ComputedStyle::default()
+        },
+    );
+    let t = d.layout();
+    assert_eq!(get(&t, table).dimensions.content.width, 100.0);
+    assert_eq!(get(&t, cell).dimensions.border_box().width, 100.0);
+}
+
+#[test]
+fn stretch_table_robustness() {
+    for kw in [
+        K::Stretch,
+        K::StretchLp(LP::Px(0.0)),
+        K::StretchLp(LP::Px(1e30)),
+        K::StretchLp(LP::Percent(1e30)),
+    ] {
+        let k = kw.clone();
+        let (t, table, row, cell) = table_in(
+            Some(100.0),
+            |s| {
+                s.size_keywords.height = k.clone();
+                s.size_keywords.width = k.clone();
+                s.size_keywords.min_height = k.clone();
+                s.size_keywords.max_height = k.clone();
+                s.size_keywords.min_width = k.clone();
+                s.size_keywords.max_width = k;
+            },
+            |s| {
+                s.size_keywords.height = kw.clone();
+                s.size_keywords.width = kw.clone();
+                s.size_keywords.max_height = kw.clone();
+                s.size_keywords.max_width = kw;
+            },
+        );
+        for n in [table, row, cell] {
+            let b = get(&t, n);
+            assert!(b.dimensions.content.width.is_finite());
+            assert!(b.dimensions.content.height.is_finite());
+        }
+    }
+}
+
+// ---------- `stretch` and `stretch()` in vertical writing modes ----------
+
+fn vertical_box(mode: lode_css::WritingMode, f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
+    let mut s = block();
+    s.writing_mode = mode;
+    f(&mut s);
+    s
+}
+
+#[test]
+fn vertical_writing_mode_inline_axis_stretch() {
+    for mode in [
+        lode_css::WritingMode::VerticalLr,
+        lode_css::WritingMode::VerticalRl,
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            vertical_box(mode, |s| {
+                s.width = LPA::Px(200.0);
+                s.height = LPA::Px(200.0);
+            }),
+        );
+        // In a vertical writing mode `height` is the inline axis: `stretch(150px)` with a 50px
+        // bottom margin gives a 100px physical height.
+        let a = d.el(
+            c,
+            "div",
+            vertical_box(mode, |s| {
+                s.width = LPA::Px(20.0);
+                s.size_keywords.height = K::StretchLp(LP::Px(150.0));
+                s.margin.bottom = LPA::Px(50.0);
+            }),
+        );
+        // A percentage argument and a percentage margin both use the containing block's inline
+        // size (its physical height, 200px): 75% - 50% = 50px.
+        let b = d.el(
+            c,
+            "div",
+            vertical_box(mode, |s| {
+                s.width = LPA::Px(20.0);
+                s.size_keywords.height = K::StretchLp(LP::Percent(75.0));
+                s.margin.bottom = LPA::Percent(50.0);
+            }),
+        );
+        // Bare `stretch` fills the available inline size less the margin.
+        let e = d.el(
+            c,
+            "div",
+            vertical_box(mode, |s| {
+                s.width = LPA::Px(20.0);
+                s.size_keywords.height = K::Stretch;
+                s.margin.bottom = LPA::Px(20.0);
+            }),
+        );
+        let t = d.layout();
+        assert_eq!(get(&t, a).dimensions.border_box().height, 100.0, "{mode:?}");
+        assert_eq!(get(&t, b).dimensions.border_box().height, 50.0, "{mode:?}");
+        assert_eq!(get(&t, e).dimensions.border_box().height, 180.0, "{mode:?}");
+        assert_eq!(get(&t, a).dimensions.border_box().width, 20.0, "{mode:?}");
+    }
+}
+
+#[test]
+fn vertical_writing_mode_block_axis_stretch() {
+    for mode in [
+        lode_css::WritingMode::VerticalLr,
+        lode_css::WritingMode::VerticalRl,
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            vertical_box(mode, |s| {
+                s.width = LPA::Px(200.0);
+                s.height = LPA::Px(100.0);
+            }),
+        );
+        // In a vertical writing mode `width` is the block axis: 75% of 200px less a 50% margin
+        // of the containing block's inline size (100px) is 100px.
+        let a = d.el(
+            c,
+            "div",
+            vertical_box(mode, |s| {
+                s.size_keywords.width = K::StretchLp(LP::Percent(75.0));
+                s.margin.right = LPA::Percent(50.0);
+            }),
+        );
+        let t = d.layout();
+        assert_eq!(get(&t, a).dimensions.border_box().width, 100.0, "{mode:?}");
+        // The auto height fills the container's inline size.
+        assert_eq!(get(&t, a).dimensions.border_box().height, 100.0, "{mode:?}");
+    }
+}
+
+#[test]
+fn vertical_root_stretch_sizes() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let wrap = d.el(
+        body,
+        "section",
+        ComputedStyle {
+            width: LPA::Px(200.0),
+            height: LPA::Px(200.0),
+            ..block()
+        },
+    );
+    // A vertical root with `width: stretch(150px)` and a 50px right margin: 100px wide; its
+    // `height: stretch(50%)` resolves against the wrapper's 200px height.
+    let v = d.el(
+        wrap,
+        "div",
+        vertical_box(lode_css::WritingMode::VerticalLr, |s| {
+            s.size_keywords.width = K::StretchLp(LP::Px(150.0));
+            s.margin.right = LPA::Px(50.0);
+            s.size_keywords.height = K::StretchLp(LP::Percent(50.0));
+        }),
+    );
+    let t = d.layout();
+    let r = get(&t, v).dimensions.border_box();
+    assert_eq!(r.width, 100.0);
+    assert_eq!(r.height, 100.0);
+}
+
+#[test]
+fn vertical_stretch_percentage_child() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        vertical_box(lode_css::WritingMode::VerticalLr, |s| {
+            s.width = LPA::Px(100.0);
+            s.height = LPA::Px(200.0);
+        }),
+    );
+    let a = d.el(
+        c,
+        "div",
+        vertical_box(lode_css::WritingMode::VerticalLr, |s| {
+            s.width = LPA::Px(20.0);
+            s.size_keywords.height = K::StretchLp(LP::Percent(50.0));
+        }),
+    );
+    let child = d.el(
+        a,
+        "div",
+        vertical_box(lode_css::WritingMode::VerticalLr, |s| {
+            s.width = LPA::Px(10.0);
+            s.height = LPA::Percent(50.0);
+        }),
+    );
+    let t = d.layout();
+    assert_eq!(get(&t, a).dimensions.border_box().height, 100.0);
+    assert_eq!(get(&t, child).dimensions.border_box().height, 50.0);
+}
+
+#[test]
+fn vertical_stretch_robustness() {
+    for kw in [
+        K::Stretch,
+        K::StretchLp(LP::Px(0.0)),
+        K::StretchLp(LP::Px(1e30)),
+        K::StretchLp(LP::Percent(1e30)),
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            vertical_box(lode_css::WritingMode::VerticalLr, |s| {
+                s.size_keywords.width = kw.clone();
+                s.size_keywords.height = kw.clone();
+                s.size_keywords.min_width = kw.clone();
+                s.size_keywords.max_width = kw.clone();
+                s.size_keywords.min_height = kw.clone();
+                s.size_keywords.max_height = kw.clone();
+                s.margin.right = LPA::Px(1e30);
+            }),
+        );
+        let a = d.el(
+            c,
+            "div",
+            vertical_box(lode_css::WritingMode::VerticalLr, |s| {
+                s.size_keywords.width = kw.clone();
+                s.size_keywords.height = kw.clone();
+                s.margin.bottom = LPA::Px(1e30);
+            }),
+        );
+        let t = d.layout();
+        for n in [c, a] {
+            let b = get(&t, n);
+            assert!(b.dimensions.content.width.is_finite());
+            assert!(b.dimensions.content.height.is_finite());
+            assert!(b.dimensions.content.width >= 0.0);
+            assert!(b.dimensions.content.height >= 0.0);
+        }
+    }
+}

@@ -203,3 +203,28 @@ fn stretch_sizes_flex_and_grid_items_in_the_block_axis() {
     assert_eq!(px(&f, 10, 130), RED);
     assert_eq!(px(&f, 10, 165), WHITE);
 }
+
+#[test]
+fn stretch_sizes_tables_and_vertical_boxes() {
+    // A table with `height: stretch` fills a 100px high container.
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0;background:#fff}\
+         table{border-spacing:0;background:red;height:stretch;width:40px}</style>\
+         <div style='height:100px'><table><tr><td></td></tr></table></div>",
+    );
+    assert_eq!(px(&f, 20, 50), RED);
+    assert_eq!(px(&f, 20, 95), RED);
+    assert_eq!(px(&f, 20, 105), WHITE);
+
+    // In vertical-lr, `height` is the inline axis: stretch(100px) less a 25px bottom margin is
+    // 75px of physical height.
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0;background:#fff}</style>\
+         <div style='writing-mode:vertical-lr;height:150px'>\
+         <div style='width:20px;height:stretch(100px);margin-bottom:25px;background:red'>\
+         </div></div>",
+    );
+    assert_eq!(px(&f, 10, 70), RED);
+    assert_eq!(px(&f, 10, 80), WHITE);
+    assert_eq!(px(&f, 25, 10), WHITE);
+}
