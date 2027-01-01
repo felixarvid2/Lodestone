@@ -1,6 +1,6 @@
 // CSSOM View. The host supplies CSS pixels from the current layout, in
 // groups of four (client, scroll, offset and content), then parent and clips.
-(function (P, expose, C, metrics, fragments, scroll, size, observe, nodeTransform, nodeQuads, container) {
+(function (P, expose, C, metrics, fragments, scroll, size, observe, nodeTransform, nodeQuads, container, pseudoElement) {
     "use strict";
     const define = P.defineProperty, round = P.mathRound, number = C.Number;
     const proto = P.ElementPrototype, window = P.global;
@@ -217,12 +217,15 @@
     function checkNode(v) {
         if (v === null || (typeof v !== "object" && typeof v !== "function"))
             throw new P.TypeError("parameter is not of type GeometryNode");
+        if (pseudoElement(v) !== null) return v;
         const t = C.type(v);
         if (t !== 1 && t !== 3 && t !== 9)
             throw new P.TypeError("parameter is not of type GeometryNode");
         return v;
     }
     function documentOf(v) {
+        const el = pseudoElement(v);
+        if (el !== null) return C.owner(el);
         const d = C.owner(v);
         return d === null ? v : d;
     }
@@ -400,5 +403,6 @@
     geometryMembers(proto);
     geometryMembers(C.TextProto);
     geometryMembers(C.DocumentProto);
+    geometryMembers(C.PseudoProto);
     return {__proto__:null,fragments,rectList};
 })

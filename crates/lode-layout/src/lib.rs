@@ -763,11 +763,17 @@ pub struct BoxOrder {
     /// The element whose pseudo-element the box is, for those that have a box of their own.
     /// It is what a pointer over the box is over.
     pub pseudo: Option<NodeId>,
+    /// Which pseudo-element generated the box, when [`Self::pseudo`] names its element.
+    pub pseudo_kind: Option<lode_css::PseudoElement>,
 }
 
 impl From<u32> for BoxOrder {
     fn from(key: u32) -> BoxOrder {
-        BoxOrder { key, pseudo: None }
+        BoxOrder {
+            key,
+            pseudo: None,
+            pseudo_kind: None,
+        }
     }
 }
 

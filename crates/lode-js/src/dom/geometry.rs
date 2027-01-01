@@ -104,12 +104,19 @@ fn box_kind(args: &[JsValue], i: usize) -> JsResult<BoxKind> {
     }
 }
 
-/// `GeometryUtils` coordinate conversion data for an element, text node or document:
-/// `[a, b, c, d, e, f, originX, originY, hasBox]`.
+/// `GeometryUtils` coordinate conversion data for an element, text node, document or
+/// `CSSPseudoElement`: `[a, b, c, d, e, f, originX, originY, hasBox]`.
 fn node_transform(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (id, shared) = super::this_wrapper(args.first().ok_or_else(illegal)?)?;
+    let value = args.first().ok_or_else(illegal)?;
     let kind = box_kind(args, 1)?;
-    let t = query(&shared, |host, doc| host.geometry_transform(doc, id, kind))?;
+    let t = if let Some((element, pseudo, shared)) = super::pseudo::pseudo_of(value) {
+        query(&shared, |host, doc| {
+            host.pseudo_geometry_transform(doc, element, pseudo, kind)
+        })?
+    } else {
+        let (id, shared) = super::this_wrapper(value)?;
+        query(&shared, |host, doc| host.geometry_transform(doc, id, kind))?
+    };
     let values = t
         .matrix
         .into_iter()
@@ -121,9 +128,16 @@ fn node_transform(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
 
 /// The box quads of a node as a flat list of viewport coordinates, 8 per quad (p1..p4).
 fn box_quads(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (id, shared) = super::this_wrapper(args.first().ok_or_else(illegal)?)?;
+    let value = args.first().ok_or_else(illegal)?;
     let kind = box_kind(args, 1)?;
-    let quads = query(&shared, |host, doc| host.box_quads(doc, id, kind))?;
+    let quads = if let Some((element, pseudo, shared)) = super::pseudo::pseudo_of(value) {
+        query(&shared, |host, doc| {
+            host.pseudo_box_quads(doc, element, pseudo, kind)
+        })?
+    } else {
+        let (id, shared) = super::this_wrapper(value)?;
+        query(&shared, |host, doc| host.box_quads(doc, id, kind))?
+    };
     let mut values = Vec::with_capacity(quads.len() * 8);
     for quad in quads {
         for point in quad {
@@ -132,6 +146,17 @@ fn box_quads(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
         }
     }
     Ok(JsArray::from_iter(values, ctx).into())
+}
+
+/// The originating element of the `CSSPseudoElement` `args[0]`, or `null` when it is not one.
+fn pseudo_element(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let Some(value) = args.first() else {
+        return Ok(JsValue::null());
+    };
+    let Some((element, _, shared)) = super::pseudo::pseudo_of(value) else {
+        return Ok(JsValue::null());
+    };
+    super::wrap(&shared, element)
 }
 
 /// The parent document and its `iframe` element for a frame document of this agent; `null` for
@@ -265,10 +290,16 @@ pub(super) static VIEW: lazy::Binding = lazy::Binding {
         node_transform,
         box_quads,
         container,
+        pseudo_element,
     ],
 };
 
-pub(super) fn install(ctx: &mut Context, lazy: &Lazy, element: &JsObject) -> JsResult<JsObject> {
+pub(super) fn install(
+    ctx: &mut Context,
+    lazy: &Lazy,
+    element: &JsObject,
+    pseudo: &JsObject,
+) -> JsResult<JsObject> {
     ctx.insert_data(Delivery::default());
     let global = ctx.global_object();
     let html = super::prototype(ctx, "HTMLElement")?;
@@ -328,6 +359,10 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, element: &JsObject) -> JsR
             (element, "convertQuadFromNode", method),
             (element, "convertRectFromNode", method),
             (element, "convertPointFromNode", method),
+            (pseudo, "getBoxQuads", method),
+            (pseudo, "convertQuadFromNode", method),
+            (pseudo, "convertRectFromNode", method),
+            (pseudo, "convertPointFromNode", method),
         ],
         Some(captured),
     )?;

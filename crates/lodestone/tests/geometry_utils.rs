@@ -432,3 +432,119 @@ fn same_origin_iframe_quads_and_conversion() {
         assert_eq!(out, "ok");
     });
 }
+
+#[test]
+fn pseudo_elements_expose_generated_boxes_and_conversions() {
+    big_stack(|| {
+        let mut v = load(
+            "<style>html,body{margin:0}#host{position:absolute;left:120px;top:80px;\
+             width:100px;height:40px;transform:rotate(10deg);transform-origin:10px 20px}\
+             #host::before{content:'';display:inline-block;width:48px;height:18px;\
+             margin:4px 6px 8px 10px;border:2px solid;padding:3px 5px;background:blue}\
+             #host::after{content:'after';position:absolute;left:-20px;top:-12px;\
+             padding:2px 6px;background:red}\
+             #bare{position:absolute;left:10px;top:10px;width:20px;height:10px}\
+             #gone::before{content:'';display:none}\
+             #gone{position:absolute;left:300px;top:20px;width:30px;height:15px}</style>\
+             <div id=host></div><div id=bare></div><div id=gone></div>",
+        );
+        let out = one(
+            &mut v,
+            &format!(
+                "{CHECK}
+                try {{
+                const host = document.getElementById('host'), bare = document.getElementById('bare'),
+                    gone = document.getElementById('gone');
+                const before = host.pseudo('::before'), after = host.pseudo('::after');
+                const ok = [
+                    typeof Element.prototype.pseudo === 'function' && Element.prototype.pseudo.length === 1,
+                    typeof CSSPseudoElement === 'function' && CSSPseudoElement.prototype.pseudo.length === 1,
+                    before instanceof CSSPseudoElement && after instanceof CSSPseudoElement,
+                    before.element === host && before.parent === host && before.type === '::before',
+                    before.selectorText === '::before' && after.type === '::after',
+                    host.pseudo('::before') === before && host.pseudo(':before') === before &&
+                        host.pseudo('::BEFORE') === before,
+                    host.pseudo('::after') === after && before !== after,
+                    bare.pseudo('::before') !== before && before.pseudo('::before') === null,
+                    host.pseudo('::marker') === null && host.pseudo('hover') === null &&
+                        host.pseudo('') === null,
+                    Object.prototype.toString.call(before) === '[object CSSPseudoElement]'
+                ];
+                const sizes = {{
+                    border: [0, 0, 62, 28], margin: [-10, -4, 78, 40],
+                    padding: [2, 2, 58, 24], content: [7, 5, 48, 18]
+                }};
+                for (const kind in sizes) {{
+                    const q = before.getBoxQuads({{box: kind, relativeTo: before}})[0];
+                    const b = q.getBounds(), e = sizes[kind];
+                    ok.push(nearly(b.left, e[0]) && nearly(b.top, e[1]) &&
+                        nearly(b.width, e[2]) && nearly(b.height, e[3]));
+                }}
+                // Viewport coordinates keep the host's rotation; local conversion round-trips.
+                const docQ = before.getBoxQuads()[0];
+                ok.push(!nearly(docQ.p1.y, docQ.p2.y));
+                const localQ = before.getBoxQuads({{relativeTo: before}})[0];
+                ok.push(checkQuad(document.convertQuadFromNode(localQ, before), docQ));
+                const p = document.convertPointFromNode(localQ.p1, before);
+                ok.push(nearly(p.x, docQ.p1.x) && nearly(p.y, docQ.p1.y));
+                const back = before.convertQuadFromNode(docQ, document);
+                ok.push(checkQuad(back, localQ));
+                const hostInPseudo = host.getBoxQuads({{relativeTo: before}})[0];
+                const convertedHost = before.convertQuadFromNode(
+                    host.getBoxQuads({{relativeTo: host}})[0], host);
+                ok.push(checkQuad(hostInPseudo, convertedHost));
+                const hostPoint = before.convertPointFromNode({{x: 0, y: 0}}, host);
+                ok.push(nearly(hostPoint.x, hostInPseudo.p1.x) &&
+                    nearly(hostPoint.y, hostInPseudo.p1.y));
+                // The out-of-flow ::after box is placed against the host's padding box.
+                const afterLocal = after.getBoxQuads({{relativeTo: after}})[0];
+                ok.push(nearly(afterLocal.getBounds().left, 0) &&
+                    nearly(afterLocal.getBounds().top, 0) &&
+                    afterLocal.getBounds().width > 0 && afterLocal.getBounds().height > 0);
+                const afterInHost = after.getBoxQuads({{relativeTo: host}})[0];
+                ok.push(nearly(afterInHost.p1.x, -20) && nearly(afterInHost.p1.y, -12));
+                // A pseudo-element without a box returns no quads and cannot convert.
+                const none = bare.pseudo('::before'), hidden = gone.pseudo('::before');
+                ok.push(none.getBoxQuads().length === 0 && hidden.getBoxQuads().length === 0);
+                const fail = f => {{ try {{ f(); return 'none' }} catch (e) {{ return e.name }} }};
+                ok.push(fail(() => document.body.convertPointFromNode({{x: 0, y: 0}}, none)) ===
+                    'NotFoundError');
+                ok.push(fail(() => none.convertPointFromNode({{x: 0, y: 0}}, host)) ===
+                    'NotFoundError');
+                console.log(ok.every(Boolean) ? 'ok' : ok.join());
+                }} catch (e) {{ console.log('err ' + e.name + ' ' + e.message); }}"
+            ),
+        );
+        assert_eq!(out, "ok");
+    });
+}
+
+#[test]
+fn pseudo_element_arguments_and_identity_are_bounded() {
+    big_stack(|| {
+        let mut v = load("<body style='margin:0'><div id=h style='width:20px;height:10px'></div>");
+        let long = "x".repeat(4000);
+        let out = one(
+            &mut v,
+            &format!(
+                "const h = document.getElementById('h');
+                 const fail = f => {{ try {{ return String(f()) }} catch (e) {{ return e.name }} }};
+                 const same = h.pseudo('::before') === h.pseudo('::before');
+                 const missing = fail(() => h.pseudo());
+                 const nullArg = fail(() => h.pseudo(null));
+                 const obj = fail(() => h.pseudo({{toString: () => '::after'}}).type);
+                 const long = fail(() => h.pseudo('{long}'));
+                 const pseudoMissing = fail(() => h.pseudo('::before').pseudo());
+                 const ctor = fail(() => new CSSPseudoElement());
+                 let called = false;
+                 const coerced = h.pseudo({{toString() {{ called = true; return '::before' }}}});
+                 const sideEffect = called && coerced.type === '::before';
+                 console.log([same, missing, nullArg, obj, long, pseudoMissing, ctor, sideEffect].join());"
+            ),
+        );
+        assert_eq!(
+            out,
+            "true,TypeError,null,::after,null,TypeError,TypeError,true"
+        );
+    });
+}

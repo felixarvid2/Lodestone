@@ -7176,7 +7176,7 @@ counts other failing pages that match the same area, not all of which need have 
   and `Element.pseudo()`, which are a separate task below (follow-up task added).
   Tests: 7 cases in `lodestone/tests/geometry_utils.rs`; module docs and `docs/SECURITY_MODEL.md`
   updated.
-- [ ] GeometryUtils on `CSSPseudoElement`
+- [x] GeometryUtils on `CSSPseudoElement`
   Once `CSSPseudoElement and Element.pseudo()` exists, mix CSSOM View GeometryUtils
   (`getBoxQuads` and the three `convert*` methods) into `CSSPseudoElement`: measure the boxes of
   `::before` and `::after` (including out-of-flow generated boxes), return an empty list when the
@@ -7184,6 +7184,17 @@ counts other failing pages that match the same area, not all of which need have 
   The host geometry methods already take the originating element and box kind; extend them with
   the pseudo-element style/box lookup and add the interface members. Failing pages:
   `css/cssom-view/cssom-geometryutils-element-types.html` (pseudo-element case).
+  Done: added the `CSSPseudoElement` interface and `Element.pseudo()` (CSS Pseudo-Elements 4 §7.1–7.2:
+  one object per element and type, `type`, `element`, `parent`, `selectorText` and `pseudo()`,
+  null for other names) and the GeometryUtils mixin on it. Layout boxes record which
+  pseudo-element generated them (`BoxOrder::pseudo_kind`) and the box index answers the boxes of
+  `::before` and `::after`, including out-of-flow generated boxes; a `CSSPseudoElement` is a
+  `GeometryNode` source, target and `relativeTo`, boxless pseudo-elements return no quads and
+  conversions throw `NotFoundError`. Not done: generated inline content without its own box
+  (`display: inline`) returns no quads, and `::marker` is not exposed through `Element.pseudo()`.
+  Tests: 2 cases in `lodestone/tests/geometry_utils.rs` and 1 in `lode-js/tests/dom_cssom.rs`;
+  module docs, `docs/features.toml`, `README.md`, `docs/ENGINE_ROADMAP.md` and
+  `docs/ENGINE_TESTING.md` updated.
 - [ ] `Animation.overallProgress` and `AnimationTimeline.duration`
   Web Animations 2: `overallProgress` is null when the effect, the current time or the end time is
   unresolved, 0 or 1 for a zero end time (by the sign of the current time), 0 for an infinite end

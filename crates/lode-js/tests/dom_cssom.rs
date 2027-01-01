@@ -7,7 +7,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use lode_dom::{Attribute, Document, NodeId};
-use lode_js::{JsContext, JsError, LayoutError, LayoutHost, LayoutSlot, Limits, Pseudo, Value};
+use lode_js::{
+    BoxKind, JsContext, JsError, LayoutError, LayoutHost, LayoutSlot, Limits, NodeTransform,
+    Pseudo, Value,
+};
 
 fn big_stack(f: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
@@ -67,6 +70,21 @@ impl LayoutHost for Fake {
             "--x" => "10px".into(),
             _ => String::new(),
         }))
+    }
+
+    /// A node has a border box at the origin in CSS pixels; pseudo-elements below generate no
+    /// box (their `pseudo_*` answers keep the trait's defaults).
+    fn geometry_transform(
+        &mut self,
+        _: &mut Document,
+        _: NodeId,
+        _: BoxKind,
+    ) -> Result<NodeTransform, LayoutError> {
+        Ok(NodeTransform {
+            matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            origin: [0.0, 0.0],
+            has_box: true,
+        })
     }
 }
 
@@ -415,5 +433,50 @@ fn a_declaration_pins_its_node_and_a_freed_node_is_stale() {
         r.ctx.collect_garbage();
         assert!(!r.doc.borrow().is_pinned(id));
         assert!(r.doc.borrow_mut().collect() > 0);
+    });
+}
+
+#[test]
+fn pseudo_element_interface_and_selector_parsing() {
+    big_stack(|| {
+        let mut r = rig();
+        r.lease();
+        let c = &mut r.ctx;
+        c.eval("var p = document.getElementById('p');").unwrap();
+        for s in [
+            "typeof Element.prototype.pseudo === 'function' && Element.prototype.pseudo.length === 1",
+            "typeof CSSPseudoElement === 'function' && CSSPseudoElement.prototype.pseudo.length === 1",
+            "CSSPseudoElement.prototype.pseudo.length === 1",
+            "Object.getOwnPropertyDescriptor(CSSPseudoElement.prototype, 'type').get.length === 0",
+            "Object.getOwnPropertyDescriptor(CSSPseudoElement.prototype, 'type').enumerable === true",
+            "Object.prototype.toString.call(CSSPseudoElement.prototype) === '[object CSSPseudoElement]'",
+            "var b = p.pseudo('::before'); b instanceof CSSPseudoElement",
+            "b.element === p && b.parent === p && b.type === '::before' && b.selectorText === '::before'",
+            "p.pseudo('::before') === b && p.pseudo(':before') === b && p.pseudo('::BEFORE') === b",
+            "p.pseudo('  ::before  ') === b && p.pseudo('::after') !== b",
+            "p.pseudo('::after').type === '::after' && p.pseudo('::after').selectorText === '::after'",
+            "document.body.pseudo('::before') !== b",
+            "b.pseudo('::before') === null && p.pseudo('::marker') === null",
+            "p.pseudo('hover') === null && p.pseudo('') === null && p.pseudo('null') === null",
+            "p.pseudo('\\u0000::before') === null && p.pseudo('::before::before') === null",
+            "b.getBoxQuads().length === 0 && b.getBoxQuads({relativeTo: p}).length === 0",
+            "(function(){try{new CSSPseudoElement();return false}catch(e){return e.name==='TypeError'}})()",
+            "(function(){try{p.pseudo();return false}catch(e){return e.name==='TypeError'}})()",
+            "(function(){try{b.pseudo();return false}catch(e){return e.name==='TypeError'}})()",
+        ] {
+            yes(c, s);
+        }
+        let long = format!(
+            "p.pseudo('{}') === null && p.pseudo('{}::before') === null",
+            "x".repeat(20000),
+            "\\u0000".repeat(1000)
+        );
+        yes(c, &long);
+        dom_error(
+            c,
+            "document.body.convertPointFromNode({x:0,y:0}, b)",
+            "NotFoundError",
+        );
+        dom_error(c, "b.convertPointFromNode({x:0,y:0}, p)", "NotFoundError");
     });
 }

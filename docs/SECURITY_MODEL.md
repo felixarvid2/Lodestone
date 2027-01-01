@@ -2645,7 +2645,7 @@ keeping nodes alive at collection, and a document whose places are all taken col
 it refuses another. A selection holds at most one range. Range rects
 are capped at 16,384, text at 16 MiB. GeometryUtils (`getBoxQuads` and `convert*FromNode`) also
 caps quads at 16,384 per call; mapping between documents follows at most 64 same-origin container
-frames, and documents without a reachable common ancestor throw `SecurityError`. Imports and adoption check the existing node,
+frames, and documents without a reachable common ancestor throw `SecurityError`. A `CSSPseudoElement` is cached per originating element and type (at most two per element), pins its originating element like a node wrapper and parses the selector without storing it. Imports and adoption check the existing node,
 text and depth limits before detaching anything. CharacterData edits use UTF-16
 offsets. Each resulting text or comment node must fit in 16 MiB of UTF-8.
 A node with unpaired surrogates keeps its exact UTF-16 code units in a per-node side table

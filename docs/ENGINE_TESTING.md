@@ -2,7 +2,7 @@
 
 ## Status
 
-Last updated: 2026-12-27
+Last updated: 2027-01-01
 
 - [Isolated renderer](design/RENDERER_ISOLATION.md). Linux tests exercise restricted
   threads, script timers and PNG parity, cross-origin input and navigation, denied loads,
@@ -342,6 +342,12 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
   `lode-layout` (`tests/forms.rs`) and `lode-paint` (`file_selector_button_tests.rs`) check the
   button box's style and paint; `crates/lodestone/tests/form_controls_part5.rs` and `cssom.rs`
   check author styles, hover, incremental restyle, `display: none` and `getComputedStyle`.
+- `CSSPseudoElement` and `Element.pseudo()`: `crates/lode-js/tests/dom_cssom.rs` checks the
+  interface members and shape, the one object per element and type, argument conversion and error
+  cases, and selector parsing of 20 000-byte and NUL-laden strings without panics;
+  `crates/lodestone/tests/geometry_utils.rs` checks the generated block, inline-block and
+  out-of-flow `::before`/`::after` boxes, every box kind, transforms, conversions between the
+  pseudo-element and its origin, boxless pseudo-elements and identity under bounded inputs.
 - `:heading` and `:heading()` (Selectors 5 §8, HTML §4.3.11.1): `crates/lode-css/tests/heading.rs`
   checks parsing (integer lists, decimals, `an+b` forms, `calc()`/`var()` and empty lists),
   `h1`–`h6` matching with `aria-level` and `role=heading` ignored, nested `headingoffset` and

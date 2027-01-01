@@ -33,7 +33,8 @@ use std::time::Instant;
 use lode_dom::{Document, MutationBatch, NodeId};
 use lode_js::dom::cssom::CaretQuery;
 use lode_js::{
-    BoxKind, Geometry, LayoutError, LayoutHost, NodeTransform, Pseudo, ScrollMargin, VisiblePart,
+    BoxKind, Geometry, LayoutError, LayoutHost, NodeTransform, Pseudo, PseudoKind, ScrollMargin,
+    VisiblePart,
 };
 use lode_layout::{LayoutTree, Point};
 use lode_text::FontContext;
@@ -464,6 +465,29 @@ impl LayoutHost for FrameLayout {
         kind: BoxKind,
     ) -> Result<Vec<[[f64; 2]; 4]>, LayoutError> {
         self.with_fresh(doc, |h| h.snapshot().box_quads(node, kind))
+    }
+    fn pseudo_geometry_transform(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+        pseudo: PseudoKind,
+        kind: BoxKind,
+    ) -> Result<NodeTransform, LayoutError> {
+        self.with_fresh(doc, |h| {
+            h.snapshot()
+                .pseudo_geometry_transform(node, pseudo.element(), kind)
+        })
+    }
+    fn pseudo_box_quads(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+        pseudo: PseudoKind,
+        kind: BoxKind,
+    ) -> Result<Vec<[[f64; 2]; 4]>, LayoutError> {
+        self.with_fresh(doc, |h| {
+            h.snapshot().pseudo_box_quads(node, pseudo.element(), kind)
+        })
     }
     fn shape_box(
         &mut self,
