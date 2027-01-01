@@ -447,6 +447,7 @@ fn build_pass(
                 order: crate::BoxOrder {
                     key: u32::MAX - 64 + layers.len() as u32,
                     pseudo: Some(id),
+                    pseudo_kind: Some(lode_css::PseudoElement::Backdrop),
                 },
                 style: ps,
                 kind: BoxKind::Block,
@@ -641,6 +642,7 @@ impl Builder<'_> {
                 _ => k.map_or(0, |k| k[1]),
             },
             pseudo: Some(el),
+            pseudo_kind: Some(which),
         }
     }
 

@@ -290,9 +290,11 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         tree::child_node_members(b);
         cssom::element_members(b);
         super::shadow::element_members(b);
+        super::pseudo::element_members(b);
         super::legacy::element_members(b);
         event_handlers::fullscreen_members(b);
     })?;
+    let pseudo_element = define(ctx, "CSSPseudoElement", None, super::pseudo::pseudo_members)?;
     let svg_element = define(ctx, "SVGElement", Some(&element), |b| {
         event_handlers::handler_members(b);
         super::reflection::svg_members(b);
@@ -553,6 +555,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         dom_string_list: dom_string_list.proto,
         dom_rect: cssom.dom_rect,
         style_decl: cssom.style_decl,
+        pseudo_element: pseudo_element.proto,
         event_target: event_target.proto,
         events: event_protos,
     })

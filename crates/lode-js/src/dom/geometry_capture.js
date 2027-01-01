@@ -6,6 +6,6 @@
         parent:getter(Node.prototype,"parentElement"),root:getter(Document.prototype,"documentElement"),
         mode:getter(Document.prototype,"compatMode"),
         type:getter(Node.prototype,"nodeType"),owner:getter(Node.prototype,"ownerDocument"),
-        TextProto:Text.prototype,DocumentProto:Document.prototype
+        TextProto:Text.prototype,DocumentProto:Document.prototype,PseudoProto:CSSPseudoElement.prototype
     });
 })()

@@ -48,8 +48,8 @@ static IMAGES: &[boa_engine::images::Image] = include!(concat!(env!("OUT_DIR"), 
 pub use agent::{Agent, Awake, WeakAgent};
 pub use console::ConsoleLevel;
 pub use dom::cssom::{
-    BoxKind, Geometry, LayoutError, LayoutHost, LayoutSlot, NodeTransform, Pseudo, ScrollMargin,
-    VisiblePart,
+    BoxKind, Geometry, LayoutError, LayoutHost, LayoutSlot, NodeTransform, Pseudo, PseudoKind,
+    ScrollMargin, VisiblePart,
 };
 pub use event_loop::{EventLoop, Loop, LoopLimits, QueueError, TaskReport, TaskSource};
 

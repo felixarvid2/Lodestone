@@ -135,6 +135,7 @@ mod touch;
 mod xpath;
 pub use touch::TouchPoint;
 mod positions;
+mod pseudo;
 mod reflection;
 pub(crate) mod reporting;
 pub use reporting::PolicyViolation;
@@ -285,15 +286,15 @@ pub(crate) mod host {
 
 /// The weakly referenced part of a wrapper: a cell that points back at the wrapper object.
 #[derive(Trace, Finalize)]
-struct WrapCell {
-    obj: GcRefCell<Option<JsObject>>,
+pub(super) struct WrapCell {
+    pub(super) obj: GcRefCell<Option<JsObject>>,
 }
 
 impl WrapCell {
     /// Lets go of the wrapper, when its context goes. The engine breaks the ring of a cell and
     /// its wrapper for the objects in its heap, but a wrapper that no script ever got is not
     /// there, and would keep its document for good.
-    fn close(weak: &WeakGc<Self>) {
+    pub(super) fn close(weak: &WeakGc<Self>) {
         if let Some(cell) = weak.upgrade() {
             let obj = cell.obj.borrow_mut().take();
             drop(obj);
@@ -349,6 +350,8 @@ struct Protos {
     dom_string_list: JsObject,
     dom_rect: JsObject,
     style_decl: JsObject,
+    /// `CSSPseudoElement.prototype`.
+    pseudo_element: JsObject,
     /// `EventTarget.prototype`.
     event_target: JsObject,
     events: event_types::EventProtos,
@@ -363,6 +366,8 @@ pub(crate) struct Shared {
     referrer: RefCell<String>,
     doc: Rc<RefCell<Document>>,
     map: RefCell<lode_dom::NodeMap<WeakGc<WrapCell>>>,
+    /// The `CSSPseudoElement` objects of the document, by originating element and pseudo type.
+    pseudo_map: RefCell<HashMap<(NodeId, cssom::PseudoKind), WeakGc<WrapCell>>>,
     changed: changed::Changed,
     /// Static lists can follow an adopted node before its first wrapper exists.
     snapshots: collections::snapshot::Pins,
@@ -418,6 +423,7 @@ impl Shared {
             referrer: RefCell::default(),
             doc,
             map: RefCell::new(Default::default()),
+            pseudo_map: RefCell::new(Default::default()),
             changed: Default::default(),
             snapshots: Default::default(),
             observed: Default::default(),
@@ -481,6 +487,9 @@ impl Shared {
             }
         }
         self.map.borrow_mut().retain(|_, w| w.is_upgradable());
+        self.pseudo_map
+            .borrow_mut()
+            .retain(|_, w| w.is_upgradable());
         self.snapshots.sweep();
     }
 
@@ -497,6 +506,8 @@ impl Shared {
         self.windows.borrow_mut().close();
         let map = std::mem::take(&mut *self.map.borrow_mut());
         map.values().for_each(WrapCell::close);
+        let pseudo = std::mem::take(&mut *self.pseudo_map.borrow_mut());
+        pseudo.values().for_each(WrapCell::close);
         self.events.close();
     }
 
@@ -1046,7 +1057,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     let lazy = lazy::Lazy::extend_with_dom(ctx, matrix, rule_style)?;
     reflection::install(ctx, &lazy, &protos)?;
     media::install(ctx, &lazy)?;
-    let view = geometry::install(ctx, &lazy, &protos.element)?;
+    let view = geometry::install(ctx, &lazy, &protos.element, &protos.pseudo_element)?;
     forms::install(ctx, &lazy, &protos)?;
     tables::install(ctx, &lazy, &protos)?;
     let (nodes, ranges) = platform::install(ctx, &lazy, &protos, view)?;

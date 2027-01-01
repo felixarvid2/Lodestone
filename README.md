@@ -16,7 +16,7 @@ Progress page: <https://felixarvid2.github.io/Lodestone/> (backlog, tests, agent
 
 ## Status
 
-Last updated: 2026-12-28
+Last updated: 2027-01-01
 
 - Gap decoration value lists (CSS Gaps 1 §4): `column-rule-width`, `column-rule-style`,
   `column-rule-color` and their `row-rule-*` counterparts accept comma-separated lists and
@@ -31,8 +31,12 @@ Last updated: 2026-12-28
   `convertRectFromNode`, `convertPointFromNode`): elements, text nodes and documents report
   border, margin, padding and content box quads per fragment (inline fragments included) with
   the existing transform code, so rotated corners survive; same-origin iframe chains convert
-  across documents and unreachable documents throw `SecurityError`. Pseudo-element support waits
-  for `CSSPseudoElement` and `Element.pseudo()`.
+  across documents and unreachable documents throw `SecurityError`. `CSSPseudoElement` and
+  `Element.pseudo()` expose `::before` and `::after` (one object per element and type, `type`,
+  `element`, `parent`, `selectorText`, `pseudo()`); GeometryUtils on them measures the generated
+  block, flex, grid, table and out-of-flow boxes and returns no quads when the pseudo-element
+  generates none. Generated inline content without its own box (`display: inline`) is not
+  measured yet, and `::marker` is not exposed through `Element.pseudo()`.
 - Milestones: **M1 (minimal pipeline)** is functionally complete; most of **M2 (static web)** and
   **M3 (interactive static web)** is implemented; **M4 (scripted basics)** passes both
   application tests with scripting enabled; **M5 (modern sites)** was reached on 2026-12-21 on
