@@ -52,9 +52,14 @@
 //! `text-emphasis` marks are
 //! upright beside the characters, on the right unless `text-emphasis-position` says `left`
 //! (`over` / `under` apply to horizontal text only). Clamps and overflow markers
-//! are placed before transposition. `::first-line`, `initial-letter`, `position: relative` on
-//! inline content, selection and find highlights (which stay horizontal) are not supported in
-//! vertical inline content: the subtree is then laid out horizontally, as before.
+//! are placed before transposition. `initial-letter` drop caps on the first line work in the
+//! transposed layout too: the cap spans columns along the block axis (to the left in
+//! `vertical-rl`, to the right in `vertical-lr`), the following columns are excluded beside it,
+//! and the cap is aligned to the first line's baseline and shifted `sink - 1` containing-block
+//! line heights toward the block end. The cap's glyph is oriented like ordinary vertical text.
+//! `::first-line`, `position: relative` on inline content, selection and find highlights (which
+//! stay horizontal) are not supported in vertical inline content: the subtree is then laid out
+//! horizontally, as before.
 //!
 //! `inline-block` boxes on a vertical line are atomic inlines. One with the container's writing
 //! mode is laid out in the transposed axes like the line (`width` is its block size, `height` its
@@ -98,8 +103,8 @@ use std::collections::HashMap;
 
 use lode_css::{
     AlignItems, BoxSizing, ComputedStyle, ContainerType, ContentVisibility, Direction, Display,
-    Edges, Float, InitialLetter, LengthPercentage, LengthPercentageAuto, Position, SharedStyle,
-    SizeKeyword, TextOrientation, WritingMode,
+    Edges, Float, LengthPercentage, LengthPercentageAuto, Position, SharedStyle, SizeKeyword,
+    TextOrientation, WritingMode,
 };
 use lode_dom::{Document, NodeData};
 use lode_text::ShapedGlyph;
@@ -169,7 +174,6 @@ struct Budget {
 fn inline_style_ok(s: &ComputedStyle, mode: WritingMode) -> bool {
     s.writing_mode == mode
         && s.position == Position::Static
-        && s.initial_letter == InitialLetter::Normal
         && !s.has_transform()
         && s.filter.is_empty()
         && s.backdrop_filter.is_empty()

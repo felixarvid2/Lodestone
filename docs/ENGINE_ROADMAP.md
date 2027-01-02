@@ -223,7 +223,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   intrinsic size keywords, a mixed writing mode in the subtree (a vertical box of the other
   vertical mode included), a vertical `<html>` root, a vertical box as a flex/grid item, a
   vertical box beside floats, an orthogonal child that floats, float or `inline-block` in a
-  horizontal parent, `::first-line`, `initial-letter`, relative inline positioning on inline
+  horizontal parent, `::first-line`, relative inline positioning on inline
   content, a horizontal child with replaced boxes, list markers, collapsed table borders or
   out-of-flow boxes in its subtree, and more than 10 000 boxes, 20 000 inline items or
   100 000 text bytes in one subtree. Selection and find highlights stay horizontal. A vertical box in a horizontal
@@ -1745,9 +1745,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   on its own side or down below an opposite-side float or a previous initial letter (within the
   bound of the float count), moving its line box with it, and an inline-start float met on a
   later line clears the cap. A right-to-left cap sits at the right edge and wraps lines on its
-  left. Only alphabetic alignment is supported (`initial-letter-align` and `initial-letter-wrap`
-  are not); `clear` and independent formatting contexts do not clear an initial letter, and a
-  `::first-letter` box's padding, border or background stays on the line, not on the cap.
+  left. In vertical writing modes the cap is laid out in the transposed axes: it spans columns
+  along the block axis (left in `vertical-rl`, right in `vertical-lr`), its baseline aligns to
+  the sink-th column's baseline, and the following columns are excluded beside it. The cap
+  aligns to the first line's actual baseline, so a ruby annotation or other tall inline that
+  raises that baseline moves the cap with it, while the `sink - 1` line-height shift and the
+  font sizing still use the containing block's line-height (CSS Inline Layout 3 §7.5.3,
+  §7.6.1). Only alphabetic alignment is supported (`initial-letter-align` and
+  `initial-letter-wrap` are not); `clear` and independent formatting contexts do not clear an
+  initial letter, and a `::first-letter` box's padding, border or background stays on the line,
+  not on the cap.
   Tests: `lode-css/tests/css.rs`, `lode-layout/src/tests.rs` and `lode-layout/src/block.rs`
   (Ahem metrics), and `lodestone/tests/first_letter.rs` (Ahem pixels).
 - Float drop caps on `::first-letter` (`float: left | right | inline-start | inline-end` in a

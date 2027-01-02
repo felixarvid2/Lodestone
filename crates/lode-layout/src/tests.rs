@@ -14125,3 +14125,171 @@ fn rtl_and_mixed_lines_hang_at_the_visual_edges() {
         );
     }
 }
+
+/// The cap's baseline is the sink-th column's baseline in a vertical block (`dir` -1 in
+/// `vertical-rl`, +1 in `vertical-lr`), and the columns after the cap are shortened beside it.
+#[test]
+fn initial_letter_in_vertical_writing_modes_spans_and_excludes_columns() {
+    use lode_css::WritingMode;
+    for (mode, keyword) in [
+        (WritingMode::VerticalRl, "vertical-rl"),
+        (WritingMode::VerticalLr, "vertical-lr"),
+    ] {
+        let dir = if mode == WritingMode::VerticalRl {
+            -1.0f32
+        } else {
+            1.0
+        };
+        let css = format!(
+            "html,body{{margin:0;padding:0}}div{{margin:0;width:80px;height:200px;font-size:16px;line-height:16px;writing-mode:{keyword}}}div::first-letter{{initial-letter:3}}"
+        );
+        let (tree, nodes) = layout_dom_page(&css, &FakeText, |d, body| {
+            let p = d.create_element("div", vec![]);
+            d.append_child(body, p).unwrap();
+            let t = d.create_text(DROP_TEXT);
+            d.append_child(p, t).unwrap();
+            vec![p]
+        });
+        let b = get(&tree, nodes[0]);
+        let fs = cap_font_size(3.0);
+        let cap_w = 0.5 * fs;
+        assert!(b.lines.iter().all(|l| l.vertical), "{keyword}");
+        assert_eq!(b.lines.len(), 4, "{keyword}");
+        let line0 = &b.lines[0];
+        let cap = &line0.fragments[0];
+        assert_eq!(cap.text.as_ref(), "H", "{keyword}");
+        assert!(approx(cap.font_size, fs), "{keyword}");
+        assert!(approx(cap.width, cap_w), "{keyword}");
+        assert!(approx(cap.origin.y, 0.0), "{keyword}");
+        // Under alignment: the cap's baseline is the first column's baseline shifted two line
+        // heights toward the block end.
+        assert!(
+            approx(cap.origin.x, line0.baseline + dir * 2.0 * 16.0),
+            "{keyword}: cap {:?} line baseline {}",
+            cap.origin,
+            line0.baseline
+        );
+        // The rest of the first column starts below the cap's advance.
+        assert!(
+            approx(line0.fragments[1].origin.y, cap_w),
+            "{keyword}: {:?}",
+            line0.fragments[1].origin
+        );
+        // The next two columns are shortened beside the cap; the fourth is full height.
+        for l in &b.lines[1..3] {
+            assert!(approx(l.rect.y, cap_w), "{keyword}: {:?}", l.rect);
+            assert!(
+                approx(l.rect.height, 200.0 - cap_w),
+                "{keyword}: {:?}",
+                l.rect
+            );
+            assert!(approx(l.fragments[0].origin.y, cap_w), "{keyword}");
+        }
+        let full = &b.lines[3];
+        assert!(
+            approx(full.rect.y, 0.0) && approx(full.rect.height, 200.0),
+            "{keyword}"
+        );
+        assert!(approx(full.fragments[0].origin.y, 0.0), "{keyword}");
+    }
+}
+
+#[test]
+fn initial_letter_in_vertical_modes_honours_the_sink() {
+    use lode_css::WritingMode;
+    for (mode, keyword) in [
+        (WritingMode::VerticalRl, "vertical-rl"),
+        (WritingMode::VerticalLr, "vertical-lr"),
+    ] {
+        let dir = if mode == WritingMode::VerticalRl {
+            -1.0f32
+        } else {
+            1.0
+        };
+        let css = format!(
+            "html,body{{margin:0;padding:0}}div{{margin:0;width:80px;height:200px;font-size:16px;line-height:16px;writing-mode:{keyword}}}div::first-letter{{initial-letter:3 2}}"
+        );
+        let (tree, nodes) = layout_dom_page(&css, &FakeText, |d, body| {
+            let p = d.create_element("div", vec![]);
+            d.append_child(body, p).unwrap();
+            let t = d.create_text(DROP_TEXT);
+            d.append_child(p, t).unwrap();
+            vec![p]
+        });
+        let b = get(&tree, nodes[0]);
+        let fs = cap_font_size(3.0);
+        let cap_w = 0.5 * fs;
+        let line0 = &b.lines[0];
+        let cap = &line0.fragments[0];
+        assert!(approx(cap.font_size, fs), "{keyword}");
+        // `3 2`: sinks two columns (one line height toward the block end).
+        assert!(
+            approx(cap.origin.x, line0.baseline + dir * 16.0),
+            "{keyword}: cap {:?} line baseline {}",
+            cap.origin,
+            line0.baseline
+        );
+        // Only the second column is shortened; the third is full height.
+        assert!(approx(b.lines[1].rect.y, cap_w), "{keyword}");
+        assert!(approx(b.lines[1].rect.height, 200.0 - cap_w), "{keyword}");
+        assert!(
+            approx(b.lines[2].rect.y, 0.0) && approx(b.lines[2].rect.height, 200.0),
+            "{keyword}"
+        );
+    }
+}
+
+/// A ruby annotation that makes the first line taller shifts its baseline; the initial letter
+/// follows that baseline, while its sink shift still uses the containing block's line-height
+/// (CSS Inline Layout 3 §7.6.1).
+#[test]
+fn initial_letter_follows_the_ruby_raised_first_line_baseline() {
+    let build = |under: bool| {
+        let pos = if under {
+            "ruby{ruby-position:under}"
+        } else {
+            ""
+        };
+        let css = format!(
+            "html,body{{margin:0;padding:0}}p{{margin:0;width:160px;font-size:16px;line-height:16px}}p::first-letter{{initial-letter:3}}rt{{font-size:40px}}{pos}"
+        );
+        layout_dom_page(&css, &FakeText, |d, body| {
+            let p = d.create_element("p", vec![]);
+            d.append_child(body, p).unwrap();
+            let t1 = d.create_text("Abc ");
+            d.append_child(p, t1).unwrap();
+            let ruby = d.create_element("ruby", vec![]);
+            d.append_child(p, ruby).unwrap();
+            let rt = d.create_element("rt", vec![]);
+            d.append_child(ruby, rt).unwrap();
+            let t2 = d.create_text("xyz");
+            d.append_child(ruby, t2).unwrap();
+            let t3 = d.create_text("ann");
+            d.append_child(rt, t3).unwrap();
+            let t4 = d.create_text(" def ghi jkl mno pqr stu vwx yz");
+            d.append_child(p, t4).unwrap();
+            vec![p]
+        })
+    };
+    for under in [false, true] {
+        let (tree, nodes) = build(under);
+        let b = get(&tree, nodes[0]);
+        assert!(b.lines.len() >= 3);
+        let line0 = &b.lines[0];
+        let cap = &line0.fragments[0];
+        assert_eq!(cap.text.as_ref(), "A");
+        assert!(line0.rect.height > 16.0, "under={under}: {:?}", line0.rect);
+        // The cap's baseline is the first line's baseline plus `sink - 1` containing-block
+        // line-heights, unaffected by the taller line or by later lines.
+        assert!(
+            approx(cap.origin.y, line0.baseline + 2.0 * 16.0),
+            "under={under}: cap {:?} line baseline {} height {}",
+            cap.origin,
+            line0.baseline,
+            line0.rect.height
+        );
+        let fs = cap_font_size(3.0);
+        assert!(approx(cap.font_size, fs), "under={under}");
+        assert!(approx(cap.width, 0.5 * fs), "under={under}");
+    }
+}
