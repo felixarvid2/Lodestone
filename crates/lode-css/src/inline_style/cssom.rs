@@ -515,6 +515,21 @@ mod tests {
     }
 
     #[test]
+    fn initial_letter_specified_serialization_uses_canonical_order() {
+        let style = CssomBlock::Style;
+        let get = |src: &str| style.serialize(src, Some("initial-letter"), false).unwrap();
+        assert_eq!(get("initial-letter: normal"), "normal");
+        assert_eq!(get("initial-letter: NORMAL"), "normal");
+        assert_eq!(get("initial-letter: 1.23"), "1.23");
+        assert_eq!(get("initial-letter: 1.23 456"), "1.23 456");
+        assert_eq!(get("initial-letter: 1.23 calc(45.6)"), "1.23 calc(45.6)");
+        assert_eq!(get("initial-letter: drop 1.23"), "1.23 drop");
+        assert_eq!(get("initial-letter: DROP calc(1.23)"), "calc(1.23) drop");
+        assert_eq!(get("initial-letter: raise 1.23"), "1.23 raise");
+        assert_eq!(get("initial-letter: 1.23 raise"), "1.23 raise");
+    }
+
+    #[test]
     fn quirks_mode_reads_lengths_without_units() {
         let src = "width:50;color:abc";
         let text = |kind: CssomBlock, quirks| kind.serialize(src, None, quirks).unwrap();

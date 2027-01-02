@@ -5413,39 +5413,63 @@ fn parse_hanging_punctuation(toks: &[Token]) -> Option<crate::HangingPunctuation
     (seen > 0).then_some(v)
 }
 
-/// `initial-letter` (CSS Inline Layout 3 §3.1): `normal | <number [1,∞]> <integer [1,∞]>?`.
-/// The second value is the number of lines to sink; when omitted it is the integer floor of
-/// the size (at least 1, since the size is at least 1). Both values are clamped to
+/// `initial-letter` (CSS Inline Layout 3 §7.3): `normal | <number [1,∞]> <integer [1,∞]> |
+/// <number [1,∞]> && [drop | raise]?`. The number and the integer may be `calc()` expressions
+/// that resolve at parse time; a math result is clamped to its allowed range (CSS Values 4
+/// §10.1) and a math `<integer>` is rounded to the nearest integer, ties towards positive
+/// infinity. Literal values out of range are invalid. Size and sink are clamped to
 /// [`crate::MAX_INITIAL_LETTER_LINES`].
 fn parse_initial_letter(toks: &[Token]) -> Option<crate::InitialLetter> {
-    if let [t] = toks
-        && let Some(k) = kw(t)
+    let parts = components(toks)?;
+    if let [one] = parts.as_slice()
+        && one.len() == 1
+        && kw(&one[0]).as_deref() == Some("normal")
     {
-        return (k == "normal").then_some(crate::InitialLetter::Normal);
+        return Some(crate::InitialLetter::Normal);
     }
-    let max = crate::MAX_INITIAL_LETTER_LINES as f64;
-    let [Token::Number { value, .. }, rest @ ..] = toks else {
-        return None;
-    };
-    if !value.is_finite() || *value < 1.0 {
-        return None;
-    }
-    let size = *value as f32;
-    let sink = match rest {
-        [t] if kw(t).as_deref() == Some("raise") => 1,
-        [t] if kw(t).as_deref() == Some("drop") => {
-            (size.ceil() as u32).clamp(1, crate::MAX_INITIAL_LETTER_LINES)
-        }
-        [] => (size.floor() as u32).clamp(1, crate::MAX_INITIAL_LETTER_LINES),
-        [
-            Token::Number {
-                value: v,
-                is_int: true,
-            },
-        ] if v.is_finite() && *v >= 1.0 => (*v).min(max) as u32,
+    let is_kw =
+        |part: &[Token], name: &str| part.len() == 1 && kw(&part[0]).as_deref() == Some(name);
+    // `<number> && [drop | raise]?` in either order, or `<number> <integer>`.
+    let (number, tail) = match parts.as_slice() {
+        [number] => (*number, None),
+        [a, b] if is_kw(a, "drop") || is_kw(a, "raise") => (*b, Some(*a)),
+        [a, b] => (*a, Some(*b)),
         _ => return None,
     };
-    let size = size.min(crate::MAX_INITIAL_LETTER_LINES as f32);
+    let max = crate::MAX_INITIAL_LETTER_LINES as f64;
+    let math = |part: &[Token]| match crate::calc::parse_math(part)? {
+        crate::calc::CalcValue::Number(n) if n.is_finite() => Some(n),
+        _ => None,
+    };
+    let size = match number {
+        [Token::Number { value, .. }] => {
+            if !value.is_finite() || *value < 1.0 {
+                return None;
+            }
+            (*value).min(max) as f32
+        }
+        _ => math(number)?.clamp(1.0, max) as f32,
+    };
+    let sink = match tail {
+        None => crate::InitialLetterSink::Omitted,
+        Some(part) if is_kw(part, "drop") => crate::InitialLetterSink::Drop,
+        Some(part) if is_kw(part, "raise") => crate::InitialLetterSink::Raise,
+        Some(part) => match part {
+            [
+                Token::Number {
+                    value,
+                    is_int: true,
+                },
+            ] if value.is_finite() && *value >= 1.0 => {
+                crate::InitialLetterSink::Lines((*value).min(max) as u32)
+            }
+            _ => {
+                let n = math(part)?;
+                let lines = (n + 0.5).floor().clamp(1.0, max);
+                crate::InitialLetterSink::Lines(lines as u32)
+            }
+        },
+    };
     Some(crate::InitialLetter::Drop { size, sink })
 }
 

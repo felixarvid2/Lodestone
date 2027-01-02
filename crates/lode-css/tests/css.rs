@@ -9216,7 +9216,7 @@ fn hanging_punctuation_parses_and_inherits() {
 
 #[test]
 fn initial_letter_parses_computes_and_clamps() {
-    use lode_css::{InitialLetter as I, MAX_INITIAL_LETTER_LINES};
+    use lode_css::{InitialLetter as I, InitialLetterSink as K, MAX_INITIAL_LETTER_LINES};
     // It applies to `::first-letter` only: not on the element itself.
     let (mut d, _, _, body) = skeleton("p { initial-letter: 2 2 }");
     let p = el(&mut d, body, "p", &[]);
@@ -9231,10 +9231,23 @@ fn initial_letter_parses_computes_and_clamps() {
     let a = el(&mut d, body, "p", &[("id", "a")]);
     let s = styled(&d);
     let fl = s.first_letter_style(p, s.get(p).unwrap()).unwrap();
-    assert_eq!(fl.initial_letter, I::Drop { size: 2.5, sink: 2 });
+    assert_eq!(
+        fl.initial_letter,
+        I::Drop {
+            size: 2.5,
+            sink: K::Omitted
+        }
+    );
+    assert_eq!(fl.initial_letter.sink_lines(), 2);
     let fl = s.first_letter_style(a, s.get(a).unwrap()).unwrap();
-    assert_eq!(fl.initial_letter, I::Drop { size: 3.0, sink: 1 });
-    // Serialized as computed (the sink is the floor of an omitted one).
+    assert_eq!(
+        fl.initial_letter,
+        I::Drop {
+            size: 3.0,
+            sink: K::Lines(1)
+        }
+    );
+    assert_eq!(fl.initial_letter.sink_lines(), 1);
     let fl = |decl: &str| {
         let (mut d, _, _, body) = skeleton(&format!("p::first-letter{{{decl}}}"));
         let p = el(&mut d, body, "p", &[]);
@@ -9244,33 +9257,154 @@ fn initial_letter_parses_computes_and_clamps() {
             .initial_letter
     };
     let get = |v: &str| fl(&format!("initial-letter: {v}"));
+    // The full grammar: a size, an explicit integer sink, or `drop` / `raise` in either
+    // order; calc() numbers and integers are accepted.
     assert_eq!(get("normal"), I::Normal);
-    assert_eq!(get("2"), I::Drop { size: 2.0, sink: 2 });
-    assert_eq!(get("1.5"), I::Drop { size: 1.5, sink: 1 });
-    assert_eq!(get("2.5 drop"), I::Drop { size: 2.5, sink: 3 });
-    assert_eq!(get("3 raise"), I::Drop { size: 3.0, sink: 1 });
+    assert_eq!(
+        get("2"),
+        I::Drop {
+            size: 2.0,
+            sink: K::Omitted
+        }
+    );
+    assert_eq!(
+        get("1.5"),
+        I::Drop {
+            size: 1.5,
+            sink: K::Omitted
+        }
+    );
+    assert_eq!(
+        get("1.23 456"),
+        I::Drop {
+            size: 1.23,
+            sink: K::Lines(456)
+        }
+    );
+    assert_eq!(
+        get("1.23 calc(45.6)"),
+        I::Drop {
+            size: 1.23,
+            sink: K::Lines(46)
+        }
+    );
+    assert_eq!(
+        get("1.23 drop"),
+        I::Drop {
+            size: 1.23,
+            sink: K::Drop
+        }
+    );
+    assert_eq!(
+        get("drop 1.23"),
+        I::Drop {
+            size: 1.23,
+            sink: K::Drop
+        }
+    );
+    assert_eq!(
+        get("1.23 raise"),
+        I::Drop {
+            size: 1.23,
+            sink: K::Raise
+        }
+    );
+    assert_eq!(
+        get("raise 1.23"),
+        I::Drop {
+            size: 1.23,
+            sink: K::Raise
+        }
+    );
+    assert_eq!(
+        get("calc(2)"),
+        I::Drop {
+            size: 2.0,
+            sink: K::Omitted
+        }
+    );
+    assert_eq!(
+        get("calc(1.5) calc(2.5)"),
+        I::Drop {
+            size: 1.5,
+            sink: K::Lines(3)
+        }
+    );
+    assert_eq!(get("2.5 drop").sink_lines(), 2);
+    assert_eq!(get("3 raise").sink_lines(), 1);
+    assert_eq!(get("3 2").sink_lines(), 2);
     assert_eq!(
         get("2000000"),
         I::Drop {
             size: MAX_INITIAL_LETTER_LINES as f32,
-            sink: MAX_INITIAL_LETTER_LINES
+            sink: K::Omitted
         }
     );
     assert_eq!(
         get("2 2000000"),
         I::Drop {
             size: 2.0,
-            sink: MAX_INITIAL_LETTER_LINES
+            sink: K::Lines(MAX_INITIAL_LETTER_LINES)
+        }
+    );
+    assert_eq!(
+        get("calc(2000000) calc(2000000)"),
+        I::Drop {
+            size: MAX_INITIAL_LETTER_LINES as f32,
+            sink: K::Lines(MAX_INITIAL_LETTER_LINES)
+        }
+    );
+    // A math result is clamped to the allowed range, unlike a literal.
+    assert_eq!(
+        get("calc(0.5)"),
+        I::Drop {
+            size: 1.0,
+            sink: K::Omitted
+        }
+    );
+    assert_eq!(
+        get("2 calc(0.5)"),
+        I::Drop {
+            size: 2.0,
+            sink: K::Lines(1)
         }
     );
     // Invalid values leave the previous declaration.
     for v in [
-        "", "--1", "0", "0.5", "2 0", "2 0.5", "2 2.5", "2 -1", "2 2 2", "normal 2", "2 normal",
-        "2px", "auto", "2 foo", "calc(2)",
+        "",
+        "--1",
+        "0",
+        "0.5",
+        "2 0",
+        "2 0.5",
+        "2 2.5",
+        "2 -1",
+        "2 2 2",
+        "normal 2",
+        "2 normal",
+        "2px",
+        "auto",
+        "2 foo",
+        "foo",
+        "drop",
+        "raise",
+        "drop 1 2",
+        "raise 1 2",
+        "1 drop 3",
+        "1 raise 3",
+        "drop drop",
+        "2 1.0",
+        "calc()",
+        "calc(2px)",
+        "1 calc(2 3)",
+        "1 + 2",
     ] {
         assert_eq!(
             fl(&format!("initial-letter: 2 2; initial-letter: {v}")),
-            I::Drop { size: 2.0, sink: 2 },
+            I::Drop {
+                size: 2.0,
+                sink: K::Lines(2)
+            },
             "{v:?}"
         );
     }
@@ -9329,21 +9463,43 @@ fn border_image_applies_to_first_letter() {
 
 #[test]
 fn initial_letter_serializes_computed() {
-    use lode_css::InitialLetter as I;
+    use lode_css::{InitialLetter as I, InitialLetterSink as K};
     let mut s = one("initial-letter: normal");
     assert_eq!(
         computed_property_value(&s, "initial-letter", None).as_deref(),
         Some("normal")
     );
-    s.initial_letter = I::Drop { size: 2.0, sink: 2 };
+    s.initial_letter = I::Drop {
+        size: 1.23,
+        sink: K::Omitted,
+    };
     assert_eq!(
         computed_property_value(&s, "initial-letter", None).as_deref(),
-        Some("2 2")
+        Some("1.23")
     );
-    s.initial_letter = I::Drop { size: 2.5, sink: 2 };
+    s.initial_letter = I::Drop {
+        size: 1.23,
+        sink: K::Lines(456),
+    };
     assert_eq!(
         computed_property_value(&s, "initial-letter", None).as_deref(),
-        Some("2.5 2")
+        Some("1.23 456")
+    );
+    s.initial_letter = I::Drop {
+        size: 1.23,
+        sink: K::Drop,
+    };
+    assert_eq!(
+        computed_property_value(&s, "initial-letter", None).as_deref(),
+        Some("1.23 drop")
+    );
+    s.initial_letter = I::Drop {
+        size: 1.23,
+        sink: K::Raise,
+    };
+    assert_eq!(
+        computed_property_value(&s, "initial-letter", None).as_deref(),
+        Some("1.23 raise")
     );
 }
 

@@ -499,7 +499,8 @@ and highlighting does not change it.
   context), lines are shortened around them (also in nested blocks), boxes that establish a block
   formatting context are narrowed to fit beside them and are as tall as the floats they contain
   (unless the height is definite or size-contained), and `clear` moves a box below the floats it
-  clears. `initial-letter` drop caps (`::first-letter`) size the letter to span `size` lines and
+  clears. `initial-letter` drop caps (`::first-letter`, the full `<size> [<integer> | drop | raise]`
+  grammar with `calc()` sizes and sinks) size the letter to span `size` lines and
   sink it `sink` lines from the top of the block's first line, with the following lines wrapping
   beside it like a left float in the same inline formatting context (left-to-right text without
   bidi; the letter does not grow a short block; the used font size is capped at `MAX_FONT_SIZE`).

@@ -7308,7 +7308,7 @@ counts other failing pages that match the same area, not all of which need have 
   `max-height` (a percentage resolved against a definite containing-block height) and sums the
   line widths; content-based heights of non-empty items still fall back to the widest item.
   Tests in `crates/lode-layout/src/tests.rs`.
-- [ ] `initial-letter` drop, raise and sunk positions
+- [x] `initial-letter` drop, raise and sunk positions
   CSS Inline 3 §4: the size is chosen from cap height and the number of lines, `initial-letter: 3 2`
   sinks two lines, `drop 1.23` and `raise` parse, floats and following lines are excluded around it,
   in RTL and vertical modes and beside ruby. Failing pages:
@@ -7318,6 +7318,31 @@ counts other failing pages that match the same area, not all of which need have 
   `css/css-inline/initial-letter/initial-letter-block-position-drop-over-ruby-tall.html`,
   `css/css-inline/initial-letter/initial-letter-block-position-drop-over-ruby.html` and 14 more in
   the sample.
+  Split (2027-01-02): too large for one run. This run did the grammar and computed/specified
+  serialization; the layout tasks below follow.
+- [x] `initial-letter` grammar: drop and raise keywords in either order, calc() sink rounding, and
+  computed/specified serialization
+  Done: `normal | <number [1,∞]> <integer [1,∞]> | <number [1,∞]> && [drop | raise]?` parses with
+  `calc()` numbers and integers (a math result is clamped to its allowed range and a math integer
+  rounds to the nearest integer, ties towards positive infinity), `drop` floors the size and
+  `raise` is one line; the computed value keeps the keyword form (`1.23 drop`, `1.23 raise`),
+  omits an omitted sink, and CSSOM specified serialization puts the number first. Tests:
+  `lode-css/tests/css.rs`, `lode-css/src/inline_style/cssom.rs`,
+  `lode-fuzz/tests/regressions.rs`.
+- [ ] `initial-letter` cap-height sizing and drop/raise/sunk block-axis positioning
+  CSS Inline Layout 3 §7.5.3 and §7.6.1: choose the font size from the cap height of the
+  surrounding text and the number of lines, place a raised or sunken cap by its under alignment
+  shifted by `(sink - 1)` line heights (or its over alignment when the size is less than the
+  sink), and keep its top below the block's content edge without growing the line box.
+- [ ] `initial-letter` float exclusion, right-to-left, and short paragraphs
+  CSS Inline Layout 3 §7.9.1–§7.9.3: shift the cap inward or down to clear floats, make a float
+  on later lines clear the cap, exclude lines around its glyph outlines, let the exclusion
+  continue into following blocks for a short paragraph, and place and wrap an RTL cap at the
+  right edge.
+- [ ] `initial-letter` in vertical writing modes and beside ruby
+  CSS Inline Layout 3 §7.3.1 and §7.6: lay the cap along the vertical block axis in
+  `vertical-rl` and `vertical-lr`, exclude the following columns around it, and ignore line
+  height inconsistencies from ruby when positioning it.
 - [ ] `::marker` styles, content and intrinsic size
   CSS Lists 3 §3.1: only the listed properties apply to `::marker` in the computed style, `content`
   with strings, images and counters replaces the marker, `width` resolves to `auto`, outside markers

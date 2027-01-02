@@ -3462,18 +3462,58 @@ pub struct HangingPunctuation {
 /// for the cap). Values above it are clamped at parse time.
 pub const MAX_INITIAL_LETTER_LINES: u32 = 1_000_000;
 
-/// `initial-letter` (CSS Inline Layout 3 §3.1), not inherited. A drop cap sizes the first
-/// letter of a block to span lines and sinks it, with the following lines wrapping around it
-/// like a float. Only `::first-letter` rules are supported (not the first child of a block).
+/// How the sink of an `initial-letter` value was specified (CSS Inline Layout 3 §7.3). It is
+/// kept separately from the resolved number of lines because the computed value serializes the
+/// keyword form (`<number> drop` / `<number> raise`) as written.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum InitialLetterSink {
+    /// Omitted: `drop` is assumed and serialized by omitting the sink.
+    #[default]
+    Omitted,
+    /// `drop`: the size floored to a whole positive number of lines.
+    Drop,
+    /// `raise`: one line.
+    Raise,
+    /// An explicit integer number of lines (at least 1, clamped to
+    /// [`MAX_INITIAL_LETTER_LINES`]).
+    Lines(u32),
+}
+
+/// `initial-letter` (CSS Inline Layout 3 §7.3), not inherited. Grammar:
+/// `normal | <number [1,∞]> <integer [1,∞]> | <number [1,∞]> && [drop | raise]?`.
+/// An initial letter sizes the first letter of a block to span lines and sinks it, with the
+/// following lines wrapping around it like a float. Only `::first-letter` rules are supported
+/// (not the first child of a block).
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub enum InitialLetter {
     /// No drop cap.
     #[default]
     Normal,
-    /// A drop cap: `size` is the number of lines the letter spans (at least 1, clamped to
-    /// [`MAX_INITIAL_LETTER_LINES`]) and `sink` the number of lines it sinks (at least 1,
-    /// clamped to [`MAX_INITIAL_LETTER_LINES`]).
-    Drop { size: f32, sink: u32 },
+    /// An initial letter: `size` is the number of lines the letter spans (at least 1, clamped
+    /// to [`MAX_INITIAL_LETTER_LINES`]) and `sink` how many lines it sinks.
+    Drop { size: f32, sink: InitialLetterSink },
+}
+
+impl InitialLetter {
+    /// The resolved sink in lines (at least 1), or 0 when the value is `normal`. An omitted or
+    /// `drop` sink is the size floored to a positive integer; `raise` is one line, and an
+    /// explicit integer is itself (both clamped to [`MAX_INITIAL_LETTER_LINES`]).
+    pub fn sink_lines(&self) -> u32 {
+        match self {
+            InitialLetter::Normal => 0,
+            InitialLetter::Drop { size, sink } => match *sink {
+                InitialLetterSink::Lines(n) => n.min(MAX_INITIAL_LETTER_LINES),
+                InitialLetterSink::Raise => 1,
+                InitialLetterSink::Omitted | InitialLetterSink::Drop => {
+                    if size.is_finite() && *size >= 1.0 {
+                        size.min(MAX_INITIAL_LETTER_LINES as f32).floor() as u32
+                    } else {
+                        1
+                    }
+                }
+            },
+        }
+    }
 }
 
 /// How strictly a scroll container snaps (`scroll-snap-type`, CSS Scroll Snap 1 §2.1).

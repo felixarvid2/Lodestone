@@ -168,7 +168,8 @@ In place or being built:
     effective zoom (the product down the tree) to the same limit, so scaled lengths stay
     clamped to `±MAX_LENGTH` (or `MAX_FONT_SIZE`) and no huge or non-finite value leaves the
     style crate. **Implemented**
-  - Drop caps (`initial-letter`, `lode_layout::inline`): `size` and `sink` are clamped to
+  - Drop caps (`initial-letter`, `lode_layout::inline`): `size` and `sink` (including `calc()`
+    results) are clamped to
     `MAX_INITIAL_LETTER_LINES` (1 000 000) at parse time, the scaled font size is capped at
     `MAX_FONT_SIZE` (10 000 px), and the synthetic float counts towards `MAX_FLOATS` (dropped
     when the list is full). A cap is created once per inline formatting context, never grows a

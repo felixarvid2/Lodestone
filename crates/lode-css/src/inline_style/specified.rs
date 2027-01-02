@@ -886,6 +886,7 @@ fn has_parts(property: &str) -> bool {
             | "overflow"
             | "overscroll"
             | "corner"
+            | "initial"
             | "place"
             | "scale"
     )
@@ -982,6 +983,13 @@ fn whole(property: &str, parts: &[&str]) -> Option<String> {
         | "inset-inline"
         | "scale" => match parts {
             [a, b] if a == b => (*a).into(),
+            _ => return None,
+        },
+        // Canonical order is the number first (`drop 1.23` serializes as `1.23 drop`).
+        "initial-letter" => match parts {
+            [keyword, number] if matches!(*keyword, "drop" | "raise") => {
+                format!("{number} {keyword}")
+            }
             _ => return None,
         },
         _ => return None,

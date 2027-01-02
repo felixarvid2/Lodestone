@@ -12608,6 +12608,32 @@ fn initial_letter_sinks_fewer_lines_than_it_spans() {
 }
 
 #[test]
+fn initial_letter_sunk_and_raised_forms_from_the_full_grammar() {
+    // `3 2`: spans 3 lines and sinks 2, so lines 1 and 2 wrap beside it and line 3 is full.
+    let css = format!("{DROP_CAP}p::first-letter{{initial-letter:3 2}}");
+    let (tree, p) = drop_cap_layout(&css, DROP_TEXT);
+    let pb = get(&tree, p);
+    let f = &pb.lines[0].fragments[0];
+    assert_eq!(f.font_size, 48.0);
+    // Top at -16px (0 + (2 - 3) * 16), baseline 38.4px below it.
+    assert!(approx(f.origin.y, 22.4));
+    assert!(approx(pb.lines[0].fragments[1].origin.x, 24.0));
+    assert!(approx(pb.lines[1].rect.x, 24.0) && approx(pb.lines[1].rect.width, 176.0));
+    assert!(approx(pb.lines[2].rect.x, 0.0) && approx(pb.lines[2].rect.width, 200.0));
+    // `raise 3` (keyword first) is a sink of one line, like `3 raise` and `3 1`.
+    for decl in ["raise 3", "3 raise", "3 1"] {
+        let css = format!("{DROP_CAP}p::first-letter{{initial-letter:{decl}}}");
+        let (tree, p) = drop_cap_layout(&css, DROP_TEXT);
+        let pb = get(&tree, p);
+        let f = &pb.lines[0].fragments[0];
+        assert_eq!(f.font_size, 48.0, "{decl}");
+        assert!(approx(f.origin.y, 6.4), "{decl}");
+        assert!(approx(pb.lines[0].fragments[1].origin.x, 24.0), "{decl}");
+        assert!(approx(pb.lines[1].rect.x, 0.0), "{decl}");
+    }
+}
+
+#[test]
 fn initial_letter_default_sink_is_the_floor_of_its_size() {
     // `2.5` sinks 2 lines (`floor(2.5)`), rises 0.5 lines (8px) above and is 2.5 lines
     // (40px) tall.
