@@ -10171,6 +10171,356 @@ mod flex_tests {
         assert_eq!(line.fragments[1].origin.x, 66.0);
     }
 
+    /// A style keyword-width/height container.
+    fn keyword_box(display: Display, kw: lode_css::SizeKeyword) -> ComputedStyle {
+        let mut s = ComputedStyle {
+            display,
+            ..ComputedStyle::default()
+        };
+        s.size_keywords.width = kw;
+        s
+    }
+
+    #[test]
+    fn flex_container_min_content_follows_desired_flex_fractions() {
+        // CSS Flexbox 1 §9.9.1 and WPT `intrinsic-size/row-008.html`: the ideal algorithm's
+        // desired flex fractions, not the plain sum of base sizes or contributions.
+        let cases = [
+            (0.0, 0.0, 200.0, 100.0, 300.0),
+            (0.0, 0.1, 200.0, 101.0, 310.0),
+            (0.1, 0.1, 203.0, 103.0, 330.0),
+            (0.4, 0.4, 248.0, 148.0, 420.0),
+            (0.5, 0.5, 275.0, 175.0, 450.0),
+            (0.75, 0.75, 368.75, 268.75, 637.5),
+            (1.0, 1.0, 500.0, 400.0, 900.0),
+            (0.0, 2.0, 200.0, 200.0, 400.0),
+            (0.1, 2.0, 205.0, 200.0, 405.0),
+            (0.2, 2.0, 212.0, 220.0, 432.0),
+            (2.0, 2.0, 500.0, 400.0, 900.0),
+        ];
+        for (g1, g2, w1, w2, cw) in cases {
+            let mut d = Doc::new();
+            let (_, body) = d.html_body();
+            let c = d.el(
+                body,
+                "div",
+                keyword_box(Display::Flex, lode_css::SizeKeyword::MinContent),
+            );
+            let mut s1 = item(500.0, 10.0);
+            s1.flex_basis = FlexBasis::Size(LP::Px(200.0));
+            s1.flex_grow = g1;
+            s1.flex_shrink = 1.0;
+            let i1 = d.el(c, "div", s1);
+            d.el(i1, "div", item(100.0, 10.0));
+            let mut s2 = item(200.0, 10.0);
+            s2.flex_basis = FlexBasis::Size(LP::Px(100.0));
+            s2.flex_grow = g2;
+            s2.flex_shrink = 0.0;
+            let i2 = d.el(c, "div", s2);
+            d.el(i2, "div", item(100.0, 10.0));
+            let t = d.layout();
+            near_all(
+                &[bb(&t, c).width, bb(&t, i1).width, bb(&t, i2).width],
+                &[cw, w1, w2],
+            );
+        }
+    }
+
+    #[test]
+    fn flex_row_wrap_min_content_is_the_largest_item_contribution() {
+        // WPT `intrinsic-size/row-wrap-001.html`: the cap/floor by the flex base size, the
+        // preferred size and the automatic minimum size, then the largest contribution.
+        let build = |mut s1: ComputedStyle, mut s2: ComputedStyle| {
+            let mut d = Doc::new();
+            let (_, body) = d.html_body();
+            let mut cs = keyword_box(Display::Flex, lode_css::SizeKeyword::MinContent);
+            cs.flex_wrap = FlexWrap::Wrap;
+            let c = d.el(body, "div", cs);
+            s1.height = LPA::Px(10.0);
+            s2.height = LPA::Px(10.0);
+            let i1 = d.el(c, "div", s1);
+            d.el(i1, "div", item(100.0, 10.0));
+            let i2 = d.el(c, "div", s2);
+            d.el(i2, "div", item(100.0, 10.0));
+            let t = d.layout();
+            (c, i1, i2, t)
+        };
+        let case = |basis: f32, grow: f32, shrink: f32, width: f32| {
+            let mut s = item(width, 10.0);
+            s.flex_basis = FlexBasis::Size(LP::Px(basis));
+            s.flex_grow = grow;
+            s.flex_shrink = shrink;
+            s
+        };
+        // Case 1: 100 and 50 -> 100.
+        let (c, _, _, t) = build(case(200.0, 1.0, 1.0, 50.0), case(400.0, 1.0, 1.0, 50.0));
+        assert_eq!(bb(&t, c).width, 100.0);
+        // Case 2: an inflexible 50px base with 200px preferred width and 100px content is
+        // clamped up to the automatic minimum of 100px.
+        let (c, _, _, t) = build(case(50.0, 0.0, 0.0, 200.0), case(50.0, 0.0, 0.0, 50.0));
+        assert_eq!(bb(&t, c).width, 100.0);
+        // Case 3: a non-shrinkable item is floored by its 150px base, so the container is 200.
+        let (c, _, _, t) = build(case(50.0, 1.0, 0.0, 200.0), case(150.0, 2.0, 0.0, 50.0));
+        assert_eq!(bb(&t, c).width, 200.0);
+        // A 300px margin-left is part of the contribution; gaps are ignored at min-content.
+        let mut s2 = case(150.0, 2.0, 0.0, 50.0);
+        s2.margin.left = LPA::Px(300.0);
+        let (c, _, _, t) = build(case(50.0, 1.0, 0.0, 200.0), s2);
+        assert_eq!(bb(&t, c).width, 450.0);
+    }
+
+    #[test]
+    fn flex_column_intrinsic_width_is_the_widest_item() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let mut cs = keyword_box(Display::Flex, lode_css::SizeKeyword::MaxContent);
+        cs.flex_direction = FlexDirection::Column;
+        let c = d.el(body, "div", cs);
+        d.el(c, "div", item(40.0, 10.0));
+        d.el(c, "div", item(70.0, 10.0));
+        let t = d.layout();
+        assert_eq!(bb(&t, c).width, 70.0);
+    }
+
+    #[test]
+    fn flex_column_wrap_max_content_is_the_sum_of_the_line_widths() {
+        // WPT `intrinsic-size/col-wrap-002.html` and `inline-flexbox-wrap-vertically-width-
+        // calculation.html`: items pack into lines by their outer hypothetical heights.
+        let build = |height: Option<f32>, max_height: Option<f32>| {
+            let mut d = Doc::new();
+            let (_, body) = d.html_body();
+            let mut cs = keyword_box(Display::Flex, lode_css::SizeKeyword::MaxContent);
+            cs.flex_direction = FlexDirection::Column;
+            cs.flex_wrap = FlexWrap::Wrap;
+            if let Some(h) = height {
+                cs.height = LPA::Px(h);
+                cs.size_keywords.height = lode_css::SizeKeyword::None;
+            }
+            if let Some(h) = max_height {
+                cs.max_height = LPA::Px(h);
+            }
+            let c = d.el(body, "div", cs);
+            let mut items = Vec::new();
+            for (w, h) in [(50.0, 100.0), (50.0, 100.0)] {
+                let mut s = item(w, 0.0);
+                s.height = LPA::Auto;
+                s.flex_basis = FlexBasis::Size(LP::Px(h));
+                s.flex_grow = 0.0;
+                s.flex_shrink = 0.0;
+                s.min_height = LPA::Px(0.0);
+                items.push(d.el(c, "div", s));
+            }
+            let t = d.layout();
+            (c, items, t)
+        };
+        // A definite height past the item heights: one line, widest item.
+        let (c, _, t) = build(Some(200.0), None);
+        assert_eq!(bb(&t, c).width, 50.0);
+        // Two 100px items do not fit a 100px height: two lines side by side.
+        let (c, _, t) = build(Some(100.0), None);
+        assert_eq!(bb(&t, c).width, 100.0);
+        // `max-height` alone also wraps the lines.
+        let (c, _, t) = build(None, Some(100.0));
+        assert_eq!(bb(&t, c).width, 100.0);
+
+        // WPT `inline-flexbox-wrap-vertically-width-calculation.html`: a column wrap with four
+        // items of differing widths and heights in a 35px height wraps into two lines of 50
+        // and 80 pixels.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let mut cs = keyword_box(Display::Flex, lode_css::SizeKeyword::MaxContent);
+        cs.flex_direction = FlexDirection::Column;
+        cs.flex_wrap = FlexWrap::Wrap;
+        cs.height = LPA::Px(35.0);
+        cs.size_keywords.height = lode_css::SizeKeyword::None;
+        let c = d.el(body, "div", cs);
+        for (w, h) in [(10.0, 20.0), (50.0, 10.0), (80.0, 10.0), (40.0, 20.0)] {
+            let mut s = item(w, h);
+            s.flex_grow = 0.0;
+            s.flex_shrink = 0.0;
+            s.min_height = LPA::Px(0.0);
+            d.el(c, "div", s);
+        }
+        let t = d.layout();
+        assert_eq!(bb(&t, c).width, 130.0);
+    }
+
+    #[test]
+    fn flex_column_wrap_intrinsic_accounts_for_edges_and_percentage_widths() {
+        // WPT `intrinsic-size/col-wrap-003.html`: container edges join the line widths.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let mut cs = keyword_box(Display::Flex, lode_css::SizeKeyword::MaxContent);
+        cs.flex_direction = FlexDirection::Column;
+        cs.flex_wrap = FlexWrap::Wrap;
+        cs.max_height = LPA::Px(100.0);
+        cs.padding.left = LP::Px(5.0);
+        cs.border_width.left = 9.0;
+        cs.border_width.right = 6.0;
+        cs.border_style = Edges::all(lode_css::BorderStyle::Solid);
+        let c = d.el(body, "div", cs);
+        for _ in 0..2 {
+            let mut s = item(40.0, 0.0);
+            s.height = LPA::Auto;
+            s.flex_basis = FlexBasis::Size(LP::Px(100.0));
+            s.flex_grow = 0.0;
+            s.flex_shrink = 0.0;
+            s.min_height = LPA::Px(0.0);
+            d.el(c, "div", s);
+        }
+        let t = d.layout();
+        assert_eq!(bb(&t, c).width, 100.0);
+
+        // WPT `intrinsic-size/col-wrap-004.html` and `col-wrap-005.html`: a percentage width
+        // contributes nothing to max-content, and `fit-content` contributes its max-content
+        // width with room available.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let mut cs = keyword_box(Display::Flex, lode_css::SizeKeyword::MaxContent);
+        cs.flex_direction = FlexDirection::Column;
+        cs.flex_wrap = FlexWrap::Wrap;
+        cs.max_height = LPA::Px(100.0);
+        let c = d.el(body, "div", cs);
+        let mut percent = item(0.0, 0.0);
+        percent.width = LPA::Percent(100.0);
+        percent.height = LPA::Auto;
+        percent.flex_basis = FlexBasis::Size(LP::Px(100.0));
+        percent.flex_grow = 0.0;
+        percent.flex_shrink = 0.0;
+        percent.min_height = LPA::Px(0.0);
+        let p = d.el(c, "div", percent);
+        d.el(p, "div", item(100.0, 10.0));
+        let mut fit = item(0.0, 0.0);
+        fit.width = LPA::Auto;
+        fit.size_keywords.width = lode_css::SizeKeyword::FitContent;
+        fit.height = LPA::Auto;
+        fit.flex_basis = FlexBasis::Size(LP::Px(100.0));
+        fit.flex_grow = 0.0;
+        fit.flex_shrink = 0.0;
+        fit.min_width = LPA::Px(0.0);
+        fit.min_height = LPA::Px(0.0);
+        let f = d.el(c, "div", fit);
+        for _ in 0..2 {
+            let mut g = item(75.0, 10.0);
+            g.float = lode_css::Float::Left;
+            d.el(f, "div", g);
+        }
+        let t = d.layout();
+        assert_eq!(bb(&t, c).width, 250.0);
+    }
+
+    #[test]
+    fn flex_column_wrap_percentage_max_height_resolves_against_the_containing_block() {
+        // WPT `intrinsic-size/col-wrap-dynamic.html`: `max-height: 100%` of a 100px parent
+        // splits the two 100px-tall, 50px-min-width items into two lines, so the target's
+        // max-content width is 100px, not 50px.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let mut ts = keyword_box(Display::Block, lode_css::SizeKeyword::MaxContent);
+        ts.height = LPA::Px(100.0);
+        let target = d.el(body, "div", ts);
+        let mut cs = ComputedStyle {
+            display: Display::Flex,
+            ..ComputedStyle::default()
+        };
+        cs.flex_direction = FlexDirection::Column;
+        cs.flex_wrap = FlexWrap::Wrap;
+        cs.max_height = LPA::Percent(100.0);
+        let c = d.el(target, "div", cs);
+        for _ in 0..2 {
+            let mut s = block();
+            s.min_width = LPA::Px(50.0);
+            s.min_height = LPA::Px(100.0);
+            s.flex_grow = 0.0;
+            s.flex_shrink = 0.0;
+            d.el(c, "div", s);
+        }
+        let t = d.layout();
+        assert_eq!(bb(&t, target).width, 100.0);
+    }
+
+    #[test]
+    fn flex_container_contributions_respect_flex_base_and_limits() {
+        // WPT `intrinsic-size/row-002.html`, `row-004.html`, `row-006.html` and `row-007.html`.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            keyword_box(Display::Flex, lode_css::SizeKeyword::MinContent),
+        );
+        let mut s = item(0.0, 10.0);
+        s.width = LPA::Auto;
+        s.flex_basis = FlexBasis::Size(LP::Px(100.0));
+        s.flex_grow = 1.0;
+        s.flex_shrink = 0.0;
+        d.el(c, "div", s);
+        let t = d.layout();
+        assert_eq!(bb(&t, c).width, 100.0);
+
+        // An inflexible item with a smaller base: its content does not widen the container.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            keyword_box(Display::Flex, lode_css::SizeKeyword::MinContent),
+        );
+        let mut s = item(0.0, 10.0);
+        s.width = LPA::Auto;
+        s.flex_basis = FlexBasis::Size(LP::Px(100.0));
+        s.flex_grow = 0.0;
+        s.flex_shrink = 1.0;
+        s.min_width = LPA::Px(0.0);
+        let i = d.el(c, "div", s);
+        d.el(i, "div", item(200.0, 10.0));
+        let t = d.layout();
+        assert_eq!(bb(&t, c).width, 100.0);
+
+        // Borders count in `min-width: auto` when it wins over an inflexible basis.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            keyword_box(Display::Flex, lode_css::SizeKeyword::MaxContent),
+        );
+        let mut s = item(0.0, 0.0);
+        s.width = LPA::Auto;
+        s.height = LPA::Auto;
+        s.flex_basis = FlexBasis::Size(LP::Px(0.0));
+        s.flex_grow = 0.0;
+        s.flex_shrink = 0.0;
+        s.border_width = Edges::all(10.0);
+        s.border_style = Edges::all(lode_css::BorderStyle::Solid);
+        let i = d.el(c, "div", s);
+        d.el(i, "div", item(80.0, 10.0));
+        let t = d.layout();
+        assert_eq!(bb(&t, c).width, 100.0);
+
+        // Borders and `box-sizing: border-box` count in `max-width` over an inflexible basis.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            keyword_box(Display::Flex, lode_css::SizeKeyword::MaxContent),
+        );
+        let mut s = item(0.0, 0.0);
+        s.width = LPA::Auto;
+        s.height = LPA::Auto;
+        s.flex_basis = FlexBasis::Size(LP::Px(200.0));
+        s.flex_grow = 0.0;
+        s.flex_shrink = 0.0;
+        s.border_width = Edges::all(10.0);
+        s.border_style = Edges::all(lode_css::BorderStyle::Solid);
+        s.box_sizing = BoxSizing::BorderBox;
+        s.max_width = LPA::Px(100.0);
+        d.el(c, "div", s);
+        let t = d.layout();
+        assert_eq!(bb(&t, c).width, 100.0);
+    }
+
     #[test]
     fn inline_flex_baseline_is_its_first_baseline() {
         let mut d = Doc::new();

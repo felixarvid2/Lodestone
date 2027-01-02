@@ -514,7 +514,7 @@ and highlighting does not change it.
   widths and `<col>` / `<colgroup>` (`width`, `span`, backgrounds, collapsed borders), `colspan` /
   `rowspan`, `border-collapse`, `caption-side`, `vertical-align` in cells, `empty-cells`
   and `min-width` / `max-width` on cells and columns (no table wrapper box).
-  Flexbox supports `flex-wrap`, `order` and `gap` (baseline alignment in rows only); an item's `aspect-ratio` gives its auto cross size from its main size, and `flex-basis: content` takes it from a definite cross size.
+  Flexbox supports `flex-wrap`, `order` and `gap` (baseline alignment in rows only); an item's `aspect-ratio` gives its auto cross size from its main size, and `flex-basis: content` takes it from a definite cross size. A flex container's intrinsic sizes follow CSS Flexbox 1 §9.9: single-line rows use the ideal algorithm's desired flex fractions, min/max sizes and contributions (a multi-line row's min-content is its widest contribution), and a wrapping column whose `height` or `max-height` is definite (a percentage resolved against a definite containing-block height) sums its lines' widths.
   Image markers use a one-em box. `line-clamp: auto` and the block-ellipsis forms of
   `line-clamp` are not supported (`text-wrap: balance` handles blocks of up to 6 lines and
   `text-wrap: pretty` the last line of blocks of up to 16 lines; `text-wrap: stable` lays out as

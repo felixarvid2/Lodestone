@@ -7288,7 +7288,7 @@ counts other failing pages that match the same area, not all of which need have 
   (`rlh_changed`); elements using `lh` or `rlh` record the font-unit dependency, so a page without
   line units is not restyled when a web font arrives. Tests in
   `crates/lode-css/tests/line_units.rs` and `crates/lodestone/tests/cssom.rs`.
-- [ ] Intrinsic size of flex containers
+- [x] Intrinsic size of flex containers
   CSS Flexbox 1 §9.9.1: the `max-content` and `min-content` sizes come from the largest desired flex
   fraction and the items' minimums, not the plain sum: `flex: 0 1 200px; width: 500px` counts its
   flex basis. Wrapped rows use the largest item; column wrap needs a pass per line. Failing pages:
@@ -7297,6 +7297,17 @@ counts other failing pages that match the same area, not all of which need have 
   `css/css-flexbox/inline-flexbox-wrap-vertically-width-calculation.html` (8 of 16 cases pass),
   `css/css-flexbox/intrinsic-size/col-wrap-002.html`,
   `css/css-flexbox/intrinsic-size/col-wrap-dynamic.html` and 3 more in the sample.
+  Done: row flex containers compute `min-content`/`max-content` contributions per item (larger of
+  the outer content size and preferred size, capped by the outer flex base size when not growable,
+  floored when not shrinkable, clamped by the automatic or specified min/max main sizes) and run
+  §9.9.1's ideal algorithm for single-line containers (desired flex fractions, the greatest as
+  the chosen fraction with the sum-below-1 adjustment, then each item's base plus its factor
+  times the fraction, clamped by min/max). Multi-line rows take the widest min-content
+  contribution. Column containers take their widest item, and a wrapping column packs items (in
+  `order`) into lines by their outer hypothetical heights against a definite height or
+  `max-height` (a percentage resolved against a definite containing-block height) and sums the
+  line widths; content-based heights of non-empty items still fall back to the widest item.
+  Tests in `crates/lode-layout/src/tests.rs`.
 - [ ] `initial-letter` drop, raise and sunk positions
   CSS Inline 3 §4: the size is chosen from cap height and the number of lines, `initial-letter: 3 2`
   sinks two lines, `drop 1.23` and `raise` parse, floats and following lines are excluded around it,

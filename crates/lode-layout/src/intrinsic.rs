@@ -13,9 +13,11 @@
 //!   measure.
 //! - A grid container is as wide as its columns sized under a min-content / max-content
 //!   constraint (see [`crate::grid`]).
-//! - Block content: the widest outer contribution of the child boxes. A flex container in a row
-//!   adds its items' contributions and column gaps instead (flex factors and `flex-basis` are
-//!   not considered); a wrapping one is only as narrow as its widest item.
+//! - Block content: the widest outer contribution of the child boxes. A row flex container
+//!   takes its min-/max-content main size from the largest desired flex fraction and the items'
+//!   minimums (CSS Flexbox 1 §9.9.1) and a multi-line row's min-content from its widest item; a
+//!   column container is as wide as its widest item, or, when wrapping under a definite height
+//!   or `max-height`, as wide as the sum of its flex lines.
 //! - A table's content measure is its columns' min / max widths plus `border-spacing`, or its
 //!   widest caption (see [`crate::table`]); its definite `width` never goes below the minimum.
 //! - Outer contributions add padding, border and margins; a definite `width`
@@ -35,7 +37,10 @@
 use lode_dom::NodeId;
 use lode_text::FontId;
 
-use crate::block::{BlockLayout, clamp_size, horizontal_edges, resolve_margin, width_sizes};
+use crate::block::{
+    BlockLayout, clamp_size, content_min_size, content_size, horizontal_edges, keyword_width,
+    lp_to_lpa, resolve_margin, width_sizes,
+};
 use crate::box_gen::{AtomicItem, BoxContent, BoxNode, InlineItem};
 use crate::inline::{
     break_cuts, cluster_widths, edge_widths, hyphen_run, resolve_indent, tabbed_width,
@@ -47,8 +52,8 @@ use crate::text_system::{
 };
 use crate::whitespace::{Mark, Paragraph, Run, SMALL_CAPS_SCALE, Styling, process_with_trim};
 use lode_css::{
-    ComputedStyle, Display, FlexDirection, FlexWrap, Gap, LengthPercentage, LineBreak,
-    OverflowWrap, SharedStyle,
+    ComputedStyle, Display, FlexBasis, FlexDirection, FlexWrap, Gap, LengthPercentage, LineBreak,
+    OverflowWrap, SharedStyle, SizeKeyword,
 };
 
 /// Min-content and max-content widths (px, `min <= max`).
@@ -132,7 +137,7 @@ fn own_height(style: &ComputedStyle, base: Option<f32>) -> Height {
     if style.display.is_table()
         || style.display.is_table_internal()
         || (style.is_grid_layout() && !style.grid_template_rows.is_empty())
-        || style.size_keywords.any()
+        || style.size_keywords.any_height()
     {
         return Height::Unknown;
     }
@@ -483,9 +488,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }
         match &b.content {
             BoxContent::Blocks(_) if b.style.display.is_table() => self.table_intrinsic(b),
-            // A single-line flex container in a row is as wide as its items side by side (the
-            // sum of their contributions, CSS Flexbox 1 §9.9.1 simplified: flex factors and
-            // `flex-basis` are ignored); in a column it is as wide as its widest item.
+            // A flex container's intrinsic main size (CSS Flexbox 1 §9.9.1) for a row, or its
+            // intrinsic cross size (§9.9.2) for a column.
             BoxContent::Blocks(children)
                 if matches!(b.style.display, Display::Flex | Display::InlineFlex)
                     && matches!(
@@ -495,21 +499,22 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             {
                 self.flex_row_intrinsic(&b.style, children)
             }
-            // A wrapping column container with a definite height is as wide as its lines side by
-            // side (§9.9.1), when every item has a definite height.
+            // A wrapping column container is as wide as its flex lines side by side (§9.9.2)
+            // when the line packing can be computed; otherwise it is as wide as its widest item.
             BoxContent::Blocks(children)
                 if matches!(b.style.display, Display::Flex | Display::InlineFlex)
-                    && b.style.flex_wrap != FlexWrap::NoWrap
                     && matches!(
                         b.style.flex_direction,
                         FlexDirection::Column | FlexDirection::ColumnReverse
-                    )
-                    && self
-                        .flex_column_wrap_intrinsic(&b.style, children)
-                        .is_some() =>
+                    ) =>
             {
-                self.flex_column_wrap_intrinsic(&b.style, children)
-                    .unwrap_or_default()
+                if b.style.flex_wrap != FlexWrap::NoWrap
+                    && let Some(i) = self.flex_column_wrap_intrinsic(b, children)
+                {
+                    i
+                } else {
+                    self.flex_column_intrinsic(children)
+                }
             }
             BoxContent::Blocks(children) if b.style.is_grid_layout() => {
                 self.grid_intrinsic(b, children)
@@ -648,56 +653,187 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         at.is_some() && at == node
     }
 
+    /// The main-axis sizes of one flex item used by the container's intrinsic sizing (CSS
+    /// Flexbox 1 §9.9.1 and §9.9.3): the flex base size, the min/max main sizes and the
+    /// min-/max-content contributions. All sizes are outer (margin box) except `base`, the
+    /// content-box flex base size used by the scaled flex shrink factor.
     #[inline(never)]
-    fn flex_row_intrinsic(&self, style: &ComputedStyle, children: &[BoxNode]) -> Intrinsic {
-        let gap = gap_px(&style.column_gap);
-        let wrap = style.flex_wrap != FlexWrap::NoWrap;
-        let mut acc = Intrinsic::default();
-        for (i, c) in children.iter().enumerate() {
-            let o = self.outer_intrinsic(c);
-            let g = if i == 0 { 0.0 } else { gap };
-            // A wrapping container is as narrow as its widest item.
-            let min = if wrap {
-                acc.min.max(o.min)
-            } else {
-                acc.min + o.min + g
-            };
-            acc = Intrinsic::new(min, acc.max + o.max + g);
-        }
-        Intrinsic::new(non_negative(finite(acc.min)), non_negative(finite(acc.max)))
-    }
-
-    /// A `flex-flow: column wrap` container whose `height` is a length: its items (in `order`)
-    /// are packed into lines of that height by their outer heights, and its max-content width
-    /// is the sum of the lines' widest items plus the column gaps (CSS Flexbox 1 §9.9.1). An
-    /// item's height is its `flex-basis` or `height` when that is a length; `None` (the plain
-    /// widest-item rule applies) when the container's height or an item's is not one, or for a
-    /// `wrap-reverse` order. The min-content width is the widest item's.
-    #[inline(never)]
-    fn flex_column_wrap_intrinsic(
-        &self,
-        style: &ComputedStyle,
-        children: &[BoxNode],
-    ) -> Option<Intrinsic> {
-        let px = |v: lode_css::LengthPercentageAuto| match v {
-            lode_css::LengthPercentageAuto::Px(p) => Some(non_negative(p)),
-            _ => None,
+    fn flex_item_sizes(&self, c: &BoxNode) -> FlexItemSizes {
+        let st = &c.style;
+        let edges = horizontal_edges(st, 0.0);
+        let margins = resolve_margin(&st.margin.left, 0.0).unwrap_or(0.0)
+            + resolve_margin(&st.margin.right, 0.0).unwrap_or(0.0);
+        let content = self.content_intrinsic(c);
+        let sizes = width_sizes(st, None, edges, None, Some(content), margins);
+        let min_cb = finite(non_negative(sizes.min.unwrap_or(0.0)));
+        let max_cb = sizes.max.unwrap_or(MAX_COORD);
+        let preferred_cb = sizes.width;
+        // Outer preferred, min-content and max-content sizes (a preferred `width` replaces
+        // nothing here: it is the contribution's other operand).
+        let outer = |v: f32| {
+            finite(non_negative(
+                clamp_size(v, (min_cb, max_cb)) + edges + margins,
+            ))
         };
-        let edges = |st: &ComputedStyle| {
-            let m = resolve_margin(&st.margin.top, 0.0).unwrap_or(0.0)
-                + resolve_margin(&st.margin.bottom, 0.0).unwrap_or(0.0);
-            let pb = if st.box_sizing == lode_css::BoxSizing::BorderBox {
+        let mut outer_min_content = outer(content.min);
+        let outer_max_content = outer(content.max);
+        let preferred_outer = preferred_cb.map(&outer);
+        if self.compressible(c) {
+            outer_min_content = Self::compressed_min(c).min(outer_max_content);
+        }
+        let content_basis = finite(non_negative(content.max));
+        let base_cb = match &st.flex_basis {
+            FlexBasis::Content => content_basis,
+            FlexBasis::Intrinsic(k) => {
+                keyword_width(k, content, None, None, edges, margins, st.box_sizing)
+                    .unwrap_or(content_basis)
+            }
+            FlexBasis::Auto => preferred_cb.unwrap_or(content_basis),
+            FlexBasis::Size(lp) => {
+                // A percentage flex basis of an indefinite container acts as content.
+                content_size(&lp_to_lpa(lp), None, edges, st.box_sizing).unwrap_or(content_basis)
+            }
+        };
+        let base = finite(non_negative(base_cb));
+        let base_outer = finite(base + edges + margins);
+        let (grow, shrink) = if st.webkit_box {
+            let f = st.webkit_flex.flex;
+            (f, f)
+        } else {
+            (st.flex_grow, st.flex_shrink)
+        };
+        let min_auto = matches!(st.min_width, lode_css::LengthPercentageAuto::Auto)
+            && st.size_keywords.min_width == SizeKeyword::None;
+        let min_cb = if min_auto {
+            if self.scrolls_content(c) {
                 0.0
             } else {
-                crate::flex::vertical_edges(st, 0.0)
-            };
-            m + pb
-        };
-        let avail = px(style.height.clone())?;
-        let avail = if style.box_sizing == lode_css::BoxSizing::BorderBox {
-            non_negative(avail - crate::flex::vertical_edges(style, 0.0))
+                // Content-based minimum size (§4.5): the smaller of the content size
+                // suggestion and a definite specified size suggestion, capped by `max-width`.
+                // A compressible replaced element (a percentage width or max-width) has a
+                // zero min-content size (CSS Sizing 3 §5.2.2), which its automatic minimum
+                // follows rather than the natural size.
+                let content_min = if self.compressible(c) {
+                    0.0
+                } else if c.replaced().is_some() {
+                    content.max
+                } else {
+                    content.min
+                };
+                let suggestion = preferred_cb.map_or(content_min, |s| s.min(content_min));
+                suggestion.min(max_cb)
+            }
         } else {
-            avail
+            min_cb
+        };
+        let min_cb = finite(non_negative(min_cb));
+        let min_outer = finite(non_negative(min_cb + edges + margins));
+        let max_outer = finite(non_negative(max_cb + edges + margins));
+        // §9.9.3: the larger of the outer content size and the outer preferred size, capped by
+        // the flex base size when not growable, floored by it when not shrinkable, then clamped
+        // by the min/max main sizes.
+        let contribution = |outer_content: f32| {
+            let raw = preferred_outer.map_or(outer_content, |p| outer_content.max(p));
+            let mut v = if grow <= 0.0 {
+                raw.min(base_outer)
+            } else {
+                raw
+            };
+            if shrink <= 0.0 {
+                v = v.max(base_outer);
+            }
+            finite(clamp_size(v, (min_outer, max_outer)))
+        };
+        FlexItemSizes {
+            base,
+            base_outer,
+            min_outer,
+            max_outer,
+            grow,
+            shrink,
+            min_contrib: contribution(outer_min_content),
+            max_contrib: contribution(outer_max_content),
+        }
+    }
+
+    /// The intrinsic inline size of a row flex container (CSS Flexbox 1 §9.9.1). The
+    /// single-line sizes come from the ideal algorithm: each item's desired flex fraction is
+    /// found from its contribution and flex base size, the line's chosen fraction is the
+    /// greatest (adjusted when the sum of the factors is below 1), and the items are sized and
+    /// clamped by their min/max main sizes. A multi-line container's min-content size is its
+    /// largest item contribution; its max-content size sums the contributions on one line.
+    #[inline(never)]
+    fn flex_row_intrinsic(&self, style: &ComputedStyle, children: &[BoxNode]) -> Intrinsic {
+        if children.is_empty() {
+            return Intrinsic::default();
+        }
+        let gap = gap_px(&style.column_gap);
+        let wrap = style.flex_wrap != FlexWrap::NoWrap;
+        let items: Vec<FlexItemSizes> = children.iter().map(|c| self.flex_item_sizes(c)).collect();
+        let gaps = finite(gap * items.len().saturating_sub(1) as f32);
+        let min = if wrap {
+            items.iter().map(|i| i.min_contrib).fold(0.0, f32::max)
+        } else {
+            ideal_flex_main(&items, true, gaps)
+        };
+        let max = if wrap {
+            finite(items.iter().map(|i| i.max_contrib).sum::<f32>() + gaps)
+        } else {
+            ideal_flex_main(&items, false, gaps)
+        };
+        Intrinsic::new(non_negative(finite(min)), non_negative(finite(max)))
+    }
+
+    /// The intrinsic inline size of a column flex container (CSS Flexbox 1 §9.9.2): its
+    /// largest item contribution on each axis, since a single flex line is as wide as its
+    /// widest item.
+    #[inline(never)]
+    fn flex_column_intrinsic(&self, children: &[BoxNode]) -> Intrinsic {
+        let mut min = 0.0f32;
+        let mut max = 0.0f32;
+        for c in children {
+            let o = self.outer_intrinsic(c);
+            min = min.max(o.min);
+            max = max.max(o.max);
+        }
+        Intrinsic::new(non_negative(finite(min)), non_negative(finite(max)))
+    }
+
+    /// A `flex-flow: column wrap` container's max-content inline size: its flex lines side by
+    /// side, the sum of the lines' widest items plus the column gaps (§9.9.2). Items (in
+    /// `order`) are packed into lines by their outer hypothetical main sizes against the
+    /// container's definite content height or `max-height` (a percentage against a definite
+    /// containing-block height), with a line break before the first item that no longer fits.
+    /// `None` when an item's height is content-based (it would need a layout) or a percentage
+    /// has no containing-block height; the plain widest-item rule then applies. The min-content
+    /// size is the widest item's min-content contribution.
+    #[inline(never)]
+    fn flex_column_wrap_intrinsic(&self, b: &BoxNode, children: &[BoxNode]) -> Option<Intrinsic> {
+        let style = &b.style;
+        let edges = crate::flex::vertical_edges(style, 0.0);
+        let percent = |v: &lode_css::LengthPercentageAuto| {
+            matches!(
+                v,
+                lode_css::LengthPercentageAuto::Percent(_)
+                    | lode_css::LengthPercentageAuto::Calc(_)
+            )
+        };
+        let cb_height =
+            if percent(&style.height) || percent(&style.max_height) || percent(&style.min_height) {
+                match self.height_around(b) {
+                    Height::Px(h) => Some(non_negative(finite(h))),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+        let max_h = content_size(&style.max_height, cb_height, edges, style.box_sizing);
+        let min_h =
+            content_min_size(&style.min_height, cb_height, edges, style.box_sizing).unwrap_or(0.0);
+        let defined_h = content_size(&style.height, cb_height, edges, style.box_sizing);
+        let avail = match defined_h {
+            Some(h) => h.min(max_h.unwrap_or(MAX_COORD)).max(min_h),
+            None => max_h.unwrap_or(MAX_COORD),
         };
         let mut items: Vec<&BoxNode> = children.iter().collect();
         items.sort_by_key(|c| c.style.order);
@@ -705,17 +841,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let (mut total, mut min) = (0.0f32, 0.0f32);
         let (mut used, mut line_w, mut count) = (0.0f32, 0.0f32, 0usize);
         for c in items {
-            let st = &c.style;
-            let main = match st.flex_basis {
-                lode_css::FlexBasis::Size(lode_css::LengthPercentage::Px(p)) => non_negative(p),
-                lode_css::FlexBasis::Auto => px(st.height.clone())?,
-                _ => return None,
-            };
-            let h = finite(main + edges(st));
+            let h = self.column_item_outer_height(c, defined_h)?;
             let o = self.outer_intrinsic(c);
             min = min.max(o.min);
             let gap = if count == 0 { 0.0 } else { row_gap };
-            if count > 0 && used + gap + h > avail {
+            if count > 0 && finite(used + gap + h) > avail + crate::flex::FIT_EPSILON {
                 total = finite(total + line_w + col_gap);
                 (used, line_w, count) = (0.0, 0.0, 0);
             }
@@ -724,7 +854,62 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             count += 1;
         }
         total = finite(total + line_w);
-        Some(Intrinsic::new(min, total))
+        Some(Intrinsic::new(
+            non_negative(finite(min)),
+            non_negative(finite(total)),
+        ))
+    }
+
+    /// The outer hypothetical main size (height) of a column's item for line packing, when it
+    /// can be known without a layout: a definite `flex-basis` or `height`, an explicit
+    /// `min-height`, and content-based sizes of an empty box. `None` for a content-based size
+    /// of a non-empty item or for a percentage without a definite container height.
+    #[inline(never)]
+    fn column_item_outer_height(&self, c: &BoxNode, base_height: Option<f32>) -> Option<f32> {
+        let st = &c.style;
+        let edges = crate::flex::vertical_edges(st, 0.0);
+        let margins = resolve_margin(&st.margin.top, 0.0).unwrap_or(0.0)
+            + resolve_margin(&st.margin.bottom, 0.0).unwrap_or(0.0);
+        let empty = match &c.content {
+            BoxContent::Blocks(v) => v.is_empty(),
+            BoxContent::Inline(v) => v.is_empty(),
+        };
+        let content_height = || empty.then_some(0.0);
+        let basis = match &st.flex_basis {
+            FlexBasis::Size(lp) => {
+                match content_size(&lp_to_lpa(lp), base_height, edges, st.box_sizing) {
+                    Some(h) => Some(h),
+                    None => content_height(),
+                }
+            }
+            FlexBasis::Content => content_height(),
+            // A block-axis intrinsic basis of an empty box is zero; a non-empty one would
+            // need a layout.
+            FlexBasis::Intrinsic(_) => content_height(),
+            FlexBasis::Auto => match content_size(&st.height, base_height, edges, st.box_sizing) {
+                Some(h) => Some(h),
+                None => content_height(),
+            },
+        }?;
+        let min_auto = matches!(st.min_height, lode_css::LengthPercentageAuto::Auto)
+            && st.size_keywords.min_height == SizeKeyword::None;
+        let max_cb =
+            content_size(&st.max_height, base_height, edges, st.box_sizing).unwrap_or(MAX_COORD);
+        let min_cb = if min_auto {
+            if self.scrolls_content(c) || empty {
+                0.0
+            } else {
+                // The automatic minimum is content-based and would need a layout.
+                return None;
+            }
+        } else {
+            content_min_size(&st.min_height, base_height, edges, st.box_sizing).unwrap_or(0.0)
+        };
+        let h = clamp_size(
+            finite(non_negative(basis)),
+            (finite(non_negative(min_cb)), finite(max_cb)),
+        );
+        Some(finite(non_negative(h + edges + margins)))
     }
 
     /// The widths of the block-level children (CSS 2.1 §10.3.5 leaves the preferred widths of a
@@ -903,6 +1088,95 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             })
             .collect()
     }
+}
+
+/// The row main-axis metrics of a flex item (see [`BlockLayout::flex_item_sizes`]).
+#[derive(Clone, Copy)]
+struct FlexItemSizes {
+    /// Content-box flex base size (the scaled flex shrink factor multiplies by this).
+    base: f32,
+    /// Outer (margin-box) flex base size.
+    base_outer: f32,
+    /// Outer min/max main sizes.
+    min_outer: f32,
+    max_outer: f32,
+    grow: f32,
+    shrink: f32,
+    /// Outer min-/max-content contributions (§9.9.3).
+    min_contrib: f32,
+    max_contrib: f32,
+}
+
+/// The ideal intrinsic main size of a single flex line (CSS Flexbox 1 §9.9.1): the items'
+/// desired flex fractions from their contribution and flex base size, the greatest fraction as
+/// the line's chosen fraction (with the sum-of-factors adjustment when it is below 1), and the
+/// items sized from it and clamped by their min/max main sizes, plus the `gaps` between them.
+#[inline(never)]
+fn ideal_flex_main(items: &[FlexItemSizes], min_content: bool, gaps: f32) -> f32 {
+    if items.is_empty() {
+        return 0.0;
+    }
+    let sum_grow: f32 = items.iter().map(|i| i.grow).sum();
+    let sum_shrink: f32 = items.iter().map(|i| i.shrink).sum();
+    let mut chosen: Option<f32> = None;
+    for it in items {
+        let c = if min_content {
+            it.min_contrib
+        } else {
+            it.max_contrib
+        };
+        let diff = finite(c - it.base_outer);
+        let frac = if diff > 0.0 {
+            // Spec: divide by the grow factor when it is >= 1, multiply when it is below 1 (a
+            // zero grow factor never has a positive difference: its contribution is capped by
+            // the flex base size).
+            if it.grow >= 1.0 {
+                diff / it.grow
+            } else {
+                diff * it.grow
+            }
+        } else if diff < 0.0 {
+            let scaled = finite(it.shrink * it.base);
+            if scaled > 0.0 {
+                diff / scaled
+            } else {
+                f32::NEG_INFINITY
+            }
+        } else {
+            0.0
+        };
+        chosen = Some(match chosen {
+            Some(c) if c >= frac => c,
+            _ => frac,
+        });
+    }
+    let mut chosen = chosen.unwrap_or(0.0);
+    if !chosen.is_finite() {
+        // Every shrinking item had a zero scaled shrink factor (a zero flex base size): it
+        // cannot shrink below its base, so a zero fraction leaves the items at their bases.
+        chosen = 0.0;
+    }
+    if chosen > 0.0 {
+        if sum_grow > 0.0 && sum_grow < 1.0 {
+            chosen = finite(chosen / sum_grow);
+        }
+    } else if chosen < 0.0 && sum_shrink < 1.0 {
+        chosen = finite(chosen * sum_shrink);
+    }
+    let mut sum = 0.0f32;
+    for it in items {
+        let factor = if chosen >= 0.0 {
+            it.grow
+        } else {
+            finite(it.shrink * it.base)
+        };
+        let size = clamp_size(
+            finite(it.base_outer + finite(factor * chosen)),
+            (it.min_outer, it.max_outer),
+        );
+        sum = finite(sum + size);
+    }
+    finite(sum + gaps)
 }
 
 /// A float in the lines of a block.

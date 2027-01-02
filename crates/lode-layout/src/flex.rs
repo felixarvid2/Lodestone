@@ -73,9 +73,9 @@
 //!   baseline-aligned items sit against the line's cross-end then. `align-content:
 //!   space-around | space-evenly | space-between` with negative free space start-align the
 //!   lines.
-//! - An item's min-/max-content contribution uses [`crate::intrinsic`]'s block rules (a nested
-//!   flex row adds up its items); it does not look at flex factors, so a row of shrinkable items
-//!   may report a larger min-content width than a browser.
+//! - An item's min-/max-content contribution uses [`crate::intrinsic`]'s block rules; a nested
+//!   row flex container applies CSS Flexbox 1 §9.9.1's ideal algorithm (the largest desired flex
+//!   fraction and the items' min/max main sizes) to its own intrinsic main size.
 //! - A column item that needs its height decided (grow, shrink, `stretch`ed row item) is laid
 //!   out a second time at the final size. Re-layouts are bounded per layout pass by
 //!   [`MAX_FLEX_RELAYOUTS`] and by the work they cost ([`MAX_FLEX_RELAYOUT_WORK`]); once either
@@ -635,7 +635,7 @@ pub(crate) fn gap_px(g: &Gap, basis: Option<f32>) -> f32 {
 
 /// What a line may be over the container and still fit: a container as wide as its content gets
 /// that width from another sum of the same numbers, which can round to a little less.
-const FIT_EPSILON: f32 = 0.01;
+pub(crate) const FIT_EPSILON: f32 = 0.01;
 
 /// §9.3: the item ranges of the lines. A `nowrap` container has one line; a wrapping one breaks
 /// before the item that no longer fits in `avail` (the first item of a line always stays).
