@@ -5826,6 +5826,69 @@ pub fn color_scheme_meta(doc: &lode_dom::Document, node: lode_dom::NodeId) -> Op
         .then(|| e.attr("content").unwrap_or_default())
 }
 
+/// A MathML length attribute value as CSS text, with whether it is (or contains) a
+/// percentage. Only a validated, harmless subset of CSS is emitted into the shared hint string.
+fn math_attr_lp(value: &str) -> Option<(String, bool)> {
+    let v = value.trim();
+    if v.is_empty() || v.len() > 256 {
+        return None;
+    }
+    if !v
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b".%+-*/(), \t".contains(&b))
+    {
+        return None;
+    }
+    let toks: Vec<crate::tokenizer::Token> = crate::tokenizer::tokenize(v)
+        .into_iter()
+        .filter(|t| !matches!(t, crate::tokenizer::Token::Whitespace))
+        .collect();
+    let lp = crate::values::parse_lp(&toks, true)?;
+    let pct = toks
+        .iter()
+        .any(|t| matches!(t, crate::tokenizer::Token::Percentage(_)))
+        || matches!(lp, crate::values::Lp::Percent(_));
+    Some((v.to_owned(), pct))
+}
+
+/// A validated single-token CSS value (colour or length) safe to embed in a declaration string.
+fn safe_attr_value(value: &str, property: &str) -> Option<String> {
+    let v = value.trim();
+    if v.is_empty() || v.len() > 256 {
+        return None;
+    }
+    if !v
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"#.%+-*/(), \t".contains(&b))
+    {
+        return None;
+    }
+    let css = format!("{property}:{v};");
+    (!presentational_hints(&css).is_empty()).then(|| v.to_owned())
+}
+
+/// The requested line-ascent of an `mspace` element from its `height` attribute (MathML Core
+/// §3.2.5): px, 0 when absent, invalid or a percentage.
+fn math_space_ascent(data: &lode_dom::ElementData, ctx: &Ctx) -> f32 {
+    let Some((raw, pct)) = data.attr("height").and_then(math_attr_lp) else {
+        return 0.0;
+    };
+    if pct {
+        return 0.0;
+    }
+    let toks: Vec<crate::tokenizer::Token> = crate::tokenizer::tokenize(&raw)
+        .into_iter()
+        .filter(|t| !matches!(t, crate::tokenizer::Token::Whitespace))
+        .collect();
+    let Some(lp) = crate::values::parse_lp(&toks, true) else {
+        return 0.0;
+    };
+    match resolve_lp(&lp, ctx) {
+        LengthPercentage::Px(p) if p.is_finite() => p.max(0.0),
+        _ => 0.0,
+    }
+}
+
 fn presentational_hint_css(
     doc: &lode_dom::Document,
     el: lode_dom::NodeId,
@@ -5849,6 +5912,65 @@ fn presentational_hint_css(
             Some("true") => css.push_str("math-style:normal;"),
             Some("false") => css.push_str("math-style:compact;"),
             _ => {}
+        }
+        match data.attr("dir").map(str::trim) {
+            Some(d) if d.eq_ignore_ascii_case("ltr") => css.push_str("direction:ltr;"),
+            Some(d) if d.eq_ignore_ascii_case("rtl") => css.push_str("direction:rtl;"),
+            _ => {}
+        }
+        for (attr, property) in [
+            ("mathcolor", "color"),
+            ("mathbackground", "background-color"),
+        ] {
+            if let Some(v) = data.attr(attr).and_then(|v| safe_attr_value(v, property)) {
+                css.push_str(&format!("{property}:{v};"));
+            }
+        }
+        if let Some(v) = data
+            .attr("mathsize")
+            .and_then(|v| safe_attr_value(v, "font-size"))
+        {
+            css.push_str(&format!("font-size:{v};"));
+        }
+        if data.name == "mspace" {
+            // The requested line-ascent comes from the height attribute alone; a comment (which
+            // parses to no declaration) keeps two mspaces whose CSS hints coincide but whose
+            // height attributes differ (height vs depth) from sharing one computed style.
+            if let Some(h) = data.attr("height") {
+                css.push_str("/*mh=");
+                for b in h.as_bytes().iter().take(256) {
+                    css.push_str(&format!("{b:02x}"));
+                }
+                css.push_str("*/");
+            }
+            // MathML Core §3.2.5: width and height/depth attributes are presentational hints
+            // for the width and height properties when they are lengths, not percentages.
+            if let Some((v, pct)) = data.attr("width").and_then(math_attr_lp)
+                && !pct
+            {
+                css.push_str(&format!("width:{v};"));
+            }
+            let height = data.attr("height").and_then(math_attr_lp);
+            let depth = data.attr("depth").and_then(math_attr_lp);
+            let is_len = |v: &Option<(String, bool)>| v.as_ref().is_some_and(|(_, p)| !*p);
+            match (data.attr("height"), data.attr("depth")) {
+                (Some(_), Some(_)) if is_len(&height) && is_len(&depth) => {
+                    if let (Some((h, _)), Some((d, _))) = (height, depth) {
+                        css.push_str(&format!("height:calc({h} + {d});"));
+                    }
+                }
+                (Some(_), None) if is_len(&height) => {
+                    if let Some((h, _)) = height {
+                        css.push_str(&format!("height:{h};"));
+                    }
+                }
+                (None, Some(_)) if is_len(&depth) => {
+                    if let Some((d, _)) = depth {
+                        css.push_str(&format!("height:{d};"));
+                    }
+                }
+                _ => {}
+            }
         }
         return css;
     }
@@ -6731,6 +6853,19 @@ fn is_replaced_element(doc: &Document, el: lode_dom::NodeId, inside_svg: bool) -
 /// browsers, and what has no contents to show has no box with `contents` (CSS Display 3 §2.5.1).
 /// A `<canvas>` is replaced only while scripting is enabled (HTML §4.12.5).
 fn own_display(doc: &Document, el: lode_dom::NodeId, d: Display, scripting: bool) -> Display {
+    // MathML Core §4.1: for elements that are not MathML elements `block math` / `inline math`
+    // computes as `block flow` / `inline flow`.
+    if d.is_math()
+        && !doc
+            .element(el)
+            .is_some_and(|e| e.namespace == lode_dom::Namespace::MathMl)
+    {
+        return match d {
+            Display::BlockMath => Display::Block,
+            Display::InlineMath => Display::Inline,
+            d => d,
+        };
+    }
     let part = d.is_table_internal();
     if !part
         && !matches!(
@@ -6779,6 +6914,7 @@ pub fn blockified(d: Display) -> Display {
 fn root_display(d: Display) -> Display {
     match d {
         Display::Inline | Display::InlineBlock | Display::Contents => Display::Block,
+        Display::InlineMath => Display::BlockMath,
         Display::InlineFlex => Display::Flex,
         Display::InlineGrid => Display::Grid,
         Display::InlineGridLanes => Display::GridLanes,
@@ -8095,6 +8231,11 @@ impl<'a, 'o> Pass<'a, 'o> {
             share_source = None;
             *next_id += 1;
             result_id = *next_id;
+        }
+        if data.namespace == lode_dom::Namespace::MathMl && data.name == "mspace" {
+            let ctx = Ctx::with_ratios(style.font_size, rem, vp, unit_ratios(fonts, &style))
+                .with_cq(cq_units);
+            style.math_space_ascent = math_space_ascent(data, &ctx);
         }
         let replaced = is_replaced_element(doc, el, inside_svg);
         if replaced != style.replaced {

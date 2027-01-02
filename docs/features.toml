@@ -523,7 +523,12 @@ note = "The inherited math-depth accepts integers, add() and auto-add, saturatin
 [[category.feature]]
 name = "`math-style` and the MathML script-depth UA rules"
 status = "supported"
-note = "The inherited math-style accepts normal and compact. Inline MathML defaults to compact and display math to normal. The displaystyle presentation hint sits below author CSS. MathML namespace selectors apply script, fraction and root-index depth rules without affecting embedded HTML. A compact parent increments auto-add. The properties are exposed through CSS.supports and getComputedStyle. Math layout, raising superscripts, math-shift and math-auto glyph substitution remain outside this entry."
+note = "The inherited math-style accepts normal and compact. Inline MathML defaults to compact and display math to normal. The displaystyle presentation hint sits below author CSS. MathML namespace selectors apply script, fraction and root-index depth rules without affecting embedded HTML. A compact parent increments auto-add. The properties are exposed through CSS.supports and getComputedStyle. Fractions, radicals, scripts, stretchy operators, math-shift and math-auto glyph substitution remain outside this entry."
+
+[[category.feature]]
+name = "MathML `mspace` and `mrow` layout"
+status = "partial"
+note = "`display: block math` and `display: inline math` compute and serialize, defaulting MathML elements to block math and the `math` root to inline math (block math with `display=block`), with `semantics` and `maction` showing only their first child. `mspace` takes `width`, `height` and `depth` length attributes (not percentages) as width/height hints and its requested line-ascent; its children generate no boxes. `mrow`, the grouping elements and unknown MathML elements lay their children out in a row with aligned alphabetic baselines, margins, backgrounds and tree-order painting; `mrow` preferred widths sum the children (including `mspace`). Legacy `mathcolor`, `mathbackground`, `mathsize` and `dir` attributes map to CSS. Not implemented: fractions, radicals, scripts, stretchy operators, operator spacing, tables, mpadded/mphantom boxing, out-of-flow MathML children and RTL reversal."
 
 [[category.feature]]
 name = "Synthesized bold (serif and monospace) and `font-synthesis`"

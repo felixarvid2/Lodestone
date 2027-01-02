@@ -7230,7 +7230,7 @@ counts other failing pages that match the same area, not all of which need have 
   Parser-created elements are still upgraded when reactions are delivered, after their attributes
   are stored. Tests: 6 cases in `lode-js/tests/custom_elements.rs`; docs and
   `docs/features.toml` updated.
-- [ ] MathML: `mspace` and rows of space-like elements (tag: mspace)
+- [x] MathML: `mspace` and rows of space-like elements (tag: mspace)
   `mspace` with `width`, `height` and `depth` (MathML Core §3.2.5), preferred widths of `mrow` with
   it, space-like elements in embellished operators, and the unknown elements that act as `mrow`.
   Many other pages use `mspace` boxes to measure, so do this first. Failing pages:
@@ -7239,6 +7239,20 @@ counts other failing pages that match the same area, not all of which need have 
   `mathml/presentation-markup/mrow/legacy-mstyle-attributes.html` (0 of 9 cases pass),
   `mathml/presentation-markup/mrow/mrow-painting-order.html`,
   `mathml/presentation-markup/spaces/mspace-children.html` and 3 more in the sample.
+  Done: `display: block math` and `display: inline math` parse, compute (as flow values on
+  non-MathML elements) and serialize; the MathML UA sheet makes MathML elements block math and the
+  `math` root inline math (block math for `display=block`), with `semantics`/`maction` showing the
+  first child and `merror`/`mphantom` styling. `mspace` takes `width`, `height` and `depth`
+  lengths as presentational hints and its requested line-ascent, is empty (children generate no
+  boxes) and paints its background. Laying out as a row with aligned alphabetic baselines:
+  `mrow`, the grouping elements, unknown MathML elements, and the MathML elements whose own
+  algorithm is not implemented yet; children keep their CSS margins, backgrounds and tree-order
+  painting, and `mrow` preferred widths (min = max) sum the children's outer widths, including
+  `mspace` and CSS sizes. Legacy `mathcolor`, `mathbackground`, `mathsize` and `dir` map to CSS;
+  the space-like element predicate (MathML Core §3.2.5.1) is implemented for the operator
+  spacing work. Tests: 8 cases in `lodestone/tests/mathml.rs` and 2 in `lode-css/tests/css.rs`;
+  docs and `docs/features.toml` updated. Operator spacing, fractions, radicals, scripts,
+  stretchy operators, tables and out-of-flow children remain for the `(after: mspace)` tasks.
 - [ ] Paint `corner-shape` borders, clips and shadows (after: corner-shape)
   The border's inner and outer curves for each shape, with differing widths, `border-radius`
   percentages, `overflow` clipping, `box-shadow`, `outline`, backgrounds and hit testing. Share one

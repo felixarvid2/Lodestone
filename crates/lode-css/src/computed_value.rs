@@ -659,6 +659,8 @@ fn display(d: Display) -> &'static str {
         Display::Block => "block",
         Display::FlowRoot => "flow-root",
         Display::Inline => "inline",
+        Display::BlockMath => "block math",
+        Display::InlineMath => "inline math",
         Display::InlineBlock => "inline-block",
         Display::Ruby => "ruby",
         Display::RubyBase => "ruby-base",

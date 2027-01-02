@@ -404,8 +404,72 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }
     }
 
+    /// The max-content content width of `b` for MathML row layout: MathML rows do not break
+    /// between their children (MathML Core §3.3.1.2). A non-MathML box uses its normal
+    /// max-content width.
+    pub(crate) fn preferred_content(&self, b: &BoxNode) -> f32 {
+        if let Some(crate::box_gen::BoxExtra::Math(role)) = b.extra.as_deref() {
+            return self.math_preferred(b, *role);
+        }
+        non_negative(finite(self.content_intrinsic(b).max))
+    }
+
+    /// The min-/max-content widths of the content box of a MathML element (`b`). Rows and
+    /// tokens do not wrap, so the minimum equals the maximum: the sum of the children's outer
+    /// preferred widths (`mspace` contributes its resolved `width`).
+    fn math_preferred(&self, b: &BoxNode, role: crate::mathml::MathRole) -> f32 {
+        use crate::mathml::MathRole;
+        if role == MathRole::Space {
+            return 0.0;
+        }
+        match &b.content {
+            BoxContent::Blocks(children) => {
+                let mut sum = 0.0f32;
+                for c in children {
+                    let w = outer(&c.style, || {
+                        let c = self.preferred_content(c);
+                        Intrinsic::new(c, c)
+                    })
+                    .max;
+                    sum = finite(sum + w);
+                }
+                non_negative(sum)
+            }
+            BoxContent::Inline(items) => {
+                non_negative(finite(self.inline_intrinsic(items, &b.abs, &b.style).max))
+            }
+        }
+    }
+
+    /// The used content width of a MathML box whose containing block is `cbw` wide: the CSS
+    /// `width` (and limits, `box-sizing`), or the MathML preferred width when `auto`.
+    pub(crate) fn math_used_width(&self, b: &BoxNode, cbw: f32) -> f32 {
+        let style = &b.style;
+        let edges = horizontal_edges(style, cbw);
+        let margins = resolve_margin(&style.margin.left, cbw).unwrap_or(0.0)
+            + resolve_margin(&style.margin.right, cbw).unwrap_or(0.0);
+        let available = non_negative(cbw - margins - edges);
+        let c = self.preferred_content(b);
+        let content = Intrinsic::new(c, c);
+        let sizes = width_sizes(
+            style,
+            Some(cbw),
+            edges,
+            Some(available),
+            Some(content),
+            margins,
+        );
+        let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
+        let width = sizes.width.unwrap_or(c);
+        clamp_size(width, limits)
+    }
+
     #[inline(never)]
     fn content_intrinsic_single(&self, b: &BoxNode, transfer_ratio: bool) -> Intrinsic {
+        if let Some(crate::box_gen::BoxExtra::Math(role)) = b.extra.as_deref() {
+            let w = self.math_preferred(b, *role);
+            return Intrinsic::new(w, w);
+        }
         // A replaced element's content width is its used width (percentages count as `auto`).
         if let Some(r) = b.replaced() {
             return self.replaced_intrinsic(b, r);

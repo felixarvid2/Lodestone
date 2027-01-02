@@ -171,6 +171,8 @@ pub(crate) enum BoxExtra {
     /// A generated ruby segment: the index of its annotation child and the alignment to apply
     /// to it after layout (`ruby-align`).
     Ruby { annotation: usize, align: RubyAlign },
+    /// A MathML element laid out by the MathML algorithms (MathML Core).
+    Math(crate::mathml::MathRole),
 }
 
 impl BoxNode {
@@ -844,6 +846,26 @@ impl Builder<'_> {
             empty.kind = kind;
             return empty;
         }
+        // An `mspace` element is empty: its children generate no boxes (MathML Core §3.2.5).
+        if self.doc.element(el).is_some_and(|e| {
+            e.namespace == lode_dom::Namespace::MathMl
+                && e.name == "mspace"
+                && style.display.is_math()
+        }) {
+            return BoxNode {
+                kind,
+                node: Some(el),
+                order: self.order(el),
+                style: boxed_clone(style),
+                content: BoxContent::Blocks(Vec::new()),
+                extra: Some(Box::new(BoxExtra::Math(crate::mathml::MathRole::Space))),
+                abs: Vec::new(),
+                first_line: None,
+                inline_relative: None,
+                whole: Whole::default(),
+                mark: Default::default(),
+            };
+        }
         // An `<img>`, `progress`, `meter`, `range` or `color` input is a replaced element: no
         // children, no `::before` / `::after`. A checkbox or radio button has them, over its
         // mark: pages draw their own with `appearance: none`.
@@ -1005,10 +1027,16 @@ impl Builder<'_> {
             style: boxed_clone(style),
             content,
             extra: self
-                .select_arrow(el)
-                .or_else(|| self.check_mark(el).filter(|_| is_check))
-                .or_else(|| self.picker(el))
-                .map(|m| Box::new(BoxExtra::Decor(m))),
+                .doc
+                .element(el)
+                .and_then(|e| crate::mathml::role(e, style))
+                .map(|r| Box::new(BoxExtra::Math(r)))
+                .or_else(|| {
+                    self.select_arrow(el)
+                        .or_else(|| self.check_mark(el).filter(|_| is_check))
+                        .or_else(|| self.picker(el))
+                        .map(|m| Box::new(BoxExtra::Decor(m)))
+                }),
             abs,
             first_line,
             inline_relative: None,
@@ -2636,6 +2664,25 @@ impl Builder<'_> {
                 Display::ListItem | Display::FlowRootListItem => {
                     self.push_block(c, cs, depth + 1, Some(ordinal), alpha, out);
                 }
+                // MathML `block math` / `inline math` boxes (MathML Core §4.1).
+                Display::BlockMath => {
+                    self.push_block(c, cs, depth + 1, None, alpha, out);
+                }
+                Display::InlineMath => {
+                    let parent_accepts_blocks = self.doc.element(parent).is_some_and(|p| {
+                        p.namespace == lode_dom::Namespace::MathMl
+                            && !matches!(
+                                p.name.as_str(),
+                                "mi" | "mn" | "mo" | "mtext" | "ms" | "mspace"
+                            )
+                    });
+                    if parent_accepts_blocks {
+                        self.push_block(c, cs, depth + 1, None, alpha, out);
+                    } else {
+                        let wrap = parent_style.wraps();
+                        self.push_atomic(c, cs, wrap, alpha, depth + 1, out);
+                    }
+                }
                 // A replaced element is an atomic inline.
                 Display::Inline
                     if (e.namespace == lode_dom::Namespace::Html
@@ -3638,6 +3685,8 @@ impl Builder<'_> {
             Display::Contents => out.extend(run(alpha)),
             Display::Block
             | Display::FlowRoot
+            | Display::BlockMath
+            | Display::InlineMath
             | Display::GridLanes
             | Display::ListItem
             | Display::FlowRootListItem
