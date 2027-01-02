@@ -508,9 +508,13 @@ and highlighting does not change it.
   following blocks) wrapping beside its exclusion area like a float (shifted inward or down to
   clear the block formatting context's floats, with inline-start floats on later lines clearing
   the cap, and the area extended down to the glyph ink; a right-to-left cap sits at the right edge
-  and wraps lines on its left). The used font size is capped at `MAX_FONT_SIZE`; only alphabetic
-  alignment is supported (`initial-letter-align` and `initial-letter-wrap` are not), `clear` does
-  not clear an initial letter, and a cap extending below its lines does not grow the block.
+  and wraps lines on its left; in `vertical-rl` and `vertical-lr` the cap spans columns along the
+  block axis and excludes the following columns beside it). The cap aligns to the first line's
+  actual baseline, so a ruby annotation that makes that line taller moves the cap with it, while
+  the sink shift and font sizing use the containing block's line height. The used font size is
+  capped at `MAX_FONT_SIZE`; only alphabetic alignment is supported (`initial-letter-align` and
+  `initial-letter-wrap` are not), `clear` does not clear an initial letter, and a cap extending
+  below its lines does not grow the block.
   `float` drop caps (`::first-letter`) float the letter on either side, shortening the following
   lines and growing a block formatting context that contains it.
   (`relative`, `sticky`, `absolute` and
@@ -545,7 +549,7 @@ and highlighting does not change it.
   MathML `mspace` boxes, `mrow` rows with aligned baselines and preferred widths, unknown
   elements as `mrow`, and `display: block math` / `inline math` are laid out; fractions,
   radicals, scripts, operator spacing, `math-shift`, `math-auto` and the OpenType MATH table
-  constants are not supported). Bidirectional text (`direction`, `unicode-bidi`, `dir`, `<bdo>`, `<bdi>`, UAX #9 reordering) works in block, inline, flex, grid and table layout (`text-overflow` with `clip`, `ellipsis`, `<string>` and two values included). `writing-mode: vertical-rl | vertical-lr` lays out block-level boxes with block-level children or inline content in vertical columns, lays out a horizontal box inside a vertical one in its own axes (nested orthogonal boxes up to 8 deep), supports mixed vertical writing modes, vertical inline-blocks in horizontal parents, inline-blocks and floats on vertical lines, and paints text rotated 90° clockwise or upright per character (`text-orientation`), with a small Unicode Vertical_Orientation table; logical properties resolve their axes through the writing mode and direction; `text-decoration` lines (with styles, thickness and `text-decoration-skip-ink`), `text-emphasis`, shadows, overflow markers, bidi and ellipsis follow the columns; tables, flex, grid, multicol, list items, `::first-line`, `initial-letter` and relative inline positioning in vertical modes are not supported.
+  constants are not supported). Bidirectional text (`direction`, `unicode-bidi`, `dir`, `<bdo>`, `<bdi>`, UAX #9 reordering) works in block, inline, flex, grid and table layout (`text-overflow` with `clip`, `ellipsis`, `<string>` and two values included). `writing-mode: vertical-rl | vertical-lr` lays out block-level boxes with block-level children or inline content in vertical columns, lays out a horizontal box inside a vertical one in its own axes (nested orthogonal boxes up to 8 deep), supports mixed vertical writing modes, vertical inline-blocks in horizontal parents, inline-blocks and floats on vertical lines, and paints text rotated 90° clockwise or upright per character (`text-orientation`), with a small Unicode Vertical_Orientation table; logical properties resolve their axes through the writing mode and direction; `text-decoration` lines (with styles, thickness and `text-decoration-skip-ink`), `text-emphasis`, shadows, overflow markers, bidi and ellipsis follow the columns, and `initial-letter` drop caps span and exclude columns along the block axis; tables, flex, grid, multicol, list items, `::first-line` and relative inline positioning in vertical modes are not supported.
 - Floats accept `shape-outside` (`inset()` with round, `rect()`, `xywh()`, `circle()`, `ellipse()`,
   `polygon()` with nonzero or evenodd fill and at most 1024 points, `shape()` and `path()` (SVG
   path data; flattened within a 1024-point budget across contours), a reference box

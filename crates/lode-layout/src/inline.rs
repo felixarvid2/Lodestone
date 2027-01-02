@@ -104,11 +104,15 @@
 //!   cap whose size is at least its sink matches the first line's baseline and shifts down
 //!   `sink - 1` line heights, while one whose size is less than its sink matches the
 //!   surrounding text's cap line; a cap whose top would rise above the block's content edge
-//!   pushes the line and what follows down. A synthetic left float (local to the inline
-//!   formatting context, counting towards [`crate::block::MAX_FLOATS`]) wraps the following
-//!   lines beside it. Done for a left-to-right line without bidi text and with alphabetic
-//!   alignment only (`initial-letter-align` is not supported); a `::first-letter` box's
-//!   padding, border or background stays on the line.
+//!   pushes the line and what follows down. The cap aligns to the first line's actual baseline
+//!   (so a ruby annotation that raises it moves the cap too), while the sink shift and the
+//!   font sizing use the containing block's line height (CSS Inline Layout 3 §7.5.3, §7.6.1).
+//!   In vertical writing modes the cap spans and excludes columns along the block axis. A
+//!   synthetic left float (local to the inline formatting context, counting towards
+//!   [`crate::block::MAX_FLOATS`]) wraps the following lines beside it. Done for a
+//!   left-to-right line without bidi text and with alphabetic alignment only
+//!   (`initial-letter-align` is not supported); a `::first-letter` box's padding, border or
+//!   background stays on the line.
 //! - Atomic inlines (`inline-block`, CSS 2.1 §10.3.9, §10.6.6, §10.8.1) are laid
 //!   out before line breaking: the used width is the specified width or
 //!   shrink-to-fit `min(max(min-content, available), max-content)` (available =
@@ -2135,10 +2139,17 @@ impl<T: TextSystem> InlineContext<'_, T> {
             }
         }
         let cap_width = non_negative(cap_width);
-        // The root inline box's baseline on its first line, with the first line's strut.
-        let base = finite(self.y + strut.above);
+        // The root inline box's baseline on its first line: the line's actual extent above
+        // the line top, which a tall inline such as an over ruby annotation can increase
+        // (CSS Inline Layout 3 §7.6.1).
+        let line_above = {
+            let a = self.align_line(runs);
+            finite(a.root_baseline - self.y)
+        };
+        let base = finite(self.y + line_above);
         let sink_f = sink as f32;
-        let (mut top, mut baseline) = if size >= sink_f {
+        let under = size >= sink_f;
+        let (mut top, mut baseline) = if under {
             let baseline = finite(base + finite(finite(sink.saturating_sub(1) as f32) * line));
             (finite(baseline - cap_letter), baseline)
         } else {
@@ -2212,6 +2223,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 top,
                 baseline,
                 height,
+                under,
             },
             lx,
             av,
@@ -4517,6 +4529,17 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     fr.origin.y = finite(fr.origin.y + dy);
                 }
             }
+            // In `vertical-lr` the transposed block axis runs opposite to the glyph cross axis
+            // within a column, so an under-aligned cap's baseline shift would turn back toward
+            // the block start; reflect it onto the sink-th column's baseline instead.
+            if plan.under && self.vertical == Some(lode_css::WritingMode::VerticalLr) {
+                let mirror = finite(2.0 * align.root_baseline);
+                for &i in &cap_fragments {
+                    if let Some(fr) = fragments.get_mut(i) {
+                        fr.origin.y = finite(mirror - fr.origin.y);
+                    }
+                }
+            }
             let side = if self.rtl {
                 lode_css::Float::Right
             } else {
@@ -4805,6 +4828,8 @@ struct CapPlacement {
     baseline: f32,
     /// The height of the exclusion area below `top`.
     height: f32,
+    /// Whether the cap is positioned by its under alignment (otherwise its over alignment).
+    under: bool,
 }
 
 /// The result of [`InlineContext::align_line`].

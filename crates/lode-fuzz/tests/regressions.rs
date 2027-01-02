@@ -691,11 +691,19 @@ fn initial_letter_hostile_drop_caps() {
                r{display:block;direction:rtl;width:100px}\
                r::first-letter{initial-letter:3;color:red}\
                s{display:block;unicode-bidi:bidi-override;direction:rtl;width:100px}\
-               s::first-letter{initial-letter:400 200;padding:0 4px}";
+               s::first-letter{initial-letter:400 200;padding:0 4px}\
+               v{display:block;writing-mode:vertical-rl;height:100px;width:100px;font-size:16px;line-height:16px}\
+               v::first-letter{initial-letter:1000000 1000000}\
+               w{display:block;writing-mode:vertical-lr;height:100px;width:100px;font-size:16px;line-height:16px}\
+               w::first-letter{initial-letter:3 2}\
+               ruby{ruby-position:under}rt{font-size:80px}";
     let long = "word ".repeat(200);
     let body = format!(
         "<p>{long}</p><q>{long}</q><r>{long}</r><s>{long}</s>\
-         <div><div><p style='width:50px'>{long}</p></div></div>"
+         <div><div><p style='width:50px'>{long}</p></div></div>\
+         <div style='writing-mode:vertical-rl;height:100px'>{long}</div>\
+         <v>{long}</v><w>{long}</w>\
+         <p><ruby>{long}<rt>annotation</rt></ruby></p>"
     );
     run_all("initial letter huge", &page(css, &body));
     fuzz_css(css.as_bytes());

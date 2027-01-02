@@ -7352,10 +7352,20 @@ counts other failing pages that match the same area, not all of which need have 
   the formatting context so the following blocks' lines wrap beside it, and an RTL cap sits at the
   right edge and wraps the lines on its left. Tests in `crates/lode-layout/src/tests.rs` and
   `crates/lode-layout/src/block.rs`.
-- [ ] `initial-letter` in vertical writing modes and beside ruby
+- [x] `initial-letter` in vertical writing modes and beside ruby
   CSS Inline Layout 3 §7.3.1 and §7.6: lay the cap along the vertical block axis in
   `vertical-rl` and `vertical-lr`, exclude the following columns around it, and ignore line
   height inconsistencies from ruby when positioning it.
+  Done: vertical inline content with a drop cap is laid out in the transposed axes instead of
+  falling back to horizontal, so the cap sizes from the containing block's line height, spans
+  columns along the block axis (left in `vertical-rl`, right in `vertical-lr`), aligns its
+  baseline to the sink-th column's baseline (reflected onto the block axis in `vertical-lr`),
+  and excludes the following columns beside its exclusion area like a float; the cap aligns to
+  the first line's actual baseline, so an over or under ruby annotation that raises that
+  baseline moves the cap with it, while the `sink - 1` line-height shift and the cap size
+  still use the containing block's line height rather than the affected lines' heights. Other
+  `initial-letter-align` values remain unsupported and the cap glyph uses the usual vertical
+  text orientation. Tests in `crates/lode-layout/src/tests.rs`.
 - [ ] `::marker` styles, content and intrinsic size
   CSS Lists 3 §3.1: only the listed properties apply to `::marker` in the computed style, `content`
   with strings, images and counters replaces the marker, `width` resolves to `auto`, outside markers
