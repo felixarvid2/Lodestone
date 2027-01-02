@@ -372,8 +372,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     than U+3000, following punctuation of P* except Ps and Pd with intervening Zs other than
     U+3000 and the word separators U+0020 and U+00A0, combining marks; collapsible preceding white
     space skipped and preserved space separators kept, any number of punctuation characters,
-    `::before` text counts, plain block children entered; not inline-blocks, tables, flex/grid,
-    list items); the allowed properties are font, color, line-height, text-transform,
+    `::before` text counts, plain block children and list items entered with their marker boxes
+    ignored; not inline-blocks, tables or flex/grid); the allowed properties are font, color, line-height, text-transform,
     letter/word-spacing, text-decoration, text-shadow, vertical-align, background, margin,
     padding, border and border-radius, `initial-letter` and `float` (a floated letter becomes a
     block-level float with an anonymous block for the rest, so following lines wrap beside it
@@ -1446,19 +1446,30 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   list-item`, `counter()` / `counters()` on `list-item` and `ol start` / `reversed` / `li value`
   interact as in CSS Lists 3; the one non-unified part is that a `display: list-item` generated
   by `::before` / `::after` increments the counter but has no marker.
-  `::marker` (CSS Pseudo 4 §4.4, CSS Lists 3 §3.1): **Implemented** (partial). `li::marker` /
+  `::marker` (CSS Pseudo 4 §4.2, CSS Lists 3 §3.1.1): **Implemented** (partial). `li::marker` /
   `::marker` (double colon only, last in the selector) match the marker of a `display: list-item`
-  element (any element, not just `li`); only `color`, `font-*` and the `font` shorthand,
-  `white-space`, `text-transform`, `letter-spacing`, `word-spacing`, `content` and custom properties apply (all
-  others are ignored (`text-shadow` is only inherited from the item; `direction` and
-  `unicode-bidi` do not apply to the marker itself), inherited from the list item. `content`: `normal` keeps the
-  `list-style-type` marker, `none` removes the marker, strings, `counter()`, `counters()`,
-  `attr()` and quotes replace its text as is (no added `". "`), also with `list-style-type: none`;
-  evaluated at the item, before its children. Works for `outside` and `inside`. Limits: an outside
-  marker is one unwrapped run in the marker's font and colour (`white-space`, `text-transform`
-  and `letter-spacing` only take effect for `inside` markers); bullets scale with the marker's
-  `font-size`; `::marker` has no pseudo-classes and no box properties; gradient items in
-  `::marker` content are not painted.
+  element (any element, not just `li`). The properties that apply to `::marker` (CSS Lists 3
+  §3.1.1: font properties and the `font` shorthand, `line-height`, `white-space`, `direction`,
+  `unicode-bidi`, `text-combine-upright`, `color`, `content`, `quotes`, animation and transition
+  properties, inherited text properties such as `text-transform`, `letter-spacing`,
+  `word-spacing`, `text-shadow`, `text-decoration-skip-ink`, `text-emphasis-*`, `hyphens`,
+  `word-break`, `overflow-wrap`, `line-break`, `tab-size`, `cursor`, `visibility`,
+  `pointer-events`, `-webkit-text-fill-color`, `-webkit-text-stroke-*` and `paint-order`) are
+  cascaded; every other property keeps its initial value, and the inherited ones come from the
+  list item. The UA defaults `unicode-bidi: isolate; font-variant-numeric: tabular-nums;
+  white-space: pre; text-transform: none` apply. `content`: `normal` keeps the `list-style-type`
+  marker, `none` removes the marker, strings, `counter()`, `counters()`, `attr()` and quotes
+  replace its text as is (no added `". "`), also with `list-style-type: none`; evaluated at the
+  item, before its children. Works for `outside` and `inside`. `getComputedStyle` exposes the
+  marker's `display` (`inline` for inside, `inline-block` for outside) and its resolved
+  `width`/`height` (text line metrics, a bullet's box, an image's natural size with the baseline
+  position for an image content item; `auto` when no marker box exists); `all: revert` restores
+  the default style. `::first-letter` ignores marker boxes and descends into list items. Limits:
+  an outside marker is one unwrapped run in the marker's font and colour (`white-space`,
+  `text-transform` and `letter-spacing` only take effect for `inside` markers); bullets scale
+  with the marker's `font-size`; `::marker` has no pseudo-classes and no box properties; gradient
+  items in `::marker` content are not painted; `::before::marker` / `::after::marker` selectors
+  are not supported.
 - CSS counters and quotes (CSS Lists 3 §4, CSS Content 3 §2): **Implemented**.
   `counter-reset` (`none | [<name> <integer>? | reversed(<name>) <integer>?]+`), `counter-increment`
   and `counter-set` (`none | [<name> <integer>?]+`, at most 64 entries, integers saturate at the

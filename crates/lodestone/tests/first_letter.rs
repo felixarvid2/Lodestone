@@ -187,7 +187,6 @@ fn it_does_not_descend_into_inline_blocks_tables_or_flex() {
         "<div id=o><table><tr><td>Hello</table></div>",
         "<div id=o><div style='display:flex'><div>Hello</div></div></div>",
         "<div id=o><br>Hello</div>",
-        "<div id=o><ul><li>Hello</li></ul></div>",
     ] {
         let f = sized(css, body);
         assert!(!f.is_empty(), "{body}");
@@ -196,6 +195,42 @@ fn it_does_not_descend_into_inline_blocks_tables_or_flex() {
             "no big letter in {body}: {f:?}"
         );
     }
+}
+
+#[test]
+fn it_descends_into_list_items_and_ignores_their_markers() {
+    // A list item is the first in-flow block child of the div: its marker is ignored when
+    // finding the first letter (CSS Pseudo-Elements 4 §2.2.2).
+    let css = "body{margin:0}ul,li{margin:0;padding:0}\
+               div{list-style-position:inside}#o::first-letter{font-size:40px}";
+    let f = sized(css, "<div id=o><ul><li>Hello</li></ul></div>");
+    assert!(
+        f.iter().any(|(text, size)| text == "H" && *size == 40.0),
+        "{f:?}"
+    );
+    assert!(
+        f.iter()
+            .any(|(text, size)| text.contains('•') && *size == 16.0),
+        "the inside marker keeps its size: {f:?}"
+    );
+    // A nested list item with an inside marker: the marker of the child is skipped and the
+    // first letter of the child's content is styled (CSS Pseudo-Elements 4 §2.2.2).
+    let css = "body{margin:0}li{margin:0;padding:0;list-style-position:inside}\
+               li::first-letter{font-size:40px}";
+    let f = sized(
+        css,
+        "<ol><li><span style='display:list-item;list-style-position:inside;\
+         list-style-type:\"marker \"'>item</span>after</li></ol>",
+    );
+    assert!(
+        f.iter().any(|(text, size)| text == "i" && *size == 40.0),
+        "{f:?}"
+    );
+    assert!(
+        f.iter()
+            .any(|(text, size)| text == "marker " && *size == 16.0),
+        "the child's inside marker keeps its size: {f:?}"
+    );
 }
 
 #[test]

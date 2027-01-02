@@ -5,13 +5,14 @@
 //!
 //! - The first line starts at the first inline item of the container, or, when the container
 //!   holds blocks, at the first one of its first in-flow block child, recursively. Only plain
-//!   block children (`display: block`, and the anonymous block around a run of text) are entered;
-//!   a table, a flex or grid container, a list item (its marker is no part of the text), a
-//!   `flow-root` or any other box ends the search without a first letter, as does an atomic
-//!   inline (`inline-block`) or a forced line break reached before any text. Empty children and
-//!   children that hold only collapsible white space are skipped. Out-of-flow boxes are not in
-//!   the item lists, and a float child is skipped (it is not on the block's first line). The
-//!   text of `::before` is text like any other.
+//!   block children (`display: block` and `display: list-item`, plus the anonymous block around a
+//!   run of text) are entered; a table, a flex or grid container, a `flow-root` or any other box
+//!   ends the search without a first letter, as does an atomic inline (`inline-block`) or a forced
+//!   line break reached before any text. A marker box (the inline text of an inside marker or the
+//!   marker of a nested list item) is ignored, as if it were out-of-flow (CSS Pseudo-Elements 4
+//!   §2.2.2). Empty children and children that hold only collapsible white space are skipped.
+//!   Out-of-flow boxes are not in the item lists, and a float child is skipped (it is not on the
+//!   block's first line). The text of `::before` is text like any other.
 //! - In the first text item with something in it, preceding collapsible white space is skipped
 //!   (under `white-space: normal | nowrap`; under `pre-line` only spaces and tabs, a line feed
 //!   ends the search). Under the preserving values white space is kept, and a leading space
@@ -119,7 +120,8 @@ fn search(
                     continue;
                 }
                 let plain = b.kind == BoxKind::AnonymousBlock
-                    || (b.kind == BoxKind::Block && b.style.display == Display::Block);
+                    || (b.kind == BoxKind::Block
+                        && matches!(b.style.display, Display::Block | Display::ListItem));
                 if !plain {
                     return Outcome::Stop;
                 }
@@ -166,8 +168,14 @@ fn in_items(
                 style,
                 generated,
                 first_line,
+                marker,
                 ..
-            } => (*node, style.clone(), generated.clone(), first_line.clone()),
+            } => {
+                if *marker {
+                    continue;
+                }
+                (*node, style.clone(), generated.clone(), first_line.clone())
+            }
         };
         let Some(text) = text_of(doc, node, &generated) else {
             continue;
@@ -241,6 +249,7 @@ fn in_items(
                     generated: Some(t.into()),
                     first_line: None,
                     option_selected: false,
+                    marker: false,
                 })
                 .collect();
             let float_box = BoxNode {
@@ -266,6 +275,7 @@ fn in_items(
                     generated: Some(t.into()),
                     first_line: line_style.clone(),
                     option_selected: false,
+                    marker: false,
                 });
             }
             if let Some((n, st, fls, t)) = rest {
@@ -275,6 +285,7 @@ fn in_items(
                     generated: Some(t.into()),
                     first_line: fls,
                     option_selected: false,
+                    marker: false,
                 });
             }
             rest_items.extend(tail);
@@ -288,6 +299,7 @@ fn in_items(
                 generated: Some(t.into()),
                 first_line: line_style.clone(),
                 option_selected: false,
+                marker: false,
             });
         }
         let boxed = has_inline_box(&fl);
@@ -302,6 +314,7 @@ fn in_items(
                 generated: Some(t.into()),
                 first_line: fl_in_line.as_ref().map(|f| boxed_text_style(f, alpha)),
                 option_selected: false,
+                marker: false,
             });
         }
         if boxed {
@@ -314,6 +327,7 @@ fn in_items(
                 generated: Some(t.into()),
                 first_line: fls,
                 option_selected: false,
+                marker: false,
             });
         }
         items.splice(i..i + consumed, out);

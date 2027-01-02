@@ -236,6 +236,8 @@ pub(crate) enum InlineItem {
         /// The generated row of a selected option in a list box (painted with the selection
         /// highlight behind it); `false` for all other text.
         option_selected: bool,
+        /// The text of an inside `::marker` (not part of the element's first letter).
+        marker: bool,
     },
     /// The start of an inline element with its own box (background, border, padding or margin).
     Open(Box<OpenItem>),
@@ -1132,6 +1134,7 @@ impl Builder<'_> {
             generated: Some(Arc::from("\u{200B}")),
             first_line: None,
             option_selected: false,
+            marker: false,
         })
     }
 
@@ -1144,6 +1147,7 @@ impl Builder<'_> {
             generated: Some(alt),
             first_line: None,
             option_selected: false,
+            marker: false,
         });
         let mut fallback = boxed_clone(style);
         // Standards-mode inline fallback represents text. Even a pair of
@@ -1326,6 +1330,7 @@ impl Builder<'_> {
                     generated: Some(Arc::from(text)),
                     first_line: None,
                     option_selected: false,
+                    marker: false,
                 };
                 let mut node = anonymous_block(&button, vec![label]);
                 node.style = button;
@@ -1360,6 +1365,7 @@ impl Builder<'_> {
                     generated: Some(Arc::from(piece.text)),
                     first_line: None,
                     option_selected: false,
+                    marker: false,
                 });
                 if piece.field.is_some() {
                     out.push(Child::Inline(open_item(el, &field, 1.0, None)));
@@ -1436,6 +1442,7 @@ impl Builder<'_> {
                 generated: Some(Arc::from(text)),
                 first_line: None,
                 option_selected: false,
+                marker: false,
             }));
             if wrap {
                 out.push(Child::Inline(InlineItem::Close));
@@ -1517,6 +1524,7 @@ impl Builder<'_> {
                 generated: Some(Arc::from("\u{A0}")),
                 first_line: None,
                 option_selected: false,
+                marker: false,
             }));
         }
     }
@@ -1555,6 +1563,7 @@ impl Builder<'_> {
             generated: Some(text),
             first_line: None,
             option_selected: selected,
+            marker: false,
         };
         BoxNode {
             kind: BoxKind::Block,
@@ -1594,6 +1603,7 @@ impl Builder<'_> {
             generated: Some(text),
             first_line: None,
             option_selected: false,
+            marker: false,
         };
         BoxNode {
             kind: BoxKind::Block,
@@ -1834,6 +1844,7 @@ impl Builder<'_> {
                 generated: None,
                 first_line: None,
                 option_selected: false,
+                marker: false,
             }),
             NodeData::Element(e) => {
                 let Some(cs) = crate::zoom::shared(self.styles, c) else {
@@ -2266,6 +2277,7 @@ impl Builder<'_> {
                 None
             },
             option_selected: false,
+            marker: true,
         };
         insert_inside_marker(b, item);
     }
@@ -3396,6 +3408,7 @@ impl Builder<'_> {
             generated: None,
             first_line,
             option_selected: false,
+            marker: false,
         }));
     }
 
@@ -3706,6 +3719,7 @@ impl Builder<'_> {
                             first_line: crate::zoom::first_line_pseudo(self.styles, el, which)
                                 .map(|f| boxed_text_style(&f, opacity)),
                             option_selected: false,
+                            marker: false,
                         },
                         Err(item) => self.content_image_item(item, ps, order, opacity),
                     })

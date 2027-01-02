@@ -224,6 +224,7 @@ fn inputs(doc: &lode_dom::Document, root: &BoxNode) -> Option<(Vec<Token>, usize
                             generated,
                             option_selected,
                             first_line: None,
+                            marker: _,
                         } => {
                             bytes += charge(style)?;
                             let text = if let Some(g) = generated {

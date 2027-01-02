@@ -54,6 +54,8 @@ pub struct MarkerImage {
     pub rtl: bool,
     /// Image pixels per layout pixel.
     pub density: f32,
+    /// The natural size of the image in CSS px (without the density scaling), when it is known.
+    pub natural: Option<(f32, f32)>,
 }
 
 /// The outside marker of a list item.
@@ -213,6 +215,7 @@ pub(crate) fn place_marker<T: TextSystem>(
     spec: &MarkerSpec,
     (content_x, rtl): (f32, bool),
     baseline: f32,
+    images: &crate::ImageMap,
 ) -> Option<ListMarker> {
     let font = select_font(text, style);
     let size = used_font_size(text, font, style);
@@ -247,10 +250,23 @@ pub(crate) fn place_marker<T: TextSystem>(
                     };
                     let zoom = style.effective_zoom;
                     let zoom = if zoom > 0.0 { zoom } else { 1.0 };
+                    let natural = style
+                        .list_style_image
+                        .as_ref()
+                        .and_then(|u| images.urls.get(u))
+                        .map(|img| {
+                            let (w, h) = img
+                                .natural_size()
+                                .scaled(1.0 / crate::replaced::sane_density(density))
+                                .concrete(None, None, (0.0, 0.0));
+                            (finite(w), finite(h))
+                        })
+                        .filter(|&(w, h)| w > 0.0 && h > 0.0);
                     Box::new(MarkerImage {
                         rect: square(d, BULLET_GAP, baseline - d),
                         rtl,
                         density: crate::replaced::sane_density(density / zoom),
+                        natural,
                     })
                 }),
             })
