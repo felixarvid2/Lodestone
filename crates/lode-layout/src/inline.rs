@@ -4283,10 +4283,13 @@ impl<T: TextSystem> InlineContext<'_, T> {
             && !self.rtl
             && !line_bidi
             && !self.probe
-            && let Some(lode_css::InitialLetter::Drop { sink, .. }) =
-                self.item_style(item).map(|s| s.initial_letter)
+            && let Some(letter) = self
+                .item_style(item)
+                .map(|s| s.initial_letter)
+                .filter(|l| matches!(l, lode_css::InitialLetter::Drop { .. }))
             && let Some(f) = fragments.get(first)
         {
+            let sink = letter.sink_lines();
             let line = non_negative(self.cur_strut().line_height);
             let cf = self.item_font(item);
             // The cap's height is its scaled font's ascent and descent (capped at

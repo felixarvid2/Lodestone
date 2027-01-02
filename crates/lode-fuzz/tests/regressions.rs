@@ -701,6 +701,23 @@ fn initial_letter_hostile_drop_caps() {
     fuzz_css(css.as_bytes());
 }
 
+/// `initial-letter`'s full grammar: keywords in either order, `calc()` numbers and integers,
+/// non-finite and huge results, and malformed values stay bounded and panic-free.
+#[test]
+fn hostile_initial_letter_grammar() {
+    let css = "p::first-letter{initial-letter:drop 1.23}\
+               q::first-letter{initial-letter:raise calc(1e30)}\
+               r::first-letter{initial-letter:calc(1e300) calc(1e300)}\
+               s::first-letter{initial-letter:calc(1/0) drop}\
+               t::first-letter{initial-letter:raise 1e999}\
+               u::first-letter{initial-letter:drop drop}\
+               v::first-letter{initial-letter:1 2 3}\
+               w::first-letter{initial-letter:1 calc(2 3)}";
+    let body = "<p>x</p><q>x</q><r>x</r><s>x</s><t>x</t><u>x</u><v>x</v><w>x</w>";
+    run_all("initial letter grammar", &page(css, body));
+    fuzz_css(css.as_bytes());
+}
+
 #[test]
 fn hostile_scroll_snap_properties() {
     // Huge, negative, percentage and `calc()` scroll padding and margins with every snap

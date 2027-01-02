@@ -1932,7 +1932,13 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("initial-letter", |s, _| match s.initial_letter {
         crate::InitialLetter::Normal => "normal".into(),
         crate::InitialLetter::Drop { size, sink } => {
-            format!("{} {}", number(f64::from(size)), sink)
+            let size = number(f64::from(size));
+            match sink {
+                crate::InitialLetterSink::Omitted => size,
+                crate::InitialLetterSink::Drop => format!("{size} drop"),
+                crate::InitialLetterSink::Raise => format!("{size} raise"),
+                crate::InitialLetterSink::Lines(lines) => format!("{size} {lines}"),
+            }
         }
     }),
     ("interpolate-size", |s, _| {

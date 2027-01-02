@@ -1722,10 +1722,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   256 x 256), and `image-set()` is not an accepted `<image>` for `shape-outside`. Tests:
   `lode-css/tests/css.rs`, `lode-css/src/computed_value/specified.rs`,
   `lode-layout/src/tests/shape_outside.rs` and `lodestone/tests/shape_outside.rs`.
-- `initial-letter: normal | <number [1,∞]> [<integer [1,∞]> | drop | raise]?` on `::first-letter` (CSS Inline
-  Layout 3 §3.1): **Implemented**, not inherited. Only `::first-letter` rules apply
-  (not a block container's first inline child); an omitted sink is the integer floor of the size, `drop` rounds up and `raise` sinks one line;
-  size and sink are clamped to `MAX_INITIAL_LETTER_LINES` (1 000 000). Layout scales the letter's
+- `initial-letter: normal | <number [1,∞]> <integer [1,∞]> | <number [1,∞]> && [drop | raise]?` on
+  `::first-letter` (CSS Inline Layout 3 §7.3): **Implemented** for `::first-letter` only (not a
+  block container's first inline child), not inherited. The number and the integer accept
+  `calc()` (a math result is clamped to its allowed range and a math integer is rounded to the
+  nearest integer, ties towards positive infinity); an omitted sink and `drop` use the floor of
+  the size, `raise` sinks one line; size and sink are clamped to `MAX_INITIAL_LETTER_LINES`
+  (1 000 000). The computed value keeps the keyword form (`1.23 drop`, `1.23 raise`), omits an
+  omitted sink, and CSSOM specified serialization puts the number first. Layout scales the letter's
   font so its ascent and descent span `size` lines of the block's first line (the used font size
   is capped at `MAX_FONT_SIZE`, so a huge cap spans fewer lines), places it so its bottom is
   `sink` lines below the top of the first line (a sink smaller than the size raises it above the
