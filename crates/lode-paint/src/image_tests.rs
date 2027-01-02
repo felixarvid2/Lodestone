@@ -102,7 +102,11 @@ fn enlarged_image_is_filtered_bilinearly() {
 
 #[test]
 fn rounded_corners_are_cut_out() {
-    let all = Radius { x: 10.0, y: 10.0 };
+    let all = Radius {
+        x: 10.0,
+        y: 10.0,
+        ..Radius::default()
+    };
     let radii = CornerRadii {
         top_left: all,
         top_right: all,

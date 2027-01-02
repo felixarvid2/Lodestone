@@ -84,10 +84,11 @@ fn axis_radius(r: &ShapeRadius, lo: f32, hi: f32, basis: f32) -> f32 {
     .max(0.0)
 }
 
-/// Resolves `clip` for a box with the given `dimensions` and `border_radius`.
+/// Resolves `clip` for a box with the given `dimensions`, `border_radius` and `corner_shape`.
 pub(crate) fn resolve(
     clip: &ClipPath,
     border_radius: &lode_css::BorderRadius,
+    corner_shape: &lode_css::CornerShapes,
     d: &Dimensions,
 ) -> ClipShape {
     let r = reference_box(clip.geometry_box, d);
@@ -105,7 +106,7 @@ pub(crate) fn resolve(
     match &clip.shape {
         None => {
             let radii = if clip.geometry_box == GeometryBox::BorderBox {
-                CornerRadii::resolve(border_radius, w, h)
+                CornerRadii::resolve_shaped(border_radius, corner_shape, w, h)
             } else {
                 CornerRadii::ZERO
             };

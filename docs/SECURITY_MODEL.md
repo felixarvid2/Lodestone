@@ -790,9 +790,14 @@ In place or being built:
 - Border painting: at most 10 000 dashes or dots per border side
   (`lode_paint::MAX_BORDER_SEGMENTS`); a side that would need more is painted solid, so the path
   built per side stays bounded whatever the box size. A rounded border counts the dashes or dots
-  round its whole perimeter against the same cap (solid beyond it). A rounded border allocates at
-  most four coverage masks at a time, each the size of the target pixmap (the viewport or the
-  clipped scratch region, already bounded by the surface caps). Outlines reuse the border painter and add
+  round its whole perimeter against the same cap (solid beyond it). A shaped corner
+  (`corner-shape`) is flattened iteratively with at most 64 line segments each
+  (`lode_paint::MAX_CORNER_SEGMENTS`; the subdivision stack holds at most that many entries), and
+  non-finite or NaN superellipse parameters and radii are clamped before use, so every rounded
+  path — border rings, backgrounds, shadows, outlines and clips — has a bounded size. A rounded
+  border allocates at most four coverage masks at a time, each the size of the target pixmap (the
+  viewport or the clipped scratch region, already bounded by the surface caps). Outlines reuse the
+  border painter and add
   one display item per box with a bounded extent. The outline rings of inline elements (one per
   line fragment) are capped at 4096 per display list (`lode_paint::MAX_INLINE_OUTLINES`); later
   fragments get no outline. The fragments themselves are bounded by the line count.

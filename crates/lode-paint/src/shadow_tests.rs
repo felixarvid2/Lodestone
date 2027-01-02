@@ -238,10 +238,26 @@ fn blur_radius_is_capped() {
 #[test]
 fn outer_shadow_follows_rounded_corners_and_spread_grows_radii() {
     let radii = CornerRadii {
-        top_left: Radius { x: 10.0, y: 10.0 },
-        top_right: Radius { x: 10.0, y: 10.0 },
-        bottom_right: Radius { x: 10.0, y: 10.0 },
-        bottom_left: Radius { x: 10.0, y: 10.0 },
+        top_left: Radius {
+            x: 10.0,
+            y: 10.0,
+            ..Radius::default()
+        },
+        top_right: Radius {
+            x: 10.0,
+            y: 10.0,
+            ..Radius::default()
+        },
+        bottom_right: Radius {
+            x: 10.0,
+            y: 10.0,
+            ..Radius::default()
+        },
+        bottom_left: Radius {
+            x: 10.0,
+            y: 10.0,
+            ..Radius::default()
+        },
     };
     // Offset so the shadow's top-left corner is visible at (40, 40).
     let img = render_items(
@@ -1004,4 +1020,86 @@ mod text_shadow {
         let img = rasterize(&big, &f, 8200, 8200, 1.0);
         assert_eq!(img.pixel(100, 100), WHITE_PX);
     }
+}
+
+fn shaped_radii(r: f32, k: CornerShape) -> CornerRadii {
+    let c = lode_css::CornerRadius {
+        horizontal: LengthPercentage::Px(r),
+        vertical: LengthPercentage::Px(r),
+    };
+    let shapes = CornerShapes {
+        top_left: k,
+        top_right: k,
+        bottom_right: k,
+        bottom_left: k,
+    };
+    CornerRadii::resolve_shaped(
+        &lode_css::BorderRadius {
+            top_left: c.clone(),
+            top_right: c.clone(),
+            bottom_right: c.clone(),
+            bottom_left: c,
+        },
+        &shapes,
+        200.0,
+        200.0,
+    )
+}
+
+#[test]
+fn shadows_follow_the_corner_shape() {
+    // An outer shadow shifted 60px right of a 60x60 box with radius 20. Its top-left corner is
+    // at (70, 10) with the arc centre at (90, 30); (76, 20) is at normalized (0.675, 0.475).
+    let outer = |k: CornerShape| {
+        render_items(
+            vec![shadow_item(
+                r(10.0, 10.0, 60.0, 60.0),
+                (60.0, 0.0),
+                0.0,
+                0.0,
+                false,
+                shaped_radii(20.0, k),
+                0.0,
+            )],
+            140,
+            80,
+        )
+    };
+    for (shape, dark) in [
+        (CornerShape::Square, true),
+        (CornerShape::Superellipse(2.0), true),
+        (CornerShape::ROUND, true),
+        (CornerShape::Superellipse(0.0), false),
+        (CornerShape::Superellipse(-1.0), false),
+        (CornerShape::Notch, false),
+    ] {
+        let img = outer(shape);
+        assert_eq!(img.pixel(76, 20) != WHITE_PX, dark, "outer {shape:?}");
+        // The shadow is still dark in the middle of its shape, outside the box.
+        assert!(img.pixel(100, 40) != WHITE_PX, "outer middle {shape:?}");
+    }
+
+    // An inset shadow with spread 10: the outer edge of the shadow is the padding shape, so
+    // (18, 20) at normalized (0.575, 0.475) is dark for round and cut away for bevel.
+    let inset = |k: CornerShape| {
+        render_items(
+            vec![shadow_item(
+                r(10.0, 10.0, 60.0, 60.0),
+                (0.0, 0.0),
+                0.0,
+                10.0,
+                true,
+                shaped_radii(20.0, k),
+                0.0,
+            )],
+            80,
+            80,
+        )
+    };
+    assert!(inset(CornerShape::ROUND).pixel(18, 20) != WHITE_PX);
+    assert_eq!(
+        inset(CornerShape::Superellipse(0.0)).pixel(18, 20),
+        WHITE_PX
+    );
+    assert!(inset(CornerShape::Notch).pixel(40, 40) == WHITE_PX);
 }

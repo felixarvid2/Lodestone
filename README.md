@@ -101,8 +101,11 @@ Last updated: 2027-01-01
   squircle | superellipse()` (with `calc()`, `infinity` and `-infinity`), compute and serialize
   as `superellipse(K)`, and interpolate through the normalized superellipse parameter in
   transitions. The `corner-shape` and side shorthands and the `corner` / `corner-*` sizing and
-  shaping shorthands (physical and logical) set both the shapes and the corner radii; painting
-  the shaped corners is not implemented yet.
+  shaping shorthands (physical and logical) set both the shapes and the corner radii. Borders
+  (inner and outer curves, including differing widths), backgrounds, outlines, box-shadows,
+  overflow and `clip-path` clips and hit testing paint the shaped corners with a bounded
+  superellipse path (inner curves reduce the radii by the inset and keep the shape, an
+  approximation of the spec's exact parallel-offset contour).
 - The CSS `contain` property (CSS Containment 2): `none | strict | content | [ size ||
   inline-size || layout || style || paint ]`, with `layout` and `paint` establishing a
   formatting context, stacking context and positioned containing block, `paint` clipping to

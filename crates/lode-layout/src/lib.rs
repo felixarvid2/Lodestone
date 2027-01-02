@@ -705,6 +705,8 @@ pub struct InlineOutline {
     pub color: Color,
     /// The element's `border-radius`, resolved against each fragment's border box.
     pub radius: lode_css::BorderRadius,
+    /// The element's `corner-shape`, applied to the outline corners.
+    pub corner_shape: lode_css::CornerShapes,
 }
 
 /// An atomic inline-level box placed on a line.

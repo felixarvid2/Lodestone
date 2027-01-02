@@ -67,6 +67,7 @@ impl Gen<'_> {
                 let rad = Radius {
                     x: h.min(w) / 3.0,
                     y: h.min(w) / 3.0,
+                    ..Radius::default()
                 };
                 DisplayItem::RoundedRect {
                     rect: r,

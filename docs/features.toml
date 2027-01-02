@@ -764,7 +764,7 @@ demo = "effects"
 [[category.feature]]
 name = "Corner shaping (`corner-shape`)"
 status = "partial"
-note = "CSS Borders 4 §3.7–3.9: `corner-*-shape` physical and logical longhands with `round | scoop | bevel | notch | square | squircle | superellipse()` (including `calc()`, `infinity` and `-infinity`), the `corner-shape`, `corner-*-shape` and `corner`/`corner-*` physical and logical shorthands, computed serialization as `superellipse(K)` and interpolation through the normalized superellipse parameter. Not yet painted: borders, clips, shadows and hit testing still use `border-radius`"
+note = "CSS Borders 4 §3.7–3.9: `corner-*-shape` physical and logical longhands with `round | scoop | bevel | notch | square | squircle | superellipse()` (including `calc()`, `infinity` and `-infinity`), the `corner-shape`, `corner-*-shape` and `corner`/`corner-*` physical and logical shorthands, computed serialization as `superellipse(K)` and interpolation through the normalized superellipse parameter. Borders (outer and inner curves with differing widths), backgrounds, outlines, box-shadows, overflow and `clip-path` clips and hit testing paint the shaped corners with a bounded superellipse path; inner curves use the same shape with radii reduced by the inset rather than the spec's exact parallel-offset contour"
 demo = "effects"
 
 [[category.feature]]

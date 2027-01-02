@@ -656,3 +656,413 @@ fn culling_equivalence_with_outlines_near_the_viewport_edge() {
     assert_eq!(img.pixel(30, 0), RED_PX);
     assert_eq!(img.pixel(30, 5), WHITE_PX);
 }
+
+// ---------------------------------------------------------------- corner shapes
+
+/// All four corners of `radii` with the same radius `r` and shape `k`.
+fn shaped_radii(r: f32, k: CornerShape) -> CornerRadii {
+    let c = lode_css::CornerRadius {
+        horizontal: LengthPercentage::Px(r),
+        vertical: LengthPercentage::Px(r),
+    };
+    let shapes = CornerShapes {
+        top_left: k,
+        top_right: k,
+        bottom_right: k,
+        bottom_left: k,
+    };
+    CornerRadii::resolve_shaped(
+        &lode_css::BorderRadius {
+            top_left: c.clone(),
+            top_right: c.clone(),
+            bottom_right: c.clone(),
+            bottom_left: c,
+        },
+        &shapes,
+        200.0,
+        200.0,
+    )
+}
+
+fn filled_shape(shape: CornerShape) -> DisplayList {
+    DisplayList {
+        background: Color::WHITE,
+        items: vec![DisplayItem::RoundedRect {
+            rect: r(0.0, 0.0, 60.0, 60.0),
+            color: Color::BLACK,
+            radii: shaped_radii(20.0, shape),
+        }],
+    }
+}
+
+#[test]
+fn corner_shapes_cut_the_corners_by_their_superellipse() {
+    // Pixel probes in the top-left corner square of a 40px box with radius 20. A point with
+    // p = (20 - x)/20 and q = (20 - y)/20 is inside the kept part when p^n + q^n <= 1,
+    // n = 2^K (CSS Borders 4 §3.7). The probes are at least ~1.8px away from every boundary.
+    let probes: [((u32, u32), [bool; 6]); 5] = [
+        // (pixel), [square, squircle, round, bevel, scoop, notch]
+        ((1, 1), [true, false, false, false, false, false]),
+        ((4, 4), [true, true, false, false, false, false]),
+        ((7, 7), [true, true, true, false, false, false]),
+        ((12, 12), [true, true, true, true, false, false]),
+        ((18, 18), [true, true, true, true, true, false]),
+    ];
+    let shapes = [
+        CornerShape::Square,
+        CornerShape::Superellipse(2.0),
+        CornerShape::ROUND,
+        CornerShape::Superellipse(0.0),
+        CornerShape::Superellipse(-1.0),
+        CornerShape::Notch,
+    ];
+    let names = ["square", "squircle", "round", "bevel", "scoop", "notch"];
+    let images: Vec<Image> = shapes
+        .iter()
+        .map(|&k| render(&filled_shape(k), 60, 60))
+        .collect();
+    for ((x, y), want) in probes {
+        for (i, img) in images.iter().enumerate() {
+            let got = img.pixel(x, y) == BLACK_PX;
+            assert_eq!(got, want[i], "{name} at ({x}, {y})", name = names[i]);
+        }
+    }
+    // The interior and the middle of each side are painted by every shape.
+    for img in &images {
+        assert_eq!(img.pixel(30, 30), BLACK_PX);
+        assert_eq!(img.pixel(30, 1), BLACK_PX);
+    }
+}
+
+#[test]
+fn in_rounded_matches_the_superellipse_parameter() {
+    let s = |k: f32| shaped_radii(40.0, CornerShape::Superellipse(k));
+    let rr = r(0.0, 0.0, 100.0, 100.0);
+    // Coordinates for normalized (p, q) in the top-left corner: the centre is (40, 40).
+    let at = |p: f32, q: f32| (40.0 - p * 40.0, 40.0 - q * 40.0);
+
+    // K=3 (n=8) keeps the diagonal point p=q=0.9 that K=2 (squircle, n=4) cuts away; K=0.5
+    // (n=sqrt 2) cuts it too.
+    let (x, y) = at(0.9, 0.9);
+    assert!(in_rounded(rr, &s(3.0), x, y));
+    assert!(!in_rounded(rr, &s(2.0), x, y));
+    assert!(!in_rounded(rr, &s(0.5), x, y));
+    // Negative parameters interpolate between bevel and scoop: p=q=0.3 is inside bevel and
+    // K=-0.5 but outside scoop.
+    let (x, y) = at(0.3, 0.3);
+    assert!(in_rounded(rr, &s(0.0), x, y));
+    assert!(in_rounded(rr, &s(-0.5), x, y));
+    assert!(!in_rounded(rr, &s(-1.0), x, y));
+    // Asymmetric point p=0.75, q=0.3: inside round and K=0.5, outside bevel and K=-0.5.
+    let (x, y) = at(0.75, 0.3);
+    assert!(in_rounded(rr, &s(1.0), x, y));
+    assert!(in_rounded(rr, &s(0.5), x, y));
+    assert!(!in_rounded(rr, &s(0.0), x, y));
+    assert!(!in_rounded(rr, &s(-0.5), x, y));
+    // Keywords: square keeps the whole corner square, notch cuts all of it.
+    let (x, y) = at(0.9, 0.9);
+    assert!(in_rounded(rr, &s(30.0), x, y));
+    assert!(!in_rounded(rr, &s(-30.0), x, y));
+}
+
+#[test]
+fn shaped_border_paints_inner_and_outer_curves() {
+    let border = |shape: CornerShape| DisplayList {
+        background: Color::WHITE,
+        items: vec![DisplayItem::RoundedBorder {
+            rect: r(10.0, 10.0, 60.0, 60.0),
+            widths: widths(10.0),
+            colors: Edges::all(Color::BLACK),
+            styles: Edges::all(BorderStyle::Solid),
+            radii: shaped_radii(20.0, shape),
+        }],
+    };
+    let round = render(&border(CornerShape::ROUND), 80, 80);
+    let bevel = render(&border(CornerShape::Superellipse(0.0)), 80, 80);
+    // The outer curve: pixel (18, 18) is inside round's border (the corner arc passes closer
+    // to the corner) but outside the bevel's straight cut.
+    assert_eq!(round.pixel(18, 18), BLACK_PX);
+    assert_eq!(bevel.pixel(18, 18), WHITE_PX);
+    // The inner (padding) curve: pixel (24, 24) is inside round's padding box but in bevel's
+    // border ring, because the bevel cuts more of the rounded corner.
+    assert_eq!(round.pixel(24, 24), WHITE_PX);
+    assert_eq!(bevel.pixel(24, 24), BLACK_PX);
+    // Both have the border along the middle of the top side and empty padding inside.
+    for img in [&round, &bevel] {
+        assert_eq!(img.pixel(30, 12), BLACK_PX);
+        assert_eq!(img.pixel(40, 40), WHITE_PX);
+    }
+}
+
+#[test]
+fn shaped_border_uses_each_sides_width_for_the_inner_curve() {
+    // Left border 4px, the others 10px: the inner top-left radius is (16, 10), so the inner
+    // curve keeps the point (24, 24) that the symmetric 10px border cuts away.
+    let sym = DisplayList {
+        background: Color::WHITE,
+        items: vec![DisplayItem::RoundedBorder {
+            rect: r(10.0, 10.0, 60.0, 60.0),
+            widths: widths(10.0),
+            colors: Edges::all(Color::BLACK),
+            styles: Edges::all(BorderStyle::Solid),
+            radii: shaped_radii(20.0, CornerShape::Superellipse(0.0)),
+        }],
+    };
+    let asym = DisplayList {
+        background: Color::WHITE,
+        items: vec![DisplayItem::RoundedBorder {
+            rect: r(10.0, 10.0, 60.0, 60.0),
+            widths: EdgeSizes {
+                top: 10.0,
+                right: 10.0,
+                bottom: 10.0,
+                left: 4.0,
+            },
+            colors: Edges::all(Color::BLACK),
+            styles: Edges::all(BorderStyle::Solid),
+            radii: shaped_radii(20.0, CornerShape::Superellipse(0.0)),
+        }],
+    };
+    assert_eq!(render(&sym, 80, 80).pixel(24, 24), BLACK_PX);
+    assert_eq!(render(&asym, 80, 80).pixel(24, 24), WHITE_PX);
+    // The outer bevel is unchanged on both, and the wide top border is painted.
+    assert_eq!(render(&asym, 80, 80).pixel(18, 18), WHITE_PX);
+    assert_eq!(render(&asym, 80, 80).pixel(30, 12), BLACK_PX);
+    assert_eq!(render(&asym, 80, 80).pixel(12, 30), BLACK_PX);
+}
+
+#[test]
+fn shaped_overflow_and_clip_paths_cut_the_corner() {
+    let clipped = |shape: CornerShape| DisplayList {
+        background: Color::WHITE,
+        items: vec![
+            DisplayItem::PushClipPath {
+                bounds: r(0.0, 0.0, 60.0, 60.0),
+                shape: Box::new(ClipShape::Rect {
+                    rect: r(0.0, 0.0, 60.0, 60.0),
+                    radii: shaped_radii(20.0, shape),
+                }),
+            },
+            DisplayItem::SolidRect {
+                rect: r(0.0, 0.0, 60.0, 60.0),
+                color: Color::rgb(255, 0, 0),
+            },
+            DisplayItem::PopClipPath,
+        ],
+    };
+    for (shape, want_corner) in [
+        (CornerShape::ROUND, WHITE_PX),
+        (CornerShape::Superellipse(0.0), WHITE_PX),
+        (CornerShape::Square, RED_PX),
+        (CornerShape::Notch, WHITE_PX),
+    ] {
+        let img = render(&clipped(shape), 60, 60);
+        assert_eq!(img.pixel(4, 4), want_corner, "{shape:?}");
+        assert_eq!(img.pixel(30, 30), RED_PX, "{shape:?}");
+        // A notch leaves the inner corner (18, 18) empty; the others fill it.
+        let want_inner = if shape == CornerShape::Notch {
+            WHITE_PX
+        } else {
+            RED_PX
+        };
+        assert_eq!(img.pixel(18, 18), want_inner, "{shape:?}");
+    }
+}
+
+#[test]
+fn shaped_outline_follows_the_corner_shape() {
+    let outline = |shape: CornerShape| {
+        let style = ComputedStyle {
+            border_radius: lode_css::BorderRadius {
+                top_left: lode_css::CornerRadius {
+                    horizontal: LengthPercentage::Px(20.0),
+                    vertical: LengthPercentage::Px(20.0),
+                },
+                ..lode_css::BorderRadius::ZERO
+            },
+            corner_shape: CornerShapes {
+                top_left: shape,
+                top_right: shape,
+                bottom_right: shape,
+                bottom_left: shape,
+            },
+            ..outlined(6.0, 0.0, BorderStyle::Solid)
+        };
+        let item = outline_item(&style, r(20.0, 20.0, 40.0, 40.0)).unwrap();
+        render(
+            &DisplayList {
+                background: Color::WHITE,
+                items: vec![item],
+            },
+            80,
+            80,
+        )
+    };
+    let round = outline(CornerShape::ROUND);
+    let bevel = outline(CornerShape::Superellipse(0.0));
+    // The bevel's outer curve is cut away at (24, 24); round paints its ring there.
+    assert_eq!(bevel.pixel(24, 24), WHITE_PX);
+    assert_eq!(round.pixel(24, 24), RED_PX);
+    // Its inner curve cuts more: (28, 28) is in the bevel ring but inside round's padding.
+    assert_eq!(bevel.pixel(28, 28), RED_PX);
+    assert_eq!(round.pixel(28, 28), WHITE_PX);
+    assert_eq!(bevel.pixel(40, 15), RED_PX);
+    assert_eq!(bevel.pixel(40, 40), WHITE_PX);
+    // The outline keeps the shape's full border radius, resolved per corner: opposite
+    // corners may differ.
+    let mixed = ComputedStyle {
+        border_radius: lode_css::BorderRadius {
+            top_left: lode_css::CornerRadius {
+                horizontal: LengthPercentage::Px(20.0),
+                vertical: LengthPercentage::Px(20.0),
+            },
+            top_right: lode_css::CornerRadius {
+                horizontal: LengthPercentage::Px(20.0),
+                vertical: LengthPercentage::Px(20.0),
+            },
+            bottom_right: lode_css::CornerRadius {
+                horizontal: LengthPercentage::Px(20.0),
+                vertical: LengthPercentage::Px(20.0),
+            },
+            bottom_left: lode_css::CornerRadius {
+                horizontal: LengthPercentage::Px(20.0),
+                vertical: LengthPercentage::Px(20.0),
+            },
+        },
+        corner_shape: CornerShapes {
+            top_left: CornerShape::Square,
+            top_right: CornerShape::Superellipse(0.0),
+            bottom_right: CornerShape::Notch,
+            bottom_left: CornerShape::ROUND,
+        },
+        ..outlined(6.0, 0.0, BorderStyle::Solid)
+    };
+    let item = outline_item(&mixed, r(20.0, 20.0, 40.0, 40.0)).unwrap();
+    assert!(matches!(item, DisplayItem::RoundedBorder { .. }));
+}
+
+#[test]
+fn skewed_and_hostile_corner_shapes_stay_bounded() {
+    let rr = r(0.0, 0.0, 60.0, 60.0);
+    // Every parameter (including non-finite and NaN hand-built values) renders, paints the
+    // interior, and puts the top-left corner where the shape says.
+    for (k, corner_painted) in [
+        (CornerShape::Square, true),
+        (CornerShape::Notch, false),
+        (CornerShape::Superellipse(f32::NAN), false),
+        (CornerShape::Superellipse(f32::INFINITY), true),
+        (CornerShape::Superellipse(f32::NEG_INFINITY), false),
+        (CornerShape::Superellipse(f32::MAX), true),
+        (CornerShape::Superellipse(f32::MIN), false),
+        (CornerShape::Superellipse(-0.0), false),
+        (CornerShape::ROUND, false),
+    ] {
+        let img = render(&filled_shape(k), 60, 60);
+        assert_eq!(img.pixel(30, 30), BLACK_PX, "{k:?}");
+        assert_eq!(img.pixel(1, 1) == BLACK_PX, corner_painted, "{k:?}");
+    }
+    // Hostile radii handed straight to the rasterizer: no panic, and the box still paints.
+    let c = lode_css::CornerRadius {
+        horizontal: LengthPercentage::Px(20.0),
+        vertical: LengthPercentage::Px(20.0),
+    };
+    let shape = CornerShapes {
+        top_left: CornerShape::Superellipse(-1.0),
+        top_right: CornerShape::Superellipse(f32::NAN),
+        bottom_right: CornerShape::Notch,
+        bottom_left: CornerShape::Square,
+    };
+    let radii = CornerRadii::resolve_shaped(
+        &lode_css::BorderRadius {
+            top_left: c.clone(),
+            top_right: c.clone(),
+            bottom_right: c.clone(),
+            bottom_left: c,
+        },
+        &shape,
+        1e30,
+        1e30,
+    );
+    let img = render(
+        &DisplayList {
+            background: Color::WHITE,
+            items: vec![DisplayItem::RoundedRect {
+                rect: rr,
+                color: Color::BLACK,
+                radii,
+            }],
+        },
+        60,
+        60,
+    );
+    assert_eq!(img.pixel(30, 30), BLACK_PX);
+    // A huge radius with a curved shape stays within the segment cap.
+    let huge = shaped_radii(1e6, CornerShape::Superellipse(-1.0)).scaled_to_fit(2e6, 2e6);
+    let path = rounded_rect_path(r(0.0, 0.0, 2e6, 2e6), &huge).unwrap();
+    let count = path.segments().count();
+    assert!(count > 4, "segments {count}");
+    assert!(count <= 4 * MAX_CORNER_SEGMENTS + 10, "segments {count}");
+    // The resolution itself keeps the shape through scaling and insetting.
+    let scaled = shaped_radii(80.0, CornerShape::Superellipse(2.0)).scaled_to_fit(100.0, 100.0);
+    assert_eq!(scaled.top_left.shape, CornerShape::Superellipse(2.0));
+    assert_eq!(scaled.top_left.x, 50.0);
+    let inset = scaled.inset(widths(10.0));
+    assert_eq!(inset.top_left.shape, CornerShape::Superellipse(2.0));
+    assert_eq!(inset.top_left.x, 40.0);
+    let _ = in_rounded(rr, &huge, 30.0, 30.0);
+}
+
+#[test]
+fn build_display_list_resolves_corner_shape_for_borders_and_backgrounds() {
+    let style = |shape: CornerShape| ComputedStyle {
+        background_color: Color::rgb(255, 0, 0),
+        border_width: Edges::all(10.0),
+        border_style: Edges::all(BorderStyle::Solid),
+        border_color: Edges::all(Color::BLACK),
+        border_radius: lode_css::BorderRadius {
+            top_left: lode_css::CornerRadius {
+                horizontal: LengthPercentage::Px(20.0),
+                vertical: LengthPercentage::Px(20.0),
+            },
+            top_right: lode_css::CornerRadius {
+                horizontal: LengthPercentage::Px(20.0),
+                vertical: LengthPercentage::Px(20.0),
+            },
+            bottom_right: lode_css::CornerRadius {
+                horizontal: LengthPercentage::Px(20.0),
+                vertical: LengthPercentage::Px(20.0),
+            },
+            bottom_left: lode_css::CornerRadius {
+                horizontal: LengthPercentage::Px(20.0),
+                vertical: LengthPercentage::Px(20.0),
+            },
+        },
+        corner_shape: CornerShapes {
+            top_left: shape,
+            top_right: shape,
+            bottom_right: shape,
+            bottom_left: shape,
+        },
+        ..Default::default()
+    };
+    let render_style = |shape: CornerShape| {
+        let mut b = outline_box(style(shape), r(20.0, 20.0, 40.0, 40.0));
+        b.dimensions.border = widths(10.0);
+        let l = build_display_list(&tree(b));
+        let rounded = l.items.iter().any(|i| match i {
+            DisplayItem::RoundedRect { radii, .. } | DisplayItem::RoundedBorder { radii, .. } => {
+                radii.top_left.shape == shape
+            }
+            _ => false,
+        });
+        assert!(rounded, "{shape:?} radii not shaped: {:?}", l.items);
+        render(&l, 80, 80)
+    };
+    let bevel = render_style(CornerShape::Superellipse(0.0));
+    let round = render_style(CornerShape::ROUND);
+    assert_eq!(round.pixel(18, 18), BLACK_PX);
+    assert_eq!(bevel.pixel(18, 18), WHITE_PX);
+    assert_eq!(bevel.pixel(24, 24), BLACK_PX);
+    assert_eq!(round.pixel(24, 24), RED_PX);
+    assert_eq!(bevel.pixel(40, 40), RED_PX);
+}

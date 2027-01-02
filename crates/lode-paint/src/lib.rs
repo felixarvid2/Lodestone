@@ -138,17 +138,32 @@ pub use transform::Matrix;
 
 use std::collections::HashMap;
 
-use lode_css::{BorderRadius, BorderStyle, Color, Edges, FilterFunction, LengthPercentage};
+use lode_css::{
+    BorderRadius, BorderStyle, Color, CornerShape, CornerShapes, Edges, FilterFunction,
+    LengthPercentage,
+};
 use lode_image::blur::{box_blur_h, box_blur_radii, box_blur_v};
 use lode_layout::{BulletShape, DecorationKind, EdgeSizes, ListMarker, Point, Rect, Size};
 use lode_text::{FontId, PathCmd, ShapedGlyph};
 use tiny_skia::{FillRule, Mask, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 
-/// The two radii of one elliptical corner, in px (both non-negative and finite).
-#[derive(Copy, Clone, Debug, PartialEq, Default)]
+/// The two radii of one corner, in px (both non-negative and finite), and its shape
+/// (CSS Borders 4 §3.7): `superellipse(K)` with `round` as `K = 1`.
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Radius {
     pub x: f32,
     pub y: f32,
+    pub shape: CornerShape,
+}
+
+impl Default for Radius {
+    fn default() -> Radius {
+        Radius {
+            x: 0.0,
+            y: 0.0,
+            shape: CornerShape::ROUND,
+        }
+    }
 }
 
 /// Resolved corner radii of a border box, in px, after the overlap scaling of
@@ -277,21 +292,56 @@ pub fn shadow_bounds(rect: Rect, offset: Point, blur: f32, spread: f32, inset: b
 
 impl CornerRadii {
     pub const ZERO: CornerRadii = CornerRadii {
-        top_left: Radius { x: 0.0, y: 0.0 },
-        top_right: Radius { x: 0.0, y: 0.0 },
-        bottom_right: Radius { x: 0.0, y: 0.0 },
-        bottom_left: Radius { x: 0.0, y: 0.0 },
+        top_left: Radius {
+            x: 0.0,
+            y: 0.0,
+            shape: CornerShape::ROUND,
+        },
+        top_right: Radius {
+            x: 0.0,
+            y: 0.0,
+            shape: CornerShape::ROUND,
+        },
+        bottom_right: Radius {
+            x: 0.0,
+            y: 0.0,
+            shape: CornerShape::ROUND,
+        },
+        bottom_left: Radius {
+            x: 0.0,
+            y: 0.0,
+            shape: CornerShape::ROUND,
+        },
     };
 
+    /// Whether every corner is square: every radius is zero (a corner's shape only matters
+    /// while both of its radii are positive).
     pub fn is_zero(&self) -> bool {
-        *self == Self::ZERO
+        [
+            self.top_left,
+            self.top_right,
+            self.bottom_right,
+            self.bottom_left,
+        ]
+        .iter()
+        .all(|r| r.x == 0.0 && r.y == 0.0)
     }
 
-    /// Resolves computed radii against a `width` x `height` border box (percentages are of the
-    /// width for the horizontal radius and of the height for the vertical one) and scales them
-    /// down uniformly when adjacent radii exceed a side (§5.5). A box without positive finite
-    /// size has no rounding. Never fails on any input.
+    /// Resolves computed radii against a `width` x `height` border box with the initial
+    /// `round` corner shape; [`CornerRadii::resolve_shaped`] applies `corner-shape`.
     pub fn resolve(style: &BorderRadius, width: f32, height: f32) -> CornerRadii {
+        Self::resolve_shaped(style, &CornerShapes::ROUND, width, height)
+    }
+
+    /// [`CornerRadii::resolve`] with each corner's `corner-shape` (CSS Borders 4 §3.7: the
+    /// superellipse parameter K, with `round` as 1, `bevel` 0, `scoop` -1, `squircle` 2,
+    /// `square` +infinity and `notch` -infinity).
+    pub fn resolve_shaped(
+        style: &BorderRadius,
+        shapes: &CornerShapes,
+        width: f32,
+        height: f32,
+    ) -> CornerRadii {
         // Most boxes have no `border-radius`: every radius resolves to 0 whatever the size.
         if no_radius(style)
             || !(width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0)
@@ -310,15 +360,16 @@ impl CornerRadii {
                 px.clamp(0.0, MAX_RADIUS)
             }
         };
-        let corner = |c: &lode_css::CornerRadius| Radius {
+        let corner = |c: &lode_css::CornerRadius, shape: CornerShape| Radius {
             x: one(&c.horizontal, width),
             y: one(&c.vertical, height),
+            shape,
         };
         CornerRadii {
-            top_left: corner(&style.top_left),
-            top_right: corner(&style.top_right),
-            bottom_right: corner(&style.bottom_right),
-            bottom_left: corner(&style.bottom_left),
+            top_left: corner(&style.top_left, shapes.top_left),
+            top_right: corner(&style.top_right, shapes.top_right),
+            bottom_right: corner(&style.bottom_right, shapes.bottom_right),
+            bottom_left: corner(&style.bottom_left, shapes.bottom_left),
         }
         .scaled_to_fit(width, height)
     }
@@ -342,6 +393,7 @@ impl CornerRadii {
             Radius {
                 x: c(r.x),
                 y: c(r.y),
+                shape: r.shape,
             }
         };
         let this = CornerRadii {
@@ -369,6 +421,7 @@ impl CornerRadii {
         let s = |r: Radius| Radius {
             x: r.x * f,
             y: r.y * f,
+            shape: r.shape,
         };
         CornerRadii {
             top_left: s(this.top_left),
@@ -379,11 +432,16 @@ impl CornerRadii {
     }
 
     /// The radii of the inner (padding) edge: each outer radius minus the adjacent border
-    /// widths, floored at 0.
+    /// widths, floored at 0, keeping the corner shape. CSS Borders 4 §3.9.4 offsets the curves
+    /// from the outer contour (`Computing a contoured path`); here the inner curve keeps the
+    /// same superellipse parameter at the reduced radii, which matches the spec for `round`,
+    /// `square`, `squircle` at equal insets and is a deliberate approximation for `bevel`,
+    /// `scoop` and asymmetric insets.
     fn inset(self, w: EdgeSizes) -> CornerRadii {
         let r = |r: Radius, dx: f32, dy: f32| Radius {
             x: (r.x - dx).max(0.0),
             y: (r.y - dy).max(0.0),
+            shape: r.shape,
         };
         CornerRadii {
             top_left: r(self.top_left, w.left, w.top),
@@ -2795,11 +2853,9 @@ fn paint_works<'a>(
                 // what blends. An `isolate` box that already has a group of its own isolates
                 // its content without another surface.
                 // A clip that resolves to nothing hides the box and everything inside it.
-                let clip_shape = b
-                    .style
-                    .clip_path
-                    .as_deref()
-                    .map(|c| clip_path::resolve(c, &b.style.border_radius, &d));
+                let clip_shape = b.style.clip_path.as_deref().map(|c| {
+                    clip_path::resolve(c, &b.style.border_radius, &b.style.corner_shape, &d)
+                });
                 if clip_shape.as_ref().is_some_and(|s| s.bounds().is_none()) {
                     continue;
                 }
@@ -2877,8 +2933,12 @@ fn paint_works<'a>(
                 // is applied when the group composites, so the filtered backdrop fades too.
                 if has_backdrop {
                     let rect = d.border_box();
-                    let radii =
-                        CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height);
+                    let radii = CornerRadii::resolve_shaped(
+                        &b.style.border_radius,
+                        &b.style.corner_shape,
+                        rect.width,
+                        rect.height,
+                    );
                     let filters = resolved_filters(&b.style.backdrop_filter, b.style.color);
                     out.push_backdrop_filter(rect, radii, filters, opacity);
                     stack.push(Work::PopBackdropFilter);
@@ -3217,7 +3277,12 @@ fn paint_own(
     let radii = if let Some(n) = &native {
         controls::round(n.radius)
     } else if has_area {
-        CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height)
+        CornerRadii::resolve_shaped(
+            &b.style.border_radius,
+            &b.style.corner_shape,
+            rect.width,
+            rect.height,
+        )
     } else {
         CornerRadii::ZERO
     };
@@ -3302,10 +3367,15 @@ fn paint_own(
     {
         let content = dims.content;
         if content.width > 0.0 && content.height > 0.0 {
-            let radii = CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height)
-                .inset(dims.border)
-                .inset(dims.padding)
-                .scaled_to_fit(content.width, content.height);
+            let radii = CornerRadii::resolve_shaped(
+                &b.style.border_radius,
+                &b.style.corner_shape,
+                rect.width,
+                rect.height,
+            )
+            .inset(dims.border)
+            .inset(dims.padding)
+            .scaled_to_fit(content.width, content.height);
             if let Some(item) = replaced_gradient_item(gradient, content, radii) {
                 out.push(item, Extent::of_rect(content));
             }
@@ -3327,10 +3397,15 @@ fn paint_own(
         if content.width > 0.0 && content.height > 0.0 {
             // The border-radius clips the content at the padding edge minus the padding: the
             // rounded content edge.
-            let radii = CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height)
-                .inset(dims.border)
-                .inset(dims.padding)
-                .scaled_to_fit(content.width, content.height);
+            let radii = CornerRadii::resolve_shaped(
+                &b.style.border_radius,
+                &b.style.corner_shape,
+                rect.width,
+                rect.height,
+            )
+            .inset(dims.border)
+            .inset(dims.padding)
+            .scaled_to_fit(content.width, content.height);
             // The density of the image: the chosen `srcset` or `content: image-set()` source's
             // (the same clamp as layout).
             let d = match b.replaced.as_ref() {
@@ -3493,7 +3568,12 @@ fn overflow_clip(b: &lode_layout::LayoutBox, d: &lode_layout::Dimensions) -> Ove
     let border = d.border_box();
     let shape = both
         .then(|| {
-            let outer = CornerRadii::resolve(&b.style.border_radius, border.width, border.height);
+            let outer = CornerRadii::resolve_shaped(
+                &b.style.border_radius,
+                &b.style.corner_shape,
+                border.width,
+                border.height,
+            );
             // The box edge the clip starts from (`overflow-clip-margin`'s visual box) with its
             // radii: the border edge, the padding edge (outer radii minus the border widths,
             // floored at 0) or the content edge (those minus the padding widths).
@@ -3514,9 +3594,10 @@ fn overflow_clip(b: &lode_layout::LayoutBox, d: &lode_layout::Dimensions) -> Ove
                     Radius {
                         x: r.x + m,
                         y: r.y + m,
+                        shape: r.shape,
                     }
                 } else {
-                    Radius { x: 0.0, y: 0.0 }
+                    Radius::default()
                 }
             };
             let radii = CornerRadii {
@@ -4413,7 +4494,12 @@ fn mask_layers(
     images: &BackgroundImages,
 ) -> Option<(Option<Rect>, Vec<MaskLayer>)> {
     let rect = d.border_box();
-    let radii = CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height);
+    let radii = CornerRadii::resolve_shaped(
+        &b.style.border_radius,
+        &b.style.corner_shape,
+        rect.width,
+        rect.height,
+    );
     let boxes = BackgroundBoxes::of(d, rect, radii);
     let zoom = sane_zoom(b.style.effective_zoom);
     let mut area: Option<Extent> = None;
@@ -4685,7 +4771,15 @@ fn default_layer() -> lode_css::BackgroundLayerStyle {
 /// The outline of a box with border box `rect`; see [`outline_ring`].
 fn outline_item(style: &lode_css::ComputedStyle, rect: Rect) -> Option<DisplayItem> {
     let (w, s, c) = style.used_outline()?;
-    outline_ring(w, style.outline_offset, s, c, &style.border_radius, rect)
+    outline_ring(
+        w,
+        style.outline_offset,
+        s,
+        c,
+        &style.border_radius,
+        &style.corner_shape,
+        rect,
+    )
 }
 
 /// The outline ring of a (fragment's) border box `rect`: a [`DisplayItem::Border`] on the
@@ -4704,6 +4798,7 @@ fn outline_ring(
     style: BorderStyle,
     color: Color,
     border_radius: &BorderRadius,
+    corner_shape: &CornerShapes,
     rect: Rect,
 ) -> Option<DisplayItem> {
     let (w, style, color) = if style == BorderStyle::Auto {
@@ -4740,12 +4835,13 @@ fn outline_ring(
         bottom: w,
         left: w,
     };
-    let base = CornerRadii::resolve(border_radius, rect.width, rect.height);
+    let base = CornerRadii::resolve_shaped(border_radius, corner_shape, rect.width, rect.height);
     let grown = |r: Radius| {
         if r.x > 0.0 && r.y > 0.0 {
             Radius {
                 x: (r.x + grow).max(0.0),
                 y: (r.y + grow).max(0.0),
+                shape: r.shape,
             }
         } else {
             Radius::default()
@@ -4790,7 +4886,15 @@ fn push_inline_outline(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment
         return;
     }
     let color = fade(o.color, opacity);
-    if let Some(item) = outline_ring(o.width, o.offset, o.style, color, &o.radius, frect) {
+    if let Some(item) = outline_ring(
+        o.width,
+        o.offset,
+        o.style,
+        color,
+        &o.radius,
+        &o.corner_shape,
+        frect,
+    ) {
         out.inline_outlines += 1;
         push_outline_item(out, item);
     }
@@ -4890,7 +4994,7 @@ fn push_inline_look(
     let clip = style
         .clip_path
         .as_deref()
-        .map(|c| clip_path::resolve(c, &style.border_radius, &dims));
+        .map(|c| clip_path::resolve(c, &style.border_radius, &style.corner_shape, &dims));
     if clip.as_ref().is_some_and(|s| s.bounds().is_none()) {
         return;
     }
@@ -4921,14 +5025,24 @@ fn push_inline_look(
         let radii = if look.slice.is_some() {
             CornerRadii::ZERO
         } else {
-            CornerRadii::resolve(&style.border_radius, part.width, part.height)
+            CornerRadii::resolve_shaped(
+                &style.border_radius,
+                &style.corner_shape,
+                part.width,
+                part.height,
+            )
         };
         push_shadows(out, &b, part, radii, false);
     }
     if look.slice.is_some() {
         out.push_clip(part);
     }
-    let radii = CornerRadii::resolve(&style.border_radius, rect.width, rect.height);
+    let radii = CornerRadii::resolve_shaped(
+        &style.border_radius,
+        &style.corner_shape,
+        rect.width,
+        rect.height,
+    );
     if style.background_image.is_empty() || out.inline_stops > 0 {
         let first = out.items.len();
         paint_backgrounds(out, &b, frame, None, images, (&dims, rect, radii));
@@ -5705,46 +5819,159 @@ fn polygon(pts: &[(f32, f32)]) -> Option<Path> {
 /// Quarter-ellipse control point distance (4/3 * (sqrt(2) - 1)).
 const KAPPA: f32 = 0.552_284_8;
 
-/// Appends a closed rounded-rectangle subpath. Radii must already fit the rectangle.
+/// Most line segments used to approximate one shaped (non-round) corner.
+const MAX_CORNER_SEGMENTS: usize = 64;
+
+/// Distance (px) below which a subdivided corner chord is close enough to the curve.
+const CORNER_TOLERANCE: f32 = 0.05;
+
+/// The superellipse parameter K is clamped to this magnitude for geometry: `2^K` and
+/// `2^(1 - K)` stay finite and the corner is indistinguishable from `square` / `notch` well
+/// before ±30. `square` and `notch` are drawn directly.
+const MAX_SUPERELLIPSE_K: f32 = 30.0;
+
+/// A point on the superellipse corner of parameter `k` in normalized corner coordinates
+/// `(a, b)`: `a` is the fraction of the horizontal radius from the corner's vertical edge and
+/// `b` of the vertical radius from its horizontal edge. `t` in `0..=pi/2` runs from `(0, 1)`
+/// on the vertical edge to `(1, 0)` on the horizontal edge. The curve is
+/// `|1 - a|^n + |1 - b|^n = 1` with `n = 2^k` (CSS Borders 4 §3.7), so `1 - a = cos(t)^(2/n)`
+/// and `1 - b = sin(t)^(2/n)`.
+fn superellipse_point(k: f32, t: f32) -> (f32, f32) {
+    let e = 2.0f32.powf(1.0 - k);
+    let (sin, cos) = t.sin_cos();
+    let p = cos.max(0.0).powf(e);
+    let q = sin.max(0.0).powf(e);
+    (1.0 - p, 1.0 - q)
+}
+
+/// Distance from `p` to the segment `a..b`.
+fn point_segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    if len2 <= f32::EPSILON {
+        return ((p.0 - a.0).powi(2) + (p.1 - a.1).powi(2)).sqrt();
+    }
+    let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0);
+    let (qx, qy) = (a.0 + t * dx, a.1 + t * dy);
+    ((p.0 - qx).powi(2) + (p.1 - qy).powi(2)).sqrt()
+}
+
+/// Subdivides the corner curve `pt` in `s` until the midpoint is within `tol` px of the chord,
+/// emitting its polyline to `pb` (which must already be at `pt(0)`). At most
+/// [`MAX_CORNER_SEGMENTS`] line segments are emitted and the stack holds at most that many
+/// items, so any parameter or radius stays bounded; the recursion depth is capped at 12.
+fn emit_corner_curve(pb: &mut PathBuilder, pt: &dyn Fn(f32) -> (f32, f32), tol: f32) {
+    type Pending = (f32, (f32, f32), f32, (f32, f32), u32);
+    let mut stack: Vec<Pending> = Vec::with_capacity(MAX_CORNER_SEGMENTS + 1);
+    stack.push((0.0, pt(0.0), 1.0, pt(1.0), 12));
+    let mut segments = 0usize;
+    while let Some((s0, p0, s1, p1, depth)) = stack.pop() {
+        let sm = 0.5 * (s0 + s1);
+        let pm = pt(sm);
+        let can_split = depth > 0
+            && segments + stack.len() + 1 < MAX_CORNER_SEGMENTS
+            && point_segment_distance(pm, p0, p1) > tol;
+        if can_split {
+            stack.push((sm, pm, s1, p1, depth - 1));
+            stack.push((s0, p0, sm, pm, depth - 1));
+        } else {
+            segments += 1;
+            pb.line_to(p1.0, p1.1);
+        }
+    }
+}
+
+/// Appends one corner of a rounded rectangle to `pb`, which must be at the corner's start
+/// tangent. `(cx, cy)` is the outer corner vertex and `(sx, sy)` point from it into the box
+/// (`sx = +1` for left corners, `-1` for right; `sy = +1` for top, `-1` for bottom).
+/// `from_vertical` follows the clockwise path direction: from the tangent on the vertical edge
+/// to the one on the horizontal edge (`top_left`, `bottom_right`) or the reverse.
+#[allow(clippy::too_many_arguments)]
+fn push_corner(
+    pb: &mut PathBuilder,
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    sx: f32,
+    sy: f32,
+    from_vertical: bool,
+    shape: CornerShape,
+) {
+    let rx = if rx.is_finite() && rx > 0.0 { rx } else { 0.0 };
+    let ry = if ry.is_finite() && ry > 0.0 { ry } else { 0.0 };
+    let end = if from_vertical {
+        (cx + sx * rx, cy)
+    } else {
+        (cx, cy + sy * ry)
+    };
+    if rx <= 0.0 || ry <= 0.0 {
+        pb.line_to(end.0, end.1);
+        return;
+    }
+    match shape {
+        CornerShape::Square => {
+            pb.line_to(cx, cy);
+            pb.line_to(end.0, end.1);
+        }
+        CornerShape::Notch => {
+            pb.line_to(cx + sx * rx, cy + sy * ry);
+            pb.line_to(end.0, end.1);
+        }
+        CornerShape::Superellipse(k) => {
+            if k == 1.0 {
+                // The initial `round` shape stays the exact four-cubic ellipse.
+                let kk = 1.0 - KAPPA;
+                let c1 = if from_vertical {
+                    (cx, cy + sy * ry * kk)
+                } else {
+                    (cx + sx * rx * kk, cy)
+                };
+                let c2 = if from_vertical {
+                    (cx + sx * rx * kk, cy)
+                } else {
+                    (cx, cy + sy * ry * kk)
+                };
+                pb.cubic_to(c1.0, c1.1, c2.0, c2.1, end.0, end.1);
+            } else if k == 0.0 {
+                pb.line_to(end.0, end.1);
+            } else {
+                let k = if k.is_nan() {
+                    0.0
+                } else {
+                    k.clamp(-MAX_SUPERELLIPSE_K, MAX_SUPERELLIPSE_K)
+                };
+                let map = |s: f32| {
+                    let t = if from_vertical {
+                        s * std::f32::consts::FRAC_PI_2
+                    } else {
+                        (1.0 - s) * std::f32::consts::FRAC_PI_2
+                    };
+                    let (a, b) = superellipse_point(k, t);
+                    (cx + sx * a * rx, cy + sy * b * ry)
+                };
+                emit_corner_curve(pb, &map, CORNER_TOLERANCE);
+            }
+        }
+    }
+}
+
+/// Appends a closed rounded-rectangle subpath with each corner's shape (CSS Borders 4 §3.7).
+/// Radii must already fit the rectangle.
 fn push_rounded_rect(pb: &mut PathBuilder, x0: f32, y0: f32, x1: f32, y1: f32, r: &CornerRadii) {
-    let k = 1.0 - KAPPA;
-    pb.move_to(x0 + r.top_left.x, y0);
-    pb.line_to(x1 - r.top_right.x, y0);
-    pb.cubic_to(
-        x1 - r.top_right.x * k,
-        y0,
-        x1,
-        y0 + r.top_right.y * k,
-        x1,
-        y0 + r.top_right.y,
-    );
-    pb.line_to(x1, y1 - r.bottom_right.y);
-    pb.cubic_to(
-        x1,
-        y1 - r.bottom_right.y * k,
-        x1 - r.bottom_right.x * k,
-        y1,
-        x1 - r.bottom_right.x,
-        y1,
-    );
-    pb.line_to(x0 + r.bottom_left.x, y1);
-    pb.cubic_to(
-        x0 + r.bottom_left.x * k,
-        y1,
-        x0,
-        y1 - r.bottom_left.y * k,
-        x0,
-        y1 - r.bottom_left.y,
-    );
-    pb.line_to(x0, y0 + r.top_left.y);
-    pb.cubic_to(
-        x0,
-        y0 + r.top_left.y * k,
-        x0 + r.top_left.x * k,
-        y0,
-        x0 + r.top_left.x,
-        y0,
-    );
+    let tl = r.top_left;
+    let tr = r.top_right;
+    let br = r.bottom_right;
+    let bl = r.bottom_left;
+    pb.move_to(x0 + tl.x, y0);
+    pb.line_to(x1 - tr.x, y0);
+    push_corner(pb, x1, y0, tr.x, tr.y, -1.0, 1.0, false, tr.shape);
+    pb.line_to(x1, y1 - br.y);
+    push_corner(pb, x1, y1, br.x, br.y, -1.0, -1.0, true, br.shape);
+    pb.line_to(x0 + bl.x, y1);
+    push_corner(pb, x0, y1, bl.x, bl.y, 1.0, -1.0, false, bl.shape);
+    pb.line_to(x0, y0 + tl.y);
+    push_corner(pb, x0, y0, tl.x, tl.y, 1.0, 1.0, true, tl.shape);
     pb.close();
 }
 
@@ -6169,13 +6396,49 @@ fn push_inset_contour(pb: &mut PathBuilder, g: &RoundedGeometry, by: EdgeSizes) 
     push_rounded_rect(pb, x0, y0, x1, y1, &radii);
 }
 
+/// The length of one corner's curve (from one tangent point to the other), in px, for the
+/// border's dash pattern: a Ramanujan estimate for `round`, the chord for `bevel`, the two
+/// tangent-to-corner legs for `square` and `notch`, and a sampled superellipse otherwise.
+fn corner_quarter_length(r: Radius) -> f64 {
+    let (a, b) = (f64::from(r.x), f64::from(r.y));
+    if !(a > 0.0 && b > 0.0) {
+        return 0.0;
+    }
+    match r.shape {
+        CornerShape::Square | CornerShape::Notch => a + b,
+        CornerShape::Superellipse(k) => {
+            if k == 1.0 {
+                0.25 * std::f64::consts::PI
+                    * (3.0 * (a + b) - ((3.0 * a + b) * (a + 3.0 * b)).sqrt())
+            } else if k == 0.0 {
+                (a * a + b * b).sqrt()
+            } else {
+                let k = if k.is_nan() {
+                    0.0
+                } else {
+                    k.clamp(-MAX_SUPERELLIPSE_K, MAX_SUPERELLIPSE_K)
+                };
+                const STEPS: usize = 64;
+                let mut len = 0.0;
+                let mut prev = superellipse_point(k, 0.0);
+                for i in 1..=STEPS {
+                    let t = i as f32 / STEPS as f32 * std::f32::consts::FRAC_PI_2;
+                    let p = superellipse_point(k, t);
+                    let dx = f64::from(p.0 - prev.0) * a;
+                    let dy = f64::from(p.1 - prev.1) * b;
+                    len += (dx * dx + dy * dy).sqrt();
+                    prev = p;
+                }
+                len
+            }
+        }
+    }
+}
+
 /// Perimeter of a rounded rectangle of this size and (fitted) radii, in px: the straight runs
-/// plus a Ramanujan estimate for each elliptical quarter.
+/// plus the length of each corner curve.
 fn rounded_perimeter(width: f32, height: f32, r: &CornerRadii) -> f64 {
-    let quarter = |r: Radius| {
-        let (a, b) = (f64::from(r.x), f64::from(r.y));
-        0.25 * std::f64::consts::PI * (3.0 * (a + b) - ((3.0 * a + b) * (a + 3.0 * b)).sqrt())
-    };
+    let quarter = corner_quarter_length;
     let (w, h) = (f64::from(width), f64::from(height));
     let straight = |full: f64, a: f32, b: f32| (full - f64::from(a) - f64::from(b)).max(0.0);
     straight(w, r.top_left.x, r.top_right.x)
@@ -8042,6 +8305,7 @@ fn grow_radii(r: CornerRadii, d: f32) -> CornerRadii {
             Radius {
                 x: (c.x + d).max(0.0),
                 y: (c.y + d).max(0.0),
+                shape: c.shape,
             }
         } else {
             Radius::default()
@@ -9212,11 +9476,13 @@ fn rect_contains(r: Rect, x: f32, y: f32) -> bool {
     x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
 }
 
-/// Whether a point already inside the rectangle `r` is also inside its rounded corners.
+/// Whether a point already inside the rectangle `r` is also inside its corners' shapes: the
+/// ellipse of `round`, the superellipse of `superellipse(K)` (CSS Borders 4 §3.7), the
+/// diagonal of `bevel`, the full square of `square` or the cut-out square of `notch`.
 fn in_rounded(r: Rect, radii: &CornerRadii, x: f32, y: f32) -> bool {
     let (right, bottom) = (r.x + r.width, r.y + r.height);
-    // Each corner: its radii, the centre of its ellipse, and whether the point lies in the
-    // corner square (the only place a corner can cut away).
+    // Each corner: its radius and shape, the centre of its ellipse, and whether the point lies
+    // in the corner square (the only place a corner can cut away).
     let corners = [
         (
             radii.top_left,
@@ -9253,8 +9519,20 @@ fn in_rounded(r: Rect, radii: &CornerRadii, x: f32, y: f32) -> bool {
         if !in_square || rad.x <= 0.0 || rad.y <= 0.0 {
             return true;
         }
-        let (dx, dy) = ((x - cx) / rad.x, (y - cy) / rad.y);
-        dx * dx + dy * dy <= 1.0
+        match rad.shape {
+            CornerShape::Square => true,
+            CornerShape::Notch => false,
+            CornerShape::Superellipse(k) => {
+                let k = if k.is_nan() {
+                    0.0
+                } else {
+                    k.clamp(-MAX_SUPERELLIPSE_K, MAX_SUPERELLIPSE_K)
+                };
+                let n = 2.0f32.powf(k);
+                let (dx, dy) = (((x - cx) / rad.x).abs(), ((y - cy) / rad.y).abs());
+                dx.powf(n) + dy.powf(n) <= 1.0
+            }
+        }
     })
 }
 
@@ -11508,7 +11786,11 @@ mod tests {
             width: w,
             height: h,
         };
-        let radius = Radius { x: 6.0, y: 6.0 };
+        let radius = Radius {
+            x: 6.0,
+            y: 6.0,
+            ..Radius::default()
+        };
         let radii = CornerRadii {
             top_left: radius,
             top_right: radius,
@@ -11937,7 +12219,11 @@ mod tests {
     }
 
     fn radii(r: f32) -> CornerRadii {
-        let c = Radius { x: r, y: r };
+        let c = Radius {
+            x: r,
+            y: r,
+            ..Radius::default()
+        };
         CornerRadii {
             top_left: c,
             top_right: c,
@@ -11959,7 +12245,14 @@ mod tests {
             ..BorderRadius::ZERO
         };
         let r = CornerRadii::resolve(&style, 200.0, 40.0);
-        assert_eq!(r.top_left, Radius { x: 20.0, y: 20.0 });
+        assert_eq!(
+            r.top_left,
+            Radius {
+                x: 20.0,
+                y: 20.0,
+                ..Radius::default()
+            }
+        );
         assert_eq!(r.top_right, Radius::default());
     }
 
@@ -11974,9 +12267,30 @@ mod tests {
             bottom_left: px_radius(16.0, 16.0),
         };
         let r = CornerRadii::resolve(&style, 100.0, 200.0);
-        assert_eq!(r.top_left, Radius { x: 50.0, y: 18.75 });
-        assert_eq!(r.top_right, Radius { x: 50.0, y: 18.75 });
-        assert_eq!(r.bottom_left, Radius { x: 10.0, y: 10.0 });
+        assert_eq!(
+            r.top_left,
+            Radius {
+                x: 50.0,
+                y: 18.75,
+                ..Radius::default()
+            }
+        );
+        assert_eq!(
+            r.top_right,
+            Radius {
+                x: 50.0,
+                y: 18.75,
+                ..Radius::default()
+            }
+        );
+        assert_eq!(
+            r.bottom_left,
+            Radius {
+                x: 10.0,
+                y: 10.0,
+                ..Radius::default()
+            }
+        );
         // The most constraining side wins: left side 100 + 100 over height 100 gives 0.5.
         let style = BorderRadius {
             top_left: px_radius(10.0, 100.0),
@@ -11984,7 +12298,14 @@ mod tests {
             ..BorderRadius::ZERO
         };
         let r = CornerRadii::resolve(&style, 1000.0, 100.0);
-        assert_eq!(r.top_left, Radius { x: 5.0, y: 50.0 });
+        assert_eq!(
+            r.top_left,
+            Radius {
+                x: 5.0,
+                y: 50.0,
+                ..Radius::default()
+            }
+        );
         // Radii that fit are unchanged.
         let r = CornerRadii::resolve(&uniform_radius(10.0), 20.0, 20.0);
         assert_eq!(r, radii(10.0));
@@ -12185,6 +12506,43 @@ mod tests {
         );
         let p = faded.pixel(11, 30);
         assert!(p[0] > 240 && p[1] > 100 && p[1] < 150, "{p:?}");
+    }
+
+    #[test]
+    fn gradient_item_follows_the_corner_shape() {
+        let r = rect(10.0, 10.0, 60.0, 60.0);
+        let shaped = |shape: CornerShape| {
+            let rad = Radius {
+                x: 20.0,
+                y: 20.0,
+                shape,
+            };
+            CornerRadii {
+                top_left: rad,
+                top_right: rad,
+                bottom_right: rad,
+                bottom_left: rad,
+            }
+        };
+        // (14, 14) is at normalized (0.775, 0.775) of the top-left corner square.
+        for (shape, painted) in [
+            (CornerShape::Square, true),
+            (CornerShape::Superellipse(2.0), true),
+            (CornerShape::ROUND, false),
+            (CornerShape::Superellipse(0.0), false),
+            (CornerShape::Superellipse(-1.0), false),
+            (CornerShape::Notch, false),
+        ] {
+            let img = rasterize(
+                &list(vec![gradient_item(r, r, shaped(shape))]),
+                &fonts(),
+                80,
+                80,
+                1.0,
+            );
+            assert_eq!(img.pixel(14, 14) != WHITE_PX, painted, "{shape:?}");
+            assert_ne!(img.pixel(40, 40), WHITE_PX, "{shape:?}");
+        }
     }
 
     #[test]
@@ -12948,15 +13306,22 @@ mod tests {
             top_left: Radius {
                 x: f32::NAN,
                 y: f32::INFINITY,
+                ..Radius::default()
             },
-            top_right: Radius { x: 1e30, y: -1.0 },
+            top_right: Radius {
+                x: 1e30,
+                y: -1.0,
+                ..Radius::default()
+            },
             bottom_right: Radius {
                 x: f32::MAX,
                 y: f32::MAX,
+                ..Radius::default()
             },
             bottom_left: Radius {
                 x: 0.0,
                 y: f32::NEG_INFINITY,
+                ..Radius::default()
             },
         };
         let l = list(vec![
@@ -13503,7 +13868,14 @@ mod tests {
         };
         let r = CornerRadii::resolve(&style, 40.0, 100.0);
         // 10px + 50% of 40 = 30, scaled by nothing (single corner fits); negative floors to 0.
-        assert_eq!(r.top_left, Radius { x: 30.0, y: 0.0 });
+        assert_eq!(
+            r.top_left,
+            Radius {
+                x: 30.0,
+                y: 0.0,
+                ..Radius::default()
+            }
+        );
     }
 
     #[test]
@@ -14544,10 +14916,26 @@ mod tests {
     #[test]
     fn clips_apply_to_rounded_items_and_bullets() {
         let radii = CornerRadii {
-            top_left: Radius { x: 10.0, y: 10.0 },
-            top_right: Radius { x: 10.0, y: 10.0 },
-            bottom_right: Radius { x: 10.0, y: 10.0 },
-            bottom_left: Radius { x: 10.0, y: 10.0 },
+            top_left: Radius {
+                x: 10.0,
+                y: 10.0,
+                ..Radius::default()
+            },
+            top_right: Radius {
+                x: 10.0,
+                y: 10.0,
+                ..Radius::default()
+            },
+            bottom_right: Radius {
+                x: 10.0,
+                y: 10.0,
+                ..Radius::default()
+            },
+            bottom_left: Radius {
+                x: 10.0,
+                y: 10.0,
+                ..Radius::default()
+            },
         };
         let items = vec![
             push_clip(rect(0.0, 0.0, 50.0, 100.0)),
@@ -15210,10 +15598,26 @@ mod hit_map_tests {
                     shape: Box::new(ClipShape::Rect {
                         rect: target,
                         radii: CornerRadii {
-                            top_left: Radius { x: 25.0, y: 25.0 },
-                            top_right: Radius { x: 25.0, y: 25.0 },
-                            bottom_right: Radius { x: 25.0, y: 25.0 },
-                            bottom_left: Radius { x: 25.0, y: 25.0 },
+                            top_left: Radius {
+                                x: 25.0,
+                                y: 25.0,
+                                ..Radius::default()
+                            },
+                            top_right: Radius {
+                                x: 25.0,
+                                y: 25.0,
+                                ..Radius::default()
+                            },
+                            bottom_right: Radius {
+                                x: 25.0,
+                                y: 25.0,
+                                ..Radius::default()
+                            },
+                            bottom_left: Radius {
+                                x: 25.0,
+                                y: 25.0,
+                                ..Radius::default()
+                            },
                         },
                     }),
                 },
@@ -15253,7 +15657,11 @@ mod hit_map_tests {
 
     #[test]
     fn rounded_corners_are_cut_away() {
-        let r = Radius { x: 10.0, y: 10.0 };
+        let r = Radius {
+            x: 10.0,
+            y: 10.0,
+            ..Radius::default()
+        };
         let radii = CornerRadii {
             top_left: r,
             top_right: r,
@@ -15275,6 +15683,78 @@ mod hit_map_tests {
         assert_eq!(m.hit(0.5, 39.5), None);
         assert_eq!(m.hit(5.0, 5.0).unwrap().node, ids[2]);
         assert_eq!(m.hit(20.0, 0.5).unwrap().node, ids[2]);
+    }
+
+    #[test]
+    fn corner_shapes_apply_to_hit_testing() {
+        let radii = |shape: CornerShape| {
+            let rad = Radius {
+                x: 20.0,
+                y: 20.0,
+                shape,
+            };
+            CornerRadii {
+                top_left: rad,
+                top_right: rad,
+                bottom_right: rad,
+                bottom_left: rad,
+            }
+        };
+        let hit = |shape: CornerShape, x: f32, y: f32| {
+            let (m, ids) = map(vec![(
+                DisplayItem::RoundedRect {
+                    rect: rect(0.0, 0.0, 60.0, 60.0),
+                    color: Color::TRANSPARENT,
+                    radii: radii(shape),
+                },
+                Some(0),
+            )]);
+            m.hit(x, y).map(|h| h.node) == Some(ids[0])
+        };
+        // (4, 4): normalized p=q=0.8, inside only square and squircle.
+        assert!(hit(CornerShape::Square, 4.0, 4.0));
+        assert!(hit(CornerShape::Superellipse(2.0), 4.0, 4.0));
+        assert!(!hit(CornerShape::ROUND, 4.0, 4.0));
+        assert!(!hit(CornerShape::Superellipse(0.0), 4.0, 4.0));
+        assert!(!hit(CornerShape::Superellipse(-1.0), 4.0, 4.0));
+        assert!(!hit(CornerShape::Notch, 4.0, 4.0));
+        // (7, 7): p=q=0.65, inside round and squircle but cut by bevel, scoop and notch.
+        assert!(hit(CornerShape::ROUND, 7.0, 7.0));
+        assert!(!hit(CornerShape::Superellipse(0.0), 7.0, 7.0));
+        assert!(!hit(CornerShape::Superellipse(-1.0), 7.0, 7.0));
+        assert!(!hit(CornerShape::Notch, 7.0, 7.0));
+        // (12, 12): p=q=0.4, inside bevel but cut by scoop and notch.
+        assert!(hit(CornerShape::Superellipse(0.0), 12.0, 12.0));
+        assert!(!hit(CornerShape::Superellipse(-1.0), 12.0, 12.0));
+        assert!(!hit(CornerShape::Notch, 12.0, 12.0));
+        // (18, 18): p=q=0.1, inside scoop but still cut by notch.
+        assert!(hit(CornerShape::Superellipse(-1.0), 18.0, 18.0));
+        assert!(!hit(CornerShape::Notch, 18.0, 18.0));
+        // A rounded clip follows the same shape.
+        let clip = |shape: CornerShape| {
+            let target = rect(0.0, 0.0, 60.0, 60.0);
+            let (m, ids) = map(vec![
+                (
+                    DisplayItem::PushClipPath {
+                        bounds: target,
+                        shape: Box::new(ClipShape::Rect {
+                            rect: target,
+                            radii: radii(shape),
+                        }),
+                    },
+                    None,
+                ),
+                (solid(target), Some(0)),
+                (DisplayItem::PopClipPath, None),
+            ]);
+            (
+                m.hit(7.0, 7.0).map(|h| h.node) == Some(ids[0]),
+                m.hit(12.0, 12.0).is_some(),
+            )
+        };
+        assert_eq!(clip(CornerShape::ROUND), (true, true));
+        assert_eq!(clip(CornerShape::Superellipse(0.0)), (false, true));
+        assert_eq!(clip(CornerShape::Notch), (false, false));
     }
 
     /// A transform group around `inner`, with bounds computed from `inner`'s extent (as the
