@@ -97,14 +97,18 @@
 //!   line moves down to the next float bottom and tries again, until it fits or no float is
 //!   beside it (at most once per float). Emergency breaks of a long word size the following
 //!   lines by the range at the top of each, estimated with the strut height.
-//! - `initial-letter` drop caps (CSS Inline Layout 3 §3.1) on `::first-letter`: the letter's
-//!   font is scaled so its ascent and descent span `size` lines (the used line height of the
-//!   block's first line, capped at `MAX_FONT_SIZE`), its fragments are left out of the line's
-//!   height and placed so their bottom is `sink` lines below the top of the first line, and a
-//!   synthetic left float (local to the inline formatting context, counting towards
-//!   [`crate::block::MAX_FLOATS`]) wraps the following lines beside it. Done for a
-//!   left-to-right line without bidi text only; a `::first-letter` box's padding, border or
-//!   background stays on the line.
+//! - `initial-letter` drop caps (CSS Inline Layout 3 §7.5.3, §7.6.1) on `::first-letter`: the
+//!   letter's font size is chosen so its cap height is `(size - 1)` line heights plus the cap
+//!   height of the surrounding text (the used font size is capped at `MAX_FONT_SIZE`). Its
+//!   fragments are left out of the line's height and placed by their alphabetic alignment: a
+//!   cap whose size is at least its sink matches the first line's baseline and shifts down
+//!   `sink - 1` line heights, while one whose size is less than its sink matches the
+//!   surrounding text's cap line; a cap whose top would rise above the block's content edge
+//!   pushes the line and what follows down. A synthetic left float (local to the inline
+//!   formatting context, counting towards [`crate::block::MAX_FLOATS`]) wraps the following
+//!   lines beside it. Done for a left-to-right line without bidi text and with alphabetic
+//!   alignment only (`initial-letter-align` is not supported); a `::first-letter` box's
+//!   padding, border or background stays on the line.
 //! - Atomic inlines (`inline-block`, CSS 2.1 §10.3.9, §10.6.6, §10.8.1) are laid
 //!   out before line breaking: the used width is the specified width or
 //!   shrink-to-fit `min(max(min-content, available), max-content)` (available =
@@ -352,6 +356,7 @@ fn layout_lines<T: TextSystem>(
             open_levels: vec![0; items.len() * 2],
             x,
             y,
+            block_top: y,
             width,
             cb_height,
             indent: resolve_indent(&block_style.text_indent, width),
@@ -780,11 +785,19 @@ pub(crate) fn edge_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -> (f
     let x_height = text.x_height(font, size).filter(usable).unwrap_or_else(|| {
         size * lode_css::font_unit_ratios(style.font_family, style.font_weight).ex
     });
-    let cap_height = text
-        .cap_height(font, size)
-        .filter(usable)
-        .unwrap_or(0.7 * size);
-    (finite(x_height), finite(cap_height))
+    (finite(x_height), measured_cap_height(text, font, size))
+}
+
+/// The cap height of `font` at `size`, in px: the text system's measure when it is usable
+/// (positive, finite and at most twice the size), else 0.7 em. Used for `text-box-edge: cap`
+/// and for the cap-height sizing of `initial-letter` drop caps (CSS Inline Layout 3 §7.5.3).
+pub(crate) fn measured_cap_height<T: TextSystem>(text: &T, font: FontId, size: f32) -> f32 {
+    let usable = |v: &f32| v.is_finite() && *v > 0.0 && *v <= 2.0 * size;
+    finite(
+        text.cap_height(font, size)
+            .filter(usable)
+            .unwrap_or(0.7 * size),
+    )
 }
 
 /// The ideographic em-box and ink edges of `style` in px above and below the baseline, for
@@ -1535,6 +1548,9 @@ struct InlineContext<'a, T> {
     open_levels: Vec<u8>,
     x: f32,
     y: f32,
+    /// The containing block's block-start content edge, in the same coordinates as `y`
+    /// (the top of the first line before floats or a drop cap move it).
+    block_top: f32,
     width: f32,
     /// The definite content height of the block, for percentage `top`/`bottom` of a
     /// `position: relative` element (`None`: indefinite, so a percentage counts as `auto`).
@@ -1994,21 +2010,23 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
     }
 
-    /// The font of a drop cap: `base` (the metrics at the letter's font size) scaled so
-    /// that its line box is `size` lines high, `size` times the used line height of the
-    /// block's first line (`cur_strut`). Its specified or inherited `line-height` is not
-    /// used; the font's ascent and descent scale with the size. Capped like all layout
-    /// coordinates and sizes.
+    /// The font of a drop cap (CSS Inline Layout 3 §7.5.3): `base` (the metrics at the
+    /// letter's font size) scaled so that the letter's cap height is `(size - 1)` times the
+    /// used line height of the block's first line (`cur_strut`) plus the cap height of the
+    /// surrounding text. Its specified or inherited `line-height` is not used; the font's
+    /// ascent and descent scale with the size, and the used font size is capped at
+    /// [`MAX_FONT_SIZE`] like every font size (a cap larger than that spans fewer lines).
     fn drop_font(&self, base: ItemFont, size: f32) -> ItemFont {
-        let line = non_negative(self.cur_strut().line_height);
-        // The cap's box is `size` lines tall; the used font size is capped at
-        // [`MAX_FONT_SIZE`] like every font size (a cap larger than that spans fewer lines).
-        let target = finite(finite(size) * line).min(MAX_FONT_SIZE);
+        let strut = self.cur_strut();
+        let line = non_negative(finite(strut.line_height));
+        let cap_para = measured_cap_height(self.text, strut.font, strut.size);
+        let wanted = finite(finite(non_negative(finite(size - 1.0)) * line) + cap_para);
         let content = finite(base.ascent + base.descent);
-        if target <= 0.0 || content <= 0.0 || !target.is_finite() || !content.is_finite() {
+        let base_cap = measured_cap_height(self.text, base.font, base.size);
+        if wanted <= 0.0 || content <= 0.0 || base_cap <= 0.0 {
             return base;
         }
-        let mut factor = finite(target / content);
+        let mut factor = finite(wanted / base_cap);
         if base.size > 0.0 {
             factor = finite(factor.min(MAX_FONT_SIZE / base.size));
         }
@@ -2024,6 +2042,55 @@ impl<T: TextSystem> InlineContext<'_, T> {
         f.line_height = finite(f.ascent + f.descent);
         f.x_height = finite(base.x_height * factor);
         f
+    }
+
+    /// Where the drop cap `item` goes on the line being finished (CSS Inline Layout 3 §7.6.1).
+    /// With the default alphabetic alignment, under alignment matches the letter's baseline to
+    /// the first line's baseline and then moves it `sink - 1` line heights down; when the size
+    /// is less than the sink, over alignment puts the letter's cap height on the surrounding
+    /// text's cap height instead. A cap whose top would rise above the containing block's
+    /// block-start content edge moves this line (and what follows) down so its top sits at that
+    /// edge; the line box itself keeps its height.
+    fn place_cap(&mut self, item: usize) -> Option<CapPlacement> {
+        if !self.lines.is_empty() {
+            return None;
+        }
+        let letter = self.item_style(item)?.initial_letter;
+        let lode_css::InitialLetter::Drop { size, .. } = letter else {
+            return None;
+        };
+        let size = non_negative(finite(size));
+        let sink = letter.sink_lines();
+        let strut = self.cur_strut();
+        let line = non_negative(finite(strut.line_height));
+        let cap_para = measured_cap_height(self.text, strut.font, strut.size);
+        let cf = self.item_font(item);
+        let cap_letter = measured_cap_height(self.text, cf.font, cf.size);
+        // The root inline box's baseline on its first line, with the first line's strut.
+        let base = finite(self.y + strut.above);
+        let sink_f = sink as f32;
+        let (mut top, mut baseline) = if size >= sink_f {
+            let baseline = finite(base + finite(finite(sink.saturating_sub(1) as f32) * line));
+            (finite(baseline - cap_letter), baseline)
+        } else {
+            let top = finite(base - cap_para);
+            (top, finite(top + cap_letter))
+        };
+        if top < self.block_top {
+            let dy = finite(self.block_top - top);
+            self.y = finite(self.y + dy);
+            top = finite(top + dy);
+            baseline = finite(baseline + dy);
+        }
+        // The exclusion area runs from the cap's top to the bottom of the lines it spans.
+        let lines = size.min(sink_f);
+        let bottom = finite(self.y + finite(lines * line));
+        let height = non_negative(finite(bottom - top));
+        Some(CapPlacement {
+            top,
+            baseline,
+            height,
+        })
     }
 
     /// Computes the OpenType features of `item`'s style for [`Self::item_features`], once per
@@ -3897,6 +3964,17 @@ impl<T: TextSystem> InlineContext<'_, T> {
         } else {
             shift
         };
+        // `initial-letter` (CSS Inline Layout 3 §7.5.3, §7.6.1): place the cap on this line
+        // before laying it out. A cap whose top would rise above the block's content edge
+        // pushes this line and what follows down (the line box keeps its height).
+        let cap_plan = if !self.rtl && !line_bidi && !self.probe {
+            let item = runs
+                .iter()
+                .find_map(|r| self.is_drop_cap(r.0).then_some(r.0));
+            item.and_then(|item| self.place_cap(item))
+        } else {
+            None
+        };
         let align = self.align_line(&runs);
         let height = align.height;
         let baseline = align.root_baseline;
@@ -3939,7 +4017,6 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let mut atomics = Vec::new();
         // The fragments of a drop cap on the line (see `initial-letter` below).
         let mut cap_fragments: Vec<usize> = Vec::new();
-        let mut cap_item: Option<usize> = None;
         // Inline element fragments of this line (tree order), and for the elements open on it,
         // innermost last: the index in `boxes` of the fragment, when the element paints one.
         let mut boxes: Vec<InlineBoxFragment> = Vec::new();
@@ -4103,7 +4180,6 @@ impl<T: TextSystem> InlineContext<'_, T> {
             let f = self.item_font(item);
             if self.is_drop_cap(item) {
                 cap_fragments.push(fragments.len());
-                cap_item = Some(item);
             }
             let base = finite(
                 base + crate::text_system::position_shift(self.text, f.font, style).unwrap_or(0.),
@@ -4273,34 +4349,17 @@ impl<T: TextSystem> InlineContext<'_, T> {
             b.rect.x = finite(b.rect.x + dx);
             b.rect.y = finite(b.rect.y + dy);
         }
-        // `initial-letter` (CSS Inline Layout 3 §3.1): a drop cap spans `size` lines and
-        // sinks `sink` lines, so its box is placed from the top of the first line down
-        // `sink` lines and the following lines wrap around it like a left float. Its
-        // fragments are moved to the cap's baseline; it was left out of the line's height
-        // (see [`Self::align_line`]). Only in a left-to-right line without bidi text; the
-        // float is local to this inline formatting context.
-        if let (Some(&first), Some(item)) = (cap_fragments.first(), cap_item)
-            && !self.rtl
-            && !line_bidi
-            && !self.probe
-            && let Some(letter) = self
-                .item_style(item)
-                .map(|s| s.initial_letter)
-                .filter(|l| matches!(l, lode_css::InitialLetter::Drop { .. }))
+        // `initial-letter` (CSS Inline Layout 3 §7.6.1): the cap's fragments were placed on
+        // this line's baseline, so move them to the baseline `place_cap` chose (above a
+        // raised line or down in a sunken one) and exclude the following lines beside its
+        // box like a left float. It was left out of the line's height (see
+        // [`Self::align_line`]); the float is local to this inline formatting context.
+        if let (Some(&first), Some(plan)) = (cap_fragments.first(), cap_plan.as_ref())
             && let Some(f) = fragments.get(first)
         {
-            let sink = letter.sink_lines();
-            let line = non_negative(self.cur_strut().line_height);
-            let cf = self.item_font(item);
-            // The cap's height is its scaled font's ascent and descent (capped at
-            // `MAX_FONT_SIZE` by `drop_font`); its bottom sits `sink` lines below the top
-            // of the block's first line.
-            let height = non_negative(finite(cf.ascent + cf.descent));
-            let cap_top = finite(self.y + finite(sink as f32 * line) - height);
-            let cap_base = finite(cap_top + cf.ascent);
             let cap_x = finite(f.origin.x);
             let cap_y = f.origin.y;
-            let dy = finite(cap_base - cap_y);
+            let dy = finite(plan.baseline - cap_y);
             let cap_width = cap_fragments
                 .last()
                 .and_then(|&i| fragments.get(i))
@@ -4310,7 +4369,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     fr.origin.y = finite(fr.origin.y + dy);
                 }
             }
-            self.floats.add_initial(cap_x, cap_top, cap_width, height);
+            self.floats
+                .add_initial(cap_x, plan.top, cap_width, plan.height);
         }
         if no_line {
             for (b, &(_, dy)) in boxes.iter_mut().zip(&box_offsets) {
@@ -4572,6 +4632,17 @@ struct AlignBuffers {
     frames: Vec<Frame>,
     start: Vec<(usize, f32)>,
     runs: Vec<(usize, f32)>,
+}
+
+/// The block-axis placement of a drop cap (`initial-letter`) on its first line, in absolute
+/// coordinates (CSS Inline Layout 3 §7.5.3, §7.6.1).
+struct CapPlacement {
+    /// The top of the letter's cap height (its over alignment point).
+    top: f32,
+    /// The letter's alphabetic baseline (its under alignment point).
+    baseline: f32,
+    /// The height of the exclusion area below `top`.
+    height: f32,
 }
 
 /// The result of [`InlineContext::align_line`].

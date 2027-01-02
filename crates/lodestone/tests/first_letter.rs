@@ -340,8 +340,10 @@ fn first_black_x(f: &Frame, y: u32) -> Option<u32> {
 
 #[test]
 fn initial_letter_drop_cap_sizes_the_letter_and_wraps_three_lines() {
-    // Ahem at 20px/20px: the cap is 3 lines (60px) tall, 60px (1em) wide. Lines 1 to 3
-    // start at x = 60; line 4 starts at x = 0. The cap is red, the text black.
+    // Ahem at 20px/20px has a 0.8 em cap height (16px). A 3-line cap's cap height is
+    // 2 * 20px + 16px = 56px, so its font size is 56 / 0.8 = 70px and its glyph is 70px
+    // (1em) wide. Lines 1 to 3 start at x = 70; line 4 starts at x = 0. The cap is red,
+    // the text black.
     let page = format!(
         "<!DOCTYPE html><style>@font-face{{font-family:Ahem;src:url(data:font/ttf;base64,{})}}\
          body{{margin:0;font:20px/20px Ahem;background:#fff}}\
@@ -363,21 +365,20 @@ fn initial_letter_drop_cap_sizes_the_letter_and_wraps_three_lines() {
     let f = view.render();
     let (a, b) = red_columns(&f).expect("a red cap");
     assert!(a < 2, "cap starts at the line start: {a}");
-    assert!((58..=61).contains(&b), "cap is about 60px wide: {a}..{b}");
-    let red_rows = (0..f.height)
-        .filter(|&y| {
-            let i = ((y * f.width + 5) * 4) as usize;
-            f.rgba[i] > 200 && f.rgba[i + 1] < 60 && f.rgba[i + 2] < 60
-        })
-        .count();
-    assert!(
-        (58..=62).contains(&red_rows),
-        "cap is 60px tall: {red_rows}"
-    );
-    // Lines 1 to 3 (rows 10, 30, 50): the black text starts beside the cap at x = 60.
+    assert!((68..=71).contains(&b), "cap is about 70px wide: {a}..{b}");
+    // The cap's cap height (0..56) is filled: its baseline is the third line's baseline.
+    for y in 0..56 {
+        let i = ((y * f.width + 5) * 4) as usize;
+        assert!(
+            f.rgba[i] > 200 && f.rgba[i + 1] < 60 && f.rgba[i + 2] < 60,
+            "cap covers row {y}: {:?}",
+            &f.rgba[i..i + 4]
+        );
+    }
+    // Lines 1 to 3 (rows 10, 30, 50): the black text starts beside the cap at x = 70.
     for y in [10, 30, 50] {
         let x = first_black_x(&f, y).expect("black text");
-        assert!((58..=62).contains(&x), "row {y} starts beside the cap: {x}");
+        assert!((68..=72).contains(&x), "row {y} starts beside the cap: {x}");
     }
     // Line 4 (row 70): the text wraps under the cap at x = 0.
     let x = first_black_x(&f, 70).expect("black text");
