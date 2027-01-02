@@ -1,7 +1,8 @@
 //! Specified-value types and value parsers (lengths, colours).
 //!
 //! All parsers work on whitespace-free token slices. Lengths accept `px em rem vw vh vmin vmax
-//! cqw cqh cqi cqb cqmin cqmax ch ex pt pc in cm mm q` and the math functions of [`crate::calc`].
+//! cqw cqh cqi cqb cqmin cqmax ch ex lh rlh pt pc in cm mm q` and the math functions of
+//! [`crate::calc`].
 
 use std::sync::Arc;
 
@@ -22,6 +23,9 @@ pub(crate) struct Ctx {
     /// The element's line height in px (its parent's in `font-size` and `line-height`), once
     /// something uses the unit (see [`line_units`]).
     pub lh: f32,
+    /// The root element's line height in px (the initial `line-height` line metrics on the root
+    /// in its `font-size` and `line-height`, CSS Values 4 §6.1.2), once something uses `rlh`.
+    pub rlh: f32,
     pub rem: f32,
     pub vw: f32,
     pub vh: f32,
@@ -63,6 +67,7 @@ impl Ctx {
             ch: font_size * r.ch,
             ex: font_size * r.ex,
             lh: 0.0,
+            rlh: 0.0,
             rem,
             vw: vp.width,
             vh: vp.height,
@@ -79,6 +84,10 @@ impl Ctx {
     }
     pub(crate) fn with_lh(mut self, lh: f32) -> Ctx {
         self.lh = lh;
+        self
+    }
+    pub(crate) fn with_rlh(mut self, rlh: f32) -> Ctx {
+        self.rlh = rlh;
         self
     }
     /// This context with `cq` units resolving against `cq` instead of the viewport.
@@ -131,6 +140,8 @@ pub(crate) enum Length {
     Ex(f32),
     /// The line height of the element.
     Lh(f32),
+    /// The line height of the root element (the initial `line-height` on the root itself).
+    Rlh(f32),
     /// 1% of the viewport width / height / smaller side / larger side. The small, large and
     /// dynamic viewports (`svh`, `lvh`, `dvh`, ...) are the same viewport here: no browser
     /// interface grows or shrinks over the page. `vi`/`vb` parse as `vw`/`vh` (horizontal
@@ -166,6 +177,10 @@ impl Length {
                 note_font_unit();
                 v * ctx.lh
             }
+            Length::Rlh(v) => {
+                note_font_unit();
+                v * ctx.rlh
+            }
             Length::Vw(v) => v * ctx.vw / 100.0,
             Length::Vh(v) => v * ctx.vh / 100.0,
             Length::Vmin(v) => v * ctx.vw.min(ctx.vh) / 100.0,
@@ -186,6 +201,7 @@ impl Length {
             | Length::Ch(v)
             | Length::Ex(v)
             | Length::Lh(v)
+            | Length::Rlh(v)
             | Length::Vw(v)
             | Length::Vh(v)
             | Length::Vmin(v)
@@ -206,6 +222,7 @@ impl Length {
             | Length::Ch(v)
             | Length::Ex(v)
             | Length::Lh(v)
+            | Length::Rlh(v)
             | Length::Vw(v)
             | Length::Vh(v)
             | Length::Vmin(v)
@@ -312,6 +329,13 @@ pub(crate) fn unit_lin(v: f64, unit: &str) -> Option<Lin> {
                 ..Lin::default()
             }
         }
+        "rlh" => {
+            note_line_unit();
+            Lin {
+                rlh: v,
+                ..Lin::default()
+            }
+        }
         "rem" => Lin {
             rem: v,
             ..Lin::default()
@@ -386,6 +410,10 @@ pub(crate) fn parse_length(tok: &Token) -> Option<Length> {
                     note_line_unit();
                     Length::Lh(v)
                 }
+                "rlh" => {
+                    note_line_unit();
+                    Length::Rlh(v)
+                }
                 "pt" => Length::Px(finite(v * 4.0 / 3.0)),
                 "pc" => Length::Px(finite(v * 16.0)),
                 "in" => Length::Px(finite(v * 96.0)),
@@ -419,6 +447,7 @@ fn lp_from_calc(c: SCalc) -> Lp {
         Some((8, v)) => Lp::Len(Length::Ch(f(v))),
         Some((9, v)) => Lp::Len(Length::Ex(f(v))),
         Some((16, v)) => Lp::Len(Length::Lh(f(v))),
+        Some((17, v)) => Lp::Len(Length::Rlh(f(v))),
         Some((_, v)) => Lp::Percent(f(v)),
         None => Lp::Calc(Arc::new(c)),
     }

@@ -91,6 +91,8 @@ mod img_hints;
 mod lang;
 #[path = "layer.rs"]
 mod layer;
+#[path = "line_units.rs"]
+mod line_units;
 #[path = "logical.rs"]
 mod logical;
 #[path = "marker.rs"]

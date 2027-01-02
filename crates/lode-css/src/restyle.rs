@@ -1050,6 +1050,7 @@ fn restyle_from(
             registry: Default::default(),
             hasher: inc.hasher.clone(),
             rem: inc.rem,
+            rlh: inc.rlh,
             vp: inc.vp,
             env: inc.env,
             generated_bytes: inc.generated_bytes,
@@ -1300,8 +1301,8 @@ fn restyle_from(
     let mut painted = Vec::new();
     let mut kind = ChangeKind::None;
     let (mut recomputed, mut reanimated, mut kept_styles) = (0usize, 0usize, 0usize);
-    let (rem, hasher, generated) = (inc.rem, inc.hasher.clone(), inc.generated_bytes);
-    let (final_rem, final_generated, final_scope_tests, ok) = {
+    let (rem, rlh, hasher, generated) = (inc.rem, inc.rlh, inc.hasher.clone(), inc.generated_bytes);
+    let (final_rem, final_rlh, final_generated, final_scope_tests, ok) = {
         let mut pass = Pass::new(
             doc,
             &list,
@@ -1310,7 +1311,7 @@ fn restyle_from(
             &containers,
             styled,
             &sibling_index,
-            (rem, hasher, generated),
+            (rem, rlh, hasher, generated),
             sets,
             env,
         )
@@ -1439,12 +1440,12 @@ fn restyle_from(
                 shown: (shown || (v.shown && starting)) && !v.hidden,
             });
             // Without such an element before, this is the first.
-            if pass.rem_changed || pass.capped() || pass.met_first_line() {
+            if pass.rem_changed || pass.rlh_changed || pass.capped() || pass.met_first_line() {
                 return None;
             }
         }
         let scope_tests = pass.scope_tests();
-        let (_, capped, rem, generated, _) = pass.finish();
+        let (_, capped, rem, rlh, generated, _) = pass.finish();
         // Classify after the walk: the pass holds the styled document.
         let ok = !capped;
         let sized = inc.sizes.is_some();
@@ -1479,7 +1480,7 @@ fn restyle_from(
                 }
             }
         }
-        (rem, generated, scope_tests, ok)
+        (rem, rlh, generated, scope_tests, ok)
     };
     if !ok {
         return None;
@@ -1487,6 +1488,7 @@ fn restyle_from(
     styled.tell_changes(doc);
     if let Some(inc) = styled.inc_mut() {
         inc.rem = final_rem;
+        inc.rlh = final_rlh;
         inc.sets = kept;
         inc.generated_bytes = final_generated;
         inc.scope_tests = final_scope_tests;

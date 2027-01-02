@@ -518,7 +518,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the real fonts by a test; the metrics of a synthesized bold serif or monospace are the regular face's); in `font-size`
   they use the parent's font, in media queries and container queries the initial font (16px sans-serif). The OS/2
   `sxHeight` field is not read.
-  **Implemented**.
+  **Implemented**. `lh` is the element's used line height (the parent's in `font-size` and
+  `line-height`) and `rlh` the root's (the initial line height in the root's own `font-size` and
+  `line-height`); `normal` is measured from the first available font of the element or root. Their
+  computed values are unscaled, so CSS `zoom` applies once at layout; both are 0 in media and
+  container queries. A changed root line height restyles the document.
 - `calc()`, `min()`, `max()` and `clamp()` for lengths, percentages and numbers, in width, height,
   min/max sizes, margin, padding, border widths, font-size, line-height and border-radius.
   **Implemented**. Caps: nesting 16, 64 operands; division by zero gives an infinity or NaN

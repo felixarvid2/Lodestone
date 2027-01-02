@@ -3056,3 +3056,79 @@ fn members_that_came_from_webkit() {
         );
     });
 }
+
+/// `rlh` (CSS Values 4 §6.1.2) on the root's own `font-size` and `line-height` uses the initial
+/// values; below the root it is the root's line height, restyled when that changes, and CSS
+/// `zoom` scales it once.
+#[test]
+fn the_rlh_unit_on_root_and_with_zoom() {
+    big_stack(|| {
+        let (mut v, _) = load("<div id=m style='position:absolute'>&nbsp;</div>");
+        let m = run(
+            &mut v,
+            "const root=document.documentElement,m=document.getElementById('m');\
+             const lh=()=>m.getBoundingClientRect().height;\
+             const fs=()=>parseFloat(getComputedStyle(root).fontSize);\
+             root.style='font-size:initial;line-height:initial';\
+             const initial=lh();\
+             const out=[initial];\
+             for(const u of ['lh','rlh']){\
+               root.style='font-size:142px;line-height:1'+u;out.push(lh());\
+               root.style='font-size:142px;line-height:2'+u;out.push(lh());\
+               root.style='font-size:1'+u+';line-height:142px';out.push(fs());\
+               root.style='font-size:2'+u+';line-height:142px';out.push(fs());\
+             }\
+             root.style='font-size:initial;line-height:initial';\
+             console.log(out.map(n=>Math.round(n*100)/100).join(','));",
+        );
+        assert_eq!(m.len(), 1, "{m:?}");
+        let n: Vec<f64> = m[0].split(',').map(|s| s.parse().unwrap()).collect();
+        assert_eq!(n.len(), 9, "{m:?}");
+        let initial = n[0];
+        assert!(initial > 0.0, "{m:?}");
+        for u in 0..2 {
+            let p = 1 + u * 4;
+            // 1lh/1rlh in line-height and font-size give the initial line height, 2x gives twice.
+            for (i, want) in [1.0, 2.0, 1.0, 2.0].into_iter().enumerate() {
+                let got = n[p + i];
+                let want = want * initial;
+                assert!(
+                    (got - want).abs() < 1.0,
+                    "unit {} case {i}: {got} vs {want} ({m:?})",
+                    ["lh", "rlh"][u]
+                );
+            }
+        }
+
+        let (mut v, _) = load(
+            "<style>:root{font-size:20px;line-height:1.5;zoom:2}\
+             #zoomed{zoom:2;font-size:20px;line-height:1.5}</style>\
+             <div id=outside></div><div id=zoomed><div id=inside></div></div>",
+        );
+        let m = one(
+            &mut v,
+            "function t(id,u){const e=document.getElementById(id);\
+             e.style.height='1'+u;const h=e.getBoundingClientRect().height;\
+             e.style.height='';return Math.round(h*100)/100}\
+             console.log(['outside','zoomed','inside'].map(id=>t(id,'lh')).join(','),\
+             ['outside','zoomed','inside'].map(id=>t(id,'rlh')).join(','))",
+        );
+        assert_eq!(m, "60,120,120 60,120,120");
+
+        let (mut v, _) = load(
+            "<style>html{line-height:20px}#a,#b,#c{height:10px;width:1rlh}\
+             #mid{line-height:15px}#c{font-size:1rlh}</style>\
+             <div id=a></div><div id=mid><div id=b></div></div><div id=c></div>",
+        );
+        let m = run(
+            &mut v,
+            "const w=id=>document.getElementById(id).getBoundingClientRect().width;\
+             const fs=()=>parseFloat(getComputedStyle(document.getElementById('c')).fontSize);\
+             console.log(w('a'),w('b'),w('c'),fs());\
+             document.documentElement.style.lineHeight='40px';\
+             console.log(w('a'),w('b'),w('c'),fs())",
+        );
+        assert_eq!(m[0], "20 20 20 20");
+        assert_eq!(m[1], "40 40 40 40");
+    });
+}

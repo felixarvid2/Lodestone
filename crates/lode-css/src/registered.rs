@@ -1111,6 +1111,7 @@ fn pure_percent_lin(l: &Lin) -> bool {
         && l.ch == 0.0
         && l.ex == 0.0
         && l.lh == 0.0
+        && l.rlh == 0.0
         && l.cqw == 0.0
         && l.cqh == 0.0
         && l.cqmin == 0.0
@@ -1149,6 +1150,7 @@ fn absolute_lin(l: &Lin) -> bool {
         && l.ch == 0.0
         && l.ex == 0.0
         && l.lh == 0.0
+        && l.rlh == 0.0
         && l.cqw == 0.0
         && l.cqh == 0.0
         && l.cqmin == 0.0

@@ -370,6 +370,7 @@ impl Cmp {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 enum Operand {
     Dim(Length),
     /// A `calc()` of lengths, resolved like a length and clamped to be non-negative.

@@ -283,6 +283,7 @@ fn relative_length_unit(u: &str) -> bool {
             | "ch"
             | "ex"
             | "lh"
+            | "rlh"
             | "vw"
             | "vh"
             | "vmin"
