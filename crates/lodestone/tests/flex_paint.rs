@@ -376,3 +376,29 @@ fn white_space_alone_is_not_an_item() {
         }
     }
 }
+
+#[test]
+fn flex_row_min_content_uses_desired_flex_fractions() {
+    // WPT `intrinsic-size/row-008.html` case flex-grow 0 and 0.1: flex base sizes 200 and
+    // 100, 500px and 200px preferred widths, 100px content. The ideal algorithm in CSS
+    // Flexbox 1 §9.9.1 gives a 310px min-content width, not the plain sum of contributions.
+    let css = ".f{display:flex;width:min-content;height:20px;background:lime} \
+         .f>div>div{width:100px;height:4px}";
+    let body = "<div class=f>\
+         <div style='flex:0 1 200px;width:500px;flex-grow:0'><div></div></div>\
+         <div style='flex:0 0 100px;width:200px;flex-grow:.1'><div></div></div></div>";
+    let f = render(&page(css, body));
+    assert_eq!(px(&f, 309, 5), LIME);
+    assert_eq!(px(&f, 310, 5), WHITE);
+}
+
+#[test]
+fn a_column_wrap_container_wraps_at_its_max_height_for_max_content_width() {
+    // WPT `intrinsic-size/col-wrap-002.html`: two 50px wide, 100px tall items wrap into two
+    // lines under `max-height: 100px`, so the max-content width is 100px.
+    let css = ".f{display:flex;flex-flow:column wrap;width:max-content;max-height:100px;\
+         background:lime} .f>div{flex:0 0 100px;width:50px;min-height:0}";
+    let f = render(&page(css, "<div class=f><div></div><div></div></div>"));
+    assert_eq!(px(&f, 99, 50), LIME);
+    assert_eq!(px(&f, 100, 50), WHITE);
+}

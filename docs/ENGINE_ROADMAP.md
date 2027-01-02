@@ -1589,7 +1589,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   plain text takes only the pseudo-element's `order` (not its other flex properties), while an
   `inline` one is blockified into a box of its own with its background and flex properties;
   baseline alignment in rows only (a column falls back
-  to `flex-start` / `flex-end`); an item's min-/max-content contribution ignores flex factors; a stretched or
+  to `flex-start` / `flex-end`); a row flex container's min-/max-content main size follows CSS
+  Flexbox 1 §9.9.1 (desired flex fractions, flex base size cap/floor, preferred size and min/max
+  main sizes; a multi-line row's min-content is its widest contribution), and a wrapping column
+  with a definite `height` or `max-height` (percentage against a definite containing-block
+  height) sums its lines' widths when every item's height is definite without a layout; a stretched or
   grown item is laid out a second time at its final size, at most 1024 such re-layouts per layout
   pass (then only the box's content height is set, so descendants with percentage heights do not
   see it, except that a stretched item re-lays out when a block-level descendant, among its first
@@ -1606,9 +1610,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   no effect on items. A flex item with a `z-index` other than `auto` creates a stacking context
   even when it is `position: static` (§4.3; see the `z-index` entry below). Items paint
   atomically (§4.2) in the inline content step, in `order`-modified order (see the paint-order entry). `overflow: clip` items keep their content-based minimum size
-  (only `hidden`, `scroll` and `auto` make it 0). A wrapping column container with a `height`
-  length and items with length heights has the sum of its lines' widths as max-content width
-  (otherwise the widest item); a flex or grid container floats (shrink-to-fit width). Not
+  (only `hidden`, `scroll` and `auto` make it 0). A wrapping column container's line widths are
+  measured for its max-content width when the line packing is definite (otherwise it is as wide
+  as its widest item); a flex or grid container floats (shrink-to-fit width). Not
   supported: `align-items: self-start` / `self-end`, vertical writing
   modes. Remaining WPT failures of `css/css-flexbox`: `flexbox-align-self-baseline-horiz-006`
   (`writing-mode`), `flexbox-writing-mode-002` (`writing-mode`),
