@@ -4503,6 +4503,7 @@ fn inline_outline(s: &ComputedStyle) -> Option<crate::InlineOutline> {
         style,
         color,
         radius: s.border_radius.clone(),
+        corner_shape: s.corner_shape,
     })
 }
 

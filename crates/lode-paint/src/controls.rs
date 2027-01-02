@@ -51,7 +51,11 @@ fn inset(r: Rect, d: f32) -> Rect {
 }
 
 pub(crate) fn round(r: f32) -> CornerRadii {
-    let q = Radius { x: r, y: r };
+    let q = Radius {
+        x: r,
+        y: r,
+        ..Radius::default()
+    };
     CornerRadii {
         top_left: q,
         top_right: q,
@@ -81,7 +85,7 @@ fn bar(out: &mut Vec<(DisplayItem, Rect)>, r: Rect, part: (f32, f32), color: Col
     let (from, width) = (part.0, part.1.min(r.width - part.0));
     if width >= 1.0 {
         // Straight where the track goes on.
-        let square = Radius { x: 0.0, y: 0.0 };
+        let square = Radius::default();
         let mut ends = round(end.min(width / 2.0));
         if from > 0.0 {
             ends.top_left = square;

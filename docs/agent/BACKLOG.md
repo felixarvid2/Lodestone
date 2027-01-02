@@ -7256,7 +7256,7 @@ counts other failing pages that match the same area, not all of which need have 
   `lode-css/tests/css.rs` and 6 unit tests in `lode-layout/src/mathml.rs`; docs and
   `docs/features.toml` updated. Operator spacing, fractions, radicals, scripts,
   stretchy operators, tables and out-of-flow children remain for the `(after: mspace)` tasks.
-- [ ] Paint `corner-shape` borders, clips and shadows (after: corner-shape)
+- [x] Paint `corner-shape` borders, clips and shadows (after: corner-shape)
   The border's inner and outer curves for each shape, with differing widths, `border-radius`
   percentages, `overflow` clipping, `box-shadow`, `outline`, backgrounds and hit testing. Share one
   path builder and cap its segments. Failing pages:
@@ -7265,6 +7265,14 @@ counts other failing pages that match the same area, not all of which need have 
   `css/css-borders/corner-shape/corner-shape-computed.html` (0 of 38 cases pass),
   `css/css-borders/corner-shape/corner-shape-bevel-round-scoop-square-outset.html`,
   `css/css-borders/corner-shape/corner-shape-iframe-border.html` and 17 more in the sample.
+  Done: resolved corner radii carry each corner's `CornerShape`; one path builder draws every
+  corner (exact cubic for `round`, lines for `bevel`/`square`/`notch`, an adaptive polyline
+  capped at 64 segments per corner for other superellipses) and drives borders with differing
+  widths (outer and inner curves), background colours, gradients and images, box-shadows
+  (outer and inset), outlines, overflow and `clip-path` clips, and hit testing. Inner curves
+  use the same corner shape with radii reduced by the inset rather than the spec's exact
+  parallel-offset contour. Tests in `lode-paint/src/border_tests.rs`,
+  `shadow_tests.rs` and `lib.rs`.
 - [ ] The `rlh` unit, also with `zoom`
   `1rlh` is the used `line-height` of the root element and is 0 here. Resolve it, with `normal`
   measured from the root's primary font, `rlh` in the root's own `font-size` and `line-height` taken

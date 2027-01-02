@@ -299,7 +299,11 @@ impl Bar {
 
     fn thumb_item(&self) -> DisplayItem {
         let half = self.thumb.width.min(self.thumb.height) / 2.0;
-        let r = Radius { x: half, y: half };
+        let r = Radius {
+            x: half,
+            y: half,
+            ..Radius::default()
+        };
         DisplayItem::RoundedRect {
             rect: self.thumb,
             color: self.thumb_color,
