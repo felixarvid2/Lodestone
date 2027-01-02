@@ -454,6 +454,59 @@ fn computed_values_of_file_selector_button() {
 }
 
 #[test]
+fn computed_values_of_marker() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>\
+             li { font: 10px/10px sans-serif; color: rgb(0, 128, 0); text-indent: 9px;\
+                  text-transform: lowercase; text-wrap-style: balance }\
+             .inside { list-style-position: inside }\
+             .none { list-style-type: none }\
+             .content::marker { content: none }\
+             .rule::marker { color: rgb(255, 0, 0); background-color: rgb(1, 2, 3);\
+                             width: 99px; text-indent: 5px }\
+             </style>\
+             <ol><li id=o>a</li><li id=i class=inside>a</li>\
+             <li id=n class=none>a</li><li id=c class=content>a</li>\
+             <li id=m class=rule>a</li></ol>",
+        );
+        let m = run(
+            &mut v,
+            "function v(id,p){return getComputedStyle(document.getElementById(id),'::marker')[p]}\
+             console.log([v('o','display'),v('o','height'),v('o','color'),v('o','unicodeBidi'),\
+                          v('o','textTransform'),v('o','textIndent'),v('o','textWrapStyle')].join('|'));\
+             console.log(v('o','width'));\
+             console.log([v('i','display'),v('i','width'),v('i','height')].join('|'));\
+             console.log([v('n','width'),v('n','height')].join('|'));\
+             console.log([v('c','width'),v('c','height')].join('|'));\
+             console.log([v('m','display'),v('m','color'),v('m','backgroundColor'),\
+                          v('m','textIndent'),v('m','height')].join('|'));\
+             console.log(v('m','width'));",
+        );
+        assert_eq!(
+            m[0], "inline-block|10px|rgb(0, 128, 0)|isolate|none|0px|auto",
+            "{m:?}"
+        );
+        let width = |s: &str| s.strip_suffix("px").and_then(|n| n.parse::<f64>().ok());
+        let o_width = width(&m[1]).unwrap_or_else(|| panic!("{m:?}"));
+        assert!(o_width > 0.0 && o_width < 99.0, "{o_width}");
+        // Inside markers are inline and have no box size; `list-style-type: none` and
+        // `content: none` generate no marker box.
+        assert_eq!(m[2], "inline|auto|auto");
+        assert_eq!(m[3], "auto|auto");
+        assert_eq!(m[4], "auto|auto");
+        // Only the marker properties apply: background and width declared on the marker stay
+        // initial (the used width of the existing marker box is reported instead of 99px).
+        assert_eq!(
+            m[5],
+            "inline-block|rgb(255, 0, 0)|rgba(0, 0, 0, 0)|0px|10px"
+        );
+        let m_width = width(&m[6]).unwrap_or_else(|| panic!("{m:?}"));
+        assert!(m_width > 0.0 && m_width < 99.0, "{m_width}");
+    });
+}
+
+#[test]
 fn computed_values() {
     big_stack(|| {
         let (mut v, _) = load(

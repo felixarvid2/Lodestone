@@ -21,7 +21,7 @@ use crate::filter::SpecFilter;
 use crate::font_feature_values::FontFeatureValues;
 use crate::parser::{MAX_LAYERS, parse_declarations};
 use crate::properties::{
-    CORNER_PROPS, CORNER_SHAPE_PROPS, DeclKind, DeclValue, Declaration, FontSizeValue,
+    ALL_PROPS, CORNER_PROPS, CORNER_SHAPE_PROPS, DeclKind, DeclValue, Declaration, FontSizeValue,
     FontWeightValue, LineHeightValue, MathDepthValue, PROP_COUNT, Prop, SIDES, Side, SpecBreadth,
     SpecCalcSize, SpecCalcSizeBasis, SpecSize, SpecTemplate, SpecTrack, ThicknessValue, Value,
 };
@@ -183,6 +183,8 @@ pub(crate) struct IndexCore {
     pub(crate) has_starting: bool,
     /// Whether any `::first-line` rule is indexed (most documents have none).
     pub(crate) has_first_line: bool,
+    /// Whether any author or user `::marker` rule is indexed.
+    pub(crate) has_marker: bool,
 }
 
 /// A style rule that matches an element: `(sheet, rule, specificity, scope proximity, rank)`.
@@ -422,6 +424,7 @@ impl<'a> RuleIndex<'a> {
             position_tries: HashMap::new(),
             has_starting: false,
             has_first_line: false,
+            has_marker: false,
         };
         for &si in list {
             let sheet = sheets[si];
@@ -472,7 +475,12 @@ impl<'a> RuleIndex<'a> {
                         None => &mut ix.normal,
                         Some(PseudoElement::Before) => &mut ix.before,
                         Some(PseudoElement::After) => &mut ix.after,
-                        Some(PseudoElement::Marker) => &mut ix.marker,
+                        Some(PseudoElement::Marker) => {
+                            if sheet.origin != Origin::UserAgent {
+                                ix.has_marker = true;
+                            }
+                            &mut ix.marker
+                        }
                         Some(PseudoElement::DetailsContent) => &mut ix.details_content,
                         Some(PseudoElement::FileSelectorButton) => &mut ix.file_selector_button,
                         Some(PseudoElement::FirstLetter) => &mut ix.first_letter,
@@ -5598,12 +5606,13 @@ fn content_cost(i: &crate::ContentItem) -> usize {
     }
 }
 
-/// The properties that apply to `::marker` (CSS Pseudo-Elements 4 §4.4, CSS Lists 3 §3.1) among
-/// the supported ones. `direction` and `unicode-bidi` are not supported properties. Custom
-/// properties always apply.
-const MARKER_PROPS: [Prop; 43] = [
+/// The properties that apply to `::marker` (CSS Pseudo-Elements 4 §4.2, CSS Lists 3 §3.1.1) among
+/// the supported ones. Custom properties always apply.
+const MARKER_PROPS: [Prop; 71] = [
     Prop::Display,
     Prop::Color,
+    Prop::Visibility,
+    Prop::PointerEvents,
     Prop::FontSize,
     Prop::FontWeight,
     Prop::FontStyle,
@@ -5626,13 +5635,35 @@ const MARKER_PROPS: [Prop; 43] = [
     Prop::FontSynthesisSmallCaps,
     Prop::FontSynthesisPosition,
     Prop::FontFamily,
+    Prop::LineHeight,
     Prop::WhiteSpaceCollapse,
     Prop::TextWrapMode,
+    Prop::TextWrapStyle,
+    Prop::WhiteSpaceTrim,
     Prop::TextTransform,
     Prop::LetterSpacing,
     Prop::WordSpacing,
+    Prop::TextCombineUpright,
+    Prop::TextEmphasisColor,
+    Prop::TextEmphasisPosition,
+    Prop::TextEmphasisStyle,
+    Prop::TextShadow,
+    Prop::Hyphens,
+    Prop::LineBreak,
+    Prop::OverflowWrap,
+    Prop::TabSize,
+    Prop::WordBreak,
+    Prop::TextDecorationSkipInk,
+    Prop::WebkitTextFillColor,
+    Prop::WebkitTextStrokeWidth,
+    Prop::WebkitTextStrokeColor,
+    Prop::PaintOrder,
+    Prop::UnicodeBidi,
+    Prop::Direction,
     Prop::Content,
-    // The transition properties apply too (CSS Pseudo-Elements 4 §4.4).
+    Prop::Quotes,
+    Prop::Cursor,
+    // The animation and transition properties apply too (CSS Lists 3 §3.1.1).
     Prop::AnimationName,
     Prop::AnimationDuration,
     Prop::AnimationTimingFunction,
@@ -5641,6 +5672,10 @@ const MARKER_PROPS: [Prop; 43] = [
     Prop::AnimationDirection,
     Prop::AnimationFillMode,
     Prop::AnimationPlayState,
+    Prop::AnimationComposition,
+    Prop::AnimationRangeStart,
+    Prop::AnimationRangeEnd,
+    Prop::AnimationTimeline,
     Prop::TransitionProperty,
     Prop::TransitionDuration,
     Prop::TransitionTimingFunction,
@@ -8050,36 +8085,45 @@ impl<'a, 'o> Pass<'a, 'o> {
                 hasher: *input_hasher,
             };
             h.add_units(cq.units(vp));
-            let mut add = |part, which| {
-                let mut hits = views.matching(&mut *budget, Some(which));
-                cq.filter(sheets, &mut hits, vp, rem, &*registry, &*hasher);
-                h.add(part, &hits, &sets.sheet_ids);
-            };
-            add(PART_BEFORE, PseudoElement::Before);
-            add(PART_AFTER, PseudoElement::After);
-            if style.display.is_list_item() {
-                add(PART_MARKER, PseudoElement::Marker);
+            macro_rules! add {
+                ($part:expr, $which:expr) => {{
+                    let mut hits = views.matching(&mut *budget, Some($which));
+                    cq.filter(sheets, &mut hits, vp, rem, &*registry, &*hasher);
+                    h.add($part, &hits, &sets.sheet_ids);
+                }};
             }
+            add!(PART_BEFORE, PseudoElement::Before);
+            add!(PART_AFTER, PseudoElement::After);
             if doc.is_details(el) {
-                add(PART_DETAILS_CONTENT, PseudoElement::DetailsContent);
+                add!(PART_DETAILS_CONTENT, PseudoElement::DetailsContent);
             }
             if is_file_input(doc, el) {
-                add(PART_FILE_SELECTOR_BUTTON, PseudoElement::FileSelectorButton);
+                add!(PART_FILE_SELECTOR_BUTTON, PseudoElement::FileSelectorButton);
+            }
+            if style.display.is_list_item() || views.sets.has_marker {
+                let mut hits = views.matching(&mut *budget, Some(PseudoElement::Marker));
+                cq.filter(sheets, &mut hits, vp, rem, &*registry, &*hasher);
+                let author = hits
+                    .iter()
+                    .any(|hit| sheets[hit.0].origin != Origin::UserAgent);
+                if style.display.is_list_item() || author {
+                    h.add(PART_MARKER, &hits, &sets.sheet_ids);
+                }
             }
             if lode_dom::forms::text_control(doc, el).is_some() {
-                add(PART_PLACEHOLDER, PseudoElement::Placeholder);
+                add!(PART_PLACEHOLDER, PseudoElement::Placeholder);
             }
             if has_first_letter(style.display) {
-                add(PART_FIRST_LETTER, PseudoElement::FirstLetter);
+                add!(PART_FIRST_LETTER, PseudoElement::FirstLetter);
             }
             for i in 0..sets.highlights.len() {
-                add(PART_HIGHLIGHT, PseudoElement::Highlight(i as u8));
+                add!(PART_HIGHLIGHT, PseudoElement::Highlight(i as u8));
             }
             if sets.has_selection {
-                add(PART_SELECTION, PseudoElement::Selection);
+                add!(PART_SELECTION, PseudoElement::Selection);
             }
             if sets.has_target_text {
-                add(PART_TARGET_TEXT, PseudoElement::TargetText);
+                add!(PART_TARGET_TEXT, PseudoElement::TargetText);
             }
             if h.finish() == before.parts {
                 let hidden = style.display == Display::None;
@@ -9103,13 +9147,20 @@ impl<'a, 'o> Pass<'a, 'o> {
             }
         }
         // The marker of a list item (CSS Lists 3 §3.1): only the properties that apply to
-        // `::marker` are cascaded; it inherits from the list item.
-        if style.display.is_list_item() {
+        // `::marker` are cascaded; it inherits the supported inherited properties from the
+        // list item and every other property keeps its initial value.
+        let list_item = style.display.is_list_item();
+        if list_item || views.sets.has_marker {
             let mut matched = views.matching(&mut *budget, Some(PseudoElement::Marker));
             cq.filter(sheets, &mut matched, vp, rem, &*registry, &*hasher);
-            parts.add(PART_MARKER, &matched, &sets.sheet_ids);
-            plain &= !read_element_data(&matched);
-            if !matched.is_empty() {
+            let author_marker = matched
+                .iter()
+                .any(|h| sheets[h.0].origin != Origin::UserAgent);
+            if list_item || author_marker {
+                parts.add(PART_MARKER, &matched, &sets.sheet_ids);
+                plain &= !read_element_data(&matched);
+            }
+            if author_marker && !matched.is_empty() {
                 let (mut pc, pvars, important) = cascade_declarations(
                     sheets,
                     &matched,
@@ -9139,8 +9190,14 @@ impl<'a, 'o> Pass<'a, 'o> {
                 );
                 let mut allowed = spare.take();
                 restrict_marker_display(&mut pc);
-                for p in MARKER_PROPS {
-                    allowed[p as usize] = pc[p as usize].take();
+                for p in ALL_PROPS {
+                    allowed[p as usize] = if MARKER_PROPS.contains(&p) {
+                        pc[p as usize].take()
+                    } else {
+                        // Only the properties that apply to `::marker` inherit or take
+                        // author values; the rest stay at their initial value.
+                        Some(DeclValue::Initial)
+                    };
                 }
                 spare.give(pc);
                 let (mut ps, _) = compute_element(

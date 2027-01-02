@@ -603,6 +603,7 @@ fn transpose_item(
             node,
             style,
             generated,
+            marker,
             ..
         } => InlineItem::Text {
             node: *node,
@@ -610,6 +611,7 @@ fn transpose_item(
             generated: generated.clone(),
             first_line: None,
             option_selected: false,
+            marker: *marker,
         },
         InlineItem::Open(o) => InlineItem::Open(Box::new(OpenItem {
             node: o.node,
@@ -757,12 +759,14 @@ fn clone_physical_item(item: &InlineItem) -> Option<InlineItem> {
             generated,
             first_line,
             option_selected,
+            marker,
         } => InlineItem::Text {
             node: *node,
             style: style.clone(),
             generated: generated.clone(),
             first_line: first_line.clone(),
             option_selected: *option_selected,
+            marker: *marker,
         },
         InlineItem::Open(o) => InlineItem::Open(Box::new(OpenItem {
             node: o.node,

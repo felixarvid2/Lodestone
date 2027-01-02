@@ -5815,6 +5815,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     generated: Some(label[indent..].into()),
                     first_line: None,
                     option_selected: false,
+                    marker: false,
                 };
                 label.truncate(indent);
                 for p in crate::whitespace::process(&[item], self.doc) {
@@ -7348,6 +7349,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             spec,
             (finite(edge), rtl),
             baseline,
+            self.images,
         )
     }
 }

@@ -35,11 +35,12 @@ fn marker(css: &str) -> Option<ComputedStyle> {
 fn only_matching_list_items_get_a_marker_style() {
     assert!(marker("p { color: red }").is_none());
     assert!(marker("li::marker { color: red }").is_some());
-    // A non-list-item element has no marker; `display: list-item` makes one.
+    // A non-list-item element still gets a computed `::marker` style when a rule matches it
+    // (CSS Lists 3 §3.1.1); only list items generate a marker box.
     let (mut d, ul, _) = page();
     let div = el(&mut d, ul, "div", &[]);
     let st = styles(&d, "::marker { color: red }");
-    assert!(st.pseudo(div, PseudoElement::Marker).is_none());
+    assert!(st.pseudo(div, PseudoElement::Marker).is_some());
     let st = styles(&d, "::marker { color: red } div { display: list-item }");
     assert!(st.pseudo(div, PseudoElement::Marker).is_some());
     // `ul::marker` selects no marker: a list is not a list item.
@@ -152,4 +153,73 @@ fn marker_content_counts_against_the_generated_byte_cap() {
         })
         .count();
     assert!(with_content > 0 && with_content < 100, "{with_content}");
+}
+
+#[test]
+fn text_and_animation_properties_supported_by_marker_apply() {
+    let m = marker(
+        "li::marker { line-height: 50px; text-combine-upright: all; unicode-bidi: plaintext;\
+         direction: rtl; quotes: '\"«\" \"»\"'; hyphens: none; word-break: break-word;\
+         overflow-wrap: anywhere; tab-size: 10px; line-break: anywhere;\
+         text-decoration-skip-ink: none; text-emphasis: dot rgb(0, 255, 0);\
+         text-shadow: rgb(0, 255, 0) 1px 2px 3px; cursor: move;\
+         animation-composition: add; animation-timeline: scroll();\
+         animation-range-start: contain 10px; animation-range-end: cover 20px }",
+    )
+    .unwrap();
+    assert_eq!(m.line_height, LineHeight::Px(50.0));
+    assert_eq!(m.text_combine_upright, TextCombineUpright::All);
+    assert_eq!(m.unicode_bidi, UnicodeBidi::Plaintext);
+    assert_eq!(m.direction, Direction::Rtl);
+    assert_eq!(m.hyphens, Hyphens::None);
+    assert_eq!(m.word_break, WordBreak::BreakWord);
+    assert_eq!(m.overflow_wrap, OverflowWrap::Anywhere);
+    assert_eq!(m.tab_size, TabSize::Length(10.0));
+    assert_eq!(m.line_break, LineBreak::Anywhere);
+    assert_eq!(m.text_decoration_skip_ink, TextDecorationSkipInk::None);
+    assert_eq!(m.cursor, Cursor::Move);
+    assert!(!m.text_shadow.is_empty());
+    assert!(m.animation.is_some());
+}
+
+#[test]
+fn unsupported_inherited_properties_are_initial_and_defaults_apply() {
+    let (d, _, li) = page();
+    let st = styles(
+        &d,
+        "li { text-indent: 10px; text-align: center; list-style-type: decimal;\
+         text-transform: lowercase } li::marker { color: red }",
+    );
+    let m = st.pseudo(li, PseudoElement::Marker).unwrap();
+    let init = ComputedStyle::default();
+    assert_eq!(m.text_indent, init.text_indent);
+    assert_eq!(m.text_align, init.text_align);
+    assert_eq!(m.list_style_type, init.list_style_type);
+    // The user-agent defaults of CSS Lists 3 §3.1.1.
+    assert_eq!(m.unicode_bidi, UnicodeBidi::Isolate);
+    assert_eq!(m.text_transform, TextTransform::None);
+    assert_eq!(m.white_space_collapse, WhiteSpaceCollapse::Preserve);
+    assert_eq!(m.text_wrap_mode, TextWrapMode::Nowrap);
+    // Supported inherited properties still come from the list item.
+    assert_eq!(m.color, Color::rgb(255, 0, 0));
+
+    let fallback = marker_default_style(st.get(li).unwrap());
+    assert_eq!(fallback.unicode_bidi, UnicodeBidi::Isolate);
+    assert_eq!(fallback.text_transform, TextTransform::None);
+    assert_eq!(fallback.white_space_collapse, WhiteSpaceCollapse::Preserve);
+    assert_eq!(fallback.text_indent, init.text_indent);
+    assert_eq!(fallback.font_size, st.get(li).unwrap().font_size);
+}
+
+#[test]
+fn all_revert_on_marker_matches_the_default_style() {
+    let (d, _, li) = page();
+    let st = styles(
+        &d,
+        "li { color: green; font-size: 20px; text-indent: 5px; --c: blue }\
+         li::marker { all: revert }",
+    );
+    let reverted = st.pseudo(li, PseudoElement::Marker).unwrap();
+    let default = marker_default_style(st.get(li).unwrap());
+    assert_eq!(reverted, &default);
 }

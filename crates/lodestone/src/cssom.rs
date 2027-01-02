@@ -281,6 +281,25 @@ impl Snapshot<'_> {
         found
     }
 
+    /// The size of the marker box of `node` in CSS px (CSS Lists 3 §3.1): the line box of its
+    /// content, with inline images placed on the baseline. `None` when it has no marker box.
+    fn marker_size(&self, node: NodeId, style: &ComputedStyle) -> Option<(f32, f32)> {
+        use lode_layout::ListMarker;
+        let f = self.find_box(node)?;
+        let marker = f.b.marker.as_ref()?;
+        let z = zoom_factor(style.effective_zoom);
+        let (above, below, line_height) = lode_layout::marker_text_metrics(self.fonts, style);
+        match marker {
+            ListMarker::Text(fragment) => Some((fragment.width / z, line_height)),
+            ListMarker::Bullet { rect, image, .. } => {
+                if let Some((w, h)) = image.as_ref().and_then(|i| i.natural) {
+                    return Some((w, h.max(above) + below));
+                }
+                Some((rect.width / z, rect.height / z))
+            }
+        }
+    }
+
     /// The used values of `node`'s own box, if it has one. The layout stores lengths scaled
     /// by the effective zoom; CSSOM reports them unscaled (CSS Viewport 1 §4.1).
     fn used_values(&self, node: NodeId, style: &ComputedStyle) -> Option<UsedValues> {
@@ -396,15 +415,49 @@ impl Snapshot<'_> {
             Pseudo::FileSelectorButton => self.styles.file_selector_button_style(node),
             Pseudo::FirstLine | Pseudo::FirstLetter | Pseudo::Invalid => return None,
         };
-        // No rule applies to it: what it inherits.
+        // No rule applies to it: what it inherits. A `::marker` has its UA defaults and
+        // only the marker properties inherit (CSS Lists 3 §3.1.1).
         let inherited;
         let style = match style {
             Some(style) => style,
             None => {
-                inherited = lode_css::ComputedStyle::inherit_from(own);
+                inherited = if pseudo == Pseudo::Marker {
+                    lode_css::marker_default_style(own)
+                } else {
+                    lode_css::ComputedStyle::inherit_from(own)
+                };
                 &inherited
             }
         };
+        if pseudo == Pseudo::Marker
+            && property == "display"
+            && style.display != Display::None
+            && self.find_box(node).is_some_and(|f| f.b.marker.is_some())
+        {
+            // The marker box's own display: inline for an inside marker, a block container
+            // for an outside one (CSS Lists 3 §3.1); `display` declarations on `::marker`
+            // do not change it. `display: none` (which suppresses the box) and an element
+            // without a marker box report the computed value below.
+            let inside = own.list_style_position == lode_css::ListStylePosition::Inside;
+            return Some(if inside { "inline" } else { "inline-block" }.into());
+        }
+        if pseudo == Pseudo::Marker && matches!(property, "width" | "height") {
+            if let Some((w, h)) = self.marker_size(node, style) {
+                let used = lode_css::UsedValues {
+                    width: w,
+                    height: h,
+                    border_box: (w, h),
+                    margin: [0.0; 4],
+                    padding: [0.0; 4],
+                    inset: None,
+                };
+                return Some(
+                    lode_css::computed_property_value(style, property, Some(&used))
+                        .unwrap_or_else(|| "auto".into()),
+                );
+            }
+            return Some("auto".into());
+        }
         if property == "content"
             && matches!(pseudo, Pseudo::Before | Pseudo::After)
             && style.content.is_none()

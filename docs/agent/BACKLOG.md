@@ -7366,7 +7366,7 @@ counts other failing pages that match the same area, not all of which need have 
   still use the containing block's line height rather than the affected lines' heights. Other
   `initial-letter-align` values remain unsupported and the cap glyph uses the usual vertical
   text orientation. Tests in `crates/lode-layout/src/tests.rs`.
-- [ ] `::marker` styles, content and intrinsic size
+- [x] `::marker` styles, content and intrinsic size
   CSS Lists 3 §3.1: only the listed properties apply to `::marker` in the computed style, `content`
   with strings, images and counters replaces the marker, `width` resolves to `auto`, outside markers
   do not count in `min-content`, inside ones do. Failing pages:
@@ -7375,6 +7375,15 @@ counts other failing pages that match the same area, not all of which need have 
   `css/css-pseudo/marker-reverted-styles.html` (2 of 8 cases pass),
   `css/css-lists/list-marker-symbol-bidi.html`,
   `css/css-pseudo/first-letter-exclude-block-child-marker.html` and 7 more in the sample.
+  Done: `MARKER_PROPS` now covers the full CSS Pseudo-Elements 4 §4.2 / CSS Lists 3 §3.1.1 set
+  (font and line-height, white-space, direction/unicode-bidi/text-combine-upright, content,
+  quotes, animation/transition, inherited text properties, cursor) and all other properties keep
+  their initial value in the computed style; the UA sheet has the required marker defaults; a
+  default marker computed style is exposed without a matching rule; `getComputedStyle` reports the
+  marker's resolved size (text line metrics and image intrinsic sizes) and inside/outside display,
+  or `auto` without a marker box; inside marker text is excluded from `::first-letter` and
+  first-letter search descends into block list items. Tests in `crates/lode-css/tests/marker.rs`,
+  `crates/lodestone/tests/cssom.rs` and `crates/lodestone/tests/first_letter.rs`.
 - [ ] Named properties on `document`
   `document[name]` for `embed`, `form`, `iframe`, `img` and `object`: an `img` needs a `name` to be
   exposed by its `id`, several matches give a live collection, an `iframe` gives its window, and
