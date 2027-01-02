@@ -1737,15 +1737,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   on the first line's baseline, then shifted `sink - 1` line heights down — or, when the size is
   less than the sink, by its over alignment (its cap line on the surrounding text's cap line);
   a cap whose top would rise above the block's content edge moves its line and what follows down
-  without growing the line box. The following lines wrap beside it like a left float
-  (`Floats::add_initial`): line breaking still counts the cap on the first line, and the
-  synthetic float is local to the inline formatting context (nested blocks do not wrap beside
-  it), counts towards `MAX_FLOATS`, and is left out of the line height (a cap extending below
-  its lines does not grow the block). Only a left-to-right line without bidi text and only
-  alphabetic alignment (`initial-letter-align` is not supported); a `::first-letter` box's
-  padding, border or background stays on the line, not on the cap.
-  Tests: `lode-css/tests/css.rs`, `lode-layout/src/tests.rs` (Ahem metrics), and
-  `lodestone/tests/first_letter.rs` (Ahem pixels).
+  without growing the line box. The exclusion area (`InitialExclusion` in `Floats`) wraps the
+  following lines like a float, counts towards `MAX_FLOATS`, is left out of the line height (a cap
+  extending below its lines does not grow the block) and continues into the following blocks of
+  the formatting context for a short paragraph; the area is extended down to the glyph ink bottom
+  from the text system's outlines. A cap box overlapping a float is shifted inward past a float
+  on its own side or down below an opposite-side float or a previous initial letter (within the
+  bound of the float count), moving its line box with it, and an inline-start float met on a
+  later line clears the cap. A right-to-left cap sits at the right edge and wraps lines on its
+  left. Only alphabetic alignment is supported (`initial-letter-align` and `initial-letter-wrap`
+  are not); `clear` and independent formatting contexts do not clear an initial letter, and a
+  `::first-letter` box's padding, border or background stays on the line, not on the cap.
+  Tests: `lode-css/tests/css.rs`, `lode-layout/src/tests.rs` and `lode-layout/src/block.rs`
+  (Ahem metrics), and `lodestone/tests/first_letter.rs` (Ahem pixels).
 - Float drop caps on `::first-letter` (`float: left | right | inline-start | inline-end` in a
   `::first-letter` rule): **Implemented**. The floated letter computes to `display: block` and
   becomes a block-level float box (with the pseudo-element's padding, border, margins, background

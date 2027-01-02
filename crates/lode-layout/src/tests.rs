@@ -12789,6 +12789,46 @@ fn initial_letter_uses_the_surrounding_and_letter_font_cap_heights() {
 }
 
 #[test]
+fn initial_letter_exclusion_covers_glyph_outlines_below_its_lines() {
+    /// `FakeText` whose glyphs have ink below their baseline, 0.4 em down.
+    struct InkText;
+    impl TextSystem for InkText {
+        fn select(&self, q: &FontQuery) -> FontId {
+            FakeText.select(q)
+        }
+        fn metrics(&self, f: FontId, size: f32) -> FontMetrics {
+            FakeText.metrics(f, size)
+        }
+        fn decoration_metrics(&self, f: FontId, size: f32) -> DecorationMetrics {
+            FakeText.decoration_metrics(f, size)
+        }
+        fn shape(&self, f: FontId, size: f32, text: &str) -> ShapedRun {
+            FakeText.shape(f, size, text)
+        }
+        fn break_opportunities(&self, text: &str) -> Vec<BreakOpportunity> {
+            FakeText.break_opportunities(text)
+        }
+        fn glyph_bounds(
+            &self,
+            _font: FontId,
+            _glyph_id: u16,
+            size: f32,
+        ) -> Option<(f32, f32, f32, f32)> {
+            Some((0.0, -0.8 * size, 0.5 * size, 0.4 * size))
+        }
+    }
+    // A 2-line cap spans lines 1 and 2 (bottom 32px), but its glyph ink reaches below that
+    // (baseline 28.8 + 0.4 em), so line 3 is excluded around the outline too (§7.5.5).
+    let css = format!("{DROP_CAP}p::first-letter{{initial-letter:2}}");
+    let (tree, p) = drop_cap_layout_with(&css, DROP_TEXT, &InkText);
+    let pb = get(&tree, p);
+    let width = 0.5 * cap_font_size(2.0);
+    assert!(approx(pb.lines[1].rect.x, width));
+    assert!(approx(pb.lines[2].rect.x, width));
+    assert!(approx(pb.lines[3].rect.x, 0.0));
+}
+
+#[test]
 fn initial_letter_huge_size_stays_finite() {
     // The font size is capped at MAX_FONT_SIZE and all coordinates stay finite.
     let css = format!("{DROP_CAP}p::first-letter{{initial-letter:1000000 1}}");
@@ -12969,6 +13009,173 @@ fn initial_letter_only_applies_in_first_letter_rules() {
     let pb = get(&tree, p);
     assert_eq!(pb.lines[0].fragments[0].font_size, 16.0);
     assert!(approx(pb.lines[0].rect.x, 0.0));
+}
+
+/// Builds a document with `css` and the content `build` adds to `<body>`, and returns the
+/// layout tree and the nodes `build` made.
+fn layout_dom_page<T: TextSystem>(
+    css: &str,
+    text_system: &T,
+    build: impl FnOnce(&mut Document, NodeId) -> Vec<NodeId>,
+) -> (LayoutTree, Vec<NodeId>) {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = d.create_element("html", vec![]);
+    d.append_child(root, html).unwrap();
+    let head = d.create_element("head", vec![]);
+    d.append_child(html, head).unwrap();
+    let style = d.create_element("style", vec![]);
+    d.append_child(head, style).unwrap();
+    let s = d.create_text(css);
+    d.append_child(style, s).unwrap();
+    let body = d.create_element("body", vec![]);
+    d.append_child(html, body).unwrap();
+    let nodes = build(&mut d, body);
+    let author = lode_css::author_stylesheets(&d);
+    let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
+    sheets.extend(author.iter());
+    let styles = lode_css::compute_styles(&d, &sheets);
+    let tree = layout_with(&d, &styles, text_system, VIEWPORT, None);
+    (tree, nodes)
+}
+
+#[test]
+fn initial_letter_exclusion_continues_into_a_following_block() {
+    // A short paragraph's cap extends below it: the following block's lines wrap beside the
+    // cap until they are below it (CSS Inline Layout 3 §7.9.2).
+    let css = format!("{DROP_CAP}p:first-child::first-letter{{initial-letter:3}}");
+    let (tree, nodes) = layout_dom_page(&css, &FakeText, |d, body| {
+        let p1 = d.create_element("p", vec![]);
+        d.append_child(body, p1).unwrap();
+        let t1 = d.create_text("Hi");
+        d.append_child(p1, t1).unwrap();
+        let p2 = d.create_element("p", vec![]);
+        d.append_child(body, p2).unwrap();
+        let t2 = d.create_text(DROP_TEXT);
+        d.append_child(p2, t2).unwrap();
+        vec![p1, p2]
+    });
+    let pb1 = get(&tree, nodes[0]);
+    let pb2 = get(&tree, nodes[1]);
+    let width = 0.5 * cap_font_size(3.0);
+    assert_eq!(pb1.lines.len(), 1);
+    assert!(approx(pb1.dimensions.content.height, 16.0));
+    assert!(pb2.lines.len() >= 4);
+    // The following block starts at y = 16, inside the cap's 3-line span.
+    assert!(approx(pb2.lines[0].rect.x, width));
+    assert!(approx(pb2.lines[0].rect.width, 200.0 - width));
+    assert!(approx(pb2.lines[0].fragments[0].origin.x, width));
+    assert!(approx(pb2.lines[1].rect.x, width) && approx(pb2.lines[1].rect.width, 200.0 - width));
+    // Once past the cap's bottom (48px), lines are full width.
+    assert!(approx(pb2.lines[2].rect.x, 0.0) && approx(pb2.lines[2].rect.width, 200.0));
+}
+
+#[test]
+fn initial_letter_in_rtl_sits_at_the_right_edge_and_wraps_there() {
+    let css = "html,body{margin:0;padding:0}p{margin:0;width:200px;font-size:16px;line-height:16px;direction:rtl}p::first-letter{initial-letter:3}";
+    let word = "\u{5d0}\u{5d1}\u{5d2}\u{5d3}\u{5d4}\u{5d5}\u{5d6}\u{5d7}\u{5d8}\u{5d9}";
+    let text = [word; 8].join(" ");
+    let (tree, p) = drop_cap_layout(css, &text);
+    let pb = get(&tree, p);
+    let fs = cap_font_size(3.0);
+    let width = 0.5 * fs;
+    assert!(pb.lines.len() >= 4);
+    let line = &pb.lines[0];
+    let cap = line
+        .fragments
+        .iter()
+        .find(|f| approx(f.font_size, fs))
+        .expect("the drop cap fragment");
+    // The cap is at the right edge of the 200px block.
+    assert!(approx(cap.origin.x, 200.0 - width));
+    // Line 2 wraps to the left of the cap: its range ends at the cap's left edge.
+    assert!(approx(pb.lines[1].rect.x, 0.0));
+    assert!(approx(pb.lines[1].rect.width, 200.0 - width));
+    for f in &pb.lines[1].fragments {
+        assert!(f.origin.x >= -0.01);
+        assert!(f.origin.x + f.width <= 200.0 - width + 0.01);
+    }
+    // After the cap's three lines the line is full width again.
+    assert!(approx(pb.lines[3].rect.x, 0.0) && approx(pb.lines[3].rect.width, 200.0));
+}
+
+#[test]
+fn a_float_on_a_later_line_clears_the_initial_letter() {
+    // An inline-start float originating on a later line adjacent to a sunk initial letter clears
+    // the cap instead of sitting beside it (CSS Inline Layout 3 §7.9.3).
+    let css = format!(
+        "{DROP_CAP}span{{float:left;width:20px;height:20px}}p::first-letter{{initial-letter:3}}"
+    );
+    let (tree, nodes) = layout_dom_page(&css, &FakeText, |d, body| {
+        let p = d.create_element("p", vec![]);
+        d.append_child(body, p).unwrap();
+        let t1 = d.create_text("Hello world");
+        d.append_child(p, t1).unwrap();
+        let br = d.create_element("br", vec![]);
+        d.append_child(p, br).unwrap();
+        let span = d.create_element("span", vec![]);
+        d.append_child(p, span).unwrap();
+        let t2 = d.create_text(DROP_TEXT);
+        d.append_child(p, t2).unwrap();
+        vec![p, span]
+    });
+    let pb = get(&tree, nodes[0]);
+    let fb = get(&tree, nodes[1]);
+    let cap_bottom = 3.0 * 16.0;
+    let lines = if pb.lines.is_empty() {
+        pb.children
+            .iter()
+            .find(|c| !c.lines.is_empty())
+            .expect("the rest of the paragraph")
+    } else {
+        pb
+    };
+    assert!(lines.lines.len() >= 2);
+    assert_eq!(fb.style.float, lode_css::Float::Left);
+    // The float lands below the cap instead of at the second line's top.
+    assert!(
+        approx(fb.dimensions.border_box().y, cap_bottom),
+        "float {:?} cap_bottom {}",
+        fb.dimensions.border_box(),
+        cap_bottom
+    );
+    assert!(approx(fb.dimensions.border_box().x, 0.0));
+}
+
+#[test]
+fn an_initial_letter_shifts_down_to_clear_a_float() {
+    // A right float leaves too little room on line 1 for the 3-line cap box: the cap moves
+    // down below the float and its line box moves with it (CSS Inline Layout 3 §7.9.3).
+    let css = "html,body{margin:0;padding:0}p{margin:0;width:60px;font-size:16px;line-height:16px}span{float:right;width:40px;height:20px}p::first-letter{initial-letter:3}";
+    let (tree, nodes) = layout_dom_page(css, &FakeText, |d, body| {
+        let p = d.create_element("p", vec![]);
+        d.append_child(body, p).unwrap();
+        let span = d.create_element("span", vec![]);
+        d.append_child(p, span).unwrap();
+        let t = d.create_text(DROP_TEXT);
+        d.append_child(p, t).unwrap();
+        vec![p]
+    });
+    let pb = get(&tree, nodes[0]);
+    let cap_letter = 0.7 * cap_font_size(3.0);
+    let block = if pb.lines.is_empty() {
+        pb.children
+            .iter()
+            .find(|c| !c.lines.is_empty())
+            .expect("the paragraph lines")
+    } else {
+        pb
+    };
+    let cap = block.lines[0]
+        .fragments
+        .iter()
+        .find(|f| approx(f.font_size, cap_font_size(3.0)))
+        .expect("the drop cap fragment");
+    assert!(approx(
+        block.lines[0].rect.y,
+        cap.origin.y - cap_letter - 1.6
+    ));
+    assert!(cap.origin.y - cap_letter >= 20.0 - 0.01);
 }
 
 #[test]

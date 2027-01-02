@@ -114,6 +114,19 @@ pub(crate) trait TextSystem {
         let _ = (font, glyph_id, size_px, band);
         None
     }
+    /// The bounds `(left, top, right, bottom)` of the outline of `glyph_id` at `size_px`, in px
+    /// relative to the pen position on the baseline (y down), for the exclusion area of an
+    /// `initial-letter` drop cap (CSS Inline Layout 3 §7.5.5). The default is `None` (test text
+    /// systems have no outlines), so the exclusion uses the lines the cap spans.
+    fn glyph_bounds(
+        &self,
+        font: FontId,
+        glyph_id: u16,
+        size_px: f32,
+    ) -> Option<(f32, f32, f32, f32)> {
+        let _ = (font, glyph_id, size_px);
+        None
+    }
     fn shape(&self, font: FontId, size_px: f32, text: &str) -> ShapedRun;
     /// Shapes one bidi run, right to left when `rtl` (glyphs in visual order). The default
     /// ignores the direction (for text systems without bidi support).
@@ -262,6 +275,14 @@ impl TextSystem for FontContext {
         band: (f32, f32),
     ) -> Option<(f32, f32)> {
         FontContext::glyph_outline(self, font, glyph_id, size_px)?.crossing(band)
+    }
+    fn glyph_bounds(
+        &self,
+        font: FontId,
+        glyph_id: u16,
+        size_px: f32,
+    ) -> Option<(f32, f32, f32, f32)> {
+        FontContext::glyph_outline(self, font, glyph_id, size_px)?.bounds()
     }
     fn shape(&self, font: FontId, size_px: f32, text: &str) -> ShapedRun {
         FontContext::shape(self, font, size_px, text)

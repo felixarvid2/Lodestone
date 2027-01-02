@@ -7340,11 +7340,18 @@ counts other failing pages that match the same area, not all of which need have 
   plus `(sink - 1)` line heights, and one with `size < sink` aligns its cap line to the
   surrounding text's cap line; a top above the block's content edge shifts the line and what
   follows down while the line box keeps its height. Tests in `crates/lode-layout/src/tests.rs`.
-- [ ] `initial-letter` float exclusion, right-to-left, and short paragraphs
+- [x] `initial-letter` float exclusion, right-to-left, and short paragraphs
   CSS Inline Layout 3 §7.9.1–§7.9.3: shift the cap inward or down to clear floats, make a float
   on later lines clear the cap, exclude lines around its glyph outlines, let the exclusion
   continue into following blocks for a short paragraph, and place and wrap an RTL cap at the
   right edge.
+  Done: the cap box is placed around the floats of its block formatting context (inward past a
+  same-side float or below an opposite-side float or a previous initial letter, bounded by the
+  float count), an inline-start float met on a later line clears the cap, the exclusion area
+  extends down to the glyph ink bottom from the text system's outlines, the exclusion is added to
+  the formatting context so the following blocks' lines wrap beside it, and an RTL cap sits at the
+  right edge and wraps the lines on its left. Tests in `crates/lode-layout/src/tests.rs` and
+  `crates/lode-layout/src/block.rs`.
 - [ ] `initial-letter` in vertical writing modes and beside ruby
   CSS Inline Layout 3 §7.3.1 and §7.6: lay the cap along the vertical block axis in
   `vertical-rl` and `vertical-lr`, exclude the following columns around it, and ignore line

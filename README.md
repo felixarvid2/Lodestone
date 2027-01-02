@@ -504,10 +504,13 @@ and highlighting does not change it.
   text and the number of lines, place a raised or sunken cap by its alphabetic alignment (its
   baseline `sink - 1` line heights below the first line's baseline, or its cap line on the first
   line's cap line when the size is less than the sink), and move the line down when the cap's
-  top would rise above the block's content edge, with the following lines wrapping beside it
-  like a left float in the same inline formatting context (left-to-right text without bidi;
-  the used font size is capped at `MAX_FONT_SIZE`; only alphabetic alignment, `initial-letter-align`
-  is not supported).
+  top would rise above the block's content edge, with the following lines (and those of the
+  following blocks) wrapping beside its exclusion area like a float (shifted inward or down to
+  clear the block formatting context's floats, with inline-start floats on later lines clearing
+  the cap, and the area extended down to the glyph ink; a right-to-left cap sits at the right edge
+  and wraps lines on its left). The used font size is capped at `MAX_FONT_SIZE`; only alphabetic
+  alignment is supported (`initial-letter-align` and `initial-letter-wrap` are not), `clear` does
+  not clear an initial letter, and a cap extending below its lines does not grow the block.
   `float` drop caps (`::first-letter`) float the letter on either side, shortening the following
   lines and growing a block formatting context that contains it.
   (`relative`, `sticky`, `absolute` and
