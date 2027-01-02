@@ -375,14 +375,16 @@ fn initial_letter_drop_cap_sizes_the_letter_and_wraps_three_lines() {
             &f.rgba[i..i + 4]
         );
     }
-    // Lines 1 to 3 (rows 10, 30, 50): the black text starts beside the cap at x = 70.
-    for y in [10, 30, 50] {
+    // Lines 1 to 3 (rows 10, 30, 50) and line 4 (row 70, inside the Ahem glyph's ink,
+    // which reaches 0.2em below its baseline at row 70): the black text starts beside the
+    // cap at x = 70 (CSS Inline Layout 3 §7.5.5 excludes lines the glyph outlines reach).
+    for y in [10, 30, 50, 70] {
         let x = first_black_x(&f, y).expect("black text");
         assert!((68..=72).contains(&x), "row {y} starts beside the cap: {x}");
     }
-    // Line 4 (row 70): the text wraps under the cap at x = 0.
-    let x = first_black_x(&f, 70).expect("black text");
-    assert!(x < 2, "line 4 starts at the block start: {x}");
+    // Line 5 (row 90): below the glyph's ink, the text wraps under the cap at x = 0.
+    let x = first_black_x(&f, 90).expect("black text");
+    assert!(x < 2, "line 5 starts at the block start: {x}");
 }
 
 #[test]

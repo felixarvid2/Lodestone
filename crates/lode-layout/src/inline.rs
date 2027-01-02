@@ -136,9 +136,9 @@ use lode_text::{EmojiVariant, FontId, ShapedGlyph};
 
 use crate::bidi::{self, MAX_BIDI_RUNS_PER_LINE, ParaBidi};
 use crate::block::{
-    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, FloatRect, Floats, Flow, LineFloat,
-    PendingAbs, clamp_size, horizontal_edges, relative_offset, resolve_lp, resolve_margin,
-    width_sizes,
+    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, FloatRect, Floats, Flow,
+    InitialExclusion, LineFloat, PendingAbs, clamp_size, horizontal_edges, relative_offset,
+    resolve_lp, resolve_margin, width_sizes,
 };
 use crate::box_gen::FirstLine;
 use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
@@ -242,6 +242,9 @@ pub(crate) struct InlineFlow<'b> {
     pub escaped: Vec<Escaped<'b>>,
     /// Where the floats of the content are, in their order.
     pub floats: Vec<Option<FloatRect>>,
+    /// The drop cap exclusion areas created by the content (CSS Inline Layout 3 §7.9), to add to
+    /// the block formatting context so they also shorten the following blocks.
+    pub initials: Vec<InitialExclusion>,
 }
 
 /// Takes the out-of-flow boxes that nothing in the atomic inline `item` contains.
@@ -265,7 +268,7 @@ fn make_lines<'b, T: TextSystem>(
     (atomics, mut escaped): (Vec<Option<Box<PlacedAtomic>>>, Vec<Escaped<'b>>),
     line_floats: &[LineFloat],
 ) -> Box<InlineFlow<'b>> {
-    let (lines, statics, floats) = layout_lines(
+    let (lines, statics, floats, initials) = layout_lines(
         text,
         ellipsis,
         engine,
@@ -290,6 +293,7 @@ fn make_lines<'b, T: TextSystem>(
         statics,
         escaped,
         floats,
+        initials,
     })
 }
 
@@ -304,7 +308,12 @@ fn layout_lines<T: TextSystem>(
     // Whether out-of-flow boxes in the atomics wait for a containing block outside them.
     (atomics, escaped): (Vec<Option<Box<PlacedAtomic>>>, bool),
     line_floats: &[LineFloat],
-) -> (Vec<LineBox>, InlineStatics, Vec<Option<FloatRect>>) {
+) -> (
+    Vec<LineBox>,
+    InlineStatics,
+    Vec<Option<FloatRect>>,
+    Vec<InitialExclusion>,
+) {
     // A first-line style matters only when an item has a style of its own for the first line.
     let first_line = first_line.filter(|_| {
         items.iter().any(|i| match i {
@@ -371,7 +380,10 @@ fn layout_lines<T: TextSystem>(
             range: (x, finite(x + width)),
             line_ext: 0.0,
             floats: floats.clone(),
+            initials: Vec::new(),
+            initial_cap: None,
             line_floats,
+            float_line: vec![None; line_floats.len()],
             placed: vec![None; line_floats.len()],
             waiting: Vec::new(),
             cap: None,
@@ -402,7 +414,7 @@ fn layout_lines<T: TextSystem>(
         else {
             let mut cx = make(Vec::new(), false);
             cx.place_rest();
-            return (Vec::new(), InlineStatics::default(), cx.placed);
+            return (Vec::new(), InlineStatics::default(), cx.placed, Vec::new());
         };
         atomics = probed;
         styling = until;
@@ -411,7 +423,7 @@ fn layout_lines<T: TextSystem>(
     if paragraphs.is_empty() {
         let mut cx = make(Vec::new(), false);
         cx.place_rest();
-        return (Vec::new(), InlineStatics::default(), cx.placed);
+        return (Vec::new(), InlineStatics::default(), cx.placed, Vec::new());
     }
     let breaks = choose_breaks(&make, &paragraphs, &mut atomics, block_style, width);
     let mut cx = make(atomics, false);
@@ -423,7 +435,8 @@ fn layout_lines<T: TextSystem>(
     cx.place_rest();
     let statics = take_statics(&mut cx);
     join_slices(&mut cx.lines);
-    (cx.lines, statics, cx.placed)
+    let initials = std::mem::take(&mut cx.initials);
+    (cx.lines, statics, cx.placed, initials)
 }
 
 /// Takes the static positions and containing blocks recorded in `cx` (see [`InlineStatics`]).
@@ -1575,8 +1588,15 @@ struct InlineContext<'a, T> {
     box_budget: &'a std::cell::Cell<usize>,
     /// The floats of the block formatting context (absolute coordinates).
     floats: Floats,
+    /// The drop cap exclusion areas created by this content (CSS Inline Layout 3 §7.9).
+    initials: Vec<InitialExclusion>,
+    /// The side and bottom of the active drop cap exclusion: an inline-start float on a later
+    /// line clears it (§7.9.3).
+    initial_cap: Option<(lode_css::Float, f32)>,
     /// The floats of the content, and where each of them is once a line has met it.
     line_floats: &'a [LineFloat],
+    /// The line each float of the content was first met on.
+    float_line: Vec<Option<usize>>,
     placed: Vec<Option<FloatRect>>,
     /// Floats that do not fit on the line being built: they go below it.
     waiting: Vec<usize>,
@@ -1712,6 +1732,11 @@ impl<T: TextSystem> InlineContext<'_, T> {
     /// after one that waits do too (rule 5). The line has no content yet when `used` is `None`.
     #[inline(never)]
     fn meet_float(&mut self, i: usize, used: Option<f32>) {
+        if let Some(slot) = self.float_line.get_mut(i)
+            && slot.is_none()
+        {
+            *slot = Some(self.lines.len());
+        }
         let f = &self.line_floats[i];
         let fits = used.is_none_or(|w| {
             w + f.width <= self.full_line_width() + FIT_EPSILON
@@ -1726,7 +1751,22 @@ impl<T: TextSystem> InlineContext<'_, T> {
 
     fn place_float(&mut self, i: usize) {
         let f = &self.line_floats[i];
-        self.placed[i] = Some(self.floats.place_in_line(f, self.y, (self.x, self.width)));
+        let mut y = self.y;
+        // An inline-start float originating on a later line adjacent to a (sunk) initial letter
+        // clears the cap (CSS Inline Layout 3 §7.9.3). One on the first line moves past the
+        // initial letter instead, which the cap then clears.
+        if let Some((side, bottom)) = self.initial_cap
+            && self
+                .float_line
+                .get(i)
+                .copied()
+                .flatten()
+                .is_some_and(|l| l > 0)
+            && f.side == side
+        {
+            y = finite(y.max(bottom));
+        }
+        self.placed[i] = Some(self.floats.place_in_line(f, y, (self.x, self.width)));
         self.refresh_range();
     }
 
@@ -2044,14 +2084,25 @@ impl<T: TextSystem> InlineContext<'_, T> {
         f
     }
 
-    /// Where the drop cap `item` goes on the line being finished (CSS Inline Layout 3 §7.6.1).
-    /// With the default alphabetic alignment, under alignment matches the letter's baseline to
-    /// the first line's baseline and then moves it `sink - 1` line heights down; when the size
-    /// is less than the sink, over alignment puts the letter's cap height on the surrounding
-    /// text's cap height instead. A cap whose top would rise above the containing block's
-    /// block-start content edge moves this line (and what follows) down so its top sits at that
-    /// edge; the line box itself keeps its height.
-    fn place_cap(&mut self, item: usize) -> Option<CapPlacement> {
+    /// Where the drop cap `item` goes on the line being finished (CSS Inline Layout 3 §7.6.1,
+    /// §7.9.3), with the line's start and available width after clearing floats. With the
+    /// default alphabetic alignment, under alignment matches the letter's baseline to the first
+    /// line's baseline and then moves it `sink - 1` line heights down; when the size is less
+    /// than the sink, over alignment puts the letter's cap height on the surrounding text's cap
+    /// height instead. A cap whose top would rise above the containing block's block-start
+    /// content edge moves this line (and what follows) down so its top sits at that edge; the
+    /// line box itself keeps its height. A cap box overlapping a float is shifted inward or
+    /// down until it clears it (§7.9.3), moving its line box with it, and the exclusion area
+    /// includes the glyph outlines below the lines the cap spans (§7.5.5).
+    fn place_cap(
+        &mut self,
+        item: usize,
+        runs: &[LineRun],
+        line_x: f32,
+        avail: f32,
+        content_width: f32,
+        align: TextAlign,
+    ) -> Option<(CapPlacement, f32, f32)> {
         if !self.lines.is_empty() {
             return None;
         }
@@ -2066,6 +2117,24 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let cap_para = measured_cap_height(self.text, strut.font, strut.size);
         let cf = self.item_font(item);
         let cap_letter = measured_cap_height(self.text, cf.font, cf.size);
+        // The width of the cap and the bottom of its glyph ink below its baseline.
+        let mut cap_width = 0.0f32;
+        let mut ink_bottom: Option<f32> = None;
+        for run in runs {
+            if !self.is_drop_cap(run.0) {
+                continue;
+            }
+            cap_width = finite(cap_width + run.3);
+            let f = self.item_font(run.0);
+            for g in run.2.iter() {
+                if let Some((_, _, _, bottom)) = self.text.glyph_bounds(g.font, g.glyph_id, f.size)
+                {
+                    let b = finite(bottom - g.y_offset);
+                    ink_bottom = Some(ink_bottom.map_or(b, |v: f32| v.max(b)));
+                }
+            }
+        }
+        let cap_width = non_negative(cap_width);
         // The root inline box's baseline on its first line, with the first line's strut.
         let base = finite(self.y + strut.above);
         let sink_f = sink as f32;
@@ -2082,15 +2151,71 @@ impl<T: TextSystem> InlineContext<'_, T> {
             top = finite(top + dy);
             baseline = finite(baseline + dy);
         }
-        // The exclusion area runs from the cap's top to the bottom of the lines it spans.
+        // The exclusion area runs from the cap's top to the bottom of the lines it spans or of
+        // its glyph outlines, whichever is lower.
         let lines = size.min(sink_f);
-        let bottom = finite(self.y + finite(lines * line));
+        let spanned_bottom = finite(self.y + finite(lines * line));
+        let bottom =
+            ink_bottom.map_or(spanned_bottom, |b| spanned_bottom.max(finite(baseline + b)));
         let height = non_negative(finite(bottom - top));
-        Some(CapPlacement {
-            top,
-            baseline,
-            height,
-        })
+        let side = if self.rtl {
+            lode_css::Float::Right
+        } else {
+            lode_css::Float::Left
+        };
+        let mut lx = finite(line_x);
+        let mut av = non_negative(finite(avail));
+        // Each step down moves past at least one float; the placement itself is bounded inside
+        // [`Floats::place_initial`].
+        for _ in 0..=self.floats.len() {
+            let slack = non_negative(finite(av - content_width));
+            let mut shift = match align {
+                TextAlign::Right | TextAlign::WebkitRight => slack,
+                TextAlign::Center | TextAlign::WebkitCenter => slack / 2.0,
+                _ => 0.0,
+            };
+            if self.rtl && content_width > av {
+                shift = finite(av - content_width);
+            }
+            let default_x = if self.rtl {
+                finite(lx + shift + content_width - cap_width)
+            } else {
+                finite(lx + shift)
+            };
+            let (x, new_top) = self
+                .floats
+                .place_initial(side, default_x, top, cap_width, height);
+            if (new_top - top).abs() > 1e-3 {
+                let dy = finite(new_top - top);
+                self.y = finite(self.y + dy);
+                top = finite(top + dy);
+                baseline = finite(baseline + dy);
+                self.refresh_range();
+                lx = self.line_x();
+                av = self.full_line_width();
+                continue;
+            }
+            if self.rtl {
+                if x < default_x - 1e-3 {
+                    let dx = finite(default_x - x);
+                    av = non_negative(finite(av - dx));
+                }
+            } else if x > default_x + 1e-3 {
+                let dx = finite(x - default_x);
+                lx = finite(lx + dx);
+                av = non_negative(finite(av - dx));
+            }
+            break;
+        }
+        Some((
+            CapPlacement {
+                top,
+                baseline,
+                height,
+            },
+            lx,
+            av,
+        ))
     }
 
     /// Computes the OpenType features of `item`'s style for [`Self::item_features`], once per
@@ -3776,7 +3901,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             pieces.iter().map(|p| p.width).sum::<f32>() + clone_start + clone_end - hanging
                 > self.line_width() + FIT_EPSILON;
         self.trim_line_end_punctuation(para, &mut pieces, line_end_overflow);
-        let (line_x, avail) = (self.line_x(), self.full_line_width());
+        let (mut line_x, mut avail) = (self.line_x(), self.full_line_width());
         // Soft-wrapped lines follow `text-align`; the last line of the block and lines before a
         // forced break (the calls without `carry`) follow `text-align-last`.
         // `start` / `end` are the left / right side of a left-to-right block and the right / left
@@ -3950,6 +4075,23 @@ impl<T: TextSystem> InlineContext<'_, T> {
         ));
         self.last_content_width = content_width;
         self.past_break |= forced;
+        // `initial-letter` (CSS Inline Layout 3 §7.5.3, §7.6.1, §7.9.3): place the cap on this
+        // line before laying it out. A cap whose top would rise above the block's content edge
+        // pushes this line and what follows down, and a cap clearing a float moves its line with
+        // it (the line box keeps its height). A float on a later line clears the cap.
+        let cap_plan = if !self.probe {
+            let item = runs
+                .iter()
+                .find_map(|r| self.is_drop_cap(r.0).then_some(r.0));
+            item.and_then(|item| self.place_cap(item, &runs, line_x, avail, content_width, align))
+        } else {
+            None
+        };
+        if let Some((_, lx, av)) = cap_plan {
+            line_x = lx;
+            avail = av;
+        }
+        let cap_plan = cap_plan.map(|(plan, _, _)| plan);
         let slack = non_negative(avail - content_width);
         let shift = match align {
             // A justified line is already full; one that could not be stretches from the start.
@@ -3963,17 +4105,6 @@ impl<T: TextSystem> InlineContext<'_, T> {
             finite(avail - content_width)
         } else {
             shift
-        };
-        // `initial-letter` (CSS Inline Layout 3 §7.5.3, §7.6.1): place the cap on this line
-        // before laying it out. A cap whose top would rise above the block's content edge
-        // pushes this line and what follows down (the line box keeps its height).
-        let cap_plan = if !self.rtl && !line_bidi && !self.probe {
-            let item = runs
-                .iter()
-                .find_map(|r| self.is_drop_cap(r.0).then_some(r.0));
-            item.and_then(|item| self.place_cap(item))
-        } else {
-            None
         };
         let align = self.align_line(&runs);
         let height = align.height;
@@ -4000,7 +4131,19 @@ impl<T: TextSystem> InlineContext<'_, T> {
         // extent of the line's content. Runs stay in logical order below, so the bookkeeping of
         // open elements is unchanged; only their positions come from here.
         let xs: Option<Vec<f32>> = (line_bidi && runs.len() <= MAX_BIDI_RUNS_PER_LINE).then(|| {
-            let levels: Vec<u8> = runs.iter().map(|r| r.6).collect();
+            // A drop cap sits at the line's start edge whichever direction its own character
+            // has: it is isolated from the bidi ordering of the rest of the line.
+            let base_level = self.base_level();
+            let levels: Vec<u8> = runs
+                .iter()
+                .map(|r| {
+                    if self.is_drop_cap(r.0) {
+                        base_level
+                    } else {
+                        r.6
+                    }
+                })
+                .collect();
             let mut xs = vec![0.0; runs.len()];
             let mut x = pen;
             for i in bidi::visual_order(&levels) {
@@ -4357,20 +4500,39 @@ impl<T: TextSystem> InlineContext<'_, T> {
         if let (Some(&first), Some(plan)) = (cap_fragments.first(), cap_plan.as_ref())
             && let Some(f) = fragments.get(first)
         {
-            let cap_x = finite(f.origin.x);
+            let mut cap_left = f.origin.x;
+            let mut cap_right = finite(f.origin.x + f.width);
+            for &i in &cap_fragments {
+                if let Some(fr) = fragments.get(i) {
+                    cap_left = cap_left.min(fr.origin.x);
+                    cap_right = cap_right.max(finite(fr.origin.x + fr.width));
+                }
+            }
+            let cap_x = finite(cap_left);
             let cap_y = f.origin.y;
             let dy = finite(plan.baseline - cap_y);
-            let cap_width = cap_fragments
-                .last()
-                .and_then(|&i| fragments.get(i))
-                .map_or(0.0, |l| non_negative(finite(l.origin.x + l.width - cap_x)));
+            let cap_width = non_negative(finite(cap_right - cap_left));
             for &i in &cap_fragments {
                 if let Some(fr) = fragments.get_mut(i) {
                     fr.origin.y = finite(fr.origin.y + dy);
                 }
             }
-            self.floats
-                .add_initial(cap_x, plan.top, cap_width, plan.height);
+            let side = if self.rtl {
+                lode_css::Float::Right
+            } else {
+                lode_css::Float::Left
+            };
+            let exclusion = InitialExclusion {
+                side,
+                x: cap_x,
+                top: plan.top,
+                width: cap_width,
+                bottom: finite(plan.top + plan.height),
+            };
+            if self.floats.add_initial(exclusion) {
+                self.initials.push(exclusion);
+                self.initial_cap = Some((side, exclusion.bottom));
+            }
         }
         if no_line {
             for (b, &(_, dy)) in boxes.iter_mut().zip(&box_offsets) {

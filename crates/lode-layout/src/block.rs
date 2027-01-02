@@ -225,6 +225,18 @@ pub(crate) struct FloatRect {
     shape: Option<crate::shape::FloatShape>,
 }
 
+/// The exclusion area of a drop cap (`initial-letter`, CSS Inline Layout 3 §7.9): an in-flow
+/// initial letter box that shortens the lines it overlaps (and the lines of following blocks, see
+/// [`Floats::add_initial`]). It is not a float: `clear` ignores it and it does not grow a block.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct InitialExclusion {
+    pub side: Float,
+    pub x: f32,
+    pub top: f32,
+    pub width: f32,
+    pub bottom: f32,
+}
+
 /// A float among the inline content of a block, laid out before the lines are made (see
 /// [`crate::inline`]).
 #[derive(Clone, Debug)]
@@ -290,6 +302,11 @@ pub(crate) struct Floats {
     rects: Vec<FloatRect>,
     /// For each float, how far it and those before it go.
     reach: Vec<Reach>,
+    /// Drop cap exclusion areas (CSS Inline Layout 3 §7.9), in document order.
+    initials: Vec<FloatRect>,
+    /// For each initial exclusion, the lowest bottom of it and those before it: a query starts
+    /// at the first one that can still reach down to where it looks.
+    initial_reach: Vec<f32>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -314,11 +331,11 @@ impl Reach {
 
 impl Floats {
     pub(crate) fn is_empty(&self) -> bool {
-        self.rects.is_empty()
+        self.rects.is_empty() && self.initials.is_empty()
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.rects.len()
+        self.rects.len().saturating_add(self.initials.len())
     }
 
     fn push(&mut self, f: FloatRect) {
@@ -340,6 +357,11 @@ impl Floats {
     /// The floats without those at the start that all end above `y`.
     fn from(&self, y: f32) -> &[FloatRect] {
         &self.rects[self.reach.partition_point(|r| r.area < y)..]
+    }
+
+    /// The initial letter exclusions without those at the start that all end at or above `y`.
+    fn initials_from(&self, y: f32) -> &[FloatRect] {
+        &self.initials[self.initial_reach.partition_point(|&b| b <= y)..]
     }
 
     /// The horizontal range `(left, right)` left for content in the vertical extent
@@ -366,6 +388,15 @@ impl Floats {
                 _ => l = l.max(finite(f.x + f.width)),
             }
         }
+        for f in self.initials_from(y) {
+            if !f.intersects(y, h) {
+                continue;
+            }
+            match f.side {
+                Float::Right => r = r.min(f.x),
+                _ => l = l.max(finite(f.x + f.width)),
+            }
+        }
         (l, r.max(l))
     }
 
@@ -376,27 +407,128 @@ impl Floats {
             .iter()
             .filter(|f| f.area_intersects(y, h))
             .map(|f| f.area_bottom())
+            .chain(
+                self.initials_from(y)
+                    .iter()
+                    .filter(|f| f.intersects(y, h))
+                    .map(|f| f.bottom),
+            )
             .reduce(f32::min)
     }
 
-    /// Adds the synthetic float of a drop cap (`initial-letter`, see `inline`): its box is
-    /// `w` wide and `h` high at `(x, y)` on the left side. It shortens the lines that follow
-    /// in the same inline formatting context (which owns a copy of the floats) and counts
-    /// towards [`MAX_FLOATS`]; when the list is full it is not added.
-    pub(crate) fn add_initial(&mut self, x: f32, y: f32, w: f32, h: f32) {
-        if self.rects.len() >= MAX_FLOATS {
-            return;
+    /// Adds the exclusion area of a drop cap (`initial-letter`, CSS Inline Layout 3 §7.9): its
+    /// box starts at `x`, `top`, is `width` wide and ends at `bottom`, on `side` (the line's
+    /// start side). It shortens the lines that overlap it, in this inline formatting context and
+    /// in the following blocks of the block formatting context, and counts towards [`MAX_FLOATS`].
+    /// Returns false when the list is full (the cap then excludes nothing).
+    pub(crate) fn add_initial(&mut self, e: InitialExclusion) -> bool {
+        if self.len() >= MAX_FLOATS {
+            return false;
         }
-        let w = non_negative(finite(w));
-        let y = finite(y);
-        self.push(FloatRect {
-            side: Float::Left,
-            x: finite(x),
-            width: w,
-            top: y,
-            bottom: finite(y + non_negative(finite(h))),
+        let top = finite(e.top);
+        let bottom = finite(e.bottom).max(top);
+        let f = FloatRect {
+            side: match e.side {
+                Float::Right => Float::Right,
+                _ => Float::Left,
+            },
+            x: finite(e.x),
+            width: non_negative(finite(e.width)),
+            top,
+            bottom,
             shape: None,
-        });
+        };
+        let reach = self
+            .initial_reach
+            .last()
+            .copied()
+            .unwrap_or(f32::NEG_INFINITY)
+            .max(bottom);
+        self.initials.push(f);
+        self.initial_reach.push(reach);
+        true
+    }
+
+    /// Where an initial letter box `width` wide and `height` high, normally at `x` (the line's
+    /// start edge) with its top at `top`, goes so that it does not overlap the margin boxes of
+    /// floats of this formatting context (CSS Inline Layout 3 §7.9.3): shifted inward past a
+    /// float on its own side, or down below an overlapping float (or a previous initial letter),
+    /// until it fits or there are no more floats. Returns its final `(x, top)`.
+    pub(crate) fn place_initial(
+        &self,
+        side: Float,
+        x: f32,
+        top: f32,
+        width: f32,
+        height: f32,
+    ) -> (f32, f32) {
+        const EPS: f32 = 1e-3;
+        let w = non_negative(finite(width));
+        let h = non_negative(finite(height));
+        let default_x = finite(x);
+        let (mut x, mut top) = (default_x, finite(top));
+        if w <= 0.0 {
+            return (x, top);
+        }
+        let overlaps = |f: &FloatRect, x: f32, top: f32| {
+            f.width > 0.0
+                && x < finite(f.x + f.width) - EPS
+                && x + w > f.x + EPS
+                && f.bottom > top + EPS
+                && f.top < top + h - EPS
+        };
+        // Each inward shift passes a float on the same side and each move down passes at least
+        // one float, so a bounded number of steps reaches the result.
+        let budget = self.len().saturating_mul(2).saturating_add(2);
+        for _ in 0..=budget {
+            let mut inward = 0.0f32;
+            let mut down: Option<f32> = None;
+            let mut blocked = false;
+            let mut consider = |f: &FloatRect, initial: bool| {
+                if !overlaps(f, x, top) {
+                    return;
+                }
+                if !initial && f.side == side {
+                    match side {
+                        Float::Right => inward = inward.min(finite(f.x - w - x)),
+                        _ => inward = inward.max(finite(f.x + f.width - x)),
+                    }
+                } else {
+                    // A float on the other side cannot be passed by shifting inward, and a
+                    // previous initial letter must be cleared (CSS Inline Layout 3 §7.9.2).
+                    blocked = true;
+                    let b = finite(f.bottom);
+                    if b > top {
+                        down = Some(down.map_or(b, |d: f32| d.min(b)));
+                    }
+                }
+            };
+            for f in self.from(top) {
+                consider(f, false);
+            }
+            for f in self.initials_from(top) {
+                consider(f, true);
+            }
+            if !blocked && inward == 0.0 {
+                return (x, top);
+            }
+            let next_x = finite(x + inward);
+            if !blocked && next_x != x && (next_x - x).abs() > EPS {
+                x = next_x;
+                continue;
+            }
+            let Some(b) = down else {
+                // Only same-side floats overlap and shifting inward would not move the box.
+                if next_x != x && (next_x - x).abs() > EPS {
+                    x = next_x;
+                    continue;
+                }
+                return (x, top);
+            };
+            top = b;
+            x = default_x;
+        }
+        (x, top)
     }
 
     /// The bottom margin edge of the lowest float: the height a block formatting context grows
@@ -441,10 +573,11 @@ impl Floats {
             // The edges of the floats beside it, which may lie outside the containing block.
             let (mut left_f, mut right_f): (Option<f32>, Option<f32>) = (None, None);
             let mut lowest: Option<f32> = None;
-            for f in self.from(top) {
+            let mut scan = |f: &FloatRect| {
                 // A float without height still sits beside the floats that cover its top edge.
+                // A shape can shorten a line but the float's margin box still places others.
                 if f.bottom <= top || (f.top > top && f.top >= top + h) {
-                    continue;
+                    return;
                 }
                 // It may fit once the shortest of them has ended.
                 lowest = Some(lowest.map_or(f.bottom, |b: f32| b.min(f.bottom)));
@@ -459,6 +592,12 @@ impl Floats {
                         left_f = Some(left_f.map_or(edge, |l: f32| l.max(edge)));
                     }
                 }
+            };
+            for f in self.from(top) {
+                scan(f);
+            }
+            for f in self.initials_from(top) {
+                scan(f);
             }
             // A float wider than its containing block may stick out of it on the side of the
             // opposite floats (rule 3): it is only kept off the floats themselves.
@@ -491,7 +630,7 @@ impl Floats {
     pub(crate) fn place_in_line(&mut self, f: &LineFloat, y: f32, cb: (f32, f32)) -> FloatRect {
         let y = finite(y + self.clearance(f.clear, y));
         let size = (f.width, f.height);
-        if self.rects.len() >= MAX_FLOATS {
+        if self.len() >= MAX_FLOATS {
             // Past the cap it takes its place and shortens nothing.
             let mut alone = Floats::default();
             alone.place(f.side, size, y, cb, None);
@@ -5236,9 +5375,18 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             mut statics,
             mut escaped,
             floats: placed,
+            initials,
         } = flow;
         if let Some(floats) = line_floats {
             self.take_line_floats(b, g, st, *floats, placed);
+        }
+        // The exclusion area of a drop cap continues into the following blocks of this block
+        // formatting context (CSS Inline Layout 3 §7.9.2).
+        if !initials.is_empty() {
+            let mut floats = self.floats.borrow_mut();
+            for e in initials {
+                floats.add_initial(e);
+            }
         }
         let __s = self.style_of(b);
         let style = &*__s;
@@ -7312,5 +7460,66 @@ fn dimensions(g: &Geometry, border_y: f32, height: f32) -> Dimensions {
             bottom: margin.1,
             left: h.margin.0,
         },
+    }
+}
+
+#[cfg(test)]
+mod initial_tests {
+    use super::*;
+
+    fn float(side: Float, x: f32, width: f32, top: f32, bottom: f32) -> FloatRect {
+        FloatRect {
+            side,
+            x,
+            width,
+            top,
+            bottom,
+            shape: None,
+        }
+    }
+
+    #[test]
+    fn initial_letter_shifts_inward_or_down_to_clear_floats() {
+        // A float on the cap's own side pushes it inward past the float's margin box.
+        let mut f = Floats::default();
+        f.push(float(Float::Left, 10.0, 20.0, 0.0, 40.0));
+        assert_eq!(
+            f.place_initial(Float::Left, 0.0, 0.0, 15.0, 30.0),
+            (30.0, 0.0)
+        );
+        // A float on the other side cannot be passed by shifting inward: the cap goes below it.
+        let mut f = Floats::default();
+        f.push(float(Float::Right, 10.0, 20.0, 0.0, 40.0));
+        assert_eq!(
+            f.place_initial(Float::Left, 0.0, 0.0, 15.0, 30.0),
+            (0.0, 40.0)
+        );
+        // Right-to-left: the cap sits at the right edge and shifts left past a right float.
+        let mut f = Floats::default();
+        f.push(float(Float::Right, 280.0, 20.0, 0.0, 40.0));
+        assert_eq!(
+            f.place_initial(Float::Right, 285.0, 0.0, 15.0, 30.0),
+            (265.0, 0.0)
+        );
+        // A right-to-left cap overlapping a left float moves below it.
+        let mut f = Floats::default();
+        f.push(float(Float::Left, 280.0, 20.0, 0.0, 40.0));
+        assert_eq!(
+            f.place_initial(Float::Right, 285.0, 0.0, 15.0, 30.0),
+            (285.0, 40.0)
+        );
+        // A previous initial letter is cleared downward rather than passed sideways.
+        let mut f = Floats::default();
+        assert!(f.add_initial(InitialExclusion {
+            side: Float::Left,
+            x: 0.0,
+            top: 0.0,
+            width: 30.0,
+            bottom: 50.0,
+        }));
+        assert_eq!(
+            f.place_initial(Float::Left, 0.0, 10.0, 20.0, 40.0),
+            (0.0, 50.0)
+        );
     }
 }

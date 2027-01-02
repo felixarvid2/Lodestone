@@ -173,11 +173,16 @@ In place or being built:
     `MAX_INITIAL_LETTER_LINES` (1 000 000) at parse time, the font size chosen from the text's
     cap heights (measured through the text system, falling back to 0.7 em, with all coordinates
     clamped finite) is capped at `MAX_FONT_SIZE` (10 000 px), and the synthetic float counts
-    towards `MAX_FLOATS` (dropped when the list is full). A cap is created once on the first
-    line of an inline formatting context; a cap whose top would rise above the block's content
-    edge moves that line and what follows down (bounded by the clamped size and line height),
-    while a cap extending below its lines does not grow the block. It exists only in
-    left-to-right text without bidi. **Implemented**
+    towards `MAX_FLOATS` (dropped when the list is full, also when added to the block formatting
+    context for the following blocks). A cap is created once on the first line of an inline
+    formatting context; a cap whose top would rise above the block's content edge moves that
+    line and what follows down (bounded by the clamped size and line height), while a cap
+    extending below its lines does not grow the block. Clearing floats tries at most
+    `2 * floats + 2` steps (each inward shift passes a same-side float and each move down ends
+    at least one overlapping float), the outer shift loop is bounded by the float count, and
+    glyph ink bounds come from the same font outlines the painter and `text-decoration-skip-ink`
+    use. Right-to-left caps are placed like left-to-right ones. It exists in horizontal writing
+    modes only. **Implemented**
   - Vertical writing modes: a vertical block container is laid out through a transposed copy of its subtree, made once per layout; a horizontal box inside it through a horizontal copy of its subtree. A subtree of more than 10 000 boxes (`lode_layout::vertical::MAX_VERTICAL_BOXES`), 20 000 inline items or 100 000 bytes of text, or deeper than `MAX_DEPTH`, is laid out horizontally instead; nested orthogonal flows (alternating vertical and horizontal boxes, each copying its subtree) are at most `lode_layout::vertical::MAX_ORTHOGONAL_DEPTH` (8) deep, a deeper one falls back to horizontal layout. Each glyph of a vertical text fragment carries one upright flag (bounded by the text bytes) and is classified by a binary search in a small table.
   - Floats: at most 4096 floats laid out per block formatting context (`lode_layout::block::MAX_FLOATS`); further
     ones are laid out in flow like a block. The context knows how far down the floats up to each
