@@ -7329,11 +7329,17 @@ counts other failing pages that match the same area, not all of which need have 
   omits an omitted sink, and CSSOM specified serialization puts the number first. Tests:
   `lode-css/tests/css.rs`, `lode-css/src/inline_style/cssom.rs`,
   `lode-fuzz/tests/regressions.rs`.
-- [ ] `initial-letter` cap-height sizing and drop/raise/sunk block-axis positioning
+- [x] `initial-letter` cap-height sizing and drop/raise/sunk block-axis positioning
   CSS Inline Layout 3 §7.5.3 and §7.6.1: choose the font size from the cap height of the
   surrounding text and the number of lines, place a raised or sunken cap by its under alignment
   shifted by `(sink - 1)` line heights (or its over alignment when the size is less than the
   sink), and keep its top below the block's content edge without growing the line box.
+  Done: the letter's font size is `((size - 1) * line-height + surrounding cap height) / letter
+  cap ratio` with the text system's cap height (0.7 em fallback) and the used size capped at
+  `MAX_FONT_SIZE`; a cap with `size >= sink` aligns its baseline to the first line's baseline
+  plus `(sink - 1)` line heights, and one with `size < sink` aligns its cap line to the
+  surrounding text's cap line; a top above the block's content edge shifts the line and what
+  follows down while the line box keeps its height. Tests in `crates/lode-layout/src/tests.rs`.
 - [ ] `initial-letter` float exclusion, right-to-left, and short paragraphs
   CSS Inline Layout 3 §7.9.1–§7.9.3: shift the cap inward or down to clear floats, make a float
   on later lines clear the cap, exclude lines around its glyph outlines, let the exclusion
