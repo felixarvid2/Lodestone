@@ -1729,15 +1729,20 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   nearest integer, ties towards positive infinity); an omitted sink and `drop` use the floor of
   the size, `raise` sinks one line; size and sink are clamped to `MAX_INITIAL_LETTER_LINES`
   (1 000 000). The computed value keeps the keyword form (`1.23 drop`, `1.23 raise`), omits an
-  omitted sink, and CSSOM specified serialization puts the number first. Layout scales the letter's
-  font so its ascent and descent span `size` lines of the block's first line (the used font size
-  is capped at `MAX_FONT_SIZE`, so a huge cap spans fewer lines), places it so its bottom is
-  `sink` lines below the top of the first line (a sink smaller than the size raises it above the
-  block), and wraps the following lines beside it like a left float (`Floats::add_initial`): line
-  breaking still counts the cap on the first line, and the synthetic float is local to the inline
-  formatting context (nested blocks do not wrap beside it), counts towards `MAX_FLOATS`, and is
-  left out of the line height and the block's height. Only a left-to-right line without bidi text;
-  a `::first-letter` box's padding, border or background stays on the line, not on the cap.
+  omitted sink, and CSSOM specified serialization puts the number first. Layout chooses the
+  letter's font size from the cap height of the surrounding text and the number of lines
+  (CSS Inline Layout 3 §7.5.3: the letter's cap height is `(size - 1)` line heights plus the
+  surrounding cap height; the used font size is capped at `MAX_FONT_SIZE`, so a huge cap spans
+  fewer lines). With alphabetic alignment it places the cap by its under alignment — its baseline
+  on the first line's baseline, then shifted `sink - 1` line heights down — or, when the size is
+  less than the sink, by its over alignment (its cap line on the surrounding text's cap line);
+  a cap whose top would rise above the block's content edge moves its line and what follows down
+  without growing the line box. The following lines wrap beside it like a left float
+  (`Floats::add_initial`): line breaking still counts the cap on the first line, and the
+  synthetic float is local to the inline formatting context (nested blocks do not wrap beside
+  it), counts towards `MAX_FLOATS`, and is left out of the line height (a cap extending below
+  its lines does not grow the block). Only a left-to-right line without bidi text; a
+  `::first-letter` box's padding, border or background stays on the line, not on the cap.
   Tests: `lode-css/tests/css.rs`, `lode-layout/src/tests.rs` (Ahem metrics), and
   `lodestone/tests/first_letter.rs` (Ahem pixels).
 - Float drop caps on `::first-letter` (`float: left | right | inline-start | inline-end` in a
