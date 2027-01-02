@@ -144,6 +144,7 @@ pub(crate) struct KeptSets {
     /// rule is indexed.
     pub(crate) has_starting: bool,
     pub(crate) has_first_line: bool,
+    pub(crate) has_marker: bool,
     pub(crate) has_selection: bool,
     pub(crate) has_target_text: bool,
     /// What the selectors of the sheets depend on.
@@ -227,6 +228,7 @@ impl KeptSets {
         Arc::new(KeptSets {
             has_starting: any(|i| i.has_starting),
             has_first_line: any(|i| i.has_first_line),
+            has_marker: any(|i| i.has_marker),
             has_selection: any(|i| i.has_selection()),
             has_target_text: any(|i| i.has_target_text()),
             sheets: sheets.iter().map(|&s| s.clone()).collect(),

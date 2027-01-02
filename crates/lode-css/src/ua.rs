@@ -20,6 +20,8 @@ figure, figcaption, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, ma
 ol, p, pre, section, summary, ul, legend, fieldset, dir, listing, plaintext, search, xmp { display: block }
 
 li { display: list-item }
+/* CSS Lists 3 §3.1.1: the default styles of a marker box. */
+::marker { unicode-bidi: isolate; font-variant-numeric: tabular-nums; white-space: pre; text-transform: none }
 
 /* `details` / `summary` (HTML §15.5.4). The first `summary` child is the disclosure widget; the
    rest of a closed `details` is not rendered (box generation, see lode-layout `box_gen`). A

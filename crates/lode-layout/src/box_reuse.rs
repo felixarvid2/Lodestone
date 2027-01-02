@@ -320,6 +320,7 @@ fn same_item(a: &InlineItem, b: &InlineItem) -> bool {
                 generated,
                 first_line,
                 option_selected,
+                marker: _,
             },
             InlineItem::Text {
                 node: node2,
@@ -327,6 +328,7 @@ fn same_item(a: &InlineItem, b: &InlineItem) -> bool {
                 generated: generated2,
                 first_line: first_line2,
                 option_selected: selected2,
+                marker: _,
             },
         ) => {
             node == node2

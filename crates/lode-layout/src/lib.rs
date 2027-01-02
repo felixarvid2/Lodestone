@@ -1195,6 +1195,16 @@ pub fn shape_outside_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<s
     out
 }
 
+/// The line metrics of a list marker's text in CSS px: its ascent above and descent below the
+/// baseline, and the used line height. Used by `getComputedStyle` for the size of `::marker`.
+pub fn marker_text_metrics(
+    fonts: &lode_text::FontContext,
+    style: &lode_css::ComputedStyle,
+) -> (f32, f32, f32) {
+    let m = crate::inline::vertical_metrics(fonts, style);
+    (finite(m.above), finite(m.below), finite(m.line_height))
+}
+
 /// The URLs of the images in `content` that have a box in `tree`, at most `max`. The layout depends
 /// on the sizes of these images (see [`ImageMap::urls`]). Iterative.
 pub fn content_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<str>> {
@@ -1205,6 +1215,9 @@ pub fn content_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<str>> {
             break;
         }
         out.extend(b.style.content_image().cloned());
+        if b.marker.is_some() {
+            out.extend(b.style.list_style_image.clone());
+        }
         stack.extend(marks::atomics(b, marks::IMAGES));
         stack.extend(marks::children(b, marks::IMAGES));
     }

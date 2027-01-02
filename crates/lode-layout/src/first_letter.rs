@@ -119,7 +119,8 @@ fn search(
                     continue;
                 }
                 let plain = b.kind == BoxKind::AnonymousBlock
-                    || (b.kind == BoxKind::Block && b.style.display == Display::Block);
+                    || (b.kind == BoxKind::Block
+                        && matches!(b.style.display, Display::Block | Display::ListItem));
                 if !plain {
                     return Outcome::Stop;
                 }
@@ -166,8 +167,14 @@ fn in_items(
                 style,
                 generated,
                 first_line,
+                marker,
                 ..
-            } => (*node, style.clone(), generated.clone(), first_line.clone()),
+            } => {
+                if *marker {
+                    continue;
+                }
+                (*node, style.clone(), generated.clone(), first_line.clone())
+            }
         };
         let Some(text) = text_of(doc, node, &generated) else {
             continue;
@@ -241,6 +248,7 @@ fn in_items(
                     generated: Some(t.into()),
                     first_line: None,
                     option_selected: false,
+                    marker: false,
                 })
                 .collect();
             let float_box = BoxNode {
@@ -266,6 +274,7 @@ fn in_items(
                     generated: Some(t.into()),
                     first_line: line_style.clone(),
                     option_selected: false,
+                    marker: false,
                 });
             }
             if let Some((n, st, fls, t)) = rest {
@@ -275,6 +284,7 @@ fn in_items(
                     generated: Some(t.into()),
                     first_line: fls,
                     option_selected: false,
+                    marker: false,
                 });
             }
             rest_items.extend(tail);
@@ -288,6 +298,7 @@ fn in_items(
                 generated: Some(t.into()),
                 first_line: line_style.clone(),
                 option_selected: false,
+                marker: false,
             });
         }
         let boxed = has_inline_box(&fl);
@@ -302,6 +313,7 @@ fn in_items(
                 generated: Some(t.into()),
                 first_line: fl_in_line.as_ref().map(|f| boxed_text_style(f, alpha)),
                 option_selected: false,
+                marker: false,
             });
         }
         if boxed {
@@ -314,6 +326,7 @@ fn in_items(
                 generated: Some(t.into()),
                 first_line: fls,
                 option_selected: false,
+                marker: false,
             });
         }
         items.splice(i..i + consumed, out);

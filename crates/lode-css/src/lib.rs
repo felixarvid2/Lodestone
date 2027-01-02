@@ -6166,6 +6166,95 @@ impl ComputedStyle {
     }
 }
 
+/// The computed style of a `::marker` pseudo-element with no author rule matching it
+/// (CSS Lists 3 §3.1.1): supported inherited properties come from `own`, the originating
+/// element, everything else takes its initial value, and the user-agent defaults
+/// (`unicode-bidi: isolate; font-variant-numeric: tabular-nums; white-space: pre;
+/// text-transform: none`) apply.
+pub fn marker_default_style(own: &ComputedStyle) -> ComputedStyle {
+    use crate::font_features::{FontVariantNumeric, NumericSpacing};
+    let mut m = ComputedStyle::inherit_from(own);
+    let d = ComputedStyle::default();
+    m.color_scheme = d.color_scheme;
+    m.zoom = d.zoom;
+    m.math_depth = d.math_depth;
+    m.math_style = d.math_style;
+    m.text_align = d.text_align;
+    m.text_align_char = d.text_align_char;
+    m.text_align_last = d.text_align_last;
+    m.text_justify = d.text_justify;
+    m.writing_mode = d.writing_mode;
+    m.text_orientation = d.text_orientation;
+    m.text_autospace = d.text_autospace;
+    m.text_spacing_trim = d.text_spacing_trim;
+    m.ruby_position = d.ruby_position;
+    m.ruby_align = d.ruby_align;
+    m.text_box_edge = d.text_box_edge;
+    m.line_fit_edge = d.line_fit_edge;
+    m.image_rendering = d.image_rendering;
+    m.image_orientation = d.image_orientation;
+    m.user_select = d.user_select;
+    m.scrollbar_color = d.scrollbar_color;
+    m.accent_color = d.accent_color;
+    m.caret_color = d.caret_color;
+    m.svg = d.svg;
+    m.border_spacing = d.border_spacing;
+    m.border_collapse = d.border_collapse;
+    m.caption_side = d.caption_side;
+    m.empty_cells = d.empty_cells;
+    m.text_indent = d.text_indent;
+    m.text_indent_hanging = d.text_indent_hanging;
+    m.text_indent_each_line = d.text_indent_each_line;
+    m.list_style_type = d.list_style_type;
+    m.list_style_image = d.list_style_image;
+    m.list_style_image_set = d.list_style_image_set;
+    m.list_style_position = d.list_style_position;
+    m.text_decorations = d.text_decorations;
+    m.hanging_punctuation = d.hanging_punctuation;
+    // `currentcolor` resolves against the marker's own colour.
+    let c = own.color;
+    m.border_color = Edges {
+        top: c,
+        right: c,
+        bottom: c,
+        left: c,
+    };
+    m.outline_color = c;
+    m.text_decoration_color = c;
+    m.column_rule_color = GapList::single(c);
+    m.row_rule_color = GapList::single(c);
+    m.background_layers = vec![BackgroundLayerStyle {
+        has_image: false,
+        image_density: 1.0,
+        size: BackgroundSize::Dims(BackgroundSizeDim::Auto, BackgroundSizeDim::Auto),
+        position: GradientPoint {
+            x_percent: 0.0,
+            x_px: 0.0,
+            y_percent: 0.0,
+            y_px: 0.0,
+        },
+        repeat: BackgroundRepeat {
+            x: BackgroundRepeatStyle::Repeat,
+            y: BackgroundRepeatStyle::Repeat,
+        },
+        origin: BackgroundBox::PaddingBox,
+        clip: BackgroundBox::BorderBox,
+        attachment: BackgroundAttachment::Scroll,
+        blend_mode: BlendMode::Normal,
+    }];
+    // The user-agent defaults of CSS Lists 3 §3.1.1.
+    m.unicode_bidi = UnicodeBidi::Isolate;
+    m.font_variant_numeric = FontVariantNumeric {
+        spacing: Some(NumericSpacing::Tabular),
+        ..FontVariantNumeric::default()
+    };
+    m.white_space_collapse = WhiteSpaceCollapse::Preserve;
+    m.text_wrap_mode = TextWrapMode::Nowrap;
+    m.text_transform = TextTransform::None;
+    m.text_transform_extra = TextTransformExtra::default();
+    m
+}
+
 /// Where a stylesheet comes from (cascade origin).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Origin {

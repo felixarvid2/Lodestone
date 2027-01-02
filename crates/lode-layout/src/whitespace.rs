@@ -1224,6 +1224,7 @@ mod tests {
                         generated: None,
                         first_line: None,
                         option_selected: false,
+                        marker: false,
                     }
                 }
             })
@@ -1327,6 +1328,7 @@ mod tests {
             generated: None,
             first_line: Some(lode_css::SharedStyle::new(fl)),
             option_selected: false,
+            marker: false,
         }
     }
 
@@ -1381,6 +1383,7 @@ mod tests {
             generated: None,
             first_line: Some(lode_css::SharedStyle::new(pre)),
             option_selected: false,
+            marker: false,
         }];
         let ps = process_with(&it, &d, Styling::until((0, 2)));
         assert_eq!(texts(&ps), ["ab", "cd"]);

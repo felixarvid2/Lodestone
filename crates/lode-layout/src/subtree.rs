@@ -710,6 +710,7 @@ impl Store {
                     generated,
                     first_line,
                     option_selected,
+                    marker: _,
                 } => {
                     *known &= first_line.is_none();
                     h.word(7 | u64::from(*option_selected) << 8);
