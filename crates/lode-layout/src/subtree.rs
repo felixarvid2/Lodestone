@@ -673,7 +673,12 @@ impl Store {
                 h.word(4);
                 h.word(control(*m));
             }
-            Some(BoxExtra::Collapsed(_) | BoxExtra::Orthogonal | BoxExtra::Ruby { .. }) => {
+            Some(
+                BoxExtra::Collapsed(_)
+                | BoxExtra::Orthogonal
+                | BoxExtra::Ruby { .. }
+                | BoxExtra::Math(_),
+            ) => {
                 *known = false;
             }
         }

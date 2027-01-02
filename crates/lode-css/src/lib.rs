@@ -1062,6 +1062,12 @@ pub enum Display {
     /// formatting context; otherwise it lays out like `block`.
     FlowRoot,
     Inline,
+    /// `block math` (MathML Core §4.1): a block-level box laid out by the MathML mrow
+    /// algorithm.
+    BlockMath,
+    /// `inline math` (MathML Core §4.1): an inline-level box laid out by the MathML mrow
+    /// algorithm.
+    InlineMath,
     /// An atomic inline-level box whose contents form a block formatting
     /// context.
     InlineBlock,
@@ -1150,6 +1156,11 @@ impl Display {
     /// `table` or `inline-table`.
     pub fn is_table(self) -> bool {
         matches!(self, Display::Table | Display::InlineTable)
+    }
+
+    /// `block math` or `inline math` (MathML Core §4.1).
+    pub fn is_math(self) -> bool {
+        matches!(self, Display::BlockMath | Display::InlineMath)
     }
 }
 
@@ -4645,6 +4656,9 @@ pub struct ComputedStyle {
     pub font_family_list: Option<Arc<str>>,
     /// px
     pub font_size: f32,
+    /// The requested line-ascent of an `mspace` element's `height` attribute (MathML Core
+    /// §3.2.5), in px; 0 when absent, invalid or a percentage. Not a CSS property.
+    pub math_space_ascent: f32,
     /// `math-depth` (MathML Core §4.5); inherited, initial `0`. Used by `font-size: math`.
     pub math_depth: i32,
     /// `math-style` (MathML Core §4.3); inherited, initial `normal`. Used by `math-depth:
@@ -5414,6 +5428,7 @@ impl Default for ComputedStyle {
             font_family_names: Arc::from([]),
             font_family_list: None,
             font_size: 16.0,
+            math_space_ascent: 0.0,
             math_depth: 0,
             math_style: MathStyle::Normal,
             font_weight: 400,

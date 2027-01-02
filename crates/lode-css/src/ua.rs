@@ -221,11 +221,21 @@ button:disabled, input[type=submit i]:disabled, input[type=reset i]:disabled, in
   background-color: light-dark(rgba(239,239,239,0.3), rgba(19,1,1,0.3)); cursor: default
 }
 
-/* MathML Core §4.3, §4.5, Appendix A. HTML integration points must
+/* MathML Core Appendix A, §4.3, §4.5. HTML integration points must
    not turn their HTML children into MathML script elements. */
-m|* { font-size: math }
-m|math { font-size: inherit; math-style: compact; math-depth: 0 }
-m|math[display="block"] { math-style: normal }
+m|* { font-size: math; display: block math }
+m|math { direction: ltr; text-indent: 0; letter-spacing: normal; line-height: normal;
+  word-spacing: normal; font-size: inherit; font-style: normal; font-weight: normal;
+  display: inline math; math-style: compact; math-depth: 0 }
+m|math[display="block" i] { display: block math; math-style: normal }
+m|math[display="inline" i] { display: inline math; math-style: compact }
+m|semantics > m|*:not(:first-child), m|maction > m|*:not(:first-child) { display: none }
+m|merror { border: 1px solid red; background-color: lightyellow }
+m|mphantom { visibility: hidden }
+m|mtable { display: inline-table; math-style: compact }
+m|mtr { display: table-row }
+m|mtd { display: table-cell; text-align: center; padding: 0.5ex 0.4em }
+m|mfrac { padding-inline: 1px }
 m|msub > m|*:not(:first-child), m|msup > m|*:not(:first-child),
 m|msubsup > m|*:not(:first-child), m|mmultiscripts > m|*:not(:first-child),
 m|munder > m|*:not(:first-child), m|mover > m|*:not(:first-child),

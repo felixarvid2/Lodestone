@@ -171,6 +171,8 @@ pub(crate) enum BoxExtra {
     /// A generated ruby segment: the index of its annotation child and the alignment to apply
     /// to it after layout (`ruby-align`).
     Ruby { annotation: usize, align: RubyAlign },
+    /// A MathML element laid out by the MathML algorithms (MathML Core).
+    Math(crate::mathml::MathRole),
 }
 
 impl BoxNode {
@@ -844,6 +846,14 @@ impl Builder<'_> {
             empty.kind = kind;
             return empty;
         }
+        // An `mspace` element is empty: its children generate no boxes (MathML Core §3.2.5).
+        if self.doc.element(el).is_some_and(|e| {
+            e.namespace == lode_dom::Namespace::MathMl
+                && e.name == "mspace"
+                && style.display.is_math()
+        }) {
+            return self.mspace_box(kind, el, style);
+        }
         // An `<img>`, `progress`, `meter`, `range` or `color` input is a replaced element: no
         // children, no `::before` / `::after`. A checkbox or radio button has them, over its
         // mark: pages draw their own with `appearance: none`.
@@ -1004,17 +1014,49 @@ impl Builder<'_> {
             order: self.order(el),
             style: boxed_clone(style),
             content,
-            extra: self
-                .select_arrow(el)
-                .or_else(|| self.check_mark(el).filter(|_| is_check))
-                .or_else(|| self.picker(el))
-                .map(|m| Box::new(BoxExtra::Decor(m))),
+            extra: self.box_extra(el, style, is_check),
             abs,
             first_line,
             inline_relative: None,
             whole: Whole::default(),
             mark: Default::default(),
         }
+    }
+
+    /// The empty box of an `mspace` element: its children generate no boxes (MathML Core
+    /// §3.2.5). Kept out of line so the recursive [`Self::principal`] frame stays small.
+    #[inline(never)]
+    fn mspace_box(&self, kind: BoxKind, el: NodeId, style: &SharedStyle) -> BoxNode {
+        BoxNode {
+            kind,
+            node: Some(el),
+            order: self.order(el),
+            style: boxed_clone(style),
+            content: BoxContent::Blocks(Vec::new()),
+            extra: Some(Box::new(BoxExtra::Math(crate::mathml::MathRole::Space))),
+            abs: Vec::new(),
+            first_line: None,
+            inline_relative: None,
+            whole: Whole::default(),
+            mark: Default::default(),
+        }
+    }
+
+    /// The [`BoxExtra`] of an element box: its MathML role or its decoration control mark.
+    /// Kept out of line so the recursive [`Self::principal`] frame stays small.
+    #[inline(never)]
+    fn box_extra(&self, el: NodeId, style: &SharedStyle, is_check: bool) -> Option<Box<BoxExtra>> {
+        if let Some(role) = self
+            .doc
+            .element(el)
+            .and_then(|e| crate::mathml::role(e, style))
+        {
+            return Some(Box::new(BoxExtra::Math(role)));
+        }
+        self.select_arrow(el)
+            .or_else(|| self.check_mark(el).filter(|_| is_check))
+            .or_else(|| self.picker(el))
+            .map(|m| Box::new(BoxExtra::Decor(m)))
     }
 
     /// The `alt` text of a broken `<img>` or image button `el` that shows it: non-empty after trimming ASCII
@@ -2630,11 +2672,19 @@ impl Builder<'_> {
                 // inline content, and the container's own items are its children.
                 // A `run-in` box is a block until [`group_from`] decides whether it
                 // runs into the block that follows it (CSS Display 3 §5).
-                Display::Block | Display::FlowRoot | Display::GridLanes | Display::RunIn => {
+                Display::Block
+                | Display::FlowRoot
+                | Display::GridLanes
+                | Display::RunIn
+                | Display::BlockMath => {
                     self.push_block(c, cs, depth + 1, None, alpha, out);
                 }
                 Display::ListItem | Display::FlowRootListItem => {
                     self.push_block(c, cs, depth + 1, Some(ordinal), alpha, out);
+                }
+                // MathML `inline math` boxes (MathML Core §4.1).
+                Display::InlineMath => {
+                    self.push_inline_math(c, cs, parent, parent_style, alpha, depth, out);
                 }
                 // A replaced element is an atomic inline.
                 Display::Inline
@@ -3349,6 +3399,36 @@ impl Builder<'_> {
         }));
     }
 
+    /// A MathML `inline math` child (MathML Core §4.1): in a MathML row parent (anything but
+    /// a token or `mspace`) it is a block child on the row, otherwise an atomic inline box.
+    /// Kept out of line so the recursive [`Self::collect_element`] frame stays small.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    fn push_inline_math(
+        &self,
+        c: NodeId,
+        cs: &SharedStyle,
+        parent: NodeId,
+        parent_style: &SharedStyle,
+        alpha: f32,
+        depth: usize,
+        out: &mut Vec<Child>,
+    ) {
+        let parent_accepts_blocks = self.doc.element(parent).is_some_and(|p| {
+            p.namespace == lode_dom::Namespace::MathMl
+                && !matches!(
+                    p.name.as_str(),
+                    "mi" | "mn" | "mo" | "mtext" | "ms" | "mspace"
+                )
+        });
+        if parent_accepts_blocks {
+            self.push_block(c, cs, depth + 1, None, alpha, out);
+        } else {
+            let wrap = parent_style.wraps();
+            self.push_atomic(c, cs, wrap, alpha, depth + 1, out);
+        }
+    }
+
     /// A block-level child; `ordinal` is `Some` for a list item (which gets its marker).
     #[inline(never)]
     fn push_block(
@@ -3638,6 +3718,8 @@ impl Builder<'_> {
             Display::Contents => out.extend(run(alpha)),
             Display::Block
             | Display::FlowRoot
+            | Display::BlockMath
+            | Display::InlineMath
             | Display::GridLanes
             | Display::ListItem
             | Display::FlowRootListItem

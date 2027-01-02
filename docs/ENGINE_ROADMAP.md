@@ -1051,8 +1051,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   metrics and steps beyond these levels use the 0.71 factor. The existing
   512-step exponent cap and font size clamp apply. `math-depth` transitions and
   animates as an integer (`add()`, `auto-add` and integers resolve in the cascade
-  first), and an animated depth rescales `font-size: math`. Full mathematical
-  layout, raised scripts and `math-shift` remain open.
+  first), and an animated depth rescales `font-size: math`.
+  MathML layout has started: `display: block math` and `display: inline math`
+  parse, compute and serialize; `mspace` uses its `width`, `height` and `depth`
+  attributes; `mrow`, grouping elements and unknown MathML elements lay their
+  children out in a row with aligned alphabetic baselines, margins, backgrounds
+  and tree-order painting, and their preferred widths sum the children.
+  `semantics` and `maction` show their first child only; legacy `mathcolor`,
+  `mathbackground`, `mathsize` and `dir` attributes map to CSS. Fractions,
+  radicals, scripts, stretchy operators, operator spacing, tables, out-of-flow
+  MathML children, raising scripts and `math-shift` remain open.
   The tests cover computation in `lode-css/tests/css.rs` and painting in
   `lodestone/tests/mathml.rs`.
 - `font-optical-sizing` and `font-variation-settings`: **Implemented** (inherited).

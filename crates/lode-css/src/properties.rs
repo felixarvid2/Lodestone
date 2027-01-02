@@ -5864,7 +5864,8 @@ fn parse_display_pair(toks: &[Token]) -> Option<Display> {
                     return None;
                 }
             }
-            k @ ("flow" | "flow-root" | "table" | "flex" | "grid" | "grid-lanes" | "ruby") => {
+            k @ ("flow" | "flow-root" | "table" | "flex" | "grid" | "grid-lanes" | "ruby"
+            | "math") => {
                 if inside.replace(k.to_owned()).is_some() {
                     return None;
                 }
@@ -5902,6 +5903,8 @@ fn parse_display_pair(toks: &[Token]) -> Option<Display> {
     Some(match (inline, inside?) {
         (false, "flow") => Display::Block,
         (true, "flow") => Display::Inline,
+        (false, "math") => Display::BlockMath,
+        (true, "math") => Display::InlineMath,
         (false, "flow-root") => Display::FlowRoot,
         (true, "flow-root") => Display::InlineBlock,
         (false, "table") => Display::Table,
@@ -6295,6 +6298,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                     "inline" => Display::Inline,
                     "inline-block" | "-webkit-inline-box" => Display::InlineBlock,
                     "ruby" => Display::Ruby,
+                    "math" => Display::BlockMath,
                     "ruby-base" => Display::RubyBase,
                     "ruby-text" => Display::RubyText,
                     "ruby-base-container" => Display::RubyBaseContainer,

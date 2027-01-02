@@ -4005,6 +4005,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// frame.
     #[inline(never)]
     fn flow_content<'b>(&self, b: &'b BoxNode, state: &mut BlockState<'b>, y: f32) {
+        if self.flow_math(b, state, y) {
+            return;
+        }
         let BlockState { g, st, top_set, .. } = state;
         let top_set = *top_set;
         match &b.content {
@@ -4017,6 +4020,176 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             BoxContent::Blocks(boxes) => self.flow_blocks(b, boxes, g, st),
             BoxContent::Inline(items) => self.flow_inline(b, items, g, y, top_set, st),
         }
+    }
+
+    /// Lays out a MathML box (MathML Core §3.2, §3.3), returning whether `b` is one. Kept out
+    /// of line so the recursive [`Self::flow_content`] frame stays small.
+    #[inline(never)]
+    fn flow_math<'b>(&self, b: &'b BoxNode, state: &mut BlockState<'b>, y: f32) -> bool {
+        let Some(BoxExtra::Math(role)) = b.extra.as_deref() else {
+            return false;
+        };
+        let BlockState { g, st, top_set, .. } = state;
+        let top_set = *top_set;
+        match (role, &b.content) {
+            (crate::mathml::MathRole::Space, _) => {
+                self.flow_math_space(b, g, y, top_set, st);
+            }
+            (_, BoxContent::Inline(items)) => {
+                self.flow_inline(b, items, g, y, top_set, st);
+            }
+            (_, BoxContent::Blocks(boxes)) => {
+                self.flow_math_row(b, boxes, g, y, top_set, st);
+            }
+        }
+        true
+    }
+
+    /// An `mspace` element (MathML Core §3.2.5): no content, CSS width/height from the
+    /// element's attributes (presentational hints) and the requested line-ascent.
+    #[inline(never)]
+    fn flow_math_space<'b>(
+        &self,
+        b: &'b BoxNode,
+        g: &Geometry,
+        y: f32,
+        top_set: CollapsedMargin,
+        st: &mut Flowed<'b>,
+    ) {
+        let start = st
+            .content_y
+            .unwrap_or_else(|| finite(y + top_set.resolve()));
+        let ascent = non_negative(finite(self.style_of(b).math_space_ascent));
+        let baseline = Some(finite(start + ascent));
+        st.content_y = Some(start);
+        st.cursor = start;
+        st.pending = CollapsedMargin::default();
+        st.has_content = true;
+        st.baseline = baseline;
+        st.first_baseline = baseline;
+        st.last_baseline = baseline;
+        st.record_abs(b, g, usize::MAX, start);
+    }
+
+    /// The MathML `mrow` layout algorithm (MathML Core §3.3.1.2) and the row fallback for the
+    /// MathML elements whose own algorithm is not implemented yet. Children are laid out as
+    /// boxes with their MathML preferred widths (or CSS widths) and placed side by side with
+    /// their alphabetic baselines aligned. The content box is as wide as the box's CSS width,
+    /// or the sum of the children when `auto`; for a block-level `math` element the math content
+    /// is centered in it (MathML Core §2.1.1).
+    #[inline(never)]
+    fn flow_math_row<'b>(
+        &self,
+        b: &'b BoxNode,
+        boxes: &'b [BoxNode],
+        g: &Geometry,
+        y: f32,
+        top_set: CollapsedMargin,
+        st: &mut Flowed<'b>,
+    ) {
+        struct Pending<'b> {
+            r: Box<BlockResult<'b>>,
+            ascent: f32,
+            descent: f32,
+            outer: f32,
+        }
+        let start = st
+            .content_y
+            .unwrap_or_else(|| finite(y + top_set.resolve()));
+        let style = self.style_of(b);
+        let rtl = style.direction == lode_css::Direction::Rtl;
+        let cb_height = self.percent_base(b, g);
+        let cb = ContainingBlock {
+            x: 0.0,
+            width: g.h.width,
+            height: cb_height,
+            rtl,
+            justify_items: style.justify_items,
+            trim_start: false,
+            trim_end: false,
+        };
+        let mut pending: Vec<Pending<'b>> = Vec::with_capacity(boxes.len());
+        for child in boxes {
+            let width = self.math_used_width(child, g.h.width);
+            let r = self.layout_block(
+                child,
+                cb,
+                0.0,
+                CollapsedMargin::default(),
+                Flow::Atomic {
+                    width,
+                    claims: false,
+                },
+            );
+            let m = r.layout.dimensions.margin_box();
+            let baseline = r
+                .first_baseline
+                .or(r.baseline)
+                .unwrap_or_else(|| finite(m.y + m.height));
+            let ascent = finite(baseline - m.y);
+            let descent = finite(m.y + m.height - baseline);
+            pending.push(Pending {
+                r,
+                ascent,
+                descent,
+                outer: non_negative(m.width),
+            });
+        }
+        let mut total = 0.0f32;
+        let mut row_ascent = 0.0f32;
+        let mut row_descent = 0.0f32;
+        for p in &pending {
+            total = finite(total + p.outer);
+            row_ascent = finite(row_ascent.max(p.ascent));
+            row_descent = finite(row_descent.max(p.descent));
+        }
+        let is_math_root = b
+            .node
+            .and_then(|n| self.doc.element(n))
+            .is_some_and(|e| e.name == "math");
+        let centered = is_math_root && style.display == Display::BlockMath;
+        let box_width = g.h.width;
+        let base_x = if centered {
+            finite(g.h.content_x + (box_width - total) * 0.5)
+        } else if rtl {
+            finite(g.h.content_x + box_width - total)
+        } else {
+            g.h.content_x
+        };
+        let mut cum = 0.0f32;
+        for p in pending {
+            let Pending {
+                r, ascent, outer, ..
+            } = p;
+            let mut r = *r;
+            let off = if rtl {
+                finite(total - (cum + outer))
+            } else {
+                cum
+            };
+            let target_x = finite(base_x + off);
+            let target_y = finite(start + row_ascent - ascent);
+            let m = r.layout.dimensions.margin_box();
+            let (dx, dy) = (finite(target_x - m.x), finite(target_y - m.y));
+            if dx != 0.0 || dy != 0.0 {
+                crate::translate(&mut r.layout, dx, dy);
+                for a in &mut r.abs {
+                    a.shift(dx, dy);
+                }
+            }
+            st.abs.extend(r.abs);
+            st.children.push(r.layout);
+            cum = finite(cum + outer);
+        }
+        st.record_abs(b, g, usize::MAX, start);
+        let baseline = Some(finite(start + row_ascent));
+        st.content_y = Some(start);
+        st.cursor = finite(start + row_ascent + row_descent);
+        st.pending = CollapsedMargin::default();
+        st.has_content = true;
+        st.baseline = baseline;
+        st.first_baseline = baseline;
+        st.last_baseline = baseline;
     }
 
     /// The grid items of `b`.

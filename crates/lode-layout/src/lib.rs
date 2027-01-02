@@ -96,6 +96,7 @@ mod intrinsic;
 mod line_clamp;
 mod list;
 mod marks;
+mod mathml;
 mod multicol;
 mod repaint;
 mod replaced;
@@ -128,6 +129,7 @@ pub use edits::{BoxPath, box_paths, copy_boxes};
 pub use emphasis::{EmphasisMarks, MAX_EMPHASIS_MARKS};
 pub use inline::content_area;
 pub use list::{BulletShape, ListMarker, MarkerImage};
+pub use mathml::is_space_like;
 pub use repaint::{TreeOrder, place_canvases, place_images, repaint_styles};
 pub use replaced::{
     ControlMark, FRAME_HEIGHT, FRAME_WIDTH, ImageEntry, ImageMap, MAX_ALT_CHARS, MAX_DENSITY,
