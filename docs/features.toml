@@ -190,9 +190,9 @@ note = "The small, large and dynamic viewport units (`svh`, `lvh`, `dvh` and the
 demo = "variables"
 
 [[category.feature]]
-name = "Units: `ch`, `ex`, `lh`"
+name = "Units: `ch`, `ex`, `lh`, `rlh`"
 status = "supported"
-note = "From the first available font's \"0\" advance and x-height: a web (or system) face when its unicode-range includes the space, else the bundled face per generic family and bold; in media and container queries the initial font. `sxHeight` is not read (the `x` outline is measured). `lh` is the used line height of the element, of its parent in `font-size` and `line-height`; `rlh` is not supported"
+note = "From the first available font's \"0\" advance and x-height: a web (or system) face when its unicode-range includes the space, else the bundled face per generic family and bold; in media and container queries the initial font. `sxHeight` is not read (the `x` outline is measured). `lh` is the used line height of the element, of its parent in `font-size` and `line-height`; `rlh` is the root's line height (the initial one in the root's own `font-size` and `line-height`, with `normal` from the root's first available font), scaled once by CSS `zoom`; `lh` and `rlh` are 0 in media and container queries"
 demo = "layout"
 
 [[category.feature]]

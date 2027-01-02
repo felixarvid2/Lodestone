@@ -16,8 +16,13 @@ Progress page: <https://felixarvid2.github.io/Lodestone/> (backlog, tests, agent
 
 ## Status
 
-Last updated: 2027-01-01
+Last updated: 2027-01-02
 
+- The `rlh` unit (CSS Values 4 §6.1.2): `1rlh` is the root element's computed line height, with
+  `normal` measured from the root's first available font and the initial line height used in the
+  root's own `font-size` and `line-height`; its computed value stays unscaled so CSS `zoom` scales
+  it once at layout. Elements using `rlh` are restyled when the root's line height changes. `lh`
+  and `rlh` resolve to 0 in media and container queries.
 - Gap decoration value lists (CSS Gaps 1 §4): `column-rule-width`, `column-rule-style`,
   `column-rule-color` and their `row-rule-*` counterparts accept comma-separated lists and
   `repeat(<integer> | auto, …)`; values compute (lengths resolved and snapped as border widths,

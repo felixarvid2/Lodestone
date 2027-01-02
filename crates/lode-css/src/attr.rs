@@ -351,6 +351,7 @@ fn is_unit(unit: &str) -> bool {
             | "ch"
             | "ex"
             | "lh"
+            | "rlh"
             | "pt"
             | "pc"
             | "in"

@@ -1165,7 +1165,8 @@ fn resolve_animations(
     let mut effects = Vec::new();
     let ctx = Ctx::with_ratios(style.font_size, v.rem, v.vp, unit_ratios(v.fonts, style))
         .with_cq(v.cq)
-        .with_lh(line_height_px(v.fonts, style));
+        .with_lh(line_height_px(v.fonts, style))
+        .with_rlh(v.rlh);
     let rc = RegCtx {
         reg: v.reg,
         ctx: Some(ctx),
@@ -1320,6 +1321,8 @@ fn resolve_animations(
                 v.parent,
                 pextra,
                 v.rem,
+                v.rlh,
+                v.root,
                 v.vp,
                 v.cq,
                 v.fonts,
@@ -1614,7 +1617,7 @@ pub(crate) fn lin_px(l: &Lin, ctx: &Ctx) -> f32 {
 
 /// The px part and the percentage coefficient of `l`, units resolved in f64 without clamping.
 fn linear_f64(l: &Lin, ctx: &Ctx) -> (f64, f64) {
-    if l.ch != 0.0 || l.ex != 0.0 || l.lh != 0.0 {
+    if l.ch != 0.0 || l.ex != 0.0 || l.lh != 0.0 || l.rlh != 0.0 {
         crate::values::note_font_unit();
     }
     let (fs, rem) = (f64::from(ctx.font_size), f64::from(ctx.rem));
@@ -1626,6 +1629,7 @@ fn linear_f64(l: &Lin, ctx: &Ctx) -> (f64, f64) {
         + l.ch * f64::from(ctx.ch)
         + l.ex * f64::from(ctx.ex)
         + l.lh * f64::from(ctx.lh)
+        + l.rlh * f64::from(ctx.rlh)
         + l.rem * rem
         + (l.vw * vw + l.vh * vh + l.vmin * vw.min(vh) + l.vmax * vw.max(vh)) / 100.0
         + l.cqw * cqw
@@ -2344,6 +2348,10 @@ fn length_lin(l: Length) -> Lin {
             lh: f(v),
             ..Lin::default()
         },
+        Length::Rlh(v) => Lin {
+            rlh: f(v),
+            ..Lin::default()
+        },
         Length::Vw(v) => Lin {
             vw: f(v),
             ..Lin::default()
@@ -2812,6 +2820,7 @@ fn recompute_math_font_size(
     cascaded: &Cascaded,
     parent: &ComputedStyle,
     rem: f32,
+    rlh: f32,
     vp: Viewport,
     cq: crate::container::CqUnits,
     fonts: &dyn crate::FontMetricsSource,
@@ -2824,7 +2833,8 @@ fn recompute_math_font_size(
     }
     let parent_ctx = Ctx::with_ratios(parent.font_size, rem, vp, unit_ratios(fonts, parent))
         .with_cq(cq)
-        .with_lh(line_height_px(fonts, parent));
+        .with_lh(line_height_px(fonts, parent))
+        .with_rlh(rlh);
     let fs = font_size_value(
         &FontSizeValue::Math,
         parent,
@@ -2968,6 +2978,16 @@ fn line_height_px(fonts: &dyn crate::FontMetricsSource, s: &ComputedStyle) -> f3
     }
 }
 
+/// The root element's line height for `rlh`, measured even before `lh`/`rlh` is seen: a style
+/// attribute can introduce the unit after the root was styled, and the value is kept for later
+/// restyles.
+fn root_line_height(fonts: &dyn crate::FontMetricsSource, s: &ComputedStyle) -> f32 {
+    match s.line_height {
+        LineHeight::Px(v) => v,
+        LineHeight::Normal => fonts.normal_line_height(s),
+    }
+}
+
 /// `ch` and `ex` of the first available face of `style`'s `font-family`: what `fonts` measures
 /// (web fonts), else the bundled-face constants of [`crate::font_unit_ratios`].
 fn unit_ratios(
@@ -2988,6 +3008,10 @@ struct VarEnv<'a> {
     reg: &'a Registry,
     parent: &'a ComputedStyle,
     rem: f32,
+    rlh: f32,
+    /// Whether this is the root element's own cascade (its `font-size` and `line-height`
+    /// resolve `rlh` against the initial values, CSS Values 4 §6.1.2).
+    root: bool,
     vp: Viewport,
     cq: crate::container::CqUnits,
     fonts: &'a dyn crate::FontMetricsSource,
@@ -3328,13 +3352,15 @@ fn compute_element(
     parent: &ComputedStyle,
     pextra: &Extra,
     rem: f32,
+    rlh: f32,
+    root: bool,
     vp: Viewport,
     cq: crate::container::CqUnits,
     fonts: &dyn crate::FontMetricsSource,
     font_rules: FontRules<'_>,
 ) -> (ComputedStyle, Extra) {
     compute_element_inner(
-        cascaded, parent, pextra, rem, vp, cq, fonts, font_rules, false,
+        cascaded, parent, pextra, rem, rlh, root, vp, cq, fonts, font_rules, false,
     )
 }
 
@@ -3346,13 +3372,15 @@ fn compute_element_letter(
     parent: &ComputedStyle,
     pextra: &Extra,
     rem: f32,
+    rlh: f32,
+    root: bool,
     vp: Viewport,
     cq: crate::container::CqUnits,
     fonts: &dyn crate::FontMetricsSource,
     font_rules: FontRules<'_>,
 ) -> (ComputedStyle, Extra) {
     compute_element_inner(
-        cascaded, parent, pextra, rem, vp, cq, fonts, font_rules, true,
+        cascaded, parent, pextra, rem, rlh, root, vp, cq, fonts, font_rules, true,
     )
 }
 
@@ -3362,6 +3390,8 @@ fn compute_element_inner(
     parent: &ComputedStyle,
     pextra: &Extra,
     rem: f32,
+    rlh: f32,
+    root: bool,
     vp: Viewport,
     cq: crate::container::CqUnits,
     fonts: &dyn crate::FontMetricsSource,
@@ -3375,6 +3405,8 @@ fn compute_element_inner(
         parent,
         pextra,
         rem,
+        rlh,
+        root,
         vp,
         cq,
         fonts,
@@ -3395,6 +3427,8 @@ fn compute_element_into(
     parent: &ComputedStyle,
     pextra: &Extra,
     rem: f32,
+    rlh: f32,
+    root: bool,
     vp: Viewport,
     cq: crate::container::CqUnits,
     fonts: &dyn crate::FontMetricsSource,
@@ -3423,7 +3457,8 @@ fn compute_element_into(
     };
     let parent_ctx = Ctx::with_ratios(parent.font_size, rem, vp, unit_ratios(fonts, parent))
         .with_cq(cq)
-        .with_lh(line_height_px(fonts, parent));
+        .with_lh(line_height_px(fonts, parent))
+        .with_rlh(rlh);
     let fs = match act(cascaded, Prop::FontSize) {
         Act::Inherit => parent.font_size,
         Act::Initial => MEDIUM_FONT_SIZE,
@@ -3577,7 +3612,8 @@ fn compute_element_into(
     // context that resolves these two properties after they are known.
     let ctx = Ctx::with_ratios(fs, rem, vp, unit_ratios(fonts, s))
         .with_cq(cq)
-        .with_lh(line_height_px(fonts, parent));
+        .with_lh(line_height_px(fonts, parent))
+        .with_rlh(rlh);
     s.font_stretch = match act(cascaded, Prop::FontStretch) {
         Act::Initial => 100.,
         Act::Value(Value::Number(v)) => v.resolve(&ctx).max(0.0),
@@ -3598,7 +3634,8 @@ fn compute_element_into(
     // All font properties are now set; rebuild the context so `ch`/`ex` and `lh` see them.
     let ctx = Ctx::with_ratios(fs, rem, vp, unit_ratios(fonts, s))
         .with_cq(cq)
-        .with_lh(line_height_px(fonts, parent));
+        .with_lh(line_height_px(fonts, parent))
+        .with_rlh(rlh);
     s.font_variant_numeric = match act(cascaded, Prop::FontVariantNumeric) {
         Act::Inherit => parent.font_variant_numeric,
         Act::Initial => FontVariantNumeric::default(),
@@ -3697,7 +3734,14 @@ fn compute_element_into(
     if let LineHeight::Px(v) = &mut s.line_height {
         *v = clamp_non_negative(*v);
     }
-    let ctx = ctx.with_lh(line_height_px(fonts, s));
+    let own_lh = if root {
+        root_line_height(fonts, s)
+    } else {
+        line_height_px(fonts, s)
+    };
+    let ctx = ctx.with_lh(own_lh);
+    // The root's own non-font-affecting properties use its line height for `rlh`.
+    let ctx = if root { ctx.with_rlh(own_lh) } else { ctx };
     s.direction = match act(cascaded, Prop::Direction) {
         Act::Inherit => parent.direction,
         Act::Initial => Direction::Ltr,
@@ -6508,7 +6552,8 @@ fn cascade_declarations(
             let parent_ctx =
                 Ctx::with_ratios(p.font_size, env.rem, env.vp, unit_ratios(env.fonts, p))
                     .with_cq(env.cq)
-                    .with_lh(line_height_px(env.fonts, p));
+                    .with_lh(line_height_px(env.fonts, p))
+                    .with_rlh(env.rlh);
             // A `math-depth` set with `var()` is not known yet: `font-size: math` uses the
             // parent's depth.
             let depth = match winners[Prop::MathDepth as usize] {
@@ -6529,7 +6574,8 @@ fn cascade_declarations(
                 Some(
                     Ctx::with_ratios(fs, env.rem, env.vp, unit_ratios(env.fonts, p))
                         .with_cq(env.cq)
-                        .with_lh(line_height_px(env.fonts, p)),
+                        .with_lh(line_height_px(env.fonts, p))
+                        .with_rlh(env.rlh),
                 )
             };
             match winners[Prop::FontSize as usize] {
@@ -6958,11 +7004,12 @@ fn starting_pseudo(
         &ComputedStyle,
         &Extra,
     ),
-    (sheets, font_rules, cq, vp, rem, fonts, env, doc, el, sibling_index): (
+    (sheets, font_rules, cq, vp, rem, rlh, fonts, env, doc, el, sibling_index): (
         &[&Stylesheet],
         FontRules<'_>,
         &mut crate::container::CqState<'_>,
         Viewport,
+        f32,
         f32,
         &dyn crate::FontMetricsSource,
         Environment,
@@ -7003,6 +7050,8 @@ fn starting_pseudo(
             reg,
             parent,
             rem,
+            rlh,
+            root: false,
             vp,
             cq: cq.units(vp),
             fonts,
@@ -7025,8 +7074,18 @@ fn starting_pseudo(
         }
         spare.give(std::mem::replace(&mut sc, allowed));
     }
-    let (mut style, _) =
-        compute_element(&sc, parent, extra, rem, vp, cq.units(vp), fonts, font_rules);
+    let (mut style, _) = compute_element(
+        &sc,
+        parent,
+        extra,
+        rem,
+        rlh,
+        false,
+        vp,
+        cq.units(vp),
+        fonts,
+        font_rules,
+    );
     inherit_after_change(
         &mut style,
         &sc,
@@ -7277,6 +7336,8 @@ pub(crate) struct IncState {
     pub hasher: RandomState,
     /// `font-size` of the root element (`rem`).
     pub rem: f32,
+    /// Line-height of the root element (`rlh`).
+    pub rlh: f32,
     pub vp: Viewport,
     /// The environment variables of `env()` (sanitized).
     pub env: Environment,
@@ -7402,6 +7463,8 @@ pub(crate) struct Pass<'a, 'o> {
     sibling_index: &'a SiblingIndex,
     out: &'o mut StyledDocument,
     rem: f32,
+    /// The root element's line-height for `rlh` units.
+    rlh: f32,
     cq: crate::container::CqState<'a>,
     pub(crate) budget: MatchBudget,
     hasher: RandomState,
@@ -7432,6 +7495,8 @@ pub(crate) struct Pass<'a, 'o> {
     capped: bool,
     /// The root element's `font-size` changed (`rem` units everywhere).
     pub(crate) rem_changed: bool,
+    /// The root element's line-height changed (`rlh` units everywhere).
+    pub(crate) rlh_changed: bool,
     /// Style sharing (see [`ShareEntry`]): whether it is on, the last results (at most
     /// [`SHARE_CACHE_SIZE`]), the result id of each entry of
     /// `var_path`, the next fresh id, and the elements that could share and those that did.
@@ -7491,7 +7556,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         containers: &'a crate::ContainerSizes,
         out: &'o mut StyledDocument,
         sibling_index: &'a SiblingIndex,
-        (rem, hasher, generated_bytes): (f32, RandomState, usize),
+        (rem, rlh, hasher, generated_bytes): (f32, f32, RandomState, usize),
         sets: RuleSets<'a>,
         env: Environment,
     ) -> Self {
@@ -7548,6 +7613,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             sibling_index,
             out,
             rem,
+            rlh,
             cq: crate::container::CqState::new(containers, &list.sheets, doc, env),
             budget: MatchBudget::new(
                 MATCH_BUDGET_BASE
@@ -7575,6 +7641,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             spare: CascadedPool::default(),
             capped: false,
             rem_changed: false,
+            rlh_changed: false,
             share: true,
             share_cache: ShareCache::default(),
             id_path: Vec::new(),
@@ -7635,12 +7702,13 @@ impl<'a, 'o> Pass<'a, 'o> {
     }
 
     /// Finishes the walk: the data an incremental restyle needs, and the custom property budget.
-    pub(crate) fn finish(self) -> (Budget, bool, f32, usize, RandomState) {
+    pub(crate) fn finish(self) -> (Budget, bool, f32, f32, usize, RandomState) {
         let capped = self.capped();
         (
             self.var_budget,
             capped,
             self.rem,
+            self.rlh,
             self.generated_bytes,
             self.hasher,
         )
@@ -7820,12 +7888,23 @@ impl<'a, 'o> Pass<'a, 'o> {
         // Start the root with the same basis as a fresh cascade. The cached
         // root size is for descendants and for detecting changes below, never
         // an input to the root's own font size on a later pass.
+        let is_root = Some(el) == self.root_el;
         let previous_rem = self.rem;
-        let mut rem = if Some(el) == self.root_el {
+        let mut rem = if is_root {
             MEDIUM_FONT_SIZE
         } else {
             previous_rem
         };
+        // `rlh` on the root's own font-affecting properties refers to the initial values
+        // (CSS Values 4 §6.1.2); descendants and the root's other properties use the root's
+        // computed line height.
+        let previous_rlh = self.rlh;
+        let elem_rlh = if is_root {
+            root_line_height(fonts, &self.default_style)
+        } else {
+            previous_rlh
+        };
+        let mut rlh = elem_rlh;
         let mut generated_bytes = self.generated_bytes;
         let mut auto_dir_budget = self.auto_dir_budget;
         let mut fl_total = self.fl_total;
@@ -7858,6 +7937,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             spare,
             capped,
             rem_changed,
+            rlh_changed,
             share,
             share_cache,
             id_path,
@@ -8135,6 +8215,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                         reg: &*registry,
                         parent,
                         rem,
+                        rlh: elem_rlh,
+                        root: is_root,
                         vp,
                         cq: cq_units,
                         fonts,
@@ -8161,6 +8243,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                     parent,
                     pextra,
                     rem,
+                    elem_rlh,
+                    is_root,
                     vp,
                     cq_units,
                     fonts,
@@ -8193,6 +8277,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                             reg: &*registry,
                             parent,
                             rem,
+                            rlh: elem_rlh,
+                            root: is_root,
                             vp,
                             cq: cq_units,
                             fonts,
@@ -8263,12 +8349,20 @@ impl<'a, 'o> Pass<'a, 'o> {
             style.overflow_clip_box = OverflowClipBox::TextField;
             share_source = None;
         }
-        if Some(el) == *root_el {
+        if is_root {
             style.display = root_display(style.display);
             if previous_rem != style.font_size {
                 *rem_changed = true;
             }
             rem = style.font_size;
+            // The root's normal line height is measured from its first available font. Elements
+            // using `lh` or `rlh` already record the font-unit dependency themselves, so a page
+            // without line units is not restyled when a font arrives.
+            let root_lh = root_line_height(fonts, &style);
+            if previous_rlh != root_lh {
+                *rlh_changed = true;
+            }
+            rlh = root_lh;
         }
         // Position try fallback options: each gets the element's cascaded values with its
         // `@position-try` rule's declarations applied and its try tactics flipped, computed
@@ -8280,7 +8374,8 @@ impl<'a, 'o> Pass<'a, 'o> {
             let fallbacks = style.position_try_fallbacks.clone();
             let ctx = Ctx::with_ratios(style.font_size, rem, vp, unit_ratios(fonts, &style))
                 .with_cq(cq_units)
-                .with_lh(line_height_px(fonts, &style));
+                .with_lh(line_height_px(fonts, &style))
+                .with_rlh(rlh);
             let rc = RegCtx {
                 reg: &*registry,
                 ctx: Some(ctx),
@@ -8394,6 +8489,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                     parent,
                     pextra,
                     rem,
+                    elem_rlh,
+                    is_root,
                     vp,
                     cq_units,
                     fonts,
@@ -8443,6 +8540,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                         reg: &*registry,
                         parent,
                         rem,
+                        rlh: elem_rlh,
+                        root: is_root,
                         vp,
                         cq: cq_units,
                         fonts,
@@ -8462,6 +8561,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                     parent,
                     pextra,
                     rem,
+                    elem_rlh,
+                    is_root,
                     vp,
                     cq_units,
                     fonts,
@@ -8547,7 +8648,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             && !(animated.into_iter().flatten()).any(|(p, _)| *p == Prop::FontSize)
         {
             recompute_math_font_size(
-                &mut style, &extra, cascaded, parent, rem, vp, cq_units, fonts,
+                &mut style, &extra, cascaded, parent, rem, elem_rlh, vp, cq_units, fonts,
             );
         }
         // The element is a query container for its pseudo-elements and descendants.
@@ -8573,6 +8674,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                         reg: &*registry,
                         parent: &style,
                         rem,
+                        rlh,
+                        root: false,
                         vp,
                         cq: cq.units(vp),
                         fonts,
@@ -8606,6 +8709,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &style,
                     &extra,
                     rem,
+                    rlh,
+                    false,
                     vp,
                     cq.units(vp),
                     fonts,
@@ -8638,6 +8743,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                         &pf.style,
                         &pf.extra,
                         rem,
+                        rlh,
+                        false,
                         vp,
                         cq.units(vp),
                         fonts,
@@ -8649,6 +8756,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                         &style,
                         &extra,
                         rem,
+                        rlh,
+                        false,
                         vp,
                         cq.units(vp),
                         fonts,
@@ -8706,6 +8815,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                     reg: &*registry,
                     parent: &style,
                     rem,
+                    rlh,
+                    root: false,
                     vp,
                     cq: cq.units(vp),
                     fonts,
@@ -8723,6 +8834,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                 &style,
                 &extra,
                 rem,
+                rlh,
+                false,
                 vp,
                 cq.units(vp),
                 fonts,
@@ -8744,6 +8857,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                         reg: &*registry,
                         parent: &style,
                         rem,
+                        rlh,
+                        root: false,
                         vp,
                         cq: cq.units(vp),
                         fonts,
@@ -8821,6 +8936,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &f.style,
                     &f.extra,
                     rem,
+                    rlh,
+                    false,
                     vp,
                     cq.units(vp),
                     fonts,
@@ -8845,6 +8962,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &mut *cq,
                     vp,
                     rem,
+                    rlh,
                     fonts,
                     env,
                     doc,
@@ -8889,6 +9007,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                         reg: &*registry,
                         parent: &style,
                         rem,
+                        rlh,
+                        root: false,
                         vp,
                         cq: cq.units(vp),
                         fonts,
@@ -8907,6 +9027,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &style,
                     &extra,
                     rem,
+                    rlh,
+                    false,
                     vp,
                     cq.units(vp),
                     fonts,
@@ -8943,6 +9065,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                         reg: &*registry,
                         parent: &style,
                         rem,
+                        rlh,
+                        root: false,
                         vp,
                         cq: cq.units(vp),
                         fonts,
@@ -8961,6 +9085,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &style,
                     &extra,
                     rem,
+                    rlh,
+                    false,
                     vp,
                     cq.units(vp),
                     fonts,
@@ -8997,6 +9123,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                         reg: &*registry,
                         parent: &style,
                         rem,
+                        rlh,
+                        root: false,
                         vp,
                         cq: cq.units(vp),
                         fonts,
@@ -9020,6 +9148,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &style,
                     &extra,
                     rem,
+                    rlh,
+                    false,
                     vp,
                     cq.units(vp),
                     fonts,
@@ -9043,6 +9173,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                             reg: &*registry,
                             parent: &style,
                             rem,
+                            rlh,
+                            root: false,
                             vp,
                             cq: cq.units(vp),
                             fonts,
@@ -9071,6 +9203,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                         &mut *cq,
                         vp,
                         rem,
+                        rlh,
                         fonts,
                         env,
                         doc,
@@ -9131,6 +9264,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                         reg: &*registry,
                         parent: &style,
                         rem,
+                        rlh,
+                        root: false,
                         vp,
                         cq: cq.units(vp),
                         fonts,
@@ -9153,6 +9288,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &style,
                     &extra,
                     rem,
+                    rlh,
+                    false,
                     vp,
                     cq.units(vp),
                     fonts,
@@ -9188,6 +9325,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                         reg: &*registry,
                         parent: &style,
                         rem,
+                        rlh,
+                        root: false,
                         vp,
                         cq: cq.units(vp),
                         fonts,
@@ -9213,6 +9352,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &style,
                     &extra,
                     rem,
+                    rlh,
+                    false,
                     vp,
                     cq.units(vp),
                     fonts,
@@ -9225,6 +9366,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                         &f.style,
                         &f.extra,
                         rem,
+                        rlh,
+                        false,
                         vp,
                         cq.units(vp),
                         fonts,
@@ -9259,6 +9402,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                         reg: &*registry,
                         parent: &style,
                         rem,
+                        rlh,
+                        root: false,
                         vp,
                         cq: cq.units(vp),
                         fonts,
@@ -9290,6 +9435,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &style,
                     &extra,
                     rem,
+                    rlh,
+                    false,
                     vp,
                     cq.units(vp),
                     fonts,
@@ -9334,6 +9481,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                         reg: &*registry,
                         parent: &style,
                         rem,
+                        rlh,
+                        root: false,
                         vp,
                         cq: cq.units(vp),
                         fonts,
@@ -9361,6 +9510,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &style,
                     &extra,
                     rem,
+                    rlh,
+                    false,
                     vp,
                     cq.units(vp),
                     fonts,
@@ -9398,6 +9549,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                         reg: &*registry,
                         parent: &style,
                         rem,
+                        rlh,
+                        root: false,
                         vp,
                         cq: cq.units(vp),
                         fonts,
@@ -9428,6 +9581,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &style,
                     &extra,
                     rem,
+                    rlh,
+                    false,
                     vp,
                     cq.units(vp),
                     fonts,
@@ -9565,6 +9720,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         fl_frames.push(frame);
         stack.descend();
         self.rem = rem;
+        self.rlh = rlh;
         self.generated_bytes = generated_bytes;
         self.auto_dir_budget = auto_dir_budget;
         self.fl_total = fl_total;
@@ -9629,7 +9785,7 @@ fn run_with_budget(
         containers,
         &mut out,
         &sibling_index,
-        (MEDIUM_FONT_SIZE, RandomState::new(), 0),
+        (MEDIUM_FONT_SIZE, 0.0, RandomState::new(), 0),
         sets,
         env,
     );
@@ -9667,7 +9823,7 @@ fn run_with_budget(
     let has_first_line = pass.met_first_line();
     let registry = std::mem::take(&mut pass.registry);
     let scope_tests = pass.scope_tests();
-    let (var_budget, capped, rem, generated_bytes, hasher) = pass.finish();
+    let (var_budget, capped, rem, rlh, generated_bytes, hasher) = pass.finish();
     let ok = !capped && !has_first_line && crate::scope::incremental(sheets);
     // A full restyle: the before-change custom property values come from the document this
     // restyle replaces (the stored maps keep the hash key they were computed with).
@@ -9700,6 +9856,7 @@ fn run_with_budget(
         registry,
         hasher,
         rem,
+        rlh,
         vp,
         env,
         generated_bytes,

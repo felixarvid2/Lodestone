@@ -7273,7 +7273,7 @@ counts other failing pages that match the same area, not all of which need have 
   use the same corner shape with radii reduced by the inset rather than the spec's exact
   parallel-offset contour. Tests in `lode-paint/src/border_tests.rs`,
   `shadow_tests.rs` and `lib.rs`.
-- [ ] The `rlh` unit, also with `zoom`
+- [x] The `rlh` unit, also with `zoom`
   `1rlh` is the used `line-height` of the root element and is 0 here. Resolve it, with `normal`
   measured from the root's primary font, `rlh` in the root's own `font-size` and `line-height` taken
   from the initial value (CSS Values 4 §6.1.2), and with CSS `zoom` applied once. Restyle dependent
@@ -7281,6 +7281,13 @@ counts other failing pages that match the same area, not all of which need have 
   `css/css-properties-values-api/registered-property-computation.html` (45 of 75 cases pass),
   `css/css-values/lh-rlh-on-root-001.html` (4 of 8 cases pass),
   `css/css-values/lh-rlh-percentage-line-height-with-zoom.html` (3 of 6 cases pass).
+  Done: `rlh` parses in lengths, `calc()` and `attr()` units and resolves to the root's computed
+  (`normal` measured from the root's first available font) line height; on the root's own
+  `font-size` and `line-height` it uses the initial line height, and the computed value stays
+  unscaled so `zoom` is applied once at layout. A changed root line height triggers a full restyle
+  (`rlh_changed`); elements using `lh` or `rlh` record the font-unit dependency, so a page without
+  line units is not restyled when a web font arrives. Tests in
+  `crates/lode-css/tests/line_units.rs` and `crates/lodestone/tests/cssom.rs`.
 - [ ] Intrinsic size of flex containers
   CSS Flexbox 1 §9.9.1: the `max-content` and `min-content` sizes come from the largest desired flex
   fraction and the items' minimums, not the plain sum: `flex: 0 1 200px; width: 500px` counts its
