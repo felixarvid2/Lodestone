@@ -11110,3 +11110,191 @@ fn anchor_center_is_a_serializable_self_alignment() {
         );
     }
 }
+
+#[test]
+fn mathml_display_math_and_mspace_presentation_hints() {
+    let (mut d, _, _, body) =
+        skeleton(".htmlmath { display: block math } .htmlinline { display: inline math }");
+    let block_div = el(&mut d, body, "div", &[("class", "htmlmath")]);
+    let inline_div = el(&mut d, body, "div", &[("class", "htmlinline")]);
+    let math = m_el(&mut d, body, "math", &[]);
+    let display_block = m_el(&mut d, body, "math", &[("display", "block")]);
+    let mrow = m_el(&mut d, math, "mrow", &[]);
+    let mspace = m_el(
+        &mut d,
+        mrow,
+        "mspace",
+        &[("width", "20px"), ("height", "30px"), ("depth", "5px")],
+    );
+    let pct = m_el(
+        &mut d,
+        mrow,
+        "mspace",
+        &[("width", "50%"), ("height", "50%"), ("depth", "10px")],
+    );
+    let depth_only = m_el(&mut d, mrow, "mspace", &[("depth", "10px")]);
+    let height_only = m_el(&mut d, mrow, "mspace", &[("height", "10px")]);
+    let bad = m_el(
+        &mut d,
+        mrow,
+        "mspace",
+        &[
+            ("width", "10px;color:red"),
+            ("height", "2em +"),
+            ("depth", "calc(1px + 2px"),
+        ],
+    );
+    let styled_text = m_el(
+        &mut d,
+        mrow,
+        "mtext",
+        &[
+            ("mathcolor", "red"),
+            ("mathbackground", "#00ff00"),
+            ("mathsize", "20px"),
+            ("dir", "rtl"),
+        ],
+    );
+    let mstyle = m_el(
+        &mut d,
+        mrow,
+        "mstyle",
+        &[("width", "50px"), ("height", "50px"), ("depth", "30px")],
+    );
+    let st = styled(&d);
+    let g = |n| st.get(n).unwrap();
+    // MathML Core §4.1: block math / inline math compute as flow values on non-MathML elements.
+    assert_eq!(g(block_div).display, Display::Block);
+    assert_eq!(g(inline_div).display, Display::Inline);
+    assert_eq!(g(math).display, Display::InlineMath);
+    assert_eq!(g(display_block).display, Display::BlockMath);
+    assert_eq!(
+        computed_property_value(g(display_block), "display", None).unwrap(),
+        "block math"
+    );
+    assert_eq!(
+        computed_property_value(g(math), "display", None).unwrap(),
+        "inline math"
+    );
+    assert_eq!(g(mrow).display, Display::BlockMath);
+    // mspace attributes are presentational hints for width and height (MathML Core §3.2.5).
+    let s = g(mspace);
+    assert_eq!(s.width, px(20.0));
+    assert_eq!(s.height, px(35.0));
+    assert!((s.math_space_ascent - 30.0).abs() < 1e-3);
+    // A percentage is not turned into an inline style hint.
+    let s = g(pct);
+    assert!(matches!(s.width, LengthPercentageAuto::Auto));
+    assert!(matches!(s.height, LengthPercentageAuto::Auto));
+    assert_eq!(s.math_space_ascent, 0.0);
+    let s = g(depth_only);
+    assert_eq!(s.height, px(10.0));
+    assert_eq!(s.math_space_ascent, 0.0);
+    // Same height hint, different ascent: the two mspaces must not share a computed style.
+    assert_eq!(g(height_only).height, px(10.0));
+    assert_eq!(g(height_only).math_space_ascent, 10.0);
+    let s = g(bad);
+    assert!(matches!(s.width, LengthPercentageAuto::Auto));
+    assert!(matches!(s.height, LengthPercentageAuto::Auto));
+    assert_eq!(s.math_space_ascent, 0.0);
+    // Legacy global attributes map to CSS.
+    let s = g(styled_text);
+    assert_eq!(s.color, Color::rgb(255, 0, 0));
+    assert_eq!(s.background_color, Color::rgb(0, 255, 0));
+    assert!((s.font_size - 20.0).abs() < 1e-3);
+    assert_eq!(s.direction, Direction::Rtl);
+    // Attributes on mstyle that are not global CSS mappings are ignored.
+    let s = g(mstyle);
+    assert!(matches!(s.width, LengthPercentageAuto::Auto));
+    assert!(matches!(s.height, LengthPercentageAuto::Auto));
+    assert_eq!(s.math_space_ascent, 0.0);
+}
+
+#[test]
+fn mathml_inline_math_blockifies_out_of_flow_and_as_a_flex_item() {
+    let (mut d, _, _, body) =
+        skeleton(".f { float: left } .a { position: absolute } .fx { display: flex }");
+    let floated = m_el(&mut d, body, "math", &[("class", "f")]);
+    let absolute = m_el(&mut d, body, "math", &[("class", "a")]);
+    let plain = m_el(&mut d, body, "math", &[]);
+    let flex = el(&mut d, body, "div", &[("class", "fx")]);
+    let item = m_el(&mut d, flex, "math", &[]);
+    let st = styled(&d);
+    assert_eq!(st.get(floated).unwrap().display, Display::BlockMath);
+    assert_eq!(st.get(absolute).unwrap().display, Display::BlockMath);
+    assert_eq!(st.get(plain).unwrap().display, Display::InlineMath);
+    assert_eq!(st.get(item).unwrap().display, Display::InlineMath);
+    assert_eq!(blockified(Display::InlineMath), Display::BlockMath);
+}
+
+#[test]
+fn mathml_attribute_value_with_comment_markers_is_rejected() {
+    let (mut d, _, _, body) = skeleton("");
+    let math = m_el(&mut d, body, "math", &[]);
+    let space = m_el(
+        &mut d,
+        math,
+        "mspace",
+        &[("width", "1px /*"), ("height", "10px")],
+    );
+    let space2 = m_el(
+        &mut d,
+        math,
+        "mspace",
+        &[("width", "5px"), ("height", "10px*/")],
+    );
+    let colored = m_el(
+        &mut d,
+        math,
+        "mtext",
+        &[("mathcolor", "red/*"), ("mathsize", "20px")],
+    );
+    let calc = m_el(
+        &mut d,
+        math,
+        "mspace",
+        &[("width", "calc(2 * 10px)"), ("height", "calc(40px / 2)")],
+    );
+    let st = styled(&d);
+    // Multiplication and division are fine inside math functions, without comment markers.
+    assert_eq!(st.get(calc).unwrap().width, px(20.0));
+    assert_eq!(st.get(calc).unwrap().height, px(20.0));
+    assert!((st.get(calc).unwrap().math_space_ascent - 20.0).abs() < 1e-3);
+    // The bad width hint is ignored and does not comment out the height hint.
+    assert_eq!(st.get(space).unwrap().width, LengthPercentageAuto::Auto);
+    assert_eq!(st.get(space).unwrap().height, px(10.0));
+    assert_eq!(st.get(space2).unwrap().width, px(5.0));
+    assert_eq!(st.get(space2).unwrap().height, LengthPercentageAuto::Auto);
+    // A rejected comment marker does not swallow the following size hint.
+    assert_eq!(st.get(colored).unwrap().color, Color::rgb(0, 0, 0));
+    assert!((st.get(colored).unwrap().font_size - 20.0).abs() < 1e-3);
+}
+
+#[test]
+fn mathml_attribute_lengths_are_bounded_and_never_panic() {
+    let long = format!("1{}px", "0".repeat(400));
+    let (mut d, _, _, body) = skeleton("");
+    let math = m_el(&mut d, body, "math", &[]);
+    let cases: Vec<Vec<(&str, &str)>> = vec![
+        vec![("width", long.as_str())],
+        vec![("width", "calc(1px + )")],
+        vec![("height", "-5px")],
+        vec![("height", "1e999px")],
+        vec![("depth", "calc(100% - 2px)")],
+        vec![("width", "url(x)")],
+        vec![("height", "2em"), ("depth", "3em")],
+        vec![("height", "2em"), ("depth", "3%")],
+        vec![("width", "1px\u{0}red")],
+        vec![("width", "\"x;y:z\"")],
+    ];
+    let mut nodes = Vec::new();
+    for attrs in cases {
+        nodes.push(m_el(&mut d, math, "mspace", &attrs));
+    }
+    let st = styled(&d);
+    for n in nodes {
+        let s = st.get(n).unwrap();
+        assert!(s.math_space_ascent.is_finite() && s.math_space_ascent >= 0.0);
+        assert!(s.width == LengthPercentageAuto::Auto || s.width == px(0.0));
+    }
+}

@@ -161,6 +161,9 @@ In place or being built:
     are kept small by moving cold branches and large temporaries into separate `#[inline(never)]`
     functions and by boxing state that lives across the recursion (`BlockState`, `BlockResult`,
     the flex and grid state). New code on that path must do the same. **Implemented**
+  - MathML space-like walk (`lode_layout::is_space_like`): the recursive walk over a subtree is
+    capped at 256 nesting levels and 65 536 visited nodes, so a hostile MathML tree cannot make
+    it unbounded. **Implemented**
   - CSS `zoom`: the specified factor is clamped to `MAX_ZOOM` (1e6) at parse time and the
     effective zoom (the product down the tree) to the same limit, so scaled lengths stay
     clamped to `±MAX_LENGTH` (or `MAX_FONT_SIZE`) and no huge or non-finite value leaves the
